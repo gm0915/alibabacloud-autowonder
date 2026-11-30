@@ -54,6 +54,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -478,10 +479,13 @@ public class PackageContextAssembler {
     }
 
     /**
-     * Roster the client Agent uses to pick a hand-off target:
-     * digital teammates (members of the acting agent's squads) + active workspace humans.
-     * AgentDO carries no role fields, so roleCode/roleName are resolved from the
-     * agent's online AgentVersionDO.
+     * 组装执行端选择交接目标的名册：当前数字员工所在小队的其他数字员工，以及工作空间里的在职真人。
+     * 数字员工角色取在线版本。需求决策人先给在职指派操作人；操作人不在名册里时再给工单创建者。
+     *
+     * @param tenantId 工作空间 ID
+     * @param selfAgentId 当前数字员工 ID
+     * @param w 工单；为空或不是本空间时不列真人
+     * @return 含 digitalTeammates 与 humanTeammates 的名册
      */
     private Map<String, Object> buildRoster(long tenantId, long selfAgentId, WorkitemDO w) {
         Map<String, Object> roster = new LinkedHashMap<>();
@@ -519,6 +523,8 @@ public class PackageContextAssembler {
         roster.put("digitalTeammates", digital);
 
         List<Map<String, Object>> humans = new ArrayList<>();
+        final String workitemCreatorRelation = "工单创建者";
+        final String decisionHumanRole = "需求决策人";
         if (w != null && tenantId == w.getTenantId()) {
             List<Long> memberIds = workspaceMemberDao.listByTenant(tenantId).stream()
                     .map(WorkspaceMemberDO::getUserId).toList();
@@ -530,15 +536,25 @@ public class PackageContextAssembler {
                 human.put("userId", user.getId());
                 human.put("name", user.getNickname() != null && !user.getNickname().isBlank()
                         ? user.getNickname() : user.getUsername());
-                if (user.getId().equals(w.getAssignOperatorId())) {
+                if (Objects.equals(user.getId(), w.getAssignOperatorId())) {
                     human.put("relation", "指派操作人");
-                    human.put("role", "需求决策人");
+                    human.put("role", decisionHumanRole);
+                } else if (Objects.equals(user.getId(), w.getCreatorId())) {
+                    human.put("relation", workitemCreatorRelation);
                 } else if ("HUMAN".equalsIgnoreCase(w.getAssigneeType()) && user.getId().equals(w.getAssigneeRef())) {
                     human.put("relation", "assignee");
                 } else {
                     human.put("relation", "空间成员");
                 }
                 humans.add(human);
+            }
+            if (humans.stream().noneMatch(human -> decisionHumanRole.equals(human.get("role")))) {
+                for (Map<String, Object> human : humans) {
+                    if (Objects.equals(w.getCreatorId(), human.get("userId"))) {
+                        human.put("role", decisionHumanRole);
+                        break;
+                    }
+                }
             }
         }
         roster.put("humanTeammates", humans);

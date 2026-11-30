@@ -33,6 +33,8 @@ import com.aliyun.autowonder.squad.dto.CreateSquadRequest;
 import com.aliyun.autowonder.artifact.RequirementDocumentService;
 import com.aliyun.autowonder.artifact.ArtifactOwnerRef;
 import com.aliyun.autowonder.artifact.dto.ArtifactVO;
+import com.aliyun.autowonder.conversation.AgentConversationDO;
+import com.aliyun.autowonder.conversation.AgentConversationDao;
 import com.aliyun.autowonder.guidance.GuidanceService;
 import com.aliyun.autowonder.dispatch.DispatchDO;
 import com.aliyun.autowonder.dispatch.DispatchDao;
@@ -127,6 +129,8 @@ import java.util.List;
 import java.util.ArrayList;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -2523,6 +2527,73 @@ class McpToolServiceTest {
                 && Long.valueOf(4L).equals(req.getSquadId())), eq(100L), eq(7L));
     }
 
+    /**
+     * 创单参数声明可选的 creatorId，且不把它列为必填.
+     */
+    @Test
+    void createWorkitemSchemaExposesOptionalCreatorId() {
+        Map<String, Object> schema = schemaFor("autowonder.create_workitem");
+        Map<String, Object> creatorId = property(schema, "creatorId");
+
+        assertThat(creatorId.get("type")).isEqualTo("integer");
+        assertThat(String.valueOf(creatorId.get("description"))).contains("current authenticated user");
+        assertThat(String.valueOf(creatorId.get("description"))).contains("active member");
+        assertThat(schema.get("required")).isEqualTo(List.of("workspaceId", "workType", "title"));
+        assertThat(toolFor("autowonder.create_workitem").getDescription()).contains("creatorId is optional");
+    }
+
+    /**
+     * 传入其他用户作为创建人时，操作人仍是当前用户，创建人改为该用户.
+     */
+    @Test
+    void createWorkitemDelegatesExplicitCreatorAndKeepsOperator() {
+        WorkitemVO created = new WorkitemVO();
+        created.setId(99L);
+        when(workitemService.createWithOrigin(any(CreateWorkitemRequest.class), eq(100L), eq(7L), eq(9L),
+                isNull(), isNull())).thenReturn(created);
+
+        Object result = call(principal, "autowonder.create_workitem",
+                Map.of("workType", "REQ", "title", "MCP create", "creatorId", 9L));
+
+        assertThat(result).isSameAs(created);
+        verify(workitemService).createWithOrigin(argThat(req -> "REQ".equals(req.getWorkType())
+                && "MCP create".equals(req.getTitle())), eq(100L), eq(7L), eq(9L), isNull(), isNull());
+        verify(workitemService, never()).create(any(CreateWorkitemRequest.class), anyLong(), anyLong());
+    }
+
+    /**
+     * creatorId 与当前用户相同时，仍按当前用户建单，不走代建.
+     */
+    @Test
+    void createWorkitemKeepsCurrentUserWhenCreatorMatchesCaller() {
+        WorkitemVO created = new WorkitemVO();
+        created.setId(99L);
+        when(workitemService.create(any(CreateWorkitemRequest.class), eq(100L), eq(7L))).thenReturn(created);
+
+        Object result = call(principal, "autowonder.create_workitem",
+                Map.of("workType", "REQ", "title", "MCP create", "creatorId", 7L));
+
+        assertThat(result).isSameAs(created);
+        verify(workitemService).create(any(CreateWorkitemRequest.class), eq(100L), eq(7L));
+        verify(workitemService, never()).createWithOrigin(any(CreateWorkitemRequest.class), anyLong(), anyLong(),
+                anyLong(), any(), any());
+    }
+
+    /**
+     * creatorId 不是整数时拒绝调用，且不创建工单.
+     */
+    @Test
+    void createWorkitemRejectsNonNumericCreatorId() {
+        assertThatThrownBy(() -> call(principal, "autowonder.create_workitem",
+                Map.of("workType", "REQ", "title", "MCP create", "creatorId", "nope")))
+                .isInstanceOf(BizException.class)
+                .extracting(error -> ((BizException) error).getCode())
+                .isEqualTo("27003");
+        verify(workitemService, never()).create(any(CreateWorkitemRequest.class), anyLong(), anyLong());
+        verify(workitemService, never()).createWithOrigin(any(CreateWorkitemRequest.class), anyLong(), anyLong(),
+                anyLong(), any(), any());
+    }
+
     @Test
     void updateWorkitemTagsPassesHumanActorForPersonalCredential() {
         WorkitemVO updated = new WorkitemVO();
@@ -2593,6 +2664,23 @@ class McpToolServiceTest {
                 Map.of("id", 99L, "assigneeType", "AGENT", "assigneeRef", 12L, "sdlcId", 8L, "squadId", 4L));
 
         assertSame(assigned, result);
+    }
+
+    /**
+     * 传入交接人时，指派把该用户交给工单服务，不走不带交接人的指派.
+     */
+    @Test
+    void assignWorkitemPassesHandoffUserWhenProvided() {
+        WorkitemVO assigned = new WorkitemVO();
+        assigned.setId(99L);
+        when(workitemService.assign(99L, "AGENT", 12L, null, null, null, 100L, 7L, 77L)).thenReturn(assigned);
+
+        Object result = call(principal, "autowonder.assign_workitem",
+                Map.of("id", 99L, "assigneeType", "AGENT", "assigneeRef", 12L, "assignOperatorId", 77));
+
+        assertThat(result).isSameAs(assigned);
+        verify(workitemService).assign(99L, "AGENT", 12L, null, null, null, 100L, 7L, 77L);
+        verify(workitemService, never()).assign(anyLong(), anyString(), any(), any(), any(), any(), anyLong(), anyLong());
     }
 
     @Test
@@ -2728,6 +2816,68 @@ class McpToolServiceTest {
         assertEquals("13024", failure.getCode());
         assertEquals("workitem.comment.delivery_closed", failure.getMessageKey());
         verify(workitemService, never()).addComment(anyLong(), anyString(), anyList(), anyLong(), anyLong());
+    }
+
+    /**
+     * 需求澄清会话发出的评论作者是该会话的数字员工，不是令牌上的真人.
+     */
+    @Test
+    void clarificationConversationCommentIsAuthoredByTheDigitalEmployee() {
+        long clarificationAgentId = 40015L;
+        McpAccessTokenService.ExecutionScope scope = new McpAccessTokenService.ExecutionScope(
+                77L, 88L, 1, 14L, clarificationAgentId, 16L);
+        McpAccessTokenService.Principal actor = new McpAccessTokenService.Principal(
+                WORKSPACE_ID, USER_ID, 77L, WorkspaceAccessLevel.READ_WRITE,
+                McpAccessTokenService.CredentialType.CONVERSATION, scope);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(java.util.Set.of());
+        CommentVO comment = new CommentVO();
+        comment.setId(57L);
+        when(guidanceService.addAgentCommentWithInteraction(eq(WORKSPACE_ID), eq(99L), eq(clarificationAgentId),
+                eq(USER_ID), eq("需求已确认"), isNull(), isNull())).thenReturn(comment);
+
+        Object result = call(actor, "autowonder.add_workitem_comment",
+                Map.of("id", 99L, "contentMd", "需求已确认"));
+
+        assertSame(comment, result);
+        verify(guidanceService).addAgentCommentWithInteraction(eq(WORKSPACE_ID), eq(99L), eq(clarificationAgentId),
+                eq(USER_ID), eq("需求已确认"), isNull(), isNull());
+        verify(guidanceService, never()).addCommentWithInteraction(anyLong(), anyLong(), anyString(), any(), any(),
+                anyLong());
+    }
+
+    /**
+     * 没有回合范围的澄清令牌，用户是数字员工创建者，也就是固定的空间管理员；评论作者仍是数字员工.
+     */
+    @Test
+    void clarificationCommentWithoutTurnScopeIsNotTheFixedWorkspaceAdmin() {
+        long clarificationAgentId = 40015L;
+        AgentConversationDao conversations = mock(AgentConversationDao.class);
+        ReflectionTestUtils.setField(service, "conversationDao", conversations);
+        AgentConversationDO conversation = new AgentConversationDO();
+        conversation.setId(77L);
+        conversation.setTenantId(WORKSPACE_ID);
+        conversation.setAgentId(clarificationAgentId);
+        conversation.setChannel("WORKITEM_CLARIFICATION");
+        when(conversations.findById(WORKSPACE_ID, 77L)).thenReturn(conversation);
+        McpAccessTokenService.Principal actor = new McpAccessTokenService.Principal(
+                WORKSPACE_ID, USER_ID, 77L, WorkspaceAccessLevel.READ_WRITE,
+                McpAccessTokenService.CredentialType.CONVERSATION);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(java.util.Set.of());
+        CommentVO comment = new CommentVO();
+        comment.setId(58L);
+        when(guidanceService.addAgentCommentWithInteraction(eq(WORKSPACE_ID), eq(99L), eq(clarificationAgentId),
+                eq(USER_ID), eq("需求已确认"), isNull(), isNull())).thenReturn(comment);
+
+        Object result = call(actor, "autowonder.add_workitem_comment",
+                Map.of("id", 99L, "contentMd", "需求已确认"));
+
+        assertSame(comment, result);
+        verify(guidanceService).addAgentCommentWithInteraction(eq(WORKSPACE_ID), eq(99L), eq(clarificationAgentId),
+                eq(USER_ID), eq("需求已确认"), isNull(), isNull());
+        verify(guidanceService, never()).addCommentWithInteraction(anyLong(), anyLong(), anyString(), any(), any(),
+                anyLong());
     }
 
     @Test

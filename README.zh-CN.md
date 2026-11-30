@@ -61,7 +61,7 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 
 接入执行器请参阅[客户端 Runtime 使用指南](docs/runtime-usage.md)。
 
-版本亮点和升级注意事项请参阅[变更日志](CHANGELOG.md)。
+版本亮点和升级注意事项请参阅[变更日志](CHANGELOG.zh-CN.md)。
 
 ## 开源许可证
 

@@ -182,6 +182,7 @@ export function SdlcDetailPage() {
       if (!policy || typeof policy !== 'object' || Array.isArray(policy)) policy = {};
       stepForm.setFieldsValue({
         name: step.name,
+        code: step.code || undefined,
         kind: step.kind || undefined,
         instructionMd: step.instructionMd || undefined,
         checklistJson: step.checklistJson || undefined,
@@ -240,6 +241,7 @@ export function SdlcDetailPage() {
   const stepColumns: ColumnsType<SdlcStep> = [
     { title: '#', width: 44, render: (_, __, idx) => idx + 1 },
     { title: t('fields.stepName'), dataIndex: 'name', align: 'left', width: 150, render: (v: string) => <span style={{ fontWeight: 600 }}>{v}</span> },
+    { title: t('fields.stepCode'), dataIndex: 'code', width: 140, render: (v: string | null) => v || '-' },
     { title: t('fields.kind'), dataIndex: 'kind', width: 110, render: (v: string | null) => {
       const option = kindOptions.find(option => option.value === v);
       return v ? <StatusTag size="sm" label={option ? t(option.key) : v} colorKey={SDLC_KIND_TAG_COLOR[v] ?? 'gray'} /> : MISSING;
@@ -559,6 +561,9 @@ export function SdlcDetailPage() {
               <Select allowClear options={kindOptions.map(option => ({ ...option, label: t(option.key) }))} placeholder={t('placeholder.kind')} />
             </Form.Item>
           </div>
+          <Form.Item name="code" label={t('fields.stepCode')}>
+            <Input maxLength={64} placeholder={t('placeholder.stepCode')} />
+          </Form.Item>
           <Form.Item name="required" label={t('fields.isRequired')} valuePropName="checked">
             <Switch />
           </Form.Item>

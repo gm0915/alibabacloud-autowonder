@@ -134,6 +134,7 @@ const CommentCard = memo(function CommentCard({
                 mentionNames={mentionNames}
                 artifacts={artifacts}
                 onArtifactClick={onArtifactClick}
+                breaks
               />
             </div>
             {collapsible && (
