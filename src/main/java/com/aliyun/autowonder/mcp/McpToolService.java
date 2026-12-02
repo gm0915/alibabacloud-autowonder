@@ -847,6 +847,8 @@ public class McpToolService {
     private ScheduledTaskCapabilityGuard capabilityGuard;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ScheduledTaskRunCommentService scheduledTaskRunCommentService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.conversation.AgentConversationDao conversationDao;
     @org.springframework.beans.factory.annotation.Autowired
     private AuditLogService auditLogService;
     @org.springframework.beans.factory.annotation.Autowired
@@ -976,6 +978,9 @@ public class McpToolService {
                         + "workType must be one of REQ (requirement), BUG (defect), or TASK (task). "
                         + "When assigneeType is omitted the workitem is assigned to the creator (HUMAN), "
                         + "priority defaults to 2, no SDLC is bound, and no scheduling is triggered. "
+                        + "creatorId is optional and defaults to the current authenticated user. "
+                        + "Pass another active workspace member's user id to record that user as the creator; "
+                        + "the caller remains the operator and the default assignee stays the current user. "
                         + "To assign to a digital worker, pass assigneeType=AGENT with assigneeRef=<agentId>; "
                         + "the SDLC is resolved automatically by the server (agent default first, then workitem-type match); "
                         + "do NOT ask the user to choose an SDLC and only pass sdlcId when the user explicitly names one. "
@@ -1013,6 +1018,11 @@ public class McpToolService {
                                                 + "key decisions and boundaries, acceptance criteria, constraints/dependencies/risks, "
                                                 + "and expected deliverables. If these are unclear, ask the user before creating the workitem."),
                                 prop("priority", "integer", "Optional. Priority value; defaults to 2 when omitted."),
+                                prop("creatorId", "integer", "Optional. Creator user id. "
+                                        + "Omit it to record the current authenticated user. "
+                                        + "Pass another user's id to record that user as the creator. "
+                                        + "The user must be an active member of this workspace. "
+                                        + "The caller remains the operator, and the default assignee stays the current user."),
                                 prop("assigneeType", "string", "Optional. Assignee type: HUMAN or AGENT. "
                                         + "When omitted the workitem is assigned to the creator and no SDLC is bound and no scheduling is triggered."),
                                 prop("assigneeRef", "integer", "Optional. Assignee reference id: "
@@ -1146,7 +1156,12 @@ public class McpToolService {
                                 prop("scheduledStartAt", "string", "Optional. Planned agent delivery start time as an "
                                         + "ISO-8601 instant (for example 2026-08-27T10:00:00Z); only meaningful when "
                                         + "assigneeType=AGENT. Do not fill this parameter unless the user explicitly "
-                                        + "requests scheduled execution; omit it to dispatch immediately."))),
+                                        + "requests scheduled execution; omit it to dispatch immediately."),
+                                prop("assignOperatorId", "integer", "Optional. Active workspace user id recorded as the "
+                                        + "handoff person. When set, that user replaces the current assign operator. "
+                                        + "Human handoff uses this active assign operator first, then the active creator, "
+                                        + "then the workspace owner. "
+                                        + "Omit it to keep the current handoff person and the current return order."))),
                 tool(ADD_WORKITEM_COMMENT, "Add a comment to an AutoWonder workitem. "
                                 + "Before posting a conclusion with external artifacts, call expose_workitem_artifact "
                                 + "for each vetted file and include all returned artifactUrl links at the end of this "
@@ -2736,6 +2751,17 @@ public class McpToolService {
         return workspaceId;
     }
 
+    /**
+     * 按工具名执行已通过权限闸门的 MCP 调用.
+     * 需求澄清会话发评论时，作者是该会话的数字员工，不是令牌上的真人。没有回合范围的旧令牌，这个真人是数字员工创建者，通常是固定的空间管理员。
+     * 创单未传 creatorId 时，创建人是当前用户；传入其他用户时，创建人改为该用户，操作人仍是当前用户。
+     *
+     * @param context 已解析的工具执行身份
+     * @param name 工具名
+     * @param safeArgs 工具参数，调用方已保证非 null
+     * @return 工具结果；无载荷的删除类工具返回删除标记
+     * @throws BizException 参数非法、无权限或业务拒绝时抛出
+     */
     private Object invoke(ToolExecutionContext context, String name,
                           Map<String, Object> safeArgs) {
         if (isDispatchCredential(context)
@@ -2757,16 +2783,20 @@ public class McpToolService {
                 Date scheduledStartAt = isoInstantArgument(safeArgs, "scheduledStartAt");
                 CreateWorkitemRequest request = toBean(safeArgs, CreateWorkitemRequest.class);
                 request.setScheduledStartAt(scheduledStartAt);
+                Long requestedCreatorId = lng(safeArgs, "creatorId");
+                long creatorId = requestedCreatorId == null ? context.userId() : requestedCreatorId.longValue();
                 if (isDispatchCredential(context)) {
                     DispatchDO dispatch = requireDispatchOwner(context);
                     if (dispatch.executionSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN) {
-                        yield attachDuplicateWarnings(context, workitemService.createWithOrigin(request,
-                                context.workspaceId(), context.userId(),
-                                ExecutionSourceType.SCHEDULED_TASK_RUN.name(), dispatch.getWorkitemId()));
+                        yield attachDuplicateWarnings(context, workitemService.createWithOrigin(request, context.workspaceId(), context.userId(),
+                                creatorId, ExecutionSourceType.SCHEDULED_TASK_RUN.name(), dispatch.getWorkitemId()));
                     }
                 }
-                yield attachDuplicateWarnings(context,
-                        workitemService.create(request, context.workspaceId(), context.userId()));
+                if (creatorId != context.userId()) {
+                    yield attachDuplicateWarnings(context, workitemService.createWithOrigin(request, context.workspaceId(), context.userId(),
+                            creatorId, null, null));
+                }
+                yield attachDuplicateWarnings(context, workitemService.create(request, context.workspaceId(), context.userId()));
             }
             case LIST_WORKITEMS -> {
                 String mineScope = str(safeArgs, "mineScope");
@@ -2905,18 +2935,33 @@ public class McpToolService {
             case ASSIGN_WORKITEM -> {
                 long workitemId = requiredLong(safeArgs, "id");
                 Date scheduledStartAt = isoInstantArgument(safeArgs, "scheduledStartAt");
+                Long assignOperatorId = lng(safeArgs, "assignOperatorId");
                 if (isDispatchCredential(context)) {
                     DispatchDO dispatch = requireDispatchScope(context, workitemId);
+                    AssignmentActor actor = resolveAgentActor(dispatch.getAgentId(), context.workspaceId());
+                    if (assignOperatorId == null) {
+                        yield workitemService.assignAs(workitemId, requiredString(safeArgs, "assigneeType"),
+                                lng(safeArgs, "assigneeRef"), lng(safeArgs, "sdlcId"), lng(safeArgs, "squadId"),
+                                scheduledStartAt,
+                                context.workspaceId(), context.userId(),
+                                actor);
+                    }
                     yield workitemService.assignAs(workitemId, requiredString(safeArgs, "assigneeType"),
                             lng(safeArgs, "assigneeRef"), lng(safeArgs, "sdlcId"), lng(safeArgs, "squadId"),
-                            scheduledStartAt,
+                            scheduledStartAt, null,
                             context.workspaceId(), context.userId(),
-                            resolveAgentActor(dispatch.getAgentId(), context.workspaceId()));
+                            actor, assignOperatorId);
+                }
+                if (assignOperatorId == null) {
+                    yield workitemService.assign(workitemId, requiredString(safeArgs, "assigneeType"),
+                            lng(safeArgs, "assigneeRef"), lng(safeArgs, "sdlcId"), lng(safeArgs, "squadId"),
+                            scheduledStartAt,
+                            context.workspaceId(), context.userId());
                 }
                 yield workitemService.assign(workitemId, requiredString(safeArgs, "assigneeType"),
                         lng(safeArgs, "assigneeRef"), lng(safeArgs, "sdlcId"), lng(safeArgs, "squadId"),
                         scheduledStartAt,
-                        context.workspaceId(), context.userId());
+                        context.workspaceId(), context.userId(), assignOperatorId);
             }
             case ADD_WORKITEM_COMMENT -> {
                 AddCommentRequest req = toBean(safeArgs, AddCommentRequest.class);
@@ -2929,6 +2974,12 @@ public class McpToolService {
                 // Both write entries save the comment and start its interactions in one transaction, so a
                 // closed delivery rolls the saved comment back together with the notice.
                 if (owner == null) {
+                    Long clarificationAgentId = clarificationCommentAgentId(context);
+                    if (clarificationAgentId != null) {
+                        yield guidanceService.addAgentCommentWithInteraction(context.workspaceId(), workitemId,
+                                clarificationAgentId, context.userId(), req.getContentMd(), req.getTargetHumanIds(),
+                                req.getTargetAgentIds());
+                    }
                     yield guidanceService.addCommentWithInteraction(context.workspaceId(), workitemId,
                             req.getContentMd(), req.getTargetHumanIds(), req.getTargetAgentIds(), context.userId());
                 }
@@ -4626,6 +4677,34 @@ public class McpToolService {
 
     private boolean isDispatchCredential(ToolExecutionContext context) {
         return context.credentialType() == McpAccessTokenService.CredentialType.DISPATCH;
+    }
+
+    /**
+     * 需求澄清会话发评论时返回该会话的数字员工.
+     * 回合令牌的执行范围里带有数字员工。没有执行范围的旧令牌，用户是数字员工创建者，通常是固定的空间管理员，不能当作评论作者.
+     *
+     * @param context 工具执行身份
+     * @return 数字员工 id；不是需求澄清会话时返回 null
+     */
+    private Long clarificationCommentAgentId(ToolExecutionContext context) {
+        if (context.credentialType() != McpAccessTokenService.CredentialType.CONVERSATION) {
+            return null;
+        }
+        McpAccessTokenService.ExecutionScope scope = context.executionScope();
+        if (scope != null) {
+            return scope.agentId();
+        }
+        if (conversationDao == null || context.workspaceId() == null) {
+            return null;
+        }
+        final String clarificationChannel = "WORKITEM_CLARIFICATION";
+        com.aliyun.autowonder.conversation.AgentConversationDO conversation =
+                conversationDao.findById(context.workspaceId(), context.tokenId());
+        if (conversation == null || !clarificationChannel.equals(conversation.getChannel())
+                || conversation.getAgentId() == null) {
+            return null;
+        }
+        return conversation.getAgentId();
     }
 
     private Object readDispatchTrace(ToolExecutionContext context, String name, Map<String, Object> args) {
