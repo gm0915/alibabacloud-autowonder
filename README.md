@@ -52,8 +52,8 @@ nodes and private data services.
 
 | Digital workers | Recommended model | Context |
 | --- | --- | --- |
-| Development, Testing, Code Review | `DeepSeek-V4.1-Flash` | 1M |
-| DBA, Conflict Resolution, Requirements Clarification | `DeepSeek-V4.1-Flash` | 1M |
+| Development, Testing, Code Review | `Qwen4-Max` | 1M |
+| DBA, Conflict Resolution, Requirements Clarification | `Qwen4-Max` | 1M |
 
 Use the equivalent model name provided by the selected executor.
 
