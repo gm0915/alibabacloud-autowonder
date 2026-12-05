@@ -5,10 +5,13 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import redis.clients.jedis.StreamEntry;
 import redis.clients.jedis.StreamEntryID;
+import redis.clients.jedis.exceptions.JedisDataException;
 
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -180,6 +183,52 @@ class RedisImNotificationQueueTest {
         queue.readNew("worker-1", 1);
         queue.claimStale("worker-1", 1);
 
+        verify(redis, times(1)).ensureConsumerGroup("autowonder:im-notification:stream",
+                "autowonder-im-notification");
+    }
+
+    /**
+     * 消费组丢失后同一次读取会重建，随后的读取不再重建.
+     */
+    @Test
+    void readRebuildsConsumerGroupOnceWhenRedisReturnsNogroup() {
+        RedisManager redis = mock(RedisManager.class);
+        ImNotificationProperties properties = new ImNotificationProperties();
+        RedisImNotificationQueue queue = new RedisImNotificationQueue(redis, properties);
+        when(redis.xreadGroup("autowonder:im-notification:stream",
+                "autowonder-im-notification", "worker-1", 1, 0))
+                .thenThrow(new JedisDataException(
+                        "NOGROUP No such key 'autowonder:im-notification:stream' "
+                                + "or consumer group 'autowonder-im-notification'"))
+                .thenReturn(List.of());
+
+        List<ImNotificationEnvelope> recovered = queue.readNew("worker-1", 1);
+        queue.readNew("worker-1", 1);
+
+        assertThat(recovered).isEmpty();
+        verify(redis, times(2)).ensureConsumerGroup("autowonder:im-notification:stream",
+                "autowonder-im-notification");
+        verify(redis, times(3)).xreadGroup("autowonder:im-notification:stream",
+                "autowonder-im-notification", "worker-1", 1, 0);
+    }
+
+    /**
+     * 其他 Redis 数据错误继续抛出，不重建消费组.
+     */
+    @Test
+    void readDoesNotRebuildConsumerGroupOnOtherRedisErrors() {
+        RedisManager redis = mock(RedisManager.class);
+        ImNotificationProperties properties = new ImNotificationProperties();
+        RedisImNotificationQueue queue = new RedisImNotificationQueue(redis, properties);
+        when(redis.xreadGroup("autowonder:im-notification:stream",
+                "autowonder-im-notification", "worker-1", 1, 0))
+                .thenReturn(List.of())
+                .thenThrow(new JedisDataException("ERR something else"));
+        queue.readNew("worker-1", 1);
+
+        assertThatThrownBy(() -> queue.readNew("worker-1", 1))
+                .isInstanceOf(JedisDataException.class)
+                .hasMessageContaining("something else");
         verify(redis, times(1)).ensureConsumerGroup("autowonder:im-notification:stream",
                 "autowonder-im-notification");
     }

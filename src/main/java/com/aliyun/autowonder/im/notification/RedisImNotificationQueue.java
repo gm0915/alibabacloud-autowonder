@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.aliyun.autowonder.user.UserSettingService;
 import redis.clients.jedis.StreamEntry;
+import redis.clients.jedis.exceptions.JedisDataException;
 
 import java.nio.charset.StandardCharsets;
 import java.security.NoSuchAlgorithmException;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 @Component
 public class RedisImNotificationQueue implements ImNotificationQueue {
@@ -54,26 +56,42 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
                 properties.getMaxLength());
     }
 
+    /**
+     * 读取新消息；消费组丢失时重建一次再读.
+     * 重建从流的最新位置开始，已经堆在流里的消息不会补读.
+     *
+     * @param consumer 消费者名称
+     * @param count 最多读取条数
+     * @return 读到的通知；没有时返回空列表
+     * @throws JedisDataException 不是消费组丢失，或重建后仍然读失败
+     */
     @Override
     public List<ImNotificationEnvelope> readNew(String consumer, int count) {
-        ensureConsumerGroupOnce();
-        return toEnvelopes(redisManager.xreadGroup(
+        return toEnvelopes(entriesRecoveringMissingGroup(() -> redisManager.xreadGroup(
                 properties.getStreamKey(),
                 properties.getGroup(),
                 consumer,
                 count,
-                properties.getBlockMillis()), false);
+                properties.getBlockMillis())), false);
     }
 
+    /**
+     * 领取超时未确认的消息；消费组丢失时重建一次再领.
+     * 重建从流的最新位置开始，已经堆在流里的消息不会补读.
+     *
+     * @param consumer 接手的消费者名称
+     * @param count 最多领取条数
+     * @return 领取到的通知；没有时返回空列表
+     * @throws JedisDataException 不是消费组丢失，或重建后仍然领取失败
+     */
     @Override
     public List<ImNotificationEnvelope> claimStale(String consumer, int count) {
-        ensureConsumerGroupOnce();
-        return toEnvelopes(redisManager.xautoClaim(
+        return toEnvelopes(entriesRecoveringMissingGroup(() -> redisManager.xautoClaim(
                 properties.getStreamKey(),
                 properties.getGroup(),
                 consumer,
                 properties.getClaimIdleMs(),
-                count), true);
+                count)), true);
     }
 
     @Override
@@ -104,6 +122,28 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
     @Override
     public boolean isDelivered(String notificationKey) {
         return redisManager.exists(deliveredKey(notificationKey));
+    }
+
+    /**
+     * 读取消费组；Redis 重启丢掉组和流时清掉本进程标记并重建一次.
+     *
+     * @param read 实际的组读取
+     * @return 读到的流条目
+     * @throws JedisDataException 不是消费组丢失，或重建后仍然读失败
+     */
+    private List<StreamEntry> entriesRecoveringMissingGroup(Supplier<List<StreamEntry>> read) {
+        ensureConsumerGroupOnce();
+        try {
+            return read.get();
+        } catch (JedisDataException e) {
+            final String missingGroupMarker = "NOGROUP";
+            if (e.getMessage() == null || !e.getMessage().contains(missingGroupMarker)) {
+                throw e;
+            }
+            consumerGroupEnsured = false;
+            ensureConsumerGroupOnce();
+            return read.get();
+        }
     }
 
     private void ensureConsumerGroupOnce() {
