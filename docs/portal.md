@@ -29,8 +29,8 @@ GitHub 可能延迟调度。公开仓库连续 60 天无活动时，[GitHub 会�
 | 入口 | 播放地址 |
 | --- | --- |
 | 首屏“观看演示”及“产品介绍” | https://cloud.video.taobao.com/vod/fFRE0a0FdIN3AuaujCwPrxqRwYi9r5o5h8QA07CVG24.mp4 |
-| 研发解读 | https://cloud.video.taobao.com/vod/Kw42GBfUJJV-4CmgSBZCfZAh8yLEMlXeft0K7B0zThU.mp4 |
-| 客户对谈 | https://cloud.video.taobao.com/vod/_jj3vaiWRmleU8s8wq9-xkITpP8ci_LSgs7zQOcy-o0.mp4 |
+| 研发解读 | https://cloud.video.taobao.com/vod/qgydaqVwIdfJmUYDDAfsi3bp8BE1VLZgYqiOWW6MKN8.mp4 |
+| 客户对谈 | https://cloud.video.taobao.com/vod/j1CM_zv4-YuDY4rZQjNDdlNbEdbXUx9j_ZdIlC2aTbg.mp4 |
 
 更换视频时，更新对应 `<a class="media-card">` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要直接在 HTML 中维护。
 

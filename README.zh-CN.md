@@ -50,6 +50,15 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 
 更多部署详情请参阅[社区运行指南](docs/community/README.md)。
 
+### 接入阿里云可观测
+
+使用[可观测接入 Skill](skills/integrating-autowonder-with-alibaba-cloud-observability/SKILL.md) 可为 AutoWonder 管控端或 Qoder CLI 单独接入云监控 2.0，也可以将两端的链路数据上报到同一个工作空间。
+
+```text
+请使用 skills/integrating-autowonder-with-alibaba-cloud-observability/SKILL.md
+为 AutoWonder 管控端和 Qoder CLI 安装探针，配置云监控 2.0 上报点。
+```
+
 ## 三端协作
 
 用户可通过 AutoWonder 原生工单平台、钉钉和飞书群聊等受支持的即时通讯（IM）渠道，
@@ -91,6 +100,17 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 接入执行器请参阅[客户端 Runtime 使用指南](docs/runtime-usage.md)。
 
 版本亮点和升级注意事项请参阅[变更日志](CHANGELOG.md)。
+
+## Star 增长趋势
+
+<p align="center">
+  <a href="https://www.star-history.com/#aliyun/alibabacloud-autowonder&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aliyun/alibabacloud-autowonder&amp;type=Date&amp;theme=dark">
+      <img src="https://api.star-history.com/svg?repos=aliyun/alibabacloud-autowonder&amp;type=Date" width="600" alt="AutoWonder 的 GitHub Star 累计数量随时间的变化">
+    </picture>
+  </a>
+</p>
 
 ## 开源许可证
 

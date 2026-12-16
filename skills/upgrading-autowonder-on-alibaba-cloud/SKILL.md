@@ -306,6 +306,12 @@ archives must be validated before reuse across hosts; missing metadata is never
 a reason to discard the original same-plan backup. Staging and rollback
 require backup coverage of every target, bound to the current plan. Rollback
 also checks the recorded archive SHA-256 before restoring any files.
+
+On instrumented nodes, keep `autowonder.service.d/90-observability.conf`,
+`/etc/autowonder/observability.env` and `/opt/ArmsAgent` through upgrades and
+rollbacks. Before each restart, merge the target release's `JAVA_TOOL_OPTIONS`
+with the probe options once in `observability.env`. Keep the managed files intact.
+
 The planner creates an independent protected candidate by default and records
 `localContext.candidateEnvFile`; use that path for runtime-config and staging.
 An explicit `--env-file` must be a separate file, never the original environment
