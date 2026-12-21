@@ -2,6 +2,9 @@ import type { WorkflowEdge, WorkflowNode } from './api';
 
 export const CARD_WIDTH = 118;
 export const CARD_HEIGHT = 76;
+/** Rendered card size for the active font scale; layout, ports and obstacles share it. */
+export interface WorkflowCardSize { width: number; height: number }
+export const DEFAULT_CARD_SIZE: WorkflowCardSize = { width: CARD_WIDTH, height: CARD_HEIGHT };
 const COLUMN_GAP = 144;
 const ROW_GAP = 126;
 const COLUMNS = 4;
@@ -22,7 +25,11 @@ export interface WorkflowRoute {
 /** Lay out the declared delivery path first, without using feedback edges as ordering constraints.
  * A bounded, deterministic cycle break also supports real configurations containing main-path cycles.
  * Both view modes use the complete graph's coordinates, so toggling never reshuffles the team. */
-export function layoutWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): Record<string, WorkflowPosition> {
+export function layoutWorkflow(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[],
+  size: WorkflowCardSize = DEFAULT_CARD_SIZE,
+): Record<string, WorkflowPosition> {
   const byId = new Map(nodes.map(node => [node.id, node]));
   const remaining = new Set(nodes.map(node => node.id));
   const outgoing = new Map<string, Set<string>>();
@@ -51,42 +58,46 @@ export function layoutWorkflow(nodes: WorkflowNode[], edges: WorkflowEdge[]): Re
   }
   // Only row/column identity is needed to count channels, before assigning final coordinates.
   const provisional = Object.fromEntries(ordered.map((id, index) => [id, {
-    x: (index % COLUMNS) * (CARD_WIDTH + COLUMN_GAP),
+    x: (index % COLUMNS) * (size.width + COLUMN_GAP),
     y: Math.floor(index / COLUMNS),
   }]));
-  const plan = planWorkflowRoutes(edges, provisional);
-  const firstX = Math.max(122, CARD_WIDTH / 2 + CHANNEL_MARGIN
+  const plan = planWorkflowRoutes(edges, provisional, size);
+  const firstX = Math.max(122, size.width / 2 + CHANNEL_MARGIN
     + Math.max(0, plan.gutters.left - 1) * GUTTER_SPACING + CHANNEL_MARGIN);
-  const rowYs = [Math.max(134, CARD_HEIGHT / 2 + channelDepth(plan.rows.get(0)?.top ?? 0) + CHANNEL_MARGIN)];
+  const rowYs = [Math.max(134, size.height / 2 + channelDepth(plan.rows.get(0)?.top ?? 0) + CHANNEL_MARGIN)];
   for (let row = 1; row < Math.ceil(ordered.length / COLUMNS); row++) {
     // Both facing sides consume the gap, including every incident interrow edge.
     const demand = channelDepth(plan.rows.get(row - 1)?.bottom ?? 0)
       + channelDepth(plan.rows.get(row)?.top ?? 0);
-    rowYs[row] = rowYs[row - 1] + CARD_HEIGHT + Math.max(ROW_GAP, demand + CHANNEL_MARGIN);
+    rowYs[row] = rowYs[row - 1] + size.height + Math.max(ROW_GAP, demand + CHANNEL_MARGIN);
   }
   return Object.fromEntries(ordered.map((id, index) => [id, {
-    x: firstX + (index % COLUMNS) * (CARD_WIDTH + COLUMN_GAP),
+    x: firstX + (index % COLUMNS) * (size.width + COLUMN_GAP),
     y: rowYs[Math.floor(index / COLUMNS)],
   }]));
 }
 
 /** Each attachment and row-side corridor is exclusive, irrespective of edge kind.
  * Interrow routes use separate outer gutters, never a vertical leg through another card. */
-export function routeWorkflowEdges(edges: WorkflowEdge[], positions: Record<string, WorkflowPosition>): Record<string, WorkflowRoute> {
+export function routeWorkflowEdges(
+  edges: WorkflowEdge[],
+  positions: Record<string, WorkflowPosition>,
+  size: WorkflowCardSize = DEFAULT_CARD_SIZE,
+): Record<string, WorkflowRoute> {
   const routes: Record<string, WorkflowRoute> = Object.create(null);
-  const plan = planWorkflowRoutes(edges, positions);
+  const plan = planWorkflowRoutes(edges, positions, size);
   if (!plan.routes.length) return routes;
   const xs = Object.values(positions).map(position => position.x);
-  const left = Math.min(...xs) - CARD_WIDTH / 2;
-  const right = Math.max(...xs) + CARD_WIDTH / 2;
+  const left = Math.min(...xs) - size.width / 2;
+  const right = Math.max(...xs) + size.width / 2;
   for (const route of plan.routes) {
     const { edge, source, target, sourcePort, targetPort, sourceOffset, targetOffset } = route;
     let controlPoints: [number, number][];
     if (route.sourceLane === undefined) {
       controlPoints = [[(source.x + target.x) / 2, source.y]];
     } else {
-      const sourceY = channelY(source.y, sourcePort, route.sourceLane);
-      const targetY = channelY(target.y, targetPort, route.targetLane!);
+      const sourceY = channelY(source.y, sourcePort, route.sourceLane, size);
+      const targetY = channelY(target.y, targetPort, route.targetLane!, size);
       const sourceX = source.x + sourceOffset;
       const targetX = target.x + targetOffset;
       if (route.gutterSide === undefined) {
@@ -119,11 +130,15 @@ interface PlannedRoute {
 }
 
 const channelDepth = (count: number) => count ? CHANNEL_MARGIN + (count - 1) * LANE_SPACING : 0;
-const channelY = (y: number, side: PortSide, lane: number) =>
-  y + (side === 'top' ? -1 : 1) * (CARD_HEIGHT / 2 + CHANNEL_MARGIN + lane * LANE_SPACING);
+const channelY = (y: number, side: PortSide, lane: number, size: WorkflowCardSize) =>
+  y + (side === 'top' ? -1 : 1) * (size.height / 2 + CHANNEL_MARGIN + lane * LANE_SPACING);
 
 /** The same plan drives spacing and routing; sorting once makes all reservations input-order independent. */
-function planWorkflowRoutes(edges: WorkflowEdge[], positions: Record<string, WorkflowPosition>) {
+function planWorkflowRoutes(
+  edges: WorkflowEdge[],
+  positions: Record<string, WorkflowPosition>,
+  size: WorkflowCardSize = DEFAULT_CARD_SIZE,
+) {
   const valid = [...edges].filter(edge => positions[edge.source] && positions[edge.target])
     .sort((a, b) => a.id.localeCompare(b.id));
   const pairs = new Map<string, Map<string, number>>();
@@ -135,7 +150,7 @@ function planWorkflowRoutes(edges: WorkflowEdge[], positions: Record<string, Wor
   const adjacent = (edge: WorkflowEdge) => {
     const source = positions[edge.source];
     const target = positions[edge.target];
-    return source.y === target.y && target.x - source.x === CARD_WIDTH + COLUMN_GAP
+    return source.y === target.y && target.x - source.x === size.width + COLUMN_GAP
       && edge.kind !== 'REWORK' && pairs.get(edge.source)?.get(edge.target) === 1;
   };
   const directSources = new Map<string, number>();
@@ -188,7 +203,7 @@ function planWorkflowRoutes(edges: WorkflowEdge[], positions: Record<string, Wor
   for (const sides of attachments.values()) {
     for (const side of ['top', 'bottom', 'left', 'right'] as const) {
       const ports = sides[side] ?? [];
-      const half = (side === 'top' || side === 'bottom' ? CARD_WIDTH : CARD_HEIGHT) / 2 - PORT_INSET;
+      const half = (side === 'top' || side === 'bottom' ? size.width : size.height) / 2 - PORT_INSET;
       ports.forEach(({ route, offset }, index) => {
         route[offset] = ports.length === 1 ? 0 : -half + 2 * half * index / (ports.length - 1);
       });

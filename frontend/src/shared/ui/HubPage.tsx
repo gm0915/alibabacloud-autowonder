@@ -1,7 +1,9 @@
 import { PageHead } from '@/shared/ui/PageHead';
 import { Tabs } from 'antd';
 import type { ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileSettingsMenu, MobileSettingsBack } from './MobileSettingsMenu';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import './HubPage.css';
 
 /** Whitelisted so an unknown `tab` value keeps the default tab instead of blanking the pane. */
@@ -34,6 +36,9 @@ export function useHubTabParam(keys: readonly string[], defaultKey: string) {
 export interface HubPageShellTab {
   key: string;
   label: ReactNode;
+  mobileLabel?: string;
+  count?: number;
+  icon?: string;
   children: ReactNode;
 }
 
@@ -48,6 +53,29 @@ export interface HubPageShellProps {
 
 /** Unified hub rhythm: page head (title + description + actions) → tab bar → content. */
 export function HubPageShell({ title, description, actions, activeTab, onTabChange, items }: HubPageShellProps) {
+  const { isMobile } = useDisplayMode();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  if (isMobile) {
+    const select = (key?: string) => {
+      const next = new URLSearchParams(params);
+      if (key) next.set('tab',key);
+      else next.delete('tab');
+      setParams(next, { replace: !key });
+    };
+    const entries = items.map(item => ({
+      key: item.key, label: item.mobileLabel ?? String(item.label), icon: item.icon ?? 'file', count: item.count,
+    }));
+    const current = entries.find(item => item.key === activeTab);
+    if (!params.has('tab')) {
+      return <MobileSettingsMenu title={title} items={entries} onSelect={select} onBack={() => navigate('/settings')} />;
+    }
+    return <section className="hub-page">
+      <MobileSettingsBack title={current?.label ?? title} onBack={() => select()} />
+      {actions}
+      {items.find(item => item.key === activeTab)?.children}
+    </section>;
+  }
   return (
     <section className="hub-page">
       <PageHead title={title} description={description} actions={actions} />

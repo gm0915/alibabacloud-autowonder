@@ -7,6 +7,7 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.filter.BizLoggerFilter;
 import com.aliyun.autowonder.im.notification.WorkitemHumanAssignedEvent;
+import com.aliyun.autowonder.office.OfficeActivitySignaler;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
 import com.aliyun.autowonder.workspace.WorkspaceDO;
@@ -30,6 +31,8 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
 @Service
 public class HandoffService {
 
@@ -51,6 +54,7 @@ public class HandoffService {
     private ScheduledTaskRunOrchestrator scheduledTaskRunOrchestrator;
     private DispatchRecoveryService recoveryService;
     private ExecutionAvailabilityService executionAvailabilityService;
+    private OfficeActivitySignaler officeActivitySignaler;
 
     @Autowired
     public void setRecoveryService(DispatchRecoveryService recoveryService) {
@@ -60,6 +64,11 @@ public class HandoffService {
     @Autowired(required = false)
     public void setExecutionAvailabilityService(ExecutionAvailabilityService service) {
         this.executionAvailabilityService = service;
+    }
+
+    @Autowired(required = false)
+    public void setOfficeActivitySignaler(OfficeActivitySignaler signaler) {
+        this.officeActivitySignaler = signaler;
     }
 
 
@@ -146,8 +155,16 @@ public class HandoffService {
             return handleHumanHandoff(tenantId, workitemId, dispatchId, to, w, "REQUESTED_HUMAN", true);
         }
         Long targetAgentId = null;
+        int targetCandidates = 0;
         if (to != null && !to.isBlank()) {
-            targetAgentId = roleResolver.resolveOnlineAgentId(tenantId, to);
+            List<AgentDO> candidates = roleResolver.resolveOnlineAgents(tenantId, to);
+            if (candidates != null && !candidates.isEmpty()) {
+                targetAgentId = candidates.get(0).getId();
+                targetCandidates = candidates.size();
+            } else {
+                targetAgentId = roleResolver.resolveOnlineAgentId(tenantId, to);
+                targetCandidates = targetAgentId == null ? 0 : 1;
+            }
         }
         if (targetAgentId != null) {
             if (dispatchService.hasReachedAutomaticHandoffLimit(tenantId, workitemId,
@@ -156,19 +173,27 @@ public class HandoffService {
                         workitemId, dispatchId, targetAgentId, MAX_AUTOMATIC_HANDOFF_REPEATS);
                 return handleHumanHandoff(tenantId, workitemId, dispatchId, null, w, "AUTOMATIC_HANDOFF_LIMIT", true);
             }
-            return handleAgentHandoff(tenantId, workitemId, dispatchId, to, targetAgentId, w);
+            return handleAgentHandoff(tenantId, workitemId, dispatchId, to, targetAgentId, targetCandidates, w);
         }
         log.info("handoff agent target unavailable; falling back to human tenantId={} workitemId={} target={}",
                 tenantId, workitemId, to);
-        return handleHumanHandoff(tenantId, workitemId, dispatchId, null, w, "UNKNOWN_AGENT_FALLBACK_HUMAN", false);
+        HandoffResult fallback = handleHumanHandoff(tenantId, workitemId, dispatchId, null, w,
+                "UNKNOWN_AGENT_FALLBACK_HUMAN", false);
+        if (fallback.status() == HandoffResult.Status.REJECTED) {
+            return HandoffResult.rejected(fallback.reasonCode(), fallback.message(),
+                    unresolvedAgentFailure(to));
+        }
+        return fallback;
     }
 
     private HandoffResult handleAgentHandoff(long tenantId, long workitemId, long dispatchId,
-            String to, Long targetAgentId, WorkitemDO w) {
+            String to, Long targetAgentId, int candidateCount, WorkitemDO w) {
         Long targetSdlcId = sdlcResolver.resolveSdlcId(tenantId, targetAgentId);
         if (targetSdlcId == null) {
-            log.info("handoff target agent has no sdlc tenantId={} agentId={}", tenantId, targetAgentId);
-            return HandoffResult.rejected("TARGET_AGENT_HAS_NO_SDLC", "target agent has no SDLC");
+            log.info("handoff target agent has no sdlc tenantId={} agentId={} roleCode={}", tenantId, targetAgentId, to);
+            return HandoffResult.rejected("TARGET_AGENT_HAS_NO_SDLC", "target agent has no SDLC",
+                    agentFailure(targetAgentId, to, "TARGET_AGENT_HAS_NO_SDLC",
+                            "AGENT_SDLC_BINDING", "handoff.suggestion.bind_agent_sdlc", candidateCount));
         }
         if (executionAvailabilityService != null) {
             try {
@@ -177,13 +202,17 @@ public class HandoffService {
                 String reason = ExecutionAvailabilityService.failureReason(unavailable);
                 log.info("handoff target rejected by management state workitemId={} targetAgentId={} reason={}",
                         workitemId, targetAgentId, reason);
-                return HandoffResult.rejected(reason, unavailable.getMessage());
+                return HandoffResult.rejected(reason, unavailable.getMessage(),
+                        agentFailure(targetAgentId, to, reason, availabilityMissingItem(reason),
+                                availabilitySuggestionKey(reason), candidateCount));
             }
         }
         SdlcStepDO first = sdlcResolver.firstStep(tenantId, targetSdlcId);
         if (first == null) {
             log.info("handoff target sdlc has no steps sdlcId={}", targetSdlcId);
-            return HandoffResult.rejected("TARGET_SDLC_HAS_NO_STEPS", "target SDLC has no steps");
+            return HandoffResult.rejected("TARGET_SDLC_HAS_NO_STEPS", "target SDLC has no steps",
+                    agentFailure(targetAgentId, to, "TARGET_SDLC_HAS_NO_STEPS",
+                            "SDLC_STEPS", "handoff.suggestion.configure_sdlc_steps", candidateCount));
         }
 
         workitemDao.updateSdlcAndStep(workitemId, tenantId, targetSdlcId, first.getId(),
@@ -192,14 +221,61 @@ public class HandoffService {
         Integer nextVersion = reloaded != null ? reloaded.getVersion() : w.getVersion();
         workitemDao.updateAssignee(workitemId, tenantId, "AGENT", targetAgentId, nextVersion, SYSTEM_USER_ID);
         AssignmentActor sourceActor = resolveSourceActor(tenantId, workitemId, dispatchId, "AGENT_HANDOFF");
-        writeAssignEvent(tenantId, workitemId, w.getAssigneeRef(), targetAgentId, sourceActor,
-                w.getAssigneeType(), "AGENT");
-        log.info("handoff to AGENT workitemId={} target={} targetAgentId={} sdlcId={} firstStepId={}",
-                workitemId, to, targetAgentId, targetSdlcId, first.getId());
+        // Enqueue first so the assignment event can carry both the handoff source and the
+        // formal target dispatch id; both writes still commit in this transaction.
         DispatchDO d = dispatchService.enqueueHandoff(tenantId, workitemId,
                 first.getId(), targetAgentId, dispatchId, SYSTEM_USER_ID);
+        writeAssignEvent(tenantId, workitemId, w.getAssigneeRef(), targetAgentId, sourceActor,
+                w.getAssigneeType(), "AGENT", dispatchId, d.getId());
+        log.info("handoff to AGENT workitemId={} target={} targetAgentId={} sdlcId={} firstStepId={}",
+                workitemId, to, targetAgentId, targetSdlcId, first.getId());
         dispatchService.runPendingAfterCommit(d.getId());
         return HandoffResult.agent(targetAgentId, d.getId());
+    }
+
+    private HandoffFailureDetail agentFailure(long targetAgentId, String roleCode, String reasonCode,
+            String missingItem, String suggestionKey, int candidateCount) {
+        String targetName = null;
+        if (agentDao != null) {
+            AgentDO agent = agentDao.findById(targetAgentId);
+            if (agent != null) {
+                targetName = agent.getName();
+            }
+        }
+        return new HandoffFailureDetail(reasonCode, "AGENT", targetAgentId, targetName, roleCode,
+                List.of(missingItem), suggestionKey, candidateCount > 0 ? candidateCount : null);
+    }
+
+    private HandoffFailureDetail unresolvedAgentFailure(String roleCode) {
+        return new HandoffFailureDetail("TARGET_UNRESOLVED", "AGENT", null, null, roleCode,
+                List.of("ONLINE_AGENT"), "handoff.suggestion.assign_online_agent_or_human", null);
+    }
+
+    private HandoffFailureDetail unresolvedHumanFailure(String target) {
+        String roleCode = target == null || target.isBlank() ? null : target;
+        return new HandoffFailureDetail("TARGET_UNRESOLVED", "HUMAN", null, null, roleCode,
+                List.of("HUMAN_RECEIVER"), "handoff.suggestion.assign_online_agent_or_human", null);
+    }
+
+    private HandoffFailureDetail humanMemberFailure(Long userId) {
+        return new HandoffFailureDetail("TARGET_NOT_WORKSPACE_MEMBER", "HUMAN", userId, null, null,
+                List.of("WORKSPACE_MEMBER"), "handoff.suggestion.assign_workspace_member", null);
+    }
+
+    private String availabilityMissingItem(String reason) {
+        return switch (reason == null ? "" : reason) {
+            case DispatchFailureReason.AGENT_OFFLINE -> "AGENT_ONLINE";
+            case DispatchFailureReason.SDLC_DISABLED -> "SDLC_ENABLED";
+            default -> "EXECUTION_AVAILABILITY";
+        };
+    }
+
+    private String availabilitySuggestionKey(String reason) {
+        return switch (reason == null ? "" : reason) {
+            case DispatchFailureReason.AGENT_OFFLINE -> "handoff.suggestion.bring_agent_online";
+            case DispatchFailureReason.SDLC_DISABLED -> "handoff.suggestion.enable_sdlc";
+            default -> "handoff.suggestion.check_target_availability";
+        };
     }
 
     private HandoffResult handleHumanHandoff(long tenantId, long workitemId, long dispatchId, String to, WorkitemDO w,
@@ -214,15 +290,22 @@ public class HandoffService {
         if (resolved == null || resolved <= 0) {
             log.info("handoff human target unresolved and no fallback tenantId={} workitemId={} to={}",
                     tenantId, workitemId, to);
-            return HandoffResult.rejected("TARGET_UNRESOLVED", "no agent or human fallback resolved");
+            return HandoffResult.rejected("TARGET_UNRESOLVED", "no agent or human fallback resolved",
+                    unresolvedHumanFailure(to));
         }
         UserDO user = userDao.findById(resolved);
         WorkspaceMemberDO member = workspaceMemberDao.findByWorkspaceAndUser(tenantId, resolved);
         if (user == null || !Integer.valueOf(0).equals(user.getStatus())
                 || member == null || !Integer.valueOf(0).equals(member.getStatus())) {
-            return HandoffResult.rejected("TARGET_NOT_WORKSPACE_MEMBER", "human target is not an active workspace member");
+            return HandoffResult.rejected("TARGET_NOT_WORKSPACE_MEMBER", "human target is not an active workspace member",
+                    humanMemberFailure(resolved));
         }
         if ("HUMAN".equalsIgnoreCase(w.getAssigneeType()) && resolved.equals(w.getAssigneeRef())) {
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(
+                        new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                                tenantId, workitemId, "REPEAT_HUMAN_HANDOFF"));
+            }
             return HandoffResult.human(resolved, fallbackReason);
         }
         int rows = workitemDao.updateAssignee(workitemId, tenantId, "HUMAN", resolved, w.getVersion(), SYSTEM_USER_ID);
@@ -230,7 +313,8 @@ public class HandoffService {
             throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
         }
         AssignmentActor actor = resolveSourceActor(tenantId, workitemId, dispatchId, fallbackReason);
-        WorkitemEventDO event = writeAssignEvent(tenantId, workitemId, w.getAssigneeRef(), resolved, actor, w.getAssigneeType(), "HUMAN");
+        WorkitemEventDO event = writeAssignEvent(tenantId, workitemId, w.getAssigneeRef(), resolved, actor,
+                w.getAssigneeType(), "HUMAN", dispatchId, null);
         if (eventPublisher != null && event.getId() != null) {
             eventPublisher.publishEvent(new WorkitemHumanAssignedEvent(
                     tenantId,
@@ -248,7 +332,7 @@ public class HandoffService {
     }
 
     private WorkitemEventDO writeAssignEvent(long tenantId, long workitemId, Long fromRef, Long toRef,
-            AssignmentActor actor, String fromType, String toType) {
+            AssignmentActor actor, String fromType, String toType, Long fromDispatchId, Long toDispatchId) {
         WorkitemEventDO e = new WorkitemEventDO();
         e.setTenantId(tenantId);
         e.setWorkitemId(workitemId);
@@ -257,8 +341,11 @@ public class HandoffService {
         e.setToVal(toRef == null ? null : String.valueOf(toRef));
         e.setActorType(actor.type());
         e.setActorRef(actor.ref());
-        e.setDetailJson(WorkitemService.assignmentDetailJson(fromType, toType));
+        e.setDetailJson(WorkitemService.assignmentDetailJson(fromType, toType, fromDispatchId, toDispatchId));
         eventDao.insert(e);
+        if (officeActivitySignaler != null) {
+            officeActivitySignaler.afterCommit(tenantId, "ASSIGNMENT_CHANGED", e.getId());
+        }
         return e;
     }
 

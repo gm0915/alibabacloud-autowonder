@@ -4,6 +4,7 @@ FROM --platform=$BUILDPLATFORM maven:3.9.9-eclipse-temurin-21 AS build
 
 WORKDIR /workspace
 COPY pom.xml VERSION ./
+COPY qca-sdk-isolated ./qca-sdk-isolated
 COPY frontend ./frontend
 COPY src ./src
 COPY docs ./docs

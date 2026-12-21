@@ -84,6 +84,37 @@ class UserImIdentityControllerTest {
         verify(service).sendTest(200L, "DINGTALK");
     }
 
+
+    @Test
+    void updateWeComUsesTheWecomProviderForTheCurrentUser() {
+        UserImIdentityService service = mock(UserImIdentityService.class);
+        UserImIdentityController controller = proxiedController(service);
+        AutoWonderContext.get().setUserId(200L);
+        UpdateUserImIdentityRequest request = new UpdateUserImIdentityRequest();
+        request.setExternalUserId("wc-user");
+        UserImIdentityVO saved = new UserImIdentityVO();
+        saved.setProvider("WECOM");
+        saved.setExternalUserId("wc-user");
+        when(service.update(200L, "WECOM", "wc-user")).thenReturn(saved);
+
+        Result<UserImIdentityVO> result = controller.updateWeCom(request);
+
+        assertTrue(result.isSuccess());
+        assertEquals("WECOM", result.getData().getProvider());
+        verify(service).update(200L, "WECOM", "wc-user");
+    }
+
+    @Test
+    void testWeComSendsThroughTheWecomProviderOnly() {
+        UserImIdentityService service = mock(UserImIdentityService.class);
+        UserImIdentityController controller = proxiedController(service);
+        AutoWonderContext.get().setUserId(200L);
+
+        assertTrue(controller.testWeCom().isSuccess());
+
+        verify(service).sendTest(200L, "WECOM");
+    }
+
     private UserImIdentityController proxiedController(UserImIdentityService service) {
         AspectJProxyFactory factory =
                 new AspectJProxyFactory(new UserImIdentityController(service));

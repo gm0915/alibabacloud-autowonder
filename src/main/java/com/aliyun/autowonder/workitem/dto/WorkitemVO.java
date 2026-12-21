@@ -13,6 +13,8 @@ public class WorkitemVO {
     private String title;
     /** Latest dispatch state, independent of the business status and kanban column. */
     private String executionStatus;
+    /** In-progress board item with no running workitem dispatch, including comment interactions. */
+    private Boolean progressAvailable;
     private String contentMd;
     private Long templateId;
     private Long statusNodeId;
@@ -32,6 +34,7 @@ public class WorkitemVO {
     private String transitionWarning;
     private String transitionWarningCode;
     private Long sdlcId;
+    private Long currentStepId;
     private String sdlcName;
     private String assigneeType;
     private Long assigneeRef;

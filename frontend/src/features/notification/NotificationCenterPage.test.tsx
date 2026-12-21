@@ -1,10 +1,11 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import type { Notification } from '@/shared/types/notification';
 import { NotificationCenterPage, parseNotificationDeepLink } from './NotificationCenterPage';
 import { NotificationBell } from '@/shared/ui/NotificationBell';
@@ -166,6 +167,7 @@ function renderPage(options: { withBell?: boolean; initialEntries?: string[] } =
               </>
             }
           />
+          <Route path="/discussions/:key" element={<DiscussionTarget />} />
           <Route path="/workitems/:id" element={<div data-testid="workitem-page">workitem page</div>} />
           <Route path="/settings/members" element={<div data-testid="members-page">members page</div>} />
         </Routes>
@@ -854,6 +856,51 @@ describe('NotificationCenterPage', () => {
   });
 });
 
+describe('NotificationCenterPage mobile search', () => {
+  function renderMobilePage() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/notifications']}>
+            <NotificationCenterPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+  }
+
+  it('filters the visible notifications from the mobile search input', async () => {
+    const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    localStorage.clear();
+    store = [
+      notification({ id: 1, title: '派单失败', content: '工单 42 的派单执行失败' }),
+      notification({ id: 2, title: '构建完成', content: '流水线构建成功' }),
+    ];
+    const { container } = renderMobilePage();
+    try {
+      expect(await screen.findByText('派单失败')).toBeInTheDocument();
+      expect(screen.getByText('构建完成')).toBeInTheDocument();
+
+      const search = screen.getByRole('textbox', { name: '搜索本页通知' });
+      await userEvent.type(search, '构建');
+
+      expect(screen.getByText('构建完成')).toBeInTheDocument();
+      expect(within(container).queryByText('派单失败')).not.toBeInTheDocument();
+
+      await userEvent.clear(search);
+      await userEvent.type(search, '不存在');
+
+      expect(await screen.findByText('本页没有匹配的通知')).toBeInTheDocument();
+      expect(within(container).queryByText('构建完成')).not.toBeInTheDocument();
+    } finally {
+      userAgent.mockRestore();
+      delete document.documentElement.dataset.uiLayout;
+      localStorage.clear();
+    }
+  });
+});
+
 const switchLanguage = (locale: string) => act(async () => { await i18n.changeLanguage(locale); });
 afterEach(async () => { vi.restoreAllMocks(); message.destroy(); await i18n.changeLanguage('zh-CN'); });
 it('keeps both history languages, current page and drawer while translating known codes without rereading', async () => {
@@ -957,7 +1004,19 @@ describe('browser notification entry', () => {
   });
 });
 
+function DiscussionTarget() {
+  const { pathname, search } = useLocation();
+  return <div>{pathname}{search}</div>;
+}
+
 describe('notification deep link', () => {
+  it('opens the exact discussion message from a reminder and marks it read', async () => {
+    const link = '/discussions/key-a?workspaceId=12&message=123';
+    detailStore.set(99, notification({ id: 99, type: 'DISCUSSION_MENTION', link, status: 'UNREAD' }));
+    renderPage({ initialEntries: ['/notifications?notificationId=99'] });
+    expect(await screen.findByText(link)).toBeInTheDocument();
+    await waitFor(() => expect(readCalls).toContain(99));
+  });
   it('parses only positive safe integers', () => {
     expect(parseNotificationDeepLink('99')).toBe(99);
     expect(parseNotificationDeepLink(null)).toBeNull();

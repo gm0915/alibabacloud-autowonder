@@ -23,8 +23,8 @@ export function userBubbleStyle(): CSSProperties {
     padding: '8px 12px',
     borderRadius: CLARIFICATION_THEME.radiusBubble,
     backgroundColor: CLARIFICATION_THEME.userBubble,
-    fontSize: 13,
-    lineHeight: '22px',
+    fontSize: 'var(--aw-fs-body)',
+    lineHeight: 'calc(22px + var(--aw-line-boost))',
     overflowWrap: 'anywhere',
   };
 }
@@ -33,8 +33,8 @@ export function userBubbleStyle(): CSSProperties {
  *  流式态与完成态共用本函数，保证回复过程中与完成后渲染一致。 */
 export function agentBlockStyle(): CSSProperties {
   return {
-    fontSize: 13,
-    lineHeight: '22px',
+    fontSize: 'var(--aw-fs-body)',
+    lineHeight: 'calc(22px + var(--aw-line-boost))',
     color: CLARIFICATION_THEME.textPrimary,
   };
 }

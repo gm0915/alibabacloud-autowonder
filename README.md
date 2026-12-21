@@ -24,6 +24,21 @@ Enterprises and organizations can fully self-host AutoWonder on their own
 infrastructure and connect it to their internal office and production networks.
 They can also deploy it in a cloud VPC.
 
+## Managed Runtime and Qoder Cloud Agents
+
+Since **1.5.0**, Managed Runtime has supported running tasks with **Qoder Cloud
+Agents (QCA)**. In **1.5.1**, you can create a QCA binding directly in the
+Community web interface. Open an online runtime instance, choose **Create
+execution agent**, select **Qoder Cloud Agent (QCA)** and configure the service,
+access token, model and concurrency limit.
+Use HTTPS or localhost in a browser with Web Crypto support to enter a QCA token.
+
+The runtime allocates a dedicated cloud agent, environment and session for each
+task as capacity becomes available. It releases them when the task ends.
+Execution capacity scales with demand up to your concurrency limit, reducing
+the work of deploying and maintaining local workers. See the
+[Managed Runtime guide](docs/community/README.md#managed-runtime-and-qca).
+
 ## Quick Start
 
 ### Local deployment

@@ -20,7 +20,7 @@ export function SdlcGeneratePage() {
   };
 
   return (
-    <div style={{ padding: 24 }}>
+    <div className="sdlc-generate-page">
 
       <Alert
         type="info"
@@ -53,3 +53,4 @@ export function SdlcGeneratePage() {
     </div>
   );
 }
+import './sdlcMobile.css';

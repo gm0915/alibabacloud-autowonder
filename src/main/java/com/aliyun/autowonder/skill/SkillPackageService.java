@@ -11,6 +11,7 @@ import com.aliyun.autowonder.storage.ObjectStorage;
 import com.aliyun.autowonder.storage.OssProperties;
 import com.aliyun.autowonder.storage.StoredObject;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -85,6 +86,7 @@ public class SkillPackageService {
             "java", "kt", "go", "rs", "c", "h", "cpp", "hpp", "cs", "php", "swift", "scala",
             "sql", "graphql", "proto", "gitignore", "gitattributes", "editorconfig");
 
+    @Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final SkillDao skillDao;
     private final SkillService skillService;
     private final ObjectStorage storage;
@@ -115,26 +117,36 @@ public class SkillPackageService {
 
     /** Directory contents use paths relative to the selected root, never server filesystem paths. */
     public byte[] packDirectory(Map<String, String> files) {
-        if (files == null || files.isEmpty() || files.size() > MAX_ENTRIES) {
-            throw invalid();
+        if (files == null || files.isEmpty()) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_files_required", null,
+                    "files 必须是非空的相对路径到 Base64 内容映射");
+        }
+        if (files.size() > MAX_ENTRIES) {
+            throw tooManyEntries();
         }
         ByteArrayOutputStreamWithLimit output = new ByteArrayOutputStreamWithLimit(MAX_PACKAGE_SIZE);
         long totalSize = 0;
         try (ZipOutputStream zip = new ZipOutputStream(output, StandardCharsets.UTF_8)) {
             // Stable order and timestamps preserve package hashes across retries.
             for (String path : files.keySet().stream().sorted().toList()) {
-                validateEntryName(path);
-                if (path.endsWith("/") || Arrays.stream(path.split("/", -1)).anyMatch(part -> part.isEmpty() || part.equals("."))) {
-                    throw invalid();
-                }
-                String encoded = files.get(path);
-                if (encoded == null || encoded.length() > 4 * ((MAX_PACKAGE_SIZE - totalSize + 2) / 3)) {
-                    throw invalid();
-                }
-                byte[] bytes = Base64.getDecoder().decode(encoded);
-                totalSize += bytes.length;
-                if (totalSize > MAX_PACKAGE_SIZE) {
-                    throw invalid();
+                byte[] bytes;
+                try {
+                    validateEntryName(path);
+                    if (path.endsWith("/") || Arrays.stream(path.split("/", -1)).anyMatch(part -> part.isEmpty() || part.equals("."))) {
+                        throw invalid();
+                    }
+                    String encoded = files.get(path);
+                    if (encoded == null || encoded.length() > 4 * ((MAX_PACKAGE_SIZE - totalSize + 2) / 3)) {
+                        throw invalid();
+                    }
+                    bytes = Base64.getDecoder().decode(encoded);
+                    totalSize += bytes.length;
+                    if (totalSize > MAX_PACKAGE_SIZE) {
+                        throw invalid();
+                    }
+                } catch (BizException | IllegalArgumentException e) {
+                    throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_entry_invalid",
+                            new Object[]{path}, "技能目录条目不合法: " + path);
                 }
                 ZipEntry entry = new ZipEntry(path);
                 entry.setTime(0);
@@ -142,7 +154,7 @@ public class SkillPackageService {
                 zip.write(bytes);
                 zip.closeEntry();
             }
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException e) {
             throw invalid();
         }
         return output.toByteArray();
@@ -161,31 +173,182 @@ public class SkillPackageService {
                 sha256, normalizedType, parsed.name, parsed.description);
     }
 
-    @Transactional
     public SkillVO createFromUploadedPackage(String packageOssRef, String type, String name, String description,
                                              List<String> providers, String expectedMd5, String idempotencyKey,
                                              long tenantId, long userId) {
-        PackageBytes packageBytes = loadUploadedPackage(packageOssRef, expectedMd5);
-        return createFromPackageBytes(packageBytes.fileName, packageBytes.bytes, type, name, description, providers,
-                tenantId, userId, idempotencyKey);
+        PackageBytes packageBytes = loadUploadedPackage(packageOssRef, expectedMd5, tenantId);
+        if(managedWrites!=null && managedWrites.hasContext()) {
+            String normalizedType=normalizePackageType(type);
+            ParsedPackage parsed=parseByType(normalizedType,packageBytes.fileName,packageBytes.bytes,name,description);
+            StoredObject prepared=prepareManagedPackage(packageOssRef,tenantId,parsed);
+            return managedWrites.commit(tenantId,()->createPrepared(parsed,normalizedType,providers,tenantId,userId,idempotencyKey,prepared));
+        }
+        if(managedWrites!=null) return managedWrites.commit(tenantId,()->createFromPackageBytes(packageBytes.fileName,packageBytes.bytes,type,name,description,providers,tenantId,userId,idempotencyKey));
+        return createFromPackageBytes(packageBytes.fileName,packageBytes.bytes,type,name,description,providers,tenantId,userId,idempotencyKey);
     }
 
-    @Transactional
     public SkillVO updateUploadedPackage(long id, String packageOssRef, String name, String description,
                                          List<String> providers, String expectedMd5, String idempotencyKey,
                                          long tenantId, long userId) {
-        PackageBytes packageBytes = loadUploadedPackage(packageOssRef, expectedMd5);
-        return updatePackageBytes(id, packageBytes.fileName, packageBytes.bytes, name, description, providers,
-                tenantId, userId, idempotencyKey);
+        PackageBytes packageBytes = loadUploadedPackage(packageOssRef, expectedMd5, tenantId);
+        if(managedWrites!=null && managedWrites.hasContext()) {
+            SkillDO initial=skillDao.findById(id);
+            if(initial==null || !java.util.Objects.equals(initial.getTenantId(),tenantId)) throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+            String type=normalizePackageType(initial.getType());
+            ParsedPackage parsed=parseByType(type,packageBytes.fileName,packageBytes.bytes,name,description);
+            StoredObject prepared=prepareManagedPackage(packageOssRef,tenantId,parsed);
+            return managedWrites.commit(tenantId,()->updatePrepared(id,parsed,type,providers,tenantId,userId,prepared,initial.getVersion()));
+        }
+        if(managedWrites!=null) return managedWrites.commit(tenantId,()->updatePackageBytes(id,packageBytes.fileName,packageBytes.bytes,name,description,providers,tenantId,userId,idempotencyKey));
+        return updatePackageBytes(id,packageBytes.fileName,packageBytes.bytes,name,description,providers,tenantId,userId,idempotencyKey);
+    }
+
+    /**
+     * 一次调用创建：目录内容打包、内容寻址上传并直接写入完整技能记录。
+     * 名称与简介以根 SKILL.md 为准，显式传入只做一致性校验；不经过“先建空记录再更新包”的两步写入。
+     */
+    @Transactional
+    public SkillVO createFromDirectory(Map<String, String> files, String type, String name, String description,
+                                       long tenantId, long userId) {
+        requireDirectoryType(type, true);
+        ParsedPackage parsed = parseDirectory(files);
+        verifyRequestedMetadata(parsed, name, description);
+        if (skillDao.findByTypeAndName(tenantId, SKILL_TYPE, parsed.name) != null) {
+            throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
+        }
+        releaseSoftDeletedNameIfPresent(tenantId, SKILL_TYPE, parsed.name);
+        StoredObject stored = putContentAddressedPackage(tenantId, parsed);
+        SkillDO skill = new SkillDO();
+        skill.setTenantId(tenantId);
+        skill.setType(SKILL_TYPE);
+        skill.setName(parsed.name);
+        skill.setDescription(parsed.description);
+        skill.setSourceType(SOURCE_TYPE_OSS_ZIP);
+        skill.setInstallSpec(installSpec(SKILL_TYPE, null));
+        skill.setPackageOssRef(stored.getOssRef());
+        skill.setPackageFileName(parsed.fileName);
+        skill.setPackageSize(stored.getSize());
+        skill.setPackageMd5(stored.getMd5());
+        skill.setCreatorId(userId);
+        skill.setVersion(0);
+        try {
+            skillDao.insert(skill);
+        } catch (DuplicateKeyException duplicate) {
+            // 并发同名创建由唯一键收口：只保留一条记录，失败方按同名冲突返回。
+            throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
+        }
+        return skillService.get(skill.getId());
+    }
+
+    /**
+     * 一次调用整包更新：新包只包含本次提交的文件，旧包对象保持不可变。
+     * 版本以读取到的记录版本为条件做 CAS，竞争失败的更新不会改写引用，也不删除可能被共享的同摘要对象。
+     */
+    @Transactional
+    public SkillVO updateFromDirectory(long id, Map<String, String> files, String type, String name,
+                                       String description, long tenantId, long userId) {
+        SkillDO existing = skillDao.findById(id);
+        if (existing == null || existing.getTenantId() == null || !existing.getTenantId().equals(tenantId)) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        requireDirectoryType(type, false);
+        if (!SKILL_TYPE.equalsIgnoreCase(existing.getType())) {
+            throw directoryTypeUnsupported(existing.getType());
+        }
+        ParsedPackage parsed = parseDirectory(files);
+        verifyRequestedMetadata(parsed, name, description);
+        if (existing.getPackageMd5() != null
+                && existing.getPackageMd5().equalsIgnoreCase(digest(parsed.bytes, "MD5"))) {
+            return skillService.get(id);
+        }
+        SkillDO duplicate = skillDao.findByTypeAndName(tenantId, SKILL_TYPE, parsed.name);
+        if (duplicate != null && !duplicate.getId().equals(id)) {
+            throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
+        }
+        releaseSoftDeletedNameIfPresent(tenantId, SKILL_TYPE, parsed.name);
+        StoredObject stored = putContentAddressedPackage(tenantId, parsed);
+        int rows = skillDao.updatePackage(id, tenantId, SKILL_TYPE, installSpec(SKILL_TYPE, null),
+                parsed.name, parsed.description, SOURCE_TYPE_OSS_ZIP, stored.getOssRef(), parsed.fileName,
+                stored.getSize(), stored.getMd5(), existing.getVersion(), userId);
+        if (rows == 0) {
+            throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+        }
+        return skillService.get(id);
+    }
+
+    private ParsedPackage parseDirectory(Map<String, String> files) {
+        if (files == null || files.isEmpty()) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_files_required", null,
+                    "files 必须是非空的相对路径到 Base64 内容映射");
+        }
+        return parse("directory.zip", packDirectory(files));
+    }
+
+    private static void requireDirectoryType(String type, boolean required) {
+        if (type == null || type.isBlank()) {
+            if (required) {
+                throw new BizException(ErrorCode.SKILL_TYPE_REQUIRED);
+            }
+            return;
+        }
+        String normalized = type.trim().toUpperCase(Locale.ROOT);
+        if (!SKILL_TYPE.equals(normalized)) {
+            throw directoryTypeUnsupported(type.trim());
+        }
+    }
+
+    private static BizException directoryTypeUnsupported(String type) {
+        return BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_type_unsupported",
+                new Object[]{String.valueOf(type)}, "目录模式仅支持 SKILL 类型，实际为 " + type);
+    }
+
+    private static void verifyRequestedMetadata(ParsedPackage parsed, String name, String description) {
+        if (name != null) {
+            String requested = name.trim();
+            if (requested.isEmpty()) {
+                throw new BizException(ErrorCode.SKILL_NAME_REQUIRED);
+            }
+            if (!requested.equals(parsed.name)) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_name_mismatch",
+                        new Object[]{requested, parsed.name}, "name 与根 SKILL.md 元数据不一致: " + requested);
+            }
+        }
+        if (description != null && !description.trim().equals(parsed.description)) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.directory_description_mismatch", null,
+                    "description 与根 SKILL.md 元数据不一致");
+        }
+    }
+
+    private StoredObject putContentAddressedPackage(long tenantId, ParsedPackage parsed) {
+        String sha256 = digest(parsed.bytes, "SHA-256");
+        String key = "t/" + tenantId + "/skills/packages/" + sha256 + "/" + parsed.fileName;
+        return storage.put(bucket, key, parsed.bytes);
+    }
+
+    /**
+     * 无软删除占位时不得执行 UPDATE：RR 下无匹配行的唯一索引 UPDATE 会持有间隙锁，
+     * 并发租户 INSERT 同一间隙时互相等待插入意向锁而死锁。
+     */
+    private void releaseSoftDeletedNameIfPresent(long tenantId, String type, String name) {
+        if (skillDao.countSoftDeletedName(tenantId, type, name) > 0) {
+            skillDao.releaseSoftDeletedName(tenantId, type, name);
+        }
     }
 
     @Transactional
     public SkillVO createFromPackage(MultipartFile file, String type, String name, String description,
                                      List<String> providers, long tenantId, long userId) {
+        return createFromPackage(file, type, name, description, providers, null, null, tenantId, userId);
+    }
+
+    @Transactional
+    public SkillVO createFromPackage(MultipartFile file, String type, String name, String description,
+                                     List<String> providers, String displayName, String displayDescription,
+                                     long tenantId, long userId) {
         try {
             return createFromPackageBytes(file == null ? null : file.getOriginalFilename(),
                     file == null ? null : file.getBytes(), type, name, description, providers,
-                    tenantId, userId, null);
+                    displayName, displayDescription, tenantId, userId, null);
         } catch (IOException e) {
             throw invalid();
         }
@@ -198,9 +361,17 @@ public class SkillPackageService {
     @Transactional
     public SkillVO updatePackage(long id, MultipartFile file, String name, String description,
                                  List<String> providers, long tenantId, long userId) {
+        return updatePackage(id, file, name, description, providers, null, null, null, null, tenantId, userId);
+    }
+
+    @Transactional
+    public SkillVO updatePackage(long id, MultipartFile file, String name, String description,
+                                 List<String> providers, String displayName, String displayDescription,
+                                 Integer version, Integer displayVersion, long tenantId, long userId) {
         try {
             return updatePackageBytes(id, file == null ? null : file.getOriginalFilename(),
-                    file == null ? null : file.getBytes(), name, description, providers, tenantId, userId, null);
+                    file == null ? null : file.getBytes(), name, description, providers,
+                    displayName, displayDescription, version, displayVersion, tenantId, userId, null);
         } catch (IOException e) {
             throw invalid();
         }
@@ -246,6 +417,104 @@ public class SkillPackageService {
     public PackageDownload loadPackage(SkillVO skill) {
         PackageRef ref = packageRef(skill);
         return new PackageDownload(ref.fileName(), format(ref.suffix()), ref.bytes());
+    }
+
+    /** 包内文本条目访问器：消费单次解压遍历的结果，避免逐文件回源对象存储。 */
+    @FunctionalInterface
+    public interface TextEntryConsumer {
+        void accept(String path, String content);
+    }
+
+    /**
+     * 复用已取回的整包字节做单次解压遍历，只把文本条目交给消费者；
+     * 条目分类口径与 listPackageFiles/readPackageFile 相同，因此下载前的敏感信息扫描
+     * 不再触发 N+1 次 storage.get 与解压。
+     */
+    public void forEachTextEntry(PackageDownload download, TextEntryConsumer consumer) {
+        if (download == null || download.bytes() == null || download.bytes().length == 0) {
+            throw invalid();
+        }
+        if (FORMAT_TAR_GZ.equals(download.format())) {
+            forEachTarGzTextEntry(download.bytes(), consumer);
+        } else {
+            forEachZipTextEntry(download.bytes(), consumer);
+        }
+    }
+
+    private void forEachZipTextEntry(byte[] bytes, TextEntryConsumer consumer) {
+        int entries = 0;
+        long inflatedSize = 0;
+        byte[] buffer = new byte[8192];
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                if (++entries > MAX_ENTRIES) {
+                    throw tooManyEntries();
+                }
+                validateEntryName(entry.getName());
+                String path = normalizeEntryPath(entry.getName());
+                if (entry.isDirectory() || path.isEmpty()) {
+                    continue;
+                }
+                String kind = kindByExtension(path);
+                if (KIND_TEXT.equals(kind)) {
+                    byte[] content = readEntryBytes(zis);
+                    inflatedSize += content.length;
+                    if (inflatedSize > MAX_PACKAGE_SIZE) {
+                        throw tooLarge();
+                    }
+                    consumer.accept(path, decodeUtf8(content));
+                    continue;
+                }
+                if (kind != null) {
+                    // 已知图片等非文本条目：只消费字节，不分配整段内容。
+                    int read;
+                    while ((read = zis.read(buffer)) >= 0) {
+                        inflatedSize += read;
+                        if (inflatedSize > MAX_PACKAGE_SIZE) {
+                            throw tooLarge();
+                        }
+                    }
+                    continue;
+                }
+                // 未知扩展名需整段内容才能按上传同一口径分类，仅保留嗅探窗口后判文本。
+                byte[] content = readEntryBytes(zis);
+                inflatedSize += content.length;
+                if (inflatedSize > MAX_PACKAGE_SIZE) {
+                    throw tooLarge();
+                }
+                if (KIND_TEXT.equals(resolveKind(path, sniffWindow(content)))) {
+                    consumer.accept(path, decodeUtf8(content));
+                }
+            }
+        } catch (IOException e) {
+            throw invalid();
+        }
+    }
+
+    private void forEachTarGzTextEntry(byte[] bytes, TextEntryConsumer consumer) {
+        try (TarArchiveInputStream tin = tarInputStream(bytes)) {
+            TarScan scan = new TarScan(tin);
+            TarArchiveEntry entry;
+            while ((entry = tin.getNextTarEntry()) != null) {
+                scan.countEntry();
+                String path = normalizeEntryPath(safeTarName(entry));
+                if (entry.isDirectory()) {
+                    if (entry.getSize() > 0) {
+                        // 畸形目录条目声明了 payload：消费掉，否则后续头会错位
+                        scan.payload(entry.getSize());
+                    }
+                    continue;
+                }
+                byte[] content = scan.payload(entry.getSize());
+                if (path.isEmpty() || !KIND_TEXT.equals(resolveKind(path, sniffWindow(content)))) {
+                    continue;
+                }
+                consumer.accept(path, decodeUtf8(content));
+            }
+        } catch (IOException | ArithmeticException e) {
+            throw invalid();
+        }
     }
 
     private PackageRef packageRef(SkillVO skill) {
@@ -549,10 +818,51 @@ public class SkillPackageService {
         return BizException.keyed(ErrorCode.PARAM_INVALID, "skill.package_size_limit", new Object[]{}, "技能包解压后大小超过上限 100MB");
     }
 
+    private StoredObject prepareManagedPackage(String original,long tenant,ParsedPackage parsed) {
+        String key="t/"+tenant+"/skills/packages/"+digest(parsed.bytes,"SHA-256")+"/"+parsed.fileName;
+        // The normal upload->create flow already wrote these exact normalized bytes. No additional copy.
+        if((bucket+"/"+key).equals(original)) return new StoredObject(original,digest(parsed.bytes,"MD5"),parsed.bytes.length);
+        return storage.put(bucket,key,parsed.bytes);
+    }
+    private SkillVO createPrepared(ParsedPackage parsed,String type,List<String> providers,long tenant,long actor,String key,StoredObject stored) {
+        SkillDO duplicate=skillDao.findByTypeAndName(tenant,type,parsed.name);
+        if(duplicate!=null) {
+            if(key!=null && !key.isBlank() && duplicate.getPackageMd5()!=null && duplicate.getPackageMd5().equalsIgnoreCase(digest(parsed.bytes,"MD5"))) return skillService.get(duplicate.getId());
+            throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
+        }
+        releaseSoftDeletedNameIfPresent(tenant,type,parsed.name);
+        SkillDO skill=new SkillDO();skill.setTenantId(tenant);skill.setType(type);skill.setName(parsed.name);skill.setDescription(parsed.description);
+        skill.setSourceType(SOURCE_TYPE_OSS_ZIP);skill.setInstallSpec(installSpec(type,providers));skill.setCreatorId(actor);skill.setVersion(0);
+        skillDao.insert(skill);
+        updatePackageRecord(skill.getId(),tenant,type,providers,parsed,stored,0,actor);
+        return skillService.get(skill.getId());
+    }
+    private SkillVO updatePrepared(long id,ParsedPackage parsed,String type,List<String> providers,long tenant,long actor,StoredObject stored,Integer version) {
+        SkillDO existing=skillDao.findById(id);
+        if(existing==null || !java.util.Objects.equals(existing.getTenantId(),tenant)) throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        if(existing.getPackageMd5()!=null && existing.getPackageMd5().equalsIgnoreCase(digest(parsed.bytes,"MD5"))) return skillService.get(id);
+        SkillDO duplicate=skillDao.findByTypeAndName(tenant,type,parsed.name);
+        if(duplicate!=null && !duplicate.getId().equals(id)) throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
+        releaseSoftDeletedNameIfPresent(tenant,type,parsed.name);
+        updatePackageRecord(id,tenant,type,providers,parsed,stored,version,actor);
+        return skillService.get(id);
+    }
+
     private SkillVO createFromPackageBytes(String fileName, byte[] bytes, String type, String name, String description,
                                            List<String> providers, long tenantId, long userId,
                                            String idempotencyKey) {
+        return createFromPackageBytes(fileName, bytes, type, name, description, providers, null, null,
+                tenantId, userId, idempotencyKey);
+    }
+
+    private SkillVO createFromPackageBytes(String fileName, byte[] bytes, String type, String name, String description,
+                                           List<String> providers, String displayName, String displayDescription,
+                                           long tenantId, long userId,
+                                           String idempotencyKey) {
         String normalizedType = normalizePackageType(type);
+        String normalizedDisplayName = SkillDisplaySupport.optionalDisplayName(displayName);
+        String validatedDisplayDescription = SkillDisplaySupport.optionalDisplayDescription(displayDescription);
+        rejectDisplayForNonSkill(normalizedType, normalizedDisplayName, validatedDisplayDescription);
         ParsedPackage parsed = parseByType(normalizedType, fileName, bytes, name, description);
         SkillDO duplicate = skillDao.findByTypeAndName(tenantId, normalizedType, parsed.name);
         if (duplicate != null) {
@@ -563,12 +873,14 @@ public class SkillPackageService {
             }
             throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
         }
-        skillDao.releaseSoftDeletedName(tenantId, normalizedType, parsed.name);
+        releaseSoftDeletedNameIfPresent(tenantId, normalizedType, parsed.name);
         SkillDO skill = new SkillDO();
         skill.setTenantId(tenantId);
         skill.setType(normalizedType);
         skill.setName(parsed.name);
         skill.setDescription(parsed.description);
+        skill.setDisplayName(resolveStoredDisplayName(normalizedDisplayName, parsed.name, null));
+        skill.setDisplayDescription(resolveStoredDisplayDescription(validatedDisplayDescription, parsed.description, null));
         skill.setSourceType(SOURCE_TYPE_OSS_ZIP);
         skill.setInstallSpec(installSpec(normalizedType, providers));
         skill.setCreatorId(userId);
@@ -582,24 +894,117 @@ public class SkillPackageService {
     private SkillVO updatePackageBytes(long id, String fileName, byte[] bytes, String name, String description,
                                        List<String> providers, long tenantId, long userId,
                                        String idempotencyKey) {
+        return updatePackageBytes(id, fileName, bytes, name, description, providers, null, null, null, null,
+                tenantId, userId, idempotencyKey);
+    }
+
+    private SkillVO updatePackageBytes(long id, String fileName, byte[] bytes, String name, String description,
+                                       List<String> providers, String displayName, String displayDescription,
+                                       Integer expectedVersion, Integer expectedDisplayVersion,
+                                       long tenantId, long userId,
+                                       String idempotencyKey) {
         SkillDO existing = skillDao.findById(id);
         if (existing == null || existing.getTenantId() == null || !existing.getTenantId().equals(tenantId)) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND);
         }
+        if (expectedVersion != null || expectedDisplayVersion != null
+                || displayName != null || displayDescription != null) {
+            if (expectedVersion == null || expectedDisplayVersion == null) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.package_versions_required", new Object[]{},
+                        "换包时需要同时提供 version 和 displayVersion");
+            }
+            if (!expectedVersion.equals(existing.getVersion())
+                    || expectedDisplayVersion != SkillDisplaySupport.displayVersionOf(existing)) {
+                throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+            }
+        }
         String type = normalizePackageType(existing.getType());
+        String normalizedDisplayName = SkillDisplaySupport.optionalDisplayName(displayName);
+        String validatedDisplayDescription = SkillDisplaySupport.optionalDisplayDescription(displayDescription);
+        rejectDisplayForNonSkill(type, normalizedDisplayName, validatedDisplayDescription);
         ParsedPackage parsed = parseByType(type, fileName, bytes, name, description);
         String packageMd5 = digest(parsed.bytes, "MD5");
         if (existing.getPackageMd5() != null && existing.getPackageMd5().equalsIgnoreCase(packageMd5)) {
-            return skillService.get(id);
+            SkillVO updated = applySameDigestDisplay(existing, parsed, normalizedDisplayName, validatedDisplayDescription, tenantId);
+            return updated != null ? updated : skillService.get(id);
         }
         SkillDO duplicate = skillDao.findByTypeAndName(tenantId, type, parsed.name);
         if (duplicate != null && !duplicate.getId().equals(id)) {
             throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
         }
-        skillDao.releaseSoftDeletedName(tenantId, type, parsed.name);
+        releaseSoftDeletedNameIfPresent(tenantId, type, parsed.name);
         StoredObject stored = putPackage(tenantId, id, parsed.bytes);
-        updatePackageRecord(id, tenantId, type, providers, parsed, stored, existing.getVersion(), userId);
+        if (hasDisplayParams(normalizedDisplayName, validatedDisplayDescription)) {
+            updatePackageRecordWithDisplay(id, tenantId, type, providers, parsed, stored, existing,
+                    normalizedDisplayName, validatedDisplayDescription, userId);
+        } else {
+            updatePackageRecord(id, tenantId, type, providers, parsed, stored, existing.getVersion(), userId);
+        }
         return skillService.get(id);
+    }
+
+    private static boolean hasDisplayParams(String normalizedDisplayName, String validatedDisplayDescription) {
+        return normalizedDisplayName != null || validatedDisplayDescription != null;
+    }
+
+    private static void rejectDisplayForNonSkill(String type, String displayName, String displayDescription) {
+        if ((displayName != null || displayDescription != null) && !SKILL_TYPE.equals(type)) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.display_unsupported", new Object[]{},
+                    "仅上传包形式的 SKILL 能力支持自定义展示信息");
+        }
+    }
+
+    private static String resolveStoredDisplayName(String normalizedDisplayName, String technicalName, String existingStored) {
+        if (normalizedDisplayName == null) {
+            return existingStored;
+        }
+        return SkillDisplaySupport.storedDisplayName(normalizedDisplayName, technicalName);
+    }
+
+    private static String resolveStoredDisplayDescription(String validatedDescription, String technicalDescription, String existingStored) {
+        if (validatedDescription == null) {
+            return existingStored;
+        }
+        return SkillDisplaySupport.storedDisplayDescription(validatedDescription, technicalDescription);
+    }
+
+    private SkillVO applySameDigestDisplay(SkillDO existing, ParsedPackage parsed, String normalizedDisplayName,
+                                           String validatedDisplayDescription, long tenantId) {
+        if (!hasDisplayParams(normalizedDisplayName, validatedDisplayDescription)) {
+            return null;
+        }
+        String storedName = resolveStoredDisplayName(normalizedDisplayName, parsed.name, existing.getDisplayName());
+        String storedDescription = resolveStoredDisplayDescription(validatedDisplayDescription, parsed.description,
+                existing.getDisplayDescription());
+        if (java.util.Objects.equals(storedName, existing.getDisplayName())
+                && java.util.Objects.equals(storedDescription, existing.getDisplayDescription())) {
+            return null;
+        }
+        int rows = skillDao.updateDisplay(existing.getId(), tenantId, storedName, storedDescription,
+                existing.getVersion(), SkillDisplaySupport.displayVersionOf(existing));
+        if (rows == 0) {
+            throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+        }
+        return skillService.get(existing.getId());
+    }
+
+    private void updatePackageRecordWithDisplay(Long id, long tenantId, String type, List<String> providers,
+                                                ParsedPackage parsed, StoredObject stored, SkillDO existing,
+                                                String normalizedDisplayName, String validatedDisplayDescription,
+                                                long userId) {
+        String storedName = resolveStoredDisplayName(normalizedDisplayName, parsed.name, existing.getDisplayName());
+        String storedDescription = resolveStoredDisplayDescription(validatedDisplayDescription, parsed.description,
+                existing.getDisplayDescription());
+        int displayVersionDelta = java.util.Objects.equals(storedName, existing.getDisplayName())
+                && java.util.Objects.equals(storedDescription, existing.getDisplayDescription()) ? 0 : 1;
+        int rows = skillDao.updatePackageWithDisplay(id, tenantId, type, installSpec(type, providers),
+                parsed.name, parsed.description, SOURCE_TYPE_OSS_ZIP,
+                stored.getOssRef(), parsed.fileName, stored.getSize(), stored.getMd5(),
+                storedName, storedDescription, displayVersionDelta,
+                SkillDisplaySupport.displayVersionOf(existing), existing.getVersion(), userId);
+        if (rows == 0) {
+            throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+        }
     }
 
     private SkillPackageInspectVO inspect(ParsedPackage parsed) {
@@ -1318,16 +1723,25 @@ public class SkillPackageService {
         throw invalid();
     }
 
-    private PackageBytes loadUploadedPackage(String packageOssRef, String expectedMd5) {
+    /**
+     * 只接受本工作空间内容寻址暂存前缀下的包引用，拒绝跨空间或任意对象存储路径：
+     * 否则调用方可用他人工空间的包，或直接引用任意对象绕过上传校验。
+     */
+    private PackageBytes loadUploadedPackage(String packageOssRef, String expectedMd5, long tenantId) {
         if (packageOssRef == null || packageOssRef.isBlank()) {
             throw invalid();
         }
-        byte[] bytes = storage.get(packageOssRef.trim());
+        String ref = packageOssRef.trim();
+        String tenantPrefix = bucket + "/t/" + tenantId + "/skills/packages/";
+        if (!ref.startsWith(tenantPrefix)) {
+            throw invalid();
+        }
+        byte[] bytes = storage.get(ref);
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_PACKAGE_SIZE) {
             throw invalid();
         }
         verifyDigest(bytes, expectedMd5);
-        return new PackageBytes(fileNameFromRef(packageOssRef), bytes);
+        return new PackageBytes(fileNameFromRef(ref), bytes);
     }
 
     private static String fileNameFromRef(String packageOssRef) {

@@ -14,6 +14,7 @@ import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -21,11 +22,14 @@ public class SdlcGenAdapter implements SceneAdapter {
 
     private final SdlcDao sdlcDao;
     private final SdlcStepDao sdlcStepDao;
+    private final SdlcVersionService sdlcVersionService;
     private final WorkspaceDomainGuard domainGuard;
 
-    public SdlcGenAdapter(SdlcDao sdlcDao, SdlcStepDao sdlcStepDao, WorkspaceDomainGuard domainGuard) {
+    public SdlcGenAdapter(SdlcDao sdlcDao, SdlcStepDao sdlcStepDao,
+                          SdlcVersionService sdlcVersionService, WorkspaceDomainGuard domainGuard) {
         this.sdlcDao = sdlcDao;
         this.sdlcStepDao = sdlcStepDao;
+        this.sdlcVersionService = sdlcVersionService;
         this.domainGuard = domainGuard;
     }
 
@@ -164,6 +168,19 @@ public class SdlcGenAdapter implements SceneAdapter {
             step.setRetryBudget(s.getInteger("retryBudget"));
             sdlcStepDao.insert(step);
         }
+        // AI 确认生成链路绕过 SdlcService，仍需在创建完成处记录 v1，并标注来源与父版本。
+        Long parentSdlcId = null;
+        Integer parentVersionNo = null;
+        if ("SDLC".equalsIgnoreCase(session.getBizRefType()) && session.getBizRefId() != null) {
+            parentSdlcId = session.getBizRefId();
+            // 优先用会话创建时固化的版本；升级前的存量会话没有固化值，回退为确认时最新版本。
+            parentVersionNo = session.getBizRefVersionNo() != null
+                    ? session.getBizRefVersionNo()
+                    : sdlcVersionService.latestVersionNo(parentSdlcId, session.getTenantId());
+        }
+        sdlcVersionService.record(sdlc, sdlcStepDao.listBySdlc(sdlc.getId()),
+                "CREATE", "创建流程（AI 生成）", session.getTenantId(), AutoWonderContext.get().getUserId(),
+                false, SdlcVersionService.SOURCE_AI_GEN, parentSdlcId, parentVersionNo);
     }
 
     private String extractJsonObject(String text) {

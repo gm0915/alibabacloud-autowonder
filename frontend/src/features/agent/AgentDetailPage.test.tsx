@@ -1,4 +1,4 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -7,6 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { AgentDetailPage } from './AgentDetailPage';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { message } from 'antd';
 
 function ok(data: unknown) {
@@ -38,13 +39,39 @@ function mockWorkitemsEndpoint(list = WORKITEM_FIXTURES) {
   );
 }
 
+function versionsPage(rows: unknown[], request: Request) {
+  const url = new URL(request.url);
+  const page = Number(url.searchParams.get('page') ?? '1');
+  const size = Number(url.searchParams.get('size') ?? '10');
+  return ok({
+    list: rows.slice((page - 1) * size, page * size),
+    total: rows.length,
+    pageNum: page,
+    pageSize: size,
+  });
+}
+
+function makeVersionRows(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const versionNo = count - index;
+    return {
+      id: 1000 + versionNo,
+      versionNo,
+      status: versionNo === count ? 'ONLINE' : 'APPROVED',
+      roleName: `Role v${versionNo}`,
+      roleCode: `ROLE_${versionNo}`,
+      gmtCreate: '2026-07-01',
+    };
+  });
+}
+
 function mockAgent(overrides: Record<string, unknown> = {}) {
   server.use(
     http.get('/api/agents/1', () =>
-      ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01', ...overrides }),
+      ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, onlineVersionNo: 2, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01', ...overrides }),
     ),
-    http.get('/api/agents/1/versions', () =>
-      ok([{ id: 10, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01' }]),
+    http.get('/api/agents/1/versions', ({ request }) =>
+      versionsPage([{ id: 10, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01' }], request),
     ),
     http.get('/api/agents/1/versions/2', () =>
       ok({
@@ -66,7 +93,10 @@ function renderPage() {
   return render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={['/agents/1']}>
-        <Routes><Route path="/agents/:id" element={<AgentDetailPage />} /></Routes>
+        <Routes>
+          <Route path="/agents/:id" element={<AgentDetailPage />} />
+          <Route path="/agents/:id/edit" element={<div>编辑数字员工路由</div>} />
+        </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -149,7 +179,7 @@ describe('AgentDetailPage', () => {
   });
 
   it('keeps draft-agent document content from agent detail rather than version bindings', async () => {
-    mockAgent({ status: 'DRAFT', onlineVersionId: null, businessBackground: '# Draft soul', responsibilities: '- Draft duty' });
+    mockAgent({ status: 'DRAFT', onlineVersionId: null, onlineVersionNo: null, businessBackground: '# Draft soul', responsibilities: '- Draft duty' });
     renderPage();
     const soul = (await screen.findByText('SOUL.md')).parentElement as HTMLElement;
     const agentDoc = screen.getByText('AGENT.md').parentElement as HTMLElement;
@@ -213,8 +243,8 @@ describe('AgentDetailPage', () => {
 
   it('shows empty state when no workitems', async () => {
     server.use(
-      http.get('/api/agents/1', () => ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01' })),
-      http.get('/api/agents/1/versions', () => ok([])),
+      http.get('/api/agents/1', () => ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, onlineVersionNo: 2, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01' })),
+      http.get('/api/agents/1/versions', ({ request }) => versionsPage([], request)),
       http.get('/api/agents/1/versions/2', () =>
         ok({ id: 10, agentId: 1, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null, reviewerId: null, reviewComment: null, reviewedAt: null, version: 1, gmtCreate: '2026-07-01', repoPerms: [], skills: [], memoryRefs: [], environmentVariables: [] })),
       http.get('/api/agents/1/memories', () => ok([])),
@@ -265,10 +295,10 @@ describe('AgentDetailPage', () => {
   });
 
   it('shows online button for an offline agent and re-activates it', async () => {
-    mockAgent({ status: 'OFFLINE', onlineVersionId: null });
+    mockAgent({ status: 'OFFLINE', onlineVersionId: null, onlineVersionNo: null });
     server.use(
       http.post('/api/agents/1/online', () =>
-        ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, editingVersionId: null, latestVersionNo: 2, version: 2, gmtCreate: '2026-07-01' }),
+        ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE', onlineVersionId: 5, onlineVersionNo: 2, editingVersionId: null, latestVersionNo: 2, version: 2, gmtCreate: '2026-07-01' }),
       ),
     );
     renderPage();
@@ -279,7 +309,7 @@ describe('AgentDetailPage', () => {
   });
 
   it('still shows delete button for an offline agent alongside online', async () => {
-    mockAgent({ status: 'OFFLINE', onlineVersionId: null });
+    mockAgent({ status: 'OFFLINE', onlineVersionId: null, onlineVersionNo: null });
     renderPage();
     await screen.findByText('Alpha');
     expect(screen.getByRole('button', { name: /上线/ })).toBeInTheDocument();
@@ -287,7 +317,7 @@ describe('AgentDetailPage', () => {
   });
 
   it('deletes a non-online agent and navigates to the list', async () => {
-    mockAgent({ status: 'DRAFT', onlineVersionId: null });
+    mockAgent({ status: 'DRAFT', onlineVersionId: null, onlineVersionNo: null });
     const deleteCalls: number[] = [];
     server.use(
       http.delete('/api/agents/1', () => { deleteCalls.push(1); return ok(null); }),
@@ -313,7 +343,7 @@ describe('AgentDetailPage', () => {
   it('keeps delete visible but does not open confirmation for a read-only member', async () => {
     const error = vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
     useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_ONLY');
-    mockAgent({ status: 'DRAFT', onlineVersionId: null });
+    mockAgent({ status: 'DRAFT', onlineVersionId: null, onlineVersionNo: null });
 
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /删除/ }));
@@ -478,6 +508,214 @@ describe('AgentDetailPage', () => {
     expect(sectionCount('env')).toBe('1');
   });
 
+  it('marks draft-pending environment bindings and warns before publishing', async () => {
+    mockAgent({
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+      hasDraft: true,
+      draftVersionNo: 3,
+      latestVersionNo: 3,
+    });
+    server.use(
+      http.get('/api/agents/1/versions/3', () =>
+        ok({
+          id: 13, agentId: 1, versionNo: 3, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 0, gmtCreate: '2026-07-02',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [
+            { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+            { id: 2, name: 'NEW_TOKEN', description: '待发布凭证', value: '**' },
+          ],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    expect(await within(envCard).findByText('NEW_TOKEN')).toBeInTheDocument();
+    expect(within(envCard).getByText('API_KEY')).toBeInTheDocument();
+    expect(within(envCard).getByText('待发布')).toBeInTheDocument();
+    expect(within(envCard).getByText('已发布')).toBeInTheDocument();
+    expect(within(envCard).getByText('存在未发布的环境变量绑定变更')).toBeInTheDocument();
+    expect(envCard.querySelector('.aw-agent-sec-count')?.textContent).toBe('2');
+  });
+
+  it('navigates to the edit page from the unpublished-binding warning', async () => {
+    mockAgent({
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+      hasDraft: true,
+      draftVersionNo: 3,
+      latestVersionNo: 3,
+    });
+    server.use(
+      http.get('/api/agents/1/versions/3', () =>
+        ok({
+          id: 13, agentId: 1, versionNo: 3, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 0, gmtCreate: '2026-07-02',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [
+            { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+            { id: 2, name: 'NEW_TOKEN', description: '待发布凭证', value: '**' },
+          ],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    await userEvent.click(await within(envCard).findByRole('button', { name: '编辑草稿' }));
+
+    expect(await screen.findByText('编辑数字员工路由')).toBeInTheDocument();
+  });
+
+  it('keeps the unpublished-binding edit entry read-only for read-only members', async () => {
+    const error = vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_ONLY');
+    mockAgent({
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+      hasDraft: true,
+      draftVersionNo: 3,
+      latestVersionNo: 3,
+    });
+    server.use(
+      http.get('/api/agents/1/versions/3', () =>
+        ok({
+          id: 13, agentId: 1, versionNo: 3, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 0, gmtCreate: '2026-07-02',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [
+            { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+            { id: 2, name: 'NEW_TOKEN', description: '待发布凭证', value: '**' },
+          ],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    await userEvent.click(await within(envCard).findByRole('button', { name: '编辑草稿' }));
+
+    await waitFor(() => {
+      expect(error).toHaveBeenCalledWith('当前为只读权限，编辑数字员工需要读写权限');
+    });
+    expect(screen.queryByText('编辑数字员工路由')).not.toBeInTheDocument();
+  });
+
+  it('treats every environment binding as pending for an agent that was never published', async () => {
+    mockAgent({
+      status: 'DRAFT',
+      onlineVersionId: null,
+      hasDraft: true,
+      draftVersionNo: 1,
+      latestVersionNo: 1,
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+    });
+    server.use(
+      http.get('/api/agents/1/versions/1', () =>
+        ok({
+          id: 11, agentId: 1, versionNo: 1, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 0, gmtCreate: '2026-07-02',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    expect(await within(envCard).findByText('API_KEY')).toBeInTheDocument();
+    expect(within(envCard).getByText('待发布')).toBeInTheDocument();
+    expect(within(envCard).queryByText('已发布')).not.toBeInTheDocument();
+  });
+
+  it('treats a never-published pending-review version as unpublished bindings', async () => {
+    mockAgent({
+      status: 'PENDING_REVIEW',
+      onlineVersionId: null,
+      hasDraft: false,
+      draftVersionNo: null,
+      latestVersionNo: 2,
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+    });
+    server.use(
+      http.get('/api/agents/1/versions/2', () =>
+        ok({
+          id: 10, agentId: 1, versionNo: 2, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 1, gmtCreate: '2026-07-01',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    expect(await within(envCard).findByText('API_KEY')).toBeInTheDocument();
+    expect(within(envCard).getByText('待发布')).toBeInTheDocument();
+    expect(within(envCard).queryByText('已发布')).not.toBeInTheDocument();
+    expect(within(envCard).getByText('存在未发布的环境变量绑定变更')).toBeInTheDocument();
+    expect(within(envCard).getByText(/正在审核/)).toBeInTheDocument();
+    expect(within(envCard).queryByRole('button', { name: /编辑草稿/ })).not.toBeInTheDocument();
+  });
+
+  it('marks pending-review changes against the published bindings', async () => {
+    mockAgent({
+      status: 'PENDING_REVIEW',
+      onlineVersionId: 5,
+      hasDraft: false,
+      draftVersionNo: null,
+      latestVersionNo: 2,
+      environmentVariables: [{ id: 1, name: 'API_KEY', description: '接口凭证', value: '**' }],
+    });
+    server.use(
+      http.get('/api/agents/1/versions/2', () =>
+        ok({
+          id: 10, agentId: 1, versionNo: 2, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+          businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null, evolutionMode: null,
+          reviewerId: null, reviewComment: null, reviewedAt: null, version: 1, gmtCreate: '2026-07-01',
+          repoPerms: [], skills: [], memoryRefs: [],
+          environmentVariables: [
+            { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+            { id: 2, name: 'NEW_TOKEN', description: '待发布凭证', value: '**' },
+          ],
+        })),
+    );
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    expect(await within(envCard).findByText('NEW_TOKEN')).toBeInTheDocument();
+    expect(within(envCard).getByText('已发布')).toBeInTheDocument();
+    expect(within(envCard).getByText('待发布')).toBeInTheDocument();
+    expect(within(envCard).getByText('存在未发布的环境变量绑定变更')).toBeInTheDocument();
+    expect(envCard.querySelector('.aw-agent-sec-count')?.textContent).toBe('2');
+  });
+
+  it('renders each published environment binding once', async () => {
+    mockAgent({
+      environmentVariables: [
+        { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+        { id: 1, name: 'API_KEY', description: '接口凭证', value: '**' },
+      ],
+    });
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: '配置' }));
+
+    const envCard = document.querySelector('[data-sec="env"]') as HTMLElement;
+    expect(await within(envCard).findByText('API_KEY')).toBeInTheDocument();
+    expect(within(envCard).getAllByText('API_KEY')).toHaveLength(1);
+    expect(envCard.querySelector('.aw-agent-sec-count')?.textContent).toBe('1');
+  });
+
   it('falls back to the repo id when the version detail has no repository name', async () => {
     mockAgent();
     server.use(
@@ -564,8 +802,8 @@ describe('AgentDetailPage', () => {
   it('compares the draft with the resolved online baseline', async () => {
     mockAgent({ hasDraft: true, draftVersionNo: 3 });
     server.use(
-      http.get('/api/agents/1/versions', () =>
-        ok([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01' }])),
+      http.get('/api/agents/1/versions', ({ request }) =>
+        versionsPage([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01' }], request)),
       http.get('/api/agents/1/versions/3', () =>
         ok({
           id: 13, agentId: 1, versionNo: 3, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
@@ -585,9 +823,9 @@ describe('AgentDetailPage', () => {
   });
 
   it('uses the no-baseline view for a draft when the agent was never online', async () => {
-    mockAgent({ status: 'ONLINE', onlineVersionId: null, hasDraft: true, draftVersionNo: 3 });
+    mockAgent({ status: 'ONLINE', onlineVersionId: null, onlineVersionNo: null, hasDraft: true, draftVersionNo: 3 });
     server.use(
-      http.get('/api/agents/1/versions', () => ok([])),
+      http.get('/api/agents/1/versions', ({ request }) => versionsPage([], request)),
       http.get('/api/agents/1/versions/3', () =>
         ok({
           id: 13, agentId: 1, versionNo: 3, status: 'DRAFT', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
@@ -608,8 +846,8 @@ describe('AgentDetailPage', () => {
   it('shows the submit note in the version history', async () => {
     mockAgent();
     server.use(
-      http.get('/api/agents/1/versions', () =>
-        ok([{ id: 10, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', submitNote: '补充性能预算', gmtCreate: '2026-07-01' }])),
+      http.get('/api/agents/1/versions', ({ request }) =>
+        versionsPage([{ id: 10, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', submitNote: '补充性能预算', gmtCreate: '2026-07-01' }], request)),
     );
 
     renderPage();
@@ -620,7 +858,7 @@ describe('AgentDetailPage', () => {
   });
 
   it('keeps the review guidance instead of the draft warning for a draft agent', async () => {
-    mockAgent({ status: 'DRAFT', onlineVersionId: null, hasDraft: true, draftVersionNo: 1 });
+    mockAgent({ status: 'DRAFT', onlineVersionId: null, onlineVersionNo: null, hasDraft: true, draftVersionNo: 1 });
 
     renderPage();
 
@@ -628,14 +866,14 @@ describe('AgentDetailPage', () => {
     expect(screen.queryByText(/存在未发布的草稿/)).not.toBeInTheDocument();
   });
 
-  it('does not report a missing baseline while the version list is still loading', async () => {
+  it('resolves the draft baseline from onlineVersionNo even while the version list is loading', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     mockAgent({ hasDraft: true, draftVersionNo: 3 });
     server.use(
-      http.get('/api/agents/1/versions', async () => {
+      http.get('/api/agents/1/versions', async ({ request }) => {
         await gate;
-        return ok([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }]);
+        return versionsPage([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }], request);
       }),
       http.get('/api/agents/1/versions/3', () =>
         ok({
@@ -657,7 +895,7 @@ describe('AgentDetailPage', () => {
     expect((await screen.findAllByText('在线版本 v2')).length).toBeGreaterThan(0);
   });
 
-  it('treats a failed version list as an unavailable baseline', async () => {
+  it('keeps the draft baseline available when the version list fails', async () => {
     mockAgent({ hasDraft: true, draftVersionNo: 3 });
     server.use(
       http.get('/api/agents/1/versions', () => HttpResponse.json(
@@ -677,14 +915,15 @@ describe('AgentDetailPage', () => {
     await screen.findByText('存在未发布的草稿 v3');
     await userEvent.click(screen.getByRole('button', { name: /查看草稿差异/ }));
 
-    expect(await screen.findByText(/基线版本已不可用/)).toBeInTheDocument();
+    expect((await screen.findAllByText('在线版本 v2')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/基线版本已不可用/)).not.toBeInTheDocument();
   });
 
   it('treats a failed baseline snapshot as unavailable', async () => {
     mockAgent({ hasDraft: true, draftVersionNo: 3 });
     server.use(
-      http.get('/api/agents/1/versions', () =>
-        ok([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
+      http.get('/api/agents/1/versions', ({ request }) =>
+        versionsPage([{ id: 5, versionNo: 2, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }], request)),
       http.get('/api/agents/1/versions/2', () => HttpResponse.json(
         { success: false, code: '14001', message: '版本读取失败', traceId: null, data: null },
         { status: 500 },
@@ -700,6 +939,207 @@ describe('AgentDetailPage', () => {
 
     renderPage();
     await screen.findByText('存在未发布的草稿 v3');
+    await userEvent.click(screen.getByRole('button', { name: /查看草稿差异/ }));
+
+    expect(await screen.findByText(/基线版本已不可用/)).toBeInTheDocument();
+  });
+});
+
+describe('AgentDetailPage 版本记录分页', () => {
+  const versionRows = () => Array.from(
+    document.querySelectorAll('.ant-tabs-tabpane-active tbody tr.ant-table-row'),
+  ).map((row) => row.querySelector('td .aw-mobile-cell-value')?.textContent?.trim());
+
+  function detailVersion(versionNo: number, overrides: Record<string, unknown> = {}) {
+    return ok({
+      id: 1000 + versionNo, agentId: 1, versionNo, status: 'ONLINE',
+      roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV',
+      businessBackground: '', responsibilities: '', sdlcId: null, identityJson: null,
+      evolutionMode: null, reviewerId: null, reviewComment: null, reviewedAt: null,
+      version: 1, gmtCreate: '2026-07-01', repoPerms: [], skills: [], memoryRefs: [],
+      environmentVariables: [], ...overrides,
+    });
+  }
+
+  function renderDetail() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return {
+      queryClient,
+      ...render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/agents/1']}>
+            <Routes><Route path="/agents/:id" element={<AgentDetailPage />} /></Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+    };
+  }
+
+  beforeEach(() => {
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    window.localStorage.removeItem('autowonder.agentDetail.versions.pageSize');
+  });
+
+  async function pickPageSize(size: number) {
+    const pane = document.querySelector('.ant-tabs-tabpane-active') as HTMLElement;
+    const selector = pane.querySelector('.ant-pagination-options .ant-select-selector') as HTMLElement;
+    await userEvent.click(selector);
+    const option = await waitFor(() => {
+      const target = Array.from(pane.querySelectorAll('.ant-select-item-option-content'))
+        .find((el) => new RegExp(`^${size}\\s*(/\\s*page|条/页)`).test(el.textContent?.trim() ?? ''));
+      expect(target).toBeTruthy();
+      return target as HTMLElement;
+    });
+    await userEvent.click(option);
+  }
+
+  it('paginates version history from the server and shows the total count', async () => {
+    const all = makeVersionRows(25);
+    const requests: Array<{ page: number; size: number }> = [];
+    mockAgent({ latestVersionNo: 25, onlineVersionId: 1025, onlineVersionNo: 25 });
+    server.use(
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const size = Number(url.searchParams.get('size') ?? '10');
+        requests.push({ page, size });
+        return ok({ list: all.slice((page - 1) * size, page * size), total: all.length, pageNum: page, pageSize: size });
+      }),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => detailVersion(Number(params.versionNo))),
+    );
+
+    renderDetail();
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('tab', { name: /版本记录/ }));
+
+    await waitFor(() => expect(versionRows()).toEqual([
+      'v25', 'v24', 'v23', 'v22', 'v21', 'v20', 'v19', 'v18', 'v17', 'v16',
+    ]));
+    expect(screen.getByText('共 25 条')).toBeInTheDocument();
+    expect(requests).toContainEqual({ page: 1, size: 10 });
+
+    await userEvent.click(screen.getByTitle('2'));
+    await waitFor(() => expect(versionRows()).toEqual([
+      'v15', 'v14', 'v13', 'v12', 'v11', 'v10', 'v9', 'v8', 'v7', 'v6',
+    ]));
+    expect(requests).toContainEqual({ page: 2, size: 10 });
+
+    await userEvent.click(screen.getByTitle('3'));
+    await waitFor(() => expect(versionRows()).toEqual(['v5', 'v4', 'v3', 'v2', 'v1']));
+    expect(requests).toContainEqual({ page: 3, size: 10 });
+  });
+
+  it('resets to the first page and persists the size preference when changing page size', async () => {
+    const all = makeVersionRows(25);
+    const requests: Array<{ page: number; size: number }> = [];
+    mockAgent({ latestVersionNo: 25, onlineVersionId: 1025, onlineVersionNo: 25 });
+    server.use(
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const size = Number(url.searchParams.get('size') ?? '10');
+        requests.push({ page, size });
+        return ok({ list: all.slice((page - 1) * size, page * size), total: all.length, pageNum: page, pageSize: size });
+      }),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => detailVersion(Number(params.versionNo))),
+    );
+
+    renderDetail();
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('tab', { name: /版本记录/ }));
+    await waitFor(() => expect(versionRows()).toHaveLength(10));
+
+    await userEvent.click(screen.getByTitle('2'));
+    await waitFor(() => expect(versionRows()[0]).toBe('v15'));
+
+    await pickPageSize(20);
+    await waitFor(() => expect(versionRows()).toEqual(all.slice(0, 20).map((row) => `v${row.versionNo}`)));
+    expect(requests[requests.length - 1]).toEqual({ page: 1, size: 20 });
+    expect(window.localStorage.getItem('autowonder.agentDetail.versions.pageSize')).toBe('20');
+
+    await userEvent.click(screen.getByTitle('2'));
+    await waitFor(() => expect(versionRows()).toEqual(['v5', 'v4', 'v3', 'v2', 'v1']));
+    expect(requests[requests.length - 1]).toEqual({ page: 2, size: 20 });
+  });
+
+  it('converges to the last page when total shrinks and returns to page 1 when empty', async () => {
+    let all = makeVersionRows(25);
+    const requests: Array<{ page: number; size: number }> = [];
+    mockAgent({ latestVersionNo: 25, onlineVersionId: 1025, onlineVersionNo: 25 });
+    server.use(
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const size = Number(url.searchParams.get('size') ?? '10');
+        requests.push({ page, size });
+        return ok({ list: all.slice((page - 1) * size, page * size), total: all.length, pageNum: page, pageSize: size });
+      }),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => detailVersion(Number(params.versionNo))),
+    );
+
+    const { queryClient } = renderDetail();
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('tab', { name: /版本记录/ }));
+    await waitFor(() => expect(versionRows()).toHaveLength(10));
+
+    await userEvent.click(screen.getByTitle('3'));
+    await waitFor(() => expect(versionRows()).toEqual(['v5', 'v4', 'v3', 'v2', 'v1']));
+
+    all = makeVersionRows(12);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['agent', 1, 'versions'] });
+    });
+    await waitFor(() => expect(versionRows()).toEqual(['v2', 'v1']));
+    await waitFor(() => expect(requests[requests.length - 1]).toEqual({ page: 2, size: 10 }));
+
+    all = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['agent', 1, 'versions'] });
+    });
+    await waitFor(() => expect(requests[requests.length - 1]).toEqual({ page: 1, size: 10 }));
+    await waitFor(() => expect(versionRows()).toEqual([]));
+  });
+
+  it('resolves the draft baseline from onlineVersionNo when the online version is not on the current page', async () => {
+    const all = makeVersionRows(25);
+    mockAgent({
+      latestVersionNo: 25, onlineVersionId: 1002, onlineVersionNo: 2,
+      hasDraft: true, draftVersionNo: 26,
+    });
+    server.use(
+      http.get('/api/agents/1/versions', ({ request }) => versionsPage(all, request)),
+      http.get('/api/agents/1/versions/25', () => detailVersion(25)),
+      http.get('/api/agents/1/versions/2', () =>
+        detailVersion(2, { status: 'ONLINE', businessBackground: 'online soul' })),
+      http.get('/api/agents/1/versions/26', () =>
+        detailVersion(26, { status: 'DRAFT', businessBackground: 'draft soul' })),
+    );
+
+    renderDetail();
+    await screen.findByText('存在未发布的草稿 v26');
+    await userEvent.click(screen.getByRole('button', { name: /查看草稿差异/ }));
+
+    expect((await screen.findAllByText('在线版本 v2')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('draft soul')).toBeInTheDocument();
+    expect(screen.queryByText(/基线版本已不可用/)).not.toBeInTheDocument();
+  });
+
+  it('shows the degraded baseline notice when onlineVersionNo is missing', async () => {
+    const all = makeVersionRows(25);
+    mockAgent({
+      latestVersionNo: 25, onlineVersionId: 1002, onlineVersionNo: null,
+      hasDraft: true, draftVersionNo: 26,
+    });
+    server.use(
+      http.get('/api/agents/1/versions', ({ request }) => versionsPage(all, request)),
+      http.get('/api/agents/1/versions/25', () => detailVersion(25)),
+      http.get('/api/agents/1/versions/26', () =>
+        detailVersion(26, { status: 'DRAFT', businessBackground: 'draft soul' })),
+    );
+
+    renderDetail();
+    await screen.findByText('存在未发布的草稿 v26');
     await userEvent.click(screen.getByRole('button', { name: /查看草稿差异/ }));
 
     expect(await screen.findByText(/基线版本已不可用/)).toBeInTheDocument();
@@ -731,5 +1171,108 @@ describe('AgentDetailPage tags', () => {
 
     const row = await screen.findByTestId('agent-detail-tags');
     expect(row).toHaveTextContent('暂无标签');
+  });
+});
+
+describe('AgentDetailPage mobile actions', () => {
+  let scrollSpy: ReturnType<typeof vi.fn> = vi.fn();
+  let savedScrollIntoView: typeof Element.prototype.scrollIntoView | undefined;
+  let hadScrollIntoView = false;
+
+  function renderMobilePage() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/agents/1']}>
+            <Routes>
+              <Route path="/agents" element={<div>数字员工列表</div>} />
+              <Route path="/agents/:id/edit" element={<div>编辑数字员工路由</div>} />
+              <Route path="/agents/:id" element={<AgentDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    hadScrollIntoView = 'scrollIntoView' in Element.prototype;
+    savedScrollIntoView = Element.prototype.scrollIntoView;
+    scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy as unknown as typeof Element.prototype.scrollIntoView;
+    message.destroy();
+  });
+
+  afterEach(() => {
+    if (hadScrollIntoView && savedScrollIntoView) Element.prototype.scrollIntoView = savedScrollIntoView;
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    message.destroy();
+    vi.restoreAllMocks();
+  });
+
+  it('navigates to the edit page from the mobile edit config button', async () => {
+    mockAgent();
+    renderMobilePage();
+
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('button', { name: '编辑配置' }));
+
+    expect(await screen.findByText('编辑数字员工路由')).toBeInTheDocument();
+  });
+
+  it('switches back to the workitems tab and scrolls the anchor from the mobile dock button', async () => {
+    mockAgent();
+    renderMobilePage();
+
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('tab', { name: '配置' }));
+    expect(screen.getByRole('tab', { name: '配置' })).toHaveAttribute('aria-selected', 'true');
+
+    await userEvent.click(screen.getByRole('button', { name: '任务列表' }));
+
+    expect(screen.getByRole('tab', { name: '任务列表' })).toHaveAttribute('aria-selected', 'true');
+    expect(await screen.findByText('登录页改版')).toBeInTheDocument();
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'start' });
+  });
+
+  it('closes the mobile action confirmation without running the action on cancel', async () => {
+    mockAgent();
+    const offlineCalls: number[] = [];
+    server.use(http.post('/api/agents/1/offline', () => { offlineCalls.push(1); return ok(null); }));
+    renderMobilePage();
+
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /下线/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('确定下线该数字员工？')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: /取\s*消/ }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(offlineCalls).toHaveLength(0);
+  });
+
+  it('runs the action from the mobile action confirmation on ok', async () => {
+    mockAgent();
+    const offlineCalls: number[] = [];
+    server.use(http.post('/api/agents/1/offline', () => {
+      offlineCalls.push(1);
+      return ok({ id: 1, name: 'Alpha', avatarUrl: null, status: 'OFFLINE', onlineVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01' });
+    }));
+    renderMobilePage();
+
+    await screen.findByText('Alpha');
+    await userEvent.click(screen.getByRole('button', { name: '更多操作' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: /下线/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /下\s*线/ }));
+
+    await waitFor(() => expect(offlineCalls).toHaveLength(1));
   });
 });

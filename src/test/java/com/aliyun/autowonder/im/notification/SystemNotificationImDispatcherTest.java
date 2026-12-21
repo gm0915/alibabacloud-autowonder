@@ -287,6 +287,39 @@ class SystemNotificationImDispatcherTest {
         identity.setExternalUserId("staff-001");
         when(identities.find(9L, "DINGTALK")).thenReturn(identity);
     }
+
+    @Test
+    void workitemRefWithoutIdKeepsTheGenericZeroWorkitemId() {
+        readyWithIdentity();
+        when(branding.effectivePublicBaseUrl()).thenReturn("https://auto.example.com");
+        NotificationDO notification = notification("WORKITEM_EXECUTION_ABNORMAL");
+        notification.setRefType("WORKITEM");
+
+        assertTrue(dispatcher.dispatch(notification));
+
+        ArgumentCaptor<ImNotificationTask> task = ArgumentCaptor.forClass(ImNotificationTask.class);
+        verify(queue).enqueue(task.capture());
+        assertEquals(0L, task.getValue().workitemId());
+    }
+
+    @Test
+    void carriesTheWorkitemIdForWorkitemScopedSnapshots() {
+        readyWithIdentity();
+        when(branding.effectivePublicBaseUrl()).thenReturn("https://auto.example.com");
+        NotificationDO notification = notification("WORKITEM_EXECUTION_ABNORMAL");
+        notification.setRefType("WORKITEM");
+        notification.setRefId(42L);
+        notification.setLink("/workitems/42?workspaceId=7");
+
+        assertTrue(dispatcher.dispatch(notification));
+
+        ArgumentCaptor<ImNotificationTask> task = ArgumentCaptor.forClass(ImNotificationTask.class);
+        verify(queue).enqueue(task.capture());
+        assertEquals(42L, task.getValue().workitemId());
+        assertEquals("WORKITEM_EXECUTION_ABNORMAL", task.getValue().notificationType());
+        assertEquals("https://auto.example.com/workitems/42?workspaceId=7", task.getValue().notificationLink());
+    }
+
     private static NotificationDO notification(String type) {
         NotificationDO notification = new NotificationDO();
         notification.setId(88L);

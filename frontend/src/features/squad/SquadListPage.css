@@ -49,8 +49,8 @@
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .squad-summary-badge b {
@@ -129,9 +129,9 @@
   min-width: 0;
   overflow: hidden;
   color: var(--aw-text);
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -148,8 +148,8 @@
   min-height: 36px;
   overflow: hidden;
   color: var(--aw-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
@@ -160,7 +160,7 @@
   align-items: center;
   gap: 6px;
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-card-exec.is-muted {
@@ -187,7 +187,7 @@
   overflow: hidden;
   max-width: 100%;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -198,7 +198,7 @@
   gap: 5px;
   margin-top: 2px;
   color: var(--aw-text);
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
 }
 
@@ -216,7 +216,7 @@
 .squad-card-when {
   margin-right: auto;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-dot {
@@ -285,9 +285,9 @@
   gap: 8px;
   min-width: 0;
   color: var(--aw-text);
-  font-size: 16px;
+  font-size: var(--aw-fs-page);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--aw-lh-page);
 }
 
 .squad-detail-title > span:first-child {
@@ -299,8 +299,8 @@
 .squad-detail-desc {
   margin-top: 2px;
   color: var(--aw-muted);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .squad-detail-x.ant-btn {
@@ -334,7 +334,7 @@
 
 .squad-detail-stat-k {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-detail-stat-v {
@@ -343,7 +343,7 @@
   gap: 6px;
   margin-top: 2px;
   color: var(--aw-text);
-  font-size: 16px;
+  font-size: var(--aw-fs-page);
   font-weight: 600;
 }
 
@@ -353,13 +353,13 @@
   gap: 6px;
   margin: 18px 0 8px;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
 }
 
 .squad-detail-sec-c {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 400;
 }
 
@@ -374,7 +374,7 @@
   border-radius: 6px;
   background: var(--aw-header-bg);
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   text-align: center;
 }
 
@@ -382,7 +382,7 @@
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-detail-table th {
@@ -390,7 +390,7 @@
   background: var(--aw-header-bg);
   color: var(--aw-text-3);
   font-weight: 400;
-  text-align: left;
+  text-align: center;
 }
 
 .squad-detail-table td {
@@ -410,7 +410,8 @@
 }
 
 .squad-detail-table td.squad-exp-td {
-  padding: 8px 0 8px 6px;
+  padding: 8px 0;
+  text-align: center;
 }
 
 .squad-exp-btn {
@@ -451,8 +452,8 @@
 .squad-resp-md.aw-markdown {
   max-width: 760px;
   color: var(--aw-text-2);
-  font-size: 12px;
-  line-height: 20px !important;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body) !important;
 }
 
 .squad-resp-md.aw-markdown :is(h1, h2, h3, h4, h5, h6) {
@@ -460,9 +461,9 @@
   padding: 0;
   border: none;
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 .squad-resp-md.aw-markdown > :first-child {
@@ -508,7 +509,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
 }
 
@@ -516,8 +517,8 @@
 .squad-member-resp {
   margin-top: 2px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   white-space: normal;
 }
 
@@ -539,14 +540,14 @@
   gap: 6px;
   min-width: 0;
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-ex-l2 {
   margin-top: 1px;
   padding-left: 13px;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   white-space: nowrap;
 }
 
@@ -556,7 +557,7 @@
   border-radius: 4px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 /* 成员 / 复制 / 确认小 Modal：标题 14px，副标题紧贴标题下方。 */
@@ -569,14 +570,14 @@
 }
 
 .squad-sm-modal .ant-modal-title {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
 }
 
 .squad-sm-sub {
   margin: -10px 0 12px;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-add-row {
@@ -589,12 +590,16 @@
   min-width: 0;
 }
 
+.squad-agent-select {
+  width: 100%;
+}
+
 .squad-opt {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-opt-name {
@@ -615,7 +620,7 @@
   flex-shrink: 0;
   margin-left: auto;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-ml-sec {
@@ -624,7 +629,7 @@
   gap: 6px;
   margin: 14px 0 2px;
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
 }
 
@@ -653,7 +658,7 @@
   overflow: hidden;
   min-width: 0;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -663,7 +668,7 @@
   flex-shrink: 0;
   margin-left: auto;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-cp-search {
@@ -680,7 +685,7 @@
 .squad-cp-cnt {
   flex-shrink: 0;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-cp-list {
@@ -722,7 +727,7 @@
 
 .squad-cp-nm {
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
 }
 
@@ -730,7 +735,7 @@
   margin-top: 1px;
   overflow: hidden;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -738,7 +743,7 @@
 .squad-cp-err {
   margin-top: 2px;
   color: var(--aw-error-deep);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-cp-end {
@@ -767,14 +772,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
+  height: var(--aw-tag-height);
   margin: 0;
   padding: 0 4px 0 8px;
   border: none;
   border-radius: 4px;
   background: var(--aw-gray-bg);
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-chips .ant-tag.squad-chip-plain {
@@ -829,7 +834,7 @@
   gap: 8px;
   padding: 7px 12px;
   border-bottom: 1px solid #f0f0f0;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-blk-row:last-child {
@@ -839,24 +844,24 @@
 .squad-blk-hint {
   margin-top: 6px;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-cf-kv {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
   gap: 10px 12px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-cf-k {
   color: var(--aw-text-3);
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .squad-cf-v {
   min-width: 0;
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .squad-cf-v .squad-chips {
@@ -867,7 +872,7 @@
   margin: 0;
   padding-left: 16px;
   color: var(--aw-text-2);
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .squad-sm-foot {
@@ -881,7 +886,7 @@
 .squad-sm-foot-left {
   margin-right: auto;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-sm-foot-left b {
@@ -914,7 +919,7 @@
 
 .squad-flow-name {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -924,7 +929,7 @@
   flex-shrink: 0;
   margin-left: auto;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-steps {
@@ -943,26 +948,26 @@
   border-radius: 11px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .squad-step-i {
   display: inline-grid;
   flex: 0 0 auto;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: calc(16px + var(--aw-height-boost));
+  height: calc(16px + var(--aw-height-boost));
   border-radius: 50%;
   background: var(--aw-panel);
   color: var(--aw-text-2);
   font-family: var(--aw-font-mono);
-  font-size: 10px;
+  font-size: calc(10px + var(--aw-font-boost));
 }
 
 .squad-step-h {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .squad-step-sep {
@@ -979,7 +984,7 @@
   gap: 8px;
   min-width: 0;
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .squad-flow-foot-k {
@@ -1028,3 +1033,70 @@ html[data-appearance=dark] :is(.squad-detail-table td, .squad-ml-row, .squad-cp-
 html[data-appearance=dark] .squad-chips .ant-tag-close-icon:hover {
   background: var(--aw-raised);
 }
+
+html[data-ui-layout='mobile'] .squad-card-grid { display: block; background: var(--aw-panel); }
+html[data-ui-layout='mobile'] :is(.squad-summary-card, .squad-flow) {
+  border: 0;
+  border-bottom: 1px solid var(--aw-border);
+  border-radius: 0;
+}
+html[data-ui-layout='mobile'] .squad-card-open:focus-visible { outline-offset: -3px; }
+html[data-ui-layout='mobile'] .squad-card-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 12px;
+  padding: 10px 8px 4px;
+}
+html[data-ui-layout='mobile'] .squad-card-head { grid-column: 1 / -1; }
+html[data-ui-layout='mobile'] .squad-card-exec { margin-inline-start: 44px; min-width: 0; font-size: var(--aw-fs-micro); }
+html[data-ui-layout='mobile'] .squad-metric-grid { display: block; padding: 0; border: 0; }
+html[data-ui-layout='mobile'] .squad-metric { flex-direction: row; gap: 4px; }
+html[data-ui-layout='mobile'] .squad-metric-v { font-size: var(--aw-fs-table); margin: 0; }
+html[data-ui-layout='mobile'] :is(.squad-card-description, .squad-card-when, .squad-metric:not(:first-child)) { display: none; }
+html[data-ui-layout='mobile'] .squad-card-footer { grid-column: 1 / -1; margin: 0; justify-content: end; }
+html[data-ui-layout='mobile'] .squad-summary-strip { flex-basis: 100%; }
+html[data-ui-layout='mobile'] .squad-toolbar-actions,
+html[data-ui-layout='mobile'] .squad-card-footer { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .squad-detail-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+html[data-ui-layout='mobile'] .squad-detail-body { flex: none; max-height: none; padding: 14px 0; overflow: visible; }
+html[data-ui-layout='mobile'] .squad-detail-head { padding: 0 0 12px; gap: 8px; }
+html[data-ui-layout='mobile'] .squad-detail-x.ant-btn { position: sticky; top: 0; background: var(--aw-panel); }
+html[data-ui-layout='mobile'] .squad-detail-foot { flex-wrap: wrap; padding: 8px; }
+html[data-ui-layout='mobile'] .squad-detail-title { flex-wrap: wrap; font-size: var(--aw-fs-body); }
+html[data-ui-layout='mobile'] .squad-detail-title > span:first-child { white-space: normal; }
+html[data-ui-layout='mobile'] .squad-detail-table,
+html[data-ui-layout='mobile'] .squad-detail-table > tbody { display: block; }
+html[data-ui-layout='mobile'] .squad-detail-table > colgroup { display: none; }
+html[data-ui-layout='mobile'] .squad-detail-table > thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+html[data-ui-layout='mobile'] .squad-detail-table > tbody > tr:not(.squad-resp-row) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  align-items: center;
+  gap: 4px 8px;
+  border-bottom: 1px solid var(--aw-border);
+  padding-block: 10px;
+}
+html[data-ui-layout='mobile'] .squad-detail-table > tbody > tr > td { min-width: 0; border: 0; padding: 0; }
+html[data-ui-layout='mobile'] .squad-detail-table .squad-exp-td { grid-column: 3; grid-row: 1; }
+html[data-ui-layout='mobile'] .squad-detail-table .squad-exp-td + td { grid-column: 1 / 3; grid-row: 1; }
+html[data-ui-layout='mobile'] .squad-detail-table td:last-child { grid-column: 1 / -1; }
+html[data-ui-layout='mobile'] .squad-detail-table .squad-ex-l2 { white-space: normal; }
+html[data-ui-layout='mobile'] .squad-detail-table .squad-resp-row,
+html[data-ui-layout='mobile'] .squad-detail-table .squad-resp-row > td { display: block; padding: 8px; }
+html[data-ui-layout='mobile'] .squad-flow-grid { display: block; }
+html[data-ui-layout='mobile'] .squad-flow { padding: 10px 0; }
+html[data-ui-layout='mobile'] .squad-add-row { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .squad-add-select,
+html[data-ui-layout='mobile'] .squad-agent-select { width: 100%; min-width: 0; }
+html[data-ui-layout='mobile'] .squad-ml-row { flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .squad-exp-btn,
+html[data-ui-layout='mobile'] .squad-detail-x.ant-btn { width: 44px; min-height: 44px; }
+
+html[data-ui-layout='mobile'] .squad-card-title { white-space: normal; overflow-wrap: anywhere; }

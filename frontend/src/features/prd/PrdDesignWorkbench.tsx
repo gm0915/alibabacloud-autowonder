@@ -35,6 +35,7 @@ import { PrdHtmlPreview, PRESET_VIEWPORTS, type PresetViewport } from './compone
 import { TargetProjectSelector } from './components/TargetProjectSelector';
 import { ConfirmVersionModal } from './components/ConfirmVersionModal';
 import { PrdAcceptancePanel } from './components/PrdAcceptancePanel';
+import './prdWorkbench.css';
 
 // Git represents an application at the repository root with an empty relative path.
 const REPOSITORY_ROOT = '.';
@@ -232,7 +233,7 @@ export function PrdDesignWorkbench() {
   const confirmedBanner = design.deliveryMode === DELIVERY_MODE.PRD_DRIVEN && design.confirmedVersionNo != null;
 
   return (
-    <div style={{ padding: 24 }}>
+    <div className="prd-workbench">
       <PageHeading
         title={
           <span className="aw-detail-title">
@@ -270,7 +271,7 @@ export function PrdDesignWorkbench() {
         </div>
       )}
 
-      <div className="prd-workbench-grid" style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 1fr) minmax(0, 2fr)', gap: 16, alignItems: 'start' }}>
+      <div className="prd-workbench-grid">
         <Drawer open={historyOpen} onClose={() => setHistoryOpen(false)} title={t('versions.title')} width={440}>
         {/* Left: versions + requirement index */}
         <Space direction="vertical" size={16} style={{ width: '100%' }}>

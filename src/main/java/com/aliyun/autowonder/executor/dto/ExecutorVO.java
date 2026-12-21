@@ -8,11 +8,35 @@ import java.util.List;
 @Getter
 @Setter
 public class ExecutorVO {
+    private String managementMode;
+    private String runtimeInstanceId;
+    private String providerId;
+    /** QCA only (non-secret): international|china|custom, plus the custom endpoint host[:port]. */
+    private String providerRegion;
+    private String providerEndpointHost;
+    private String desiredState;
+    private Long observedConfigVersion;
+    private Long workerGeneration;
     private Long id;
     private Long agentId;
     private String agentName;
     private String name;
     private String status;       // reflects live online status
+    /**
+     * Whether a new dispatch can be accepted right now based on the live heartbeat and owning
+     * runtime admission (managed: READY + OPEN + live manager combined with online heartbeat;
+     * legacy follows {@link #status}). Full per-binding routing additionally checks desiredState,
+     * applied config version, worker generation and provider capabilities.
+     */
+    private boolean dispatchable;
+    /** Managed-only reason code when the owning runtime cannot accept dispatches; null otherwise. */
+    private String unavailableReason;
+    /** Managed-only live manager presence of the owning runtime; null for legacy executors. */
+    private Boolean runtimeManagerOnline;
+    /** Managed-only lifecycle state of the owning runtime; null for legacy executors. */
+    private String runtimeLifecycleState;
+    /** Managed-only admission state of the owning runtime; null for legacy executors. */
+    private String runtimeAdmissionState;
     private String clientKind;
     private String lastConnectIp;
     /** Daemon-reported hostname from the most recent WebSocket connection; null for older clients. */
@@ -31,6 +55,7 @@ public class ExecutorVO {
     private String modelName;
     private Date gmtCreate;
     private boolean restartSupported;
+    private String restartUnavailableReason;
     private boolean updateRestartSupported;
     private boolean launchCommandSupported;
     private boolean restartPolicySupported;
@@ -50,6 +75,8 @@ public class ExecutorVO {
     private String targetVersion;
     /** Newest upgrade task, or null when this executor was never asked to upgrade. */
     private ExecutorUpdateVO update;
+    /** Highest concurrency this executor version can apply; null when it cannot be judged offline. */
+    private Integer maxConcurrentDispatchesCeiling;
     /** Squads of the owning digital worker; empty when the worker is unaffiliated. */
     private List<Long> squadIds;
     private List<String> squadNames;

@@ -24,10 +24,10 @@ class RuntimeTraceControllerTest {
         RuntimeTraceArtifactService artifacts = mock(RuntimeTraceArtifactService.class);
         var trace = new com.aliyun.autowonder.dispatch.dto.RuntimeTraceVO();
         AutoWonderContext.get().setCurrentWorkspaceId(73L);
-        when(service.get(73L, 301L, 100L)).thenReturn(trace);
+        when(service.get(73L, 301L, 100L, null)).thenReturn(trace);
         var controller = new RuntimeTraceController(service, artifacts, mock(DispatchLiveActivityService.class));
-        assertSame(trace, controller.events(301L, 100L).getData());
-        verify(service).get(73L, 301L, 100L);
+        assertSame(trace, controller.events(301L, 100L, null).getData());
+        verify(service).get(73L, 301L, 100L, null);
         verifyNoInteractions(artifacts);
     }
 
@@ -38,12 +38,12 @@ class RuntimeTraceControllerTest {
         RuntimeActivityTimelineVO timeline = new RuntimeActivityTimelineVO();
         timeline.setDispatchId(301L);
         AutoWonderContext.get().setCurrentWorkspaceId(73L);
-        when(traceService.getActivities(73L, 301L)).thenReturn(timeline);
+        when(traceService.getActivities(73L, 301L, null)).thenReturn(timeline);
 
         RuntimeTraceController controller = new RuntimeTraceController(traceService, artifactService, mock(DispatchLiveActivityService.class));
 
-        assertSame(timeline, controller.activities(301L).getData());
-        verify(traceService).getActivities(73L, 301L);
+        assertSame(timeline, controller.activities(301L, null).getData());
+        verify(traceService).getActivities(73L, 301L, null);
         verifyNoInteractions(artifactService);
     }
 

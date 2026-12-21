@@ -1,5 +1,7 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import { Checkbox, Segmented } from 'antd';
 import { workspaceDomainLabel } from '@/shared/auth/access';
 import type { WorkspaceDomain } from '@/shared/types/common';
@@ -31,6 +33,7 @@ export function ReadOnlyFeatures({ value = [], onChange, id, disabled = false }:
   disabled?: boolean;
 }) {
   const { t } = useTranslation('settings');
+  const { isMobile } = useDisplayMode();
   const instanceId = useId();
   const [activeKey, setActiveKey] = useState(CONFIGURABLE_GROUPS[0].key);
   const active = CONFIGURABLE_GROUPS.find((group) => group.key === activeKey) ?? CONFIGURABLE_GROUPS[0];
@@ -51,6 +54,31 @@ export function ReadOnlyFeatures({ value = [], onChange, id, disabled = false }:
       ? [...value, ...active.domains.filter((domain) => !value.includes(domain))]
       : value.filter((domain) => !active.domains.some((item) => item === domain)));
   };
+
+  if (isMobile) return <div className="aw-mobile-permissions" id={id}>
+    <h3>{t('readOnlyDomains')}</h3>
+    <Select aria-label={t('readOnlyFeatures.categories')} disabled={false}
+      value={active.key} onChange={setActiveKey}
+      options={CONFIGURABLE_GROUPS.map(group => ({ value: group.key, label: t(group.labelKey) }))}/>
+    {!disabled && <div className="aw-mobile-perm-bulk">
+      <button type="button" onClick={() => setGroupPermission(true)}>{t('readOnlyFeatures.bulkReadOnly')}</button>
+      <button type="button" onClick={() => setGroupPermission(false)}>{t('readOnlyFeatures.bulkReadWrite')}</button>
+    </div>}
+    {active.advanced && <p>{t('readOnlyFeatures.advancedHint')}</p>}
+    <div className="aw-mobile-role-group" role="group" aria-label={groupLabel}>
+      {active.domains.map(domain => {
+        const label = workspaceDomainLabel(domain);
+        const readOnly = value.includes(domain);
+        return <div key={domain} className="aw-mobile-perm-row">
+          <span title={t(`readOnlyFeatures.description.${domain}`)}>{label}</span>
+          {disabled ? <small>{readOnly ? t('readOnlyFeatures.readOnly') : t('readOnlyFeatures.readWrite')}</small> :
+            <Segmented aria-label={t('readOnlyFeatures.domainPermission', { domain: label })}
+              options={[...permissionOptions].reverse()} value={readOnly ? 'readOnly' : 'readWrite'}
+              onChange={next => setDomainPermission(domain, next === 'readOnly')}/>}
+        </div>;
+      })}
+    </div>
+  </div>;
 
   return <div className="aw-perm" id={id}>
     <div className="aw-perm-nav" role="tablist" aria-label={t('readOnlyFeatures.categories')} aria-orientation="vertical">

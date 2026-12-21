@@ -32,8 +32,8 @@ public class InboundFrameRouter {
 
     private static final Logger log = LoggerFactory.getLogger(InboundFrameRouter.class);
     private static final java.util.Set<String> DISPATCH_FRAME_TYPES = java.util.Set.of(
-            "TASK_ACK", "TASK_PROGRESS", "TASK_RESULT", "TASK_BUSY", "TASK_PAUSED",
-            "TASK_PAUSE_FAILED", "TASK_GUIDANCE_ACK", "ARTIFACT_UPLOADED", "TASK_HANDOFF");
+            "TASK_ADMISSION_READY", "TASK_ACK", "TASK_PROGRESS", "TASK_RESULT", "TASK_BUSY", "TASK_PAUSED",
+            "TASK_PAUSE_FAILED", "TASK_GUIDANCE_ACK", "TASK_STEER_ACK", "ARTIFACT_UPLOADED", "TASK_HANDOFF");
 
     private final DispatchService dispatchService;
     private final ArtifactService artifactService;
@@ -48,6 +48,7 @@ public class InboundFrameRouter {
     private final RuntimeMcpConnectionTestService runtimeMcpConnectionTestService;
     private final ExecutorService executorService;
     private ScheduledTaskCapabilityGuard capabilityGuard;
+    @Autowired private com.aliyun.autowonder.dispatch.ManagedConversationReceiptService conversationReceipts;
     private ConversationTurnEventService conversationTurnEventService;
     private com.aliyun.autowonder.conversation.ConversationAnswerDeliveryService answerDeliveryService;
     @Autowired(required = false)
@@ -177,6 +178,12 @@ public class InboundFrameRouter {
         this.resultCoordinator = coordinator;
     }
 
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    private com.aliyun.autowonder.dispatch.ExecutionFenceVerifier executionFenceVerifier;
+    @Autowired private com.aliyun.autowonder.dispatch.ManagedResultAuthorizationService resultAuthorizations;
+    @Autowired public void setManagedExecution(com.aliyun.autowonder.dispatch.ExecutionOwnershipService ownership,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier verifier) { executionOwnership=ownership; executionFenceVerifier=verifier; }
+    private ManagedAdmissionCoordinator managedAdmissionCoordinator;
+    @Autowired public void setManagedAdmissionCoordinator(ManagedAdmissionCoordinator value) { managedAdmissionCoordinator=value; }
     private InboundFrameScheduler frameScheduler;
     @Autowired
     public void setFrameScheduler(InboundFrameScheduler scheduler) { this.frameScheduler = scheduler; }
@@ -184,7 +191,8 @@ public class InboundFrameRouter {
     public void route(ExecutorSession es, String message) {
         JSONObject json;
         try {
-            json = JSON.parseObject(message);
+            json = es.getManagedPrincipal() == null
+                    ? JSON.parseObject(message) : JSON.parseManagedWorkerFrame(message);
         } catch (Exception e) {
             log.warn("malformed frame from executor={}", es.getExecutorId());
             return;
@@ -197,16 +205,113 @@ public class InboundFrameRouter {
             return;
         }
         long dispatchId = json.getLongValue("dispatchId");
-        if (frameScheduler != null && dispatchId > 0 && DISPATCH_FRAME_TYPES.contains(type)) {
-            frameScheduler.dispatch(es, dispatchId, type, () -> routeFrame(es, json));
-        } else {
-            routeFrame(es, json);
+        if(dispatchId<=0 && es.getManagedPrincipal()!=null && json.getJSONObject("executionGrant")!=null) {
+            var fence=json.getJSONObject("executionGrant").getJSONObject("fence");
+            if(fence!=null) dispatchId=fence.getLongValue("dispatchId");
         }
+        if (frameScheduler != null && dispatchId > 0 && DISPATCH_FRAME_TYPES.contains(type)) {
+            frameScheduler.dispatch(es, dispatchId, type, () -> routeManagedFrame(es, json));
+        // Legacy conversations keep reader-thread backpressure. Only authenticated
+        // managed Workers need this additional ordered admission/receipt lane.
+        } else if(frameScheduler!=null && es.getManagedPrincipal()!=null && json.getLongValue("turnId")>0 && (type.startsWith("CONVERSATION_TURN_") || "CONVERSATION_ELICITATION_REPLY_ACK".equals(type) || "TASK_ADMISSION_READY".equals(type))) {
+            frameScheduler.conversation(es,json.getLongValue("turnId"),type,()->routeManagedFrame(es,json));
+        } else {
+            routeManagedFrame(es, json);
+        }
+    }
+    private void routeManagedFrame(ExecutorSession es,JSONObject frame) {
+        String type=frame.getString("type");
+        boolean business=(!"TASK_ADMISSION_READY".equals(type) && DISPATCH_FRAME_TYPES.contains(type))
+                || type.startsWith("CONVERSATION_TURN_") || "CONVERSATION_ELICITATION_REPLY_ACK".equals(type);
+        if(!business || executionOwnership==null) { routeFrame(es,frame); return; }
+        boolean managedBinding=executionOwnership.isManagedBinding(es.getTenantId(),es.getExecutorId());
+        if(!managedBinding) {
+            if(es.getManagedPrincipal()!=null) throw new SecurityException("managed session binding revoked");
+            routeFrame(es,frame); return;
+        }
+        if("TASK_PROGRESS".equals(type) && frame.getJSONObject("executionGrant")==null
+                && isTerminalDeliveryDiagnostic(frame)) {
+            // A restart can advance the worker generation before a new execution grant is
+            // issued. The terminal delivery diagnostic is a runtime projection, not a
+            // business mutation: accept it only from the same authenticated managed binding
+            // and only for this executor's own active dispatch. Every other frame keeps the
+            // execution proof requirement.
+            if(es.getManagedPrincipal()==null) throw new SecurityException("managed receipt binding required");
+            long diagnosticDispatchId=frame.getLongValue("dispatchId");
+            if(diagnosticDispatchId<=0) throw new SecurityException("delivery diagnostic target required");
+            var target=resolveDispatchBoundary(es,frame,type);
+            if(target==null || target.dispatchId()!=diagnosticDispatchId) throw new SecurityException("frame durable target mismatch");
+            if(!dispatchService.ownsActiveDispatchForDiagnostic(es.getTenantId(),es.getExecutorId(),diagnosticDispatchId))
+                throw new SecurityException("delivery diagnostic binding mismatch");
+            routeFrame(es,frame);
+            return;
+        }
+        if(type.startsWith("CONVERSATION_TURN_") || "CONVERSATION_ELICITATION_REPLY_ACK".equals(type)) {
+            if(es.getManagedPrincipal()==null || conversationReceipts==null)throw new SecurityException("conversation receipt verifier unavailable");
+            if(conversationReceipts.receive(es.getManagedPrincipal(),frame,()->routeFrame(es,frame),()->confirmConversationDelivery(es,frame),
+                    ()->conversationTurnEventService.persistResolvedReceipt(es.getTenantId(),frame.getLongValue("conversationId"),frame.getLongValue("turnId"),frame.getIntValue("dispatchAttempt"),frame.getLongValue("eventSeq"),frame.getIntValue("chunkIndex"),frame.getIntValue("chunkCount"),frame.getString("payloadFragment"))))return;
+        }
+        if("TASK_RESULT".equals(type)) {
+            if(resultAuthorizations==null || es.getManagedPrincipal()==null) throw new SecurityException("managed result verifier unavailable");
+            var receipt=frame.getString("storageHandoffReceipt");
+            resultAuthorizations.withBinding(es.getManagedPrincipal(),frame.getString("resultOriginCapsule"),
+                    receipt==null?null:new com.aliyun.autowonder.dispatch.ManagedResultAuthorizationService.StorageHandoffReceipt(receipt),()-> { routeFrame(es,frame);return null; });
+            return;
+        }
+        if("TASK_PAUSED".equals(type) || "TASK_PAUSE_FAILED".equals(type)) {
+            if(es.getManagedPrincipal()==null) throw new SecurityException("managed receipt binding required");
+            executionFenceVerifier.executeTaskReceipt(es.getManagedPrincipal(),frame.getString("resultOriginCapsule"),
+                    frame.getLongValue("dispatchId"),frame.getString("storageHandoffReceipt"),frame,()->routeFrame(es,frame));
+            return;
+        }
+        if(es.getManagedPrincipal()==null || frame.getJSONObject("executionGrant")==null) throw new SecurityException("managed execution proof required");
+        var envelope=com.aliyun.autowonder.runtimeinstance.ManagedProtocol.decode("{\"mode\":\"managed\",\"schema\":\"executionGrant/v1\",\"payload\":"+frame.getJSONObject("executionGrant").toJSONString()+"}");
+        var grant=(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionGrant)envelope.payload();
+        if(frame.getLongValue("dispatchId")>0 && (grant.fence().dispatchId()==null || grant.fence().dispatchId().value()!=frame.getLongValue("dispatchId"))
+                || frame.getLongValue("turnId")>0 && (grant.fence().conversationTurnId()==null || grant.fence().conversationTurnId().value()!=frame.getLongValue("turnId"))) throw new SecurityException("frame target differs from execution proof");
+        {
+            Runnable commit=()-> {
+            if(grant.fence().dispatchId()!=null) {
+                var target=resolveDispatchBoundary(es,frame,type);
+                if(target==null || target.dispatchId()!=grant.fence().dispatchId().value()) throw new SecurityException("frame durable target mismatch");
+            } else executionOwnership.requireConversationTarget(es.getTenantId(),grant.fence().conversationTurnId().value(),frame.getLongValue("conversationId"));
+            routeFrame(es,frame);
+            };
+            if ("TASK_PROGRESS".equals(type)) {
+                long dispatchId = frame.getLongValue("dispatchId");
+                if (grant.fence().dispatchId() == null || grant.fence().dispatchId().value() != dispatchId)
+                    throw new SecurityException("frame target differs from execution proof");
+                executionFenceVerifier.executeDispatchProgress(es.getManagedPrincipal(), grant, commit,
+                        () -> recordTerminalProgress(es, frame));
+            } else if ("TASK_BUSY".equals(type) || "TASK_PAUSED".equals(type)
+                    || "CONVERSATION_TURN_ACK".equals(type)) {
+                // BUSY is a rejection/closure receipt, not permission to execute again.
+                // onBusy still requires the accepted stop under this same owner transaction.
+                executionFenceVerifier.executeTerminalReceipt(es.getManagedPrincipal(), grant, commit);
+            } else {
+                executionFenceVerifier.execute(es.getManagedPrincipal(), grant, commit);
+            }
+        }
+    }
+
+    private static boolean isTerminalDeliveryDiagnostic(JSONObject frame) {
+        JSONObject runtimeEvent = frame.getJSONObject("runtimeEvent");
+        return runtimeEvent != null && "upload.delivery_failed".equals(runtimeEvent.getString("eventType"));
+    }
+
+    // The verifier holds this terminal dispatch row locked. Only report the runtime event.
+    void recordTerminalProgress(ExecutorSession es, JSONObject frame) {
+        var boundary = resolveDispatchBoundary(es, frame, "TASK_PROGRESS");
+        dispatchService.onProgress(es.getTenantId(), es.getExecutorId(), boundary.dispatchId(), frame);
     }
 
     private void routeFrame(ExecutorSession es, JSONObject json) {
         String type = json.getString("type");
         long incomingDispatchId = json.getLongValue("dispatchId");
+        if("TASK_ADMISSION_READY".equals(type)) {
+            if(managedAdmissionCoordinator!=null) managedAdmissionCoordinator.ready(es,incomingDispatchId,json.getLong("turnId"),json.getString("requestId"));
+            return;
+        }
         if ("TASK_RESULT".equals(type)) {
             var result = resultCoordinator == null
                     ? com.aliyun.autowonder.dispatch.DispatchResultCoordinator.retry(json, "RESULT_SCHEMA_NOT_READY")
@@ -273,22 +378,24 @@ public class InboundFrameRouter {
                         log.warn("executor dispatch inventory rejected executorId={} reason={}",
                                 es.getExecutorId(), invalidInventory.getMessage());
                         presenceManager.recordProtocolError(es.getExecutorId(), es.getAgentId(),
-                                es.getSession().getId(), protocolError);
+                                es.getSessionId(), protocolError);
                         closeSession(es);
                         break;
                     }
                 } else {
-                    java.util.List<Long> legacyRunning = runningDispatchIds(json);
+                    int legacyLimit = Math.max(50, es.getMaxConcurrentDispatches());
+                    java.util.List<Long> legacyRunning = runningDispatchIds(json, legacyLimit);
                     java.util.Set<Long> running = legacyRunning == null
                             ? java.util.Set.of() : new java.util.LinkedHashSet<>(legacyRunning);
-                    dispatchSnapshot = new ExecutorDispatchSnapshot(es.getSession().getId(),
+                    dispatchSnapshot = new ExecutorDispatchSnapshot(es.getSessionId(),
                             es.getMaxConcurrentDispatches(), false, false, running, running,
                             activeConversationTurnIds, protocolFeatures == null ? java.util.Set.of() : java.util.Set.copyOf(protocolFeatures),
-                            null, System.currentTimeMillis(), computingConversationTurnIds(json, activeConversationTurnIds));
+                            null, System.currentTimeMillis(), computingConversationTurnIds(json, activeConversationTurnIds, legacyLimit));
                 }
+                dispatchSnapshot=dispatchSnapshot.withAuthenticatedGeneration(es.getManagedPrincipal()==null?null:es.getManagedPrincipal().generation());
                 PresenceManager.SessionMutationResult heartbeatResult =
                         presenceManager.publishHeartbeat(es.getExecutorId(), es.getAgentId(),
-                                es.getSession().getId(), dispatchSnapshot, protocolFeatures,
+                                es.getSessionId(), dispatchSnapshot, protocolFeatures,
                                 json.getString("version"), json.getString("model"));
                 if (heartbeatResult == PresenceManager.SessionMutationResult.DELETED
                         || heartbeatResult == PresenceManager.SessionMutationResult.STALE_SESSION) {
@@ -299,13 +406,14 @@ public class InboundFrameRouter {
                 }
                 if (heartbeatResult == PresenceManager.SessionMutationResult.RETRY) {
                     log.warn("heartbeat publication deferred executorId={} sessionId={}",
-                            es.getExecutorId(), es.getSession().getId());
+                            es.getExecutorId(), es.getSessionId());
                     break;
                 }
                 ExecutorDispatchSnapshot publishedSnapshot = dispatchSnapshot;
                 java.util.Set<Long> publishedConversationIds = activeConversationTurnIds;
                 long heartbeatRevision = es.receivedHeartbeat();
-                dispatchService.recordRunningDispatches(es.getExecutorId(), runningDispatchIds(json));
+                dispatchService.recordRunningDispatches(es.getExecutorId(),
+                        runningDispatchIds(json, Math.max(50, dispatchSnapshot.capacity())));
                 Runnable sideEffects = () -> afterHeartbeat(es, json, publishedSnapshot,
                         publishedConversationIds, heartbeatRevision);
                 if (frameScheduler == null) sideEffects.run();
@@ -404,6 +512,25 @@ public class InboundFrameRouter {
                             json.getLongValue("turnId"),json.getIntValue("dispatchAttempt"),
                             json.getString("requestId"),json.getString("answerId"),json.getString("status"));
                 }
+                break;
+            case "CONVERSATION_TURN_USAGE":
+                if (json.getIntValue("conversationDeliveryProtocolVersion") != 1
+                        || json.getLongValue("conversationId") <= 0 || json.getLongValue("turnId") <= 0
+                        || json.getIntValue("dispatchAttempt") <= 0 || json.getLongValue("eventSeq") <= 0
+                        || !json.containsKey("chunkIndex") || json.getIntValue("chunkIndex") != 0
+                        || json.getJSONObject("usage") == null) {
+                    throw new SecurityException("invalid conversation usage receipt identity");
+                }
+                if (agentConversationService == null) {
+                    throw new IllegalStateException("conversation usage receiver unavailable");
+                }
+                agentConversationService.recordTurnUsage(es.getTenantId(), es.getExecutorId(),
+                        json.getLongValue("conversationId"), json.getLongValue("turnId"),
+                        com.aliyun.autowonder.aiusage.dto.ConversationTurnUsage.fromJson(json.getJSONObject("usage")),
+                        json.getInteger("dispatchAttempt"));
+                // Usage has its own frame identity and never consumes a terminal
+                // ACK or streamed-event receipt. Cumulative upsert makes replay safe.
+                confirmConversationDelivery(es, json);
                 break;
             case "CONVERSATION_TURN_ACK":
                 if (answerDeliveryService != null) answerDeliveryService.turnTerminated(es.getTenantId(),es.getExecutorId(),
@@ -522,6 +649,15 @@ public class InboundFrameRouter {
             ExecutorDispatchSnapshot dispatchSnapshot, java.util.Set<Long> activeConversationTurnIds,
             long heartbeatRevision) {
         if (!currentHeartbeat(es, heartbeatRevision)) return;
+        // Renew leases before auxiliary upgrade/catalog checks can block.
+        long started = System.nanoTime();
+        int inventoryLimit = Math.max(50, dispatchSnapshot.capacity());
+        var reportedRunningDispatchIds = runningDispatchIds(json, inventoryLimit);
+        boolean managed = executionOwnership != null
+                && executionOwnership.isManagedBinding(es.getTenantId(), es.getExecutorId());
+        if (!managed) dispatchService.renewActiveLeases(es.getTenantId(), es.getExecutorId(), reportedRunningDispatchIds);
+        long renewed = System.nanoTime();
+        if (!currentHeartbeat(es, heartbeatRevision)) return;
         if (restartService != null) restartService.onHeartbeat(es, json);
         if (updateService != null) {
             // Runs after recordVersion so the upgrade check reads the version just stored.
@@ -536,19 +672,19 @@ public class InboundFrameRouter {
         if (executorService != null) {
             executorService.persistHeartbeatIfNeeded(es.getExecutorId(), es.getTenantId());
         }
-        java.util.List<Long> reportedRunningDispatchIds = runningDispatchIds(json);
-        dispatchService.renewActiveLeases(es.getTenantId(), es.getExecutorId(),
-                reportedRunningDispatchIds);
-        // A slow lease update must not reconcile conversations from an obsolete inventory.
+        long persisted = System.nanoTime();
         if (!currentHeartbeat(es, heartbeatRevision)) return;
         if (dispatchSnapshot != null && dispatchSnapshot.inventoryReady()
+                && (!managed || (dispatchSnapshot.workerGeneration() != null
+                    && (dispatchSnapshot.hasPredecessorGeneration()
+                        || !dispatchSnapshot.runningDispatchIds().containsAll(dispatchSnapshot.ownedDispatchIds()))))
                 && dispatchSnapshot.inventoryError() == null && runtimeReconciler != null) {
             runtimeReconciler.request(es.getTenantId(), es.getExecutorId(), es.getAgentId(),
-                    es.getSession().getId());
+                    es.getSessionId());
         } else {
             drainScheduler.request(es.getAgentId());
         }
-        if (agentConversationService != null && activeConversationTurnIds != null) {
+        if (!managed && agentConversationService != null && activeConversationTurnIds != null) {
             if (es.consumeReplacementRecoveryPending()) {
                 agentConversationService.recoverInactiveTurnsForReplacedExecutor(
                         es.getTenantId(), es.getExecutorId(), activeConversationTurnIds);
@@ -560,6 +696,12 @@ public class InboundFrameRouter {
         if (providerModelCatalogService != null && reportedRunningDispatchIds != null
                 && reportedRunningDispatchIds.isEmpty()) {
             providerModelCatalogService.requestRefreshForExecutor(es.getExecutorId());
+        }
+        long finished = System.nanoTime();
+        if (finished - started >= 1_000_000_000L) {
+            log.info("slow heartbeat executorId={} leaseMs={} hooksAndPersistMs={} reconciliationMs={}",
+                    es.getExecutorId(), (renewed - started) / 1_000_000,
+                    (persisted - renewed) / 1_000_000, (finished - persisted) / 1_000_000);
         }
     }
 
@@ -606,16 +748,20 @@ public class InboundFrameRouter {
     private ExecutorDispatchSnapshot dispatchSnapshot(ExecutorSession es, JSONObject json) {
         Object capacityValue = json.get("maxConcurrentDispatches");
         if (!(capacityValue instanceof Number capacityNumber)
-                || capacityNumber.intValue() < 1 || capacityNumber.intValue() > 50) {
+                || capacityNumber.intValue() < 1 || capacityNumber.intValue() > PresenceManager.MAX_CAPACITY) {
             throw new IllegalArgumentException("INVALID_MAX_CONCURRENT_DISPATCHES");
         }
         Object readyValue = json.get("dispatchInventoryReady");
         if (!(readyValue instanceof Boolean ready)) {
             throw new IllegalArgumentException("DISPATCH_INVENTORY_READY_MISSING");
         }
-        java.util.Set<Long> running = requiredLongSet(json, "runningDispatchIds", 50);
-        java.util.Set<Long> owned = requiredLongSet(json, "ownedDispatchIds", 1000);
-        java.util.Set<Long> conversations = requiredLongSet(json, "runningConversationTurnIds", 50);
+        int capacity = capacityNumber.intValue();
+        // The inventory arrays scale with the configured capacity, with the historical floors kept.
+        int runningLimit = Math.max(50, capacity);
+        int ownedLimit = Math.max(1000, capacity);
+        java.util.Set<Long> running = requiredLongSet(json, "runningDispatchIds", runningLimit);
+        java.util.Set<Long> owned = requiredLongSet(json, "ownedDispatchIds", ownedLimit);
+        java.util.Set<Long> conversations = requiredLongSet(json, "runningConversationTurnIds", runningLimit);
         String inventoryError = json.getString("dispatchInventoryError");
         boolean overflow = "OWNED_DISPATCH_LIMIT_EXCEEDED".equals(inventoryError);
         if (overflow) {
@@ -630,16 +776,16 @@ public class InboundFrameRouter {
                 throw new IllegalArgumentException("RUNNING_DISPATCH_NOT_OWNED");
             }
         }
-        return new ExecutorDispatchSnapshot(es.getSession().getId(), capacityNumber.intValue(), true, ready,
+        return new ExecutorDispatchSnapshot(es.getSessionId(), capacity, true, ready,
                 running, owned, conversations, java.util.Set.copyOf(protocolFeatures(json)), inventoryError,
-                System.currentTimeMillis(), computingConversationTurnIds(json, conversations));
+                System.currentTimeMillis(), computingConversationTurnIds(json, conversations, runningLimit));
     }
 
-    private java.util.Set<Long> computingConversationTurnIds(JSONObject json, java.util.Set<Long> owners) {
+    private java.util.Set<Long> computingConversationTurnIds(JSONObject json, java.util.Set<Long> owners, int maxSize) {
         var features = protocolFeatures(json);
         if (features == null || !features.contains(ExecutorDispatchSnapshot.COMPUTE_INVENTORY_FEATURE)) return null;
         try {
-            var computing = requiredLongSet(json, "computingConversationTurnIds", 50);
+            var computing = requiredLongSet(json, "computingConversationTurnIds", maxSize);
             // Integer IDs only: do not truncate floating-point input into a valid identity.
             var raw = json.getJSONArray("computingConversationTurnIds");
             for (Object id : raw) {
@@ -677,7 +823,7 @@ public class InboundFrameRouter {
         }
     }
 
-    private java.util.List<Long> runningDispatchIds(JSONObject json) {
+    private java.util.List<Long> runningDispatchIds(JSONObject json, int maxSize) {
         if (!json.containsKey("runningDispatchIds")) {
             return null;
         }
@@ -686,7 +832,7 @@ public class InboundFrameRouter {
             return null;
         }
         java.util.List<Long> ids = new java.util.ArrayList<>();
-        for (int i = 0; i < raw.size() && i < 50; i++) {
+        for (int i = 0; i < raw.size() && i < maxSize; i++) {
             Object valueAtIndex = raw.get(i);
             if (!(valueAtIndex instanceof Number number)) {
                 return null;
@@ -701,15 +847,19 @@ public class InboundFrameRouter {
     }
 
     private java.util.Set<Long> activeConversationTurnIds(JSONObject json) {
+        return activeConversationTurnIds(json, 50);
+    }
+
+    private java.util.Set<Long> activeConversationTurnIds(JSONObject json, int maxSize) {
         if (json == null || (!json.containsKey("runningConversationTurnIds")
                 && !json.containsKey("runningConversationTurns"))) {
             return null;
         }
         java.util.Set<Long> ids = new java.util.LinkedHashSet<>();
-        collectLongArray(json.getJSONArray("runningConversationTurnIds"), ids);
+        collectLongArray(json.getJSONArray("runningConversationTurnIds"), ids, maxSize);
         com.aliyun.autowonder.json.JSONArray turns = json.getJSONArray("runningConversationTurns");
         if (turns != null) {
-            for (int i = 0; i < turns.size() && ids.size() < 50; i++) {
+            for (int i = 0; i < turns.size() && ids.size() < maxSize; i++) {
                 JSONObject turn = turns.getJSONObject(i);
                 if (turn == null) {
                     continue;
@@ -738,11 +888,11 @@ public class InboundFrameRouter {
         return features;
     }
 
-    private void collectLongArray(com.aliyun.autowonder.json.JSONArray raw, java.util.Set<Long> ids) {
+    private void collectLongArray(com.aliyun.autowonder.json.JSONArray raw, java.util.Set<Long> ids, int maxSize) {
         if (raw == null) {
             return;
         }
-        for (int i = 0; i < raw.size() && ids.size() < 50; i++) {
+        for (int i = 0; i < raw.size() && ids.size() < maxSize; i++) {
             Long id = raw.getLong(i);
             if (id != null && id > 0) {
                 ids.add(id);
@@ -811,7 +961,9 @@ public class InboundFrameRouter {
         receipt.put("dispatchAttempt", source.getIntValue("dispatchAttempt"));
         receipt.put("eventSeq", source.getLongValue("eventSeq"));
         receipt.put("chunkIndex", source.getIntValue("chunkIndex"));
-        Runnable send = () -> sendFrame(es, receipt, "conversation delivery receipt", source.getLongValue("turnId"));
+        // This callback already runs after commit. Queueing another synchronization
+        // here would miss the transaction manager's current callback snapshot.
+        Runnable send = () -> sendCommittedFrame(es, receipt, "conversation delivery receipt", source.getLongValue("turnId"));
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                     new org.springframework.transaction.support.TransactionSynchronization() {
@@ -822,8 +974,33 @@ public class InboundFrameRouter {
 
     private void sendFrame(ExecutorSession es, JSONObject frame, String frameName, long dispatchId) {
         if (frameScheduler != null && !frameScheduler.isCurrent(es)) return;
+        if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+                @Override public void afterCommit() { sendCommittedFrame(es,frame,frameName,dispatchId); }
+            });
+        } else sendCommittedFrame(es,frame,frameName,dispatchId);
+    }
+    private void sendCommittedFrame(ExecutorSession es,JSONObject frame,String frameName,long dispatchId) {
+        if(frameScheduler!=null && !frameScheduler.isCurrent(es)) return;
+        // A closed old transport cannot receive its reply. Leave the result
+        // decision and the client's existing durable replay protocol unchanged.
+        if (!es.getSession().isOpen()) {
+            log.debug("{} not sent dispatchId={} executorId={} reason=TRANSPORT_CLOSED",
+                    frameName, dispatchId, es.getExecutorId());
+            return;
+        }
         try {
             es.sendText(frame.toJSONString());
+        } catch (IllegalStateException e) {
+            // WebSocket close can win after the pre-send check. Only the
+            // concrete closed state makes this an expected transport race.
+            if (!es.getSession().isOpen()) {
+                log.debug("{} not sent dispatchId={} executorId={} reason=TRANSPORT_CLOSED",
+                        frameName, dispatchId, es.getExecutorId());
+                return;
+            }
+            log.warn("{} send failed dispatchId={} executorId={}",
+                    frameName, dispatchId, es.getExecutorId(), e);
         } catch (Exception e) {
             log.warn("{} send failed dispatchId={} executorId={}",
                     frameName, dispatchId, es.getExecutorId(), e);

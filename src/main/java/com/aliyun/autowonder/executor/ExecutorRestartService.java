@@ -24,6 +24,15 @@ import java.util.UUID;
 
 @Service
 public class ExecutorRestartService {
+    private com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService workerLifecycle;
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService runtimeOperations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void setWorkerLifecycle(com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService lifecycle,
+            com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService operations) {
+        workerLifecycle=lifecycle;runtimeOperations=operations;
+    }
+    public boolean managedAvailable() {return workerLifecycle!=null&&workerLifecycle.available();}
+    public boolean managedAvailable(ExecutorDO binding) {return workerLifecycle!=null&&workerLifecycle.available(binding);}
     private final ExecutorDao dao;
     private final ExecutorRegistry registry;
     private final PresenceManager presence;
@@ -31,6 +40,7 @@ public class ExecutorRestartService {
     private final SessionRegistry sessions;
     private final ExecutorLaunchConfigService launchConfigs;
     private final PlatformBrandingService branding;
+    private ExecutorConcurrencyPolicy concurrencyPolicy;
     private static final Logger log = LoggerFactory.getLogger(ExecutorRestartService.class);
     private static final Set<String> ACTIVE = Set.of("REQUESTED", "WAITING_IDLE", "UPDATING", "RESTARTING");
 
@@ -40,6 +50,8 @@ public class ExecutorRestartService {
         this.dao = dao; this.registry = registry; this.presence = presence; this.redis = redis; this.sessions = sessions;
         this.launchConfigs = launchConfigs; this.branding = branding;
     }
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setConcurrencyPolicy(ExecutorConcurrencyPolicy policy) { concurrencyPolicy = policy; }
     static String key(long id) { return "exec:restart:" + id; }
     static String lock(long id) { return "exec:restart-lock:" + id; }
 
@@ -58,6 +70,12 @@ public class ExecutorRestartService {
         if (version == null) throw BizException.keyed(ErrorCode.PARAM_INVALID,
                 "executor.config.version_required", null, "缺少启动配置版本号");
         var config = launchConfigs.requireCompleteConfig(id, tenantId, version);
+        var binding=dao.findById(id);
+        if(binding!=null && "managed".equals(binding.getManagementMode())) {
+            if(!Objects.equals(binding.getTenantId(),tenantId))throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
+            return managedRequest(binding,userId,false,version,restartMode,
+                    Boolean.TRUE.equals(config.runtimeVersionPinned)?config.runtimeVersion:null,true);
+        }
         JSONObject launch = new JSONObject(true);
         String targetVersion = Boolean.TRUE.equals(config.runtimeVersionPinned) ? config.runtimeVersion : presence.currentVersion(id);
         launch.put("runtimeVersion", targetVersion == null || targetVersion.isBlank() ? branding.recommendedRuntimeVersion() : targetVersion);
@@ -65,7 +83,9 @@ public class ExecutorRestartService {
         launch.put("daemonName", config.daemonName);
         launch.put("debug", Boolean.TRUE.equals(config.debug));
         launch.put("memoryMode", config.memoryMode);
-        launch.put("maxConcurrentDispatches", ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(config.maxConcurrentDispatches));
+        int savedConcurrency = ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(config.maxConcurrentDispatches);
+        launch.put("maxConcurrentDispatches", concurrencyPolicy == null || binding == null
+                ? savedConcurrency : concurrencyPolicy.effective(binding, savedConcurrency));
         launch.put("model", config.model);
         launch.put("reasoningEffort", config.reasoningEffort);
         launch.put("contextWindow", config.contextWindow);
@@ -76,6 +96,13 @@ public class ExecutorRestartService {
     private JSONObject request(long id, long tenantId, long userId, boolean update, JSONObject launch, Integer version, String restartMode) {
         ExecutorDO executor = dao.findById(id);
         if (executor == null || !Objects.equals(executor.getTenantId(), tenantId)) throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
+        if("managed".equals(executor.getManagementMode()))return managedRequest(executor,userId,update,version,restartMode,null,launch!=null);
+        if (executor.getManagementMode() != null && !"legacy".equals(executor.getManagementMode()))
+            throw BizException.keyed(
+                    ErrorCode.PARAM_INVALID,
+                    "runtime.control.use_instance",
+                    null,
+                    "managed lifecycle requires instance operation");
         if (!registry.isOnline(id)) throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.restart.offline", null, "执行器离线，无法远程重启");
         String feature = launch != null ? "EXECUTOR_LAUNCH_COMMAND_V1" : update ? "EXECUTOR_UPDATE_RESTART_V1" : "EXECUTOR_RESTART_V1";
         if (launch != null && !presence.supportsProtocolFeature(id, feature)) throw BizException.keyed(ErrorCode.PARAM_INVALID,
@@ -119,8 +146,56 @@ public class ExecutorRestartService {
         return response(result);
     }
 
+    private JSONObject managedRequest(ExecutorDO binding,long user,boolean update,Integer version,String mode,String requestedRelease,boolean apply) {
+        if(workerLifecycle==null || runtimeOperations==null)throw new IllegalStateException("managed lifecycle unavailable");
+        var current=workerLifecycle.current(binding);var target=workerLifecycle.selected(binding,update,requestedRelease);
+        if(target==null || current==null)throw new IllegalStateException("signed runtime release unavailable");
+        com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO operation=null;
+        if(!target.digest().equals(current.digest()) || !target.releaseKey().equals(current.releaseKey())) {
+            // Explicit update/pin uses the existing signed instance upgrade, with its own safe idle policy.
+            var upgrade=runtimeOperations.requestUpgradeForBinding(binding,target.releaseKey());
+            if(upgrade.getRequestId()!=null) operation=workerLifecycle.find(binding.getTenantId(),binding.getRuntimeInstanceId(),upgrade.getRequestId(),binding.getId());
+        }
+        if(operation==null) operation=workerLifecycle.restart(binding,version,Objects.toString(mode,""),"restart-"+UUID.randomUUID());
+        JSONObject state=new JSONObject(true);state.put("requestId",operation.getRequestId());state.put("status",managedStatus(operation.getPhase()));
+        state.put("message","已发送，等待客户端响应");state.put("messageOrigin","SYSTEM");state.put("issuedAt",Instant.now().toString());
+        state.put("update",update);state.put("requestedBy",user);state.put("previousStartedAt",binding.getLastStartedAt()==null?null:binding.getLastStartedAt().getTime());
+        state.put("runtimeInstanceId",binding.getRuntimeInstanceId().toString());state.put("scope","UPGRADE".equals(operation.getOperationType())?"INSTANCE":"BINDING");
+        state.put("operationType",operation.getOperationType());state.put("targetRuntimeVersion",operation.getTargetRelease());state.put("managedTenantId",binding.getTenantId());
+        if(apply)state.put("launchConfigVersion",version);if(mode!=null)state.put("restartMode",mode);
+        save(binding.getId(),state);return response(state);
+    }
+    private static String managedStatus(String phase) {
+        return switch(phase) {case "COMMITTED"->"COMPLETED";case "FAILED","ROLLED_BACK"->"FAILED";
+            case "STAGING","WAITING_FOR_IDLE"->"WAITING_IDLE";case "DRAINING","SWITCHING","VERIFYING"->"RESTARTING";default->"REQUESTED";};
+    }
+    private JSONObject managedState(long id,JSONObject state) {
+        if(state==null || !state.containsKey("managedTenantId"))return state;
+        if(workerLifecycle==null)throw new IllegalStateException("managed lifecycle unavailable");
+        var operation=workerLifecycle.find(state.getLongValue("managedTenantId"),Long.parseLong(state.getString("runtimeInstanceId")),state.getString("requestId"),id);
+        String status=managedStatus(operation.getPhase());
+        boolean verifyRestart = "COMPLETED".equals(status) && "RESTART".equals(operation.getOperationType())
+                && !Boolean.TRUE.equals(state.getBoolean("managedRestartReady"));
+        if (verifyRestart && !workerLifecycle.bindingRestartReady(operation)) status="RESTARTING";
+        state.put("status",status);state.put("targetRuntimeVersion",operation.getTargetRelease());
+        if (verifyRestart && "COMPLETED".equals(status)) {
+            state.put("managedRestartReady",true);
+            // Keep the historical result until the original TTL without replacing a newer request.
+            redis.eval("""
+                    local value = redis.call('get', KEYS[1])
+                    local ttl = redis.call('pttl', KEYS[1])
+                    if ttl > 0 and cjson.decode(value).requestId == ARGV[1] then
+                      redis.call('psetex', KEYS[1], ttl, ARGV[2])
+                      return 1
+                    end
+                    return 0
+                    """,List.of(key(id)),List.of(state.getString("requestId"),state.toJSONString()));
+        }
+        return state;
+    }
+
     public JSONObject status(long id) {
-        return response(readState(id));
+        return response(managedState(id,readState(id)));
     }
 
     /**
@@ -137,7 +212,7 @@ public class ExecutorRestartService {
         for (int index = 0; index < distinct.size(); index++) {
             byte[] raw = index < raws.size() ? raws.get(index) : null;
             JSONObject state = parseStateSafely(distinct.get(index), raw, now);
-            if (state != null) result.put(distinct.get(index), response(state));
+            if (state != null) result.put(distinct.get(index), response(managedState(distinct.get(index),state)));
         }
         return result;
     }
@@ -172,6 +247,7 @@ public class ExecutorRestartService {
     public void onResult(ExecutorSession session, JSONObject frame) {
         long id = session.getExecutorId();
         JSONObject current = readState(id);
+        if(current!=null && current.containsKey("managedTenantId"))return;
         if (current == null || !Objects.equals(current.getString("requestId"), frame.getString("requestId")) || !ACTIVE.contains(current.getString("status"))) return;
         String status = frame.getString("status");
         if (!Set.of("WAITING_IDLE", "UPDATING", "RESTARTING", "FAILED").contains(status)) return;
@@ -200,7 +276,7 @@ public class ExecutorRestartService {
         long id = session.getExecutorId();
         dao.updateLastStartedAt(id, session.getTenantId(), Date.from(started));
         JSONObject current = readState(id);
-        if (current == null || !ACTIVE.contains(current.getString("status")) || !Objects.equals(current.getString("requestId"), frame.getString("restartRequestId"))) return;
+        if (current == null || current.containsKey("managedTenantId") || !ACTIVE.contains(current.getString("status")) || !Objects.equals(current.getString("requestId"), frame.getString("restartRequestId"))) return;
         Long previous = current.getLong("previousStartedAt");
         if (previous != null && started.toEpochMilli() <= previous) return;
         if (current.containsKey("targetRuntimeVersion")
@@ -217,7 +293,7 @@ public class ExecutorRestartService {
 
     private static JSONObject response(JSONObject state) {
         if (state == null) return null;
-        JSONObject result = new JSONObject(state);
+        JSONObject result = new JSONObject(state);result.remove("managedTenantId");result.remove("managedRestartReady");
         if (!"SYSTEM".equals(state.getString("messageOrigin"))) return result;
         String key = switch (Objects.toString(state.getString("status"), "")) {
             case "REQUESTED" -> "executor.restart.requested";

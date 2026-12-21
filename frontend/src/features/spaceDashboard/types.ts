@@ -42,9 +42,13 @@ export interface SpaceDashboardDelivery {
   completedCount: number;
   /** 窗口内创建且当前未结束。 */
   inProgressCount: number;
+  /** 完成数 > 0 的空间按完成数降序、同值按空间 ID 升序，最多 10 条。 */
   topCompleted: SpaceDashboardCompletedRank[];
+  /** 窗口内完成数 > 0 的空间总数，可能大于列表长度。 */
   topCompletedTotal: number;
+  /** 统计范围内全部空间按完成数升序、同值按空间 ID 升序，最多 10 条（含 0 单）。 */
   bottomCompleted: SpaceDashboardCompletedRank[];
+  /** 统计范围内的全部空间总数（含 0 单），可能大于列表长度。 */
   bottomCompletedTotal: number;
 }
 
@@ -56,9 +60,13 @@ export interface SpaceDashboardCost {
   completedWorkitemCount: number;
   /** 交付窗口内全部类型的已完成数为 0 时为 null。 */
   perCompletedWorkitem: number | null;
+  /** Credits 消耗 > 0 的空间按消耗降序、同值按空间 ID 升序，最多 10 条。 */
   topCredits: SpaceDashboardCreditsRank[];
+  /** 窗口内 Credits 消耗 > 0 的空间总数，可能大于列表长度。 */
   topCreditsTotal: number;
+  /** Credits 消耗 > 0 的空间按消耗升序、同值按空间 ID 升序，最多 10 条。 */
   bottomCredits: SpaceDashboardCreditsRank[];
+  /** 窗口内 Credits 消耗 > 0 的空间总数，可能大于列表长度。 */
   bottomCreditsTotal: number;
 }
 

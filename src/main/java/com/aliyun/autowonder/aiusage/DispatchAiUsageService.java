@@ -26,6 +26,44 @@ public class DispatchAiUsageService {
     private static final String USAGE_ARTIFACT_LOGICAL_PATH = "observability/usage.json";
     private static final int BACKFILL_BATCH_SIZE = 200;
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ExecutionFenceVerifier executionFences;
+    public int recordManagedNativeTaskUsage(com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal worker,
+            long dispatch, String capsule, List<com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingNativeUsage> scopes,
+            List<TaskUsageReportRequest.TaskUsageEntry> entries) {
+        if (entries == null || entries.isEmpty() || entries.size() > DaemonTaskUsageController.MAX_USAGE_ENTRIES)
+            throw new SecurityException("native usage entries required");
+        var groups = new java.util.HashSet<List<String>>();
+        for (var entry : entries) {
+            if (entry == null || !("qoder".equals(entry.getProvider()) || "qodercn".equals(entry.getProvider()))
+                    || entry.getModel() == null || entry.getModel().isBlank() || entry.getModel().length() > 128
+                    || entry.getStepId() != null && entry.getStepId().length() > 64
+                    || entry.getCredits() == null || !Double.isFinite(entry.getCredits()) || entry.getCredits() < 0
+                    || nonzero(entry.getInputTokens()) || nonzero(entry.getOutputTokens()) || nonzero(entry.getCacheReadTokens())
+                    || nonzero(entry.getCacheWriteTokens()) || nonzero(entry.getReasoningTokens()))
+                throw new SecurityException("invalid native usage entry");
+            if (!groups.add(List.of(entry.getProvider(), normalize(entry.getModel()), entry.getStepId() == null ? "" : entry.getStepId())))
+                throw new SecurityException("duplicate native usage group");
+        }
+        int[] recorded = {0};
+        executionFences.executeNativeUsageReceipt(worker, capsule, dispatch, scopes, () -> {
+            var current = dispatchDao.findByIdForUpdate(worker.tenantId(), dispatch);
+            if (current == null || !java.util.Objects.equals(current.getTenantId(), worker.tenantId())
+                    || !java.util.Objects.equals(current.getExecutorId(), worker.executorId()))
+                throw new SecurityException("native usage dispatch unavailable");
+            recorded[0] = persistEntriesCommitted(current, null, entries, new Date());
+        });
+        return recorded[0];
+    }
+    private static boolean nonzero(Long value) { return value != null && value != 0; }
+    public int recordManagedTaskUsage(com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal worker,long dispatch,String capsule,List<TaskUsageReportRequest.TaskUsageEntry> entries) {
+        int[] recorded = {0};
+        executionFences.executeLifecycleReceipt(worker,capsule,dispatch,()->{
+            DispatchDO current=dispatchDao.findByIdForUpdate(worker.tenantId(),dispatch);
+            if(entries!=null && !entries.isEmpty()) recorded[0] = persistEntriesCommitted(current,null,entries,new Date());
+        });
+        return recorded[0];
+    }
     private final DispatchAiUsageDao usageDao;
     private final DispatchDao dispatchDao;
     private final ArtifactDao artifactDao;
@@ -53,6 +91,15 @@ public class DispatchAiUsageService {
 
     public void ingestArtifact(long tenantId, long workitemId, long dispatchId, Long artifactId,
                                String artifactName, String ossRef, byte[] content) {
+        ingestArtifact(tenantId,workitemId,dispatchId,artifactId,artifactName,ossRef,content,false);
+    }
+    public void ingestCompletionArtifact(long tenant,long owner,long dispatch,Long artifact,String name,String ref,byte[] bytes,long agent,
+            com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit) {
+        if(!isUsageArtifact(name))return;
+        permit.requireFile(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.USAGE,tenant,dispatch,agent,name,bytes);
+        ingestArtifact(tenant,owner,dispatch,artifact,name,ref,bytes,true);
+    }
+    private void ingestArtifact(long tenantId,long workitemId,long dispatchId,Long artifactId,String artifactName,String ossRef,byte[] content,boolean completionReceipt) {
         if (!isUsageArtifact(artifactName)) {
             return;
         }
@@ -75,7 +122,8 @@ public class DispatchAiUsageService {
                         artifactId, ossRef, workitemId, dispatchId);
                 return;
             }
-            persistEntries(dispatch, artifactId, entries, new Date());
+            if(completionReceipt)persistEntriesCommitted(dispatch,artifactId,entries,new Date());
+            else persistEntries(dispatch, artifactId, entries, new Date());
         } catch (RuntimeException ex) {
             log.warn("usage artifact ingest failed artifactId={} ossRef={} workitemId={} dispatchId={}",
                     artifactId, ossRef, workitemId, dispatchId, ex);
@@ -131,7 +179,13 @@ public class DispatchAiUsageService {
     }
 
     private int persistEntries(DispatchDO dispatch, Long artifactId,
-                               List<TaskUsageReportRequest.TaskUsageEntry> entries, Date usageAt) {
+                                List<TaskUsageReportRequest.TaskUsageEntry> entries, Date usageAt) {
+        if(managedWrites!=null && managedWrites.hasContext()) {
+            return managedWrites.commit(dispatch.getTenantId(),()->persistEntriesCommitted(dispatch,artifactId,entries,usageAt));
+        }
+        return persistEntriesCommitted(dispatch,artifactId,entries,usageAt);
+    }
+    private int persistEntriesCommitted(DispatchDO dispatch,Long artifactId,List<TaskUsageReportRequest.TaskUsageEntry> entries,Date usageAt) {
         for (TaskUsageReportRequest.TaskUsageEntry entry : entries) {
             String provider = normalize(entry.getProvider());
             String model = normalize(entry.getModel());

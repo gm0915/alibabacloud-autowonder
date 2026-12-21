@@ -14,6 +14,8 @@ import java.util.function.Supplier;
 
 @Service
 public class DispatchPauseService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedWriteGuard managedWrites;
 
     public enum CompletionDisposition {
         NOT_PAUSING,
@@ -32,6 +34,12 @@ public class DispatchPauseService {
     private PresenceManager presenceManager;
     private DispatchRuntimeEventDao runtimeEvents;
     private TransactionTemplate tx;
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setEventPublisher(org.springframework.context.ApplicationEventPublisher eventPublisher) {
+        this.eventPublisher = eventPublisher;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setRuntimeEvents(DispatchRuntimeEventDao runtimeEvents) {
@@ -94,6 +102,7 @@ public class DispatchPauseService {
     private DispatchDO requestWorkitemPause(DispatchDO stale, long tenantId, long userId) {
         boolean[] resend = {false};
         DispatchDO updated = inTransaction(() -> {
+            if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,ExecutionFenceVerifier.Target.workitem(stale.getWorkitemId()));
             recovery.lockWorkitemControl(stale);
             DispatchDO dispatch = dispatchDao.findById(stale.getId());
             if (dispatch == null || dispatch.getTenantId() != tenantId
@@ -168,6 +177,7 @@ public class DispatchPauseService {
             throw BizException.keyed(ErrorCode.CONFLICT, "dispatch.pause.invalid_state", new Object[0], "当前执行状态不能暂停");
         }
         DispatchDO updated = inTransaction(() -> {
+            if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
             if (recovery != null && dispatch.executionSourceType() == ExecutionSourceType.WORKITEM) {
                 recovery.lockWorkitemControl(dispatch);
             }
@@ -225,7 +235,15 @@ public class DispatchPauseService {
             if (recovery != null) recovery.recordPauseOutcome(dispatch, "CONFIRMED", null);
             return true;
         });
-        if (paused && owned != null) completeScheduledCancelIfReady(owned);
+        if (paused && owned != null) {
+            completeScheduledCancelIfReady(owned);
+            if (owned.executionSourceType() == ExecutionSourceType.WORKITEM
+                    && owned.getWorkitemId() != null && eventPublisher != null) {
+                eventPublisher.publishEvent(
+                        new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                                tenantId, owned.getWorkitemId(), "DISPATCH_PAUSED"));
+            }
+        }
         return paused;
     }
 

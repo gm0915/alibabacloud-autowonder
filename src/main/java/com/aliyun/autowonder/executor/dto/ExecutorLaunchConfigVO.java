@@ -15,6 +15,8 @@ public class ExecutorLaunchConfigVO {
     private String contextWindow;
     private String memoryMode;
     private Integer maxConcurrentDispatches;
+    /** Highest concurrency this executor can currently apply; null when the version cannot be judged offline. */
+    private Integer maxConcurrentDispatchesCeiling;
     private String runtimeVersion;
     private Boolean runtimeVersionPinned;
     private String workspaceRoot;

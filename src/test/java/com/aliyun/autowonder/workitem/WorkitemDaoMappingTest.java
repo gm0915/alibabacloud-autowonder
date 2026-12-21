@@ -159,7 +159,7 @@ class WorkitemDaoMappingTest {
     }
 
     @Test
-    void squadFiltersRenderAttributionExistsOnBothListAndCount() throws Exception {
+    void squadFiltersMaterializeDeduplicatedAttributionOnListAndCount() throws Exception {
         for (String databaseId : java.util.List.of("autowonder-source-aware", "autowonder-legacy")) {
             var configuration = new org.apache.ibatis.session.Configuration();
             configuration.setDatabaseId(databaseId);
@@ -173,7 +173,7 @@ class WorkitemDaoMappingTest {
             params.put("pendingDecisionOnly", false);
             params.put("squadIds", java.util.List.of(11L, 12L));
 
-            for (String statement : java.util.List.of("list", "count")) {
+            for (String statement : java.util.List.of("list", "count", "listExtended", "countExtended")) {
                 var mapped = configuration.getMappedStatement(WorkitemDao.class.getName() + "." + statement);
                 String sql = mapped.getBoundSql(params).getSql().replaceAll("\\s+", " ");
 
@@ -183,10 +183,15 @@ class WorkitemDaoMappingTest {
                         databaseId + " must bind the selected squad ids");
                 assertTrue(sql.contains("sq.is_deleted = 0 AND sq.status = 0"),
                         databaseId + " must only attribute enabled squads");
-                assertTrue(sql.contains("c.channel IN ('WORKITEM_CLARIFICATION', 'WORKITEM_PRD')"),
-                        databaseId + " must only count clarification and PRD conversations");
+                assertTrue(sql.contains("c.channel = 'WORKITEM_CLARIFICATION'"));
+                assertTrue(sql.contains("c.channel = 'WORKITEM_PRD'"));
+                assertFalse(sql.contains("c.channel IN"), "single channels must permit workitem index lookups");
+                assertFalse(sql.contains("STRAIGHT_JOIN"), "unfiltered lists must materialize attribution once");
                 assertTrue(sql.contains("c.biz_ref_type = 'WORKITEM'"), databaseId + " must scope conversations to workitems");
-                assertTrue(sql.contains("c.biz_ref_id = w.id"), databaseId + " must match the conversation workitem");
+                assertTrue(sql.contains("squad_workitem.workitem_id = w.id"));
+                assertTrue(sql.contains(" UNION "));
+                assertFalse(sql.contains("d.tenant_id = w.tenant_id"));
+                assertFalse(sql.contains("c.tenant_id = w.tenant_id"));
                 assertEquals("autowonder-source-aware".equals(databaseId),
                         sql.contains("c.deleted_at IS NULL"),
                         databaseId + " must ignore soft-deleted conversations only where the column exists");
@@ -210,7 +215,49 @@ class WorkitemDaoMappingTest {
     }
 
     @Test
-    void unassignedSquadRendersTwoNotExistsWithoutSquadIds() throws Exception {
+    void selectiveSquadQueriesBindCandidateFiltersForBothSchemas() throws Exception {
+        for (String databaseId : java.util.List.of("autowonder-source-aware", "autowonder-legacy")) {
+            var configuration = new org.apache.ibatis.session.Configuration();
+            configuration.setDatabaseId(databaseId);
+            try (var input = getClass().getResourceAsStream("/mapping/WorkitemDao.xml")) {
+                new org.apache.ibatis.builder.xml.XMLMapperBuilder(input, configuration,
+                        "mapping/WorkitemDao.xml", configuration.getSqlFragments()).parse();
+            }
+            var selectors = java.util.List.<java.util.Map<String, Object>>of(
+                    java.util.Map.of("keyword", "12780", "keywordId", 12780L),
+                    java.util.Map.of("keyword", "%' OR 1=1 --"),
+                    java.util.Map.of("statusNodeId", 3L),
+                    java.util.Map.of("createdFrom", java.time.Instant.parse("2026-01-01T00:00:00Z")),
+                    java.util.Map.of("createdTo", java.time.Instant.parse("2026-02-01T00:00:00Z")));
+            for (var selector : selectors) {
+                for (boolean unassigned : java.util.List.of(false, true)) {
+                    var params = new java.util.HashMap<String, Object>(selector);
+                    params.put("tenantId", 7L);
+                    params.put("currentUserId", 42L);
+                    params.put("pendingDecisionOnly", false);
+                    params.put("unassignedSquad", unassigned);
+                    if (!unassigned) params.put("squadIds", java.util.List.of(1L));
+                    for (String statement : java.util.List.of("list", "count", "listExtended", "countExtended")) {
+                        var bound = configuration.getMappedStatement(WorkitemDao.class.getName() + "." + statement)
+                                .getBoundSql(params);
+                        String sql = bound.getSql().replaceAll("\\s+", " ");
+                        assertTrue(sql.contains("STRAIGHT_JOIN dispatch d FORCE INDEX (idx_workitem) ON d.workitem_id = candidate_workitem.id"));
+                        assertTrue(sql.contains("STRAIGHT_JOIN agent_conversation c FORCE INDEX (idx_biz_ref) ON c.biz_ref_id = candidate_workitem.id"));
+                        assertEquals(unassigned, sql.contains("AND squad_workitem.workitem_id IS NULL"));
+                        assertFalse(sql.contains("%' OR 1=1 --"), "candidate keywords must remain bound parameters");
+                        String key = selector.containsKey("keywordId") ? "keywordId" : selector.keySet().iterator().next();
+                        long expected = key.equals("keyword") ? 12 : 4;
+                        assertEquals(expected, bound.getParameterMappings().stream()
+                                        .filter(mapping -> mapping.getProperty().equals(key)).count(),
+                                "the outer query and all three attribution branches must use the same filter");
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    void unassignedSquadUsesLeftJoinWithoutSquadIds() throws Exception {
         var configuration = new org.apache.ibatis.session.Configuration();
         configuration.setDatabaseId("autowonder-source-aware");
         try (var input = getClass().getResourceAsStream("/mapping/WorkitemDao.xml")) {
@@ -223,11 +270,12 @@ class WorkitemDaoMappingTest {
         params.put("pendingDecisionOnly", false);
         params.put("unassignedSquad", true);
 
-        for (String statement : java.util.List.of("list", "count")) {
+        for (String statement : java.util.List.of("list", "count", "listExtended", "countExtended")) {
             var mapped = configuration.getMappedStatement(WorkitemDao.class.getName() + "." + statement);
             String sql = mapped.getBoundSql(params).getSql().replaceAll("\\s+", " ");
 
-            assertTrue(sql.contains("AND NOT EXISTS ("), "unassigned squad must exclude attributed workitems");
+            assertTrue(sql.contains("LEFT JOIN ("));
+            assertTrue(sql.contains("AND squad_workitem.workitem_id IS NULL"));
             assertTrue(sql.contains("FROM dispatch d"));
             assertTrue(sql.contains("FROM agent_conversation c"));
             assertFalse(sql.contains("sm.squad_id IN"), "unassigned squad must not constrain the squad ids");
@@ -273,13 +321,17 @@ class WorkitemDaoMappingTest {
                     """);
             statement.execute("""
                     INSERT INTO dispatch (tenant_id,source_type,workitem_id,agent_id,status,is_deleted) VALUES
-                    (7,'WORKITEM',1,101,'PENDING',0),(7,'SCHEDULED_TASK_RUN',2,101,'SUCCEEDED',0),
+                    (7,'WORKITEM',1,101,'PENDING',0),(7,'WORKITEM',1,101,'SUCCEEDED',0),
+                    (7,'WORKITEM',NULL,101,'SUCCEEDED',0),(7,'SCHEDULED_TASK_RUN',2,101,'SUCCEEDED',0),
                     (7,'WORKITEM',4,102,'SUCCEEDED',0),(7,'WORKITEM',5,103,'RUNNING',0),
                     (7,'WORKITEM',7,101,'SUCCEEDED',1),(8,'WORKITEM',8,101,'SUCCEEDED',0)
                     """);
             statement.execute("""
                     INSERT INTO agent_conversation (tenant_id,agent_id,channel,biz_ref_type,biz_ref_id,archived_at,deleted_at) VALUES
                     (7,101,'WORKITEM_CLARIFICATION','WORKITEM',3,'2026-01-02 00:00:00',NULL),
+                    (7,101,'WORKITEM_PRD','WORKITEM',1,NULL,NULL),
+                    (7,101,'PLATFORM_INTERNAL','WORKITEM',6,NULL,NULL),
+                    (7,101,'WORKITEM_PRD','WORKITEM',NULL,NULL,NULL),
                     (7,101,'WORKITEM_PRD','WORKITEM',8,NULL,'2026-01-02 00:00:00')
                     """);
         }

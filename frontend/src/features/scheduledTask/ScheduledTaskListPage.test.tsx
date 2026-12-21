@@ -6,13 +6,16 @@ import { i18n } from '@/shared/i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { message } from 'antd';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { ScheduledTaskListPage } from './ScheduledTaskListPage';
+
+const display = vi.hoisted(() => ({ isMobile: false }));
+vi.mock('@/shared/layout/DisplayModeProvider', () => ({ useDisplayMode: () => display }));
 
 const TASK = { id: 7, name: '凌晨回归', squadId: 1, initialAgentId: 11, status: 'ACTIVE', scheduleType: 'CRON', cronExpression: '0 0 2 * * *', timezone: 'Asia/Shanghai', nextFireAt: '2026-08-12T18:00:00Z', version: 3 };
 
@@ -60,6 +63,21 @@ function renderList(accessLevel: 'READ_ONLY' | 'READ_WRITE') {
   return render(<QueryClientProvider client={queryClient}><MemoryRouter><ScheduledTaskListPage /></MemoryRouter></QueryClientProvider>);
 }
 
+function renderListRoutes() {
+  useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={['/scheduled-tasks']}>
+        <Routes>
+          <Route path="/scheduled-tasks" element={<ScheduledTaskListPage />} />
+          <Route path="/scheduled-tasks/:id" element={<div>定时任务详情页</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 async function confirmPopconfirm(user: ReturnType<typeof userEvent.setup>) {
   const titles = await screen.findAllByText('删除后不再调度，且不可恢复');
   const popup = titles[titles.length - 1].closest('.ant-popconfirm') ?? document;
@@ -85,6 +103,10 @@ describe('ScheduledTaskListPage', () => {
     render(<QueryClientProvider client={queryClient}><MemoryRouter><ScheduledTaskListPage /></MemoryRouter></QueryClientProvider>);
 
     expect(await screen.findByText('凌晨回归')).toBeInTheDocument();
+    // 无固定列时 rc-table 仍是 auto 布局，这里显式固定布局并给出横向滚动宽度，省略才会生效。
+    const fixedTable = Array.from(document.querySelectorAll('table')).find((table) => (table as HTMLTableElement).style.tableLayout === 'fixed') as HTMLTableElement | undefined;
+    expect(fixedTable?.style.width).toBe('940px');
+    expect(document.querySelector('.ant-table-content') ?? document.querySelector('.ant-table-body')).not.toBeNull();
     expect(screen.getByText('启用中')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '立即运行' })).toBeInTheDocument();
     expect(await screen.findByText('成功')).toBeInTheDocument();
@@ -195,6 +217,71 @@ describe('ScheduledTaskListPage', () => {
     expect(await screen.findByText('定时需求A')).toBeInTheDocument();
     expect(await screen.findByRole('tab', { name: /定时工单$/ })).toHaveAttribute('aria-selected', 'true');
     expect(requests[0]).toContain('scheduledStart=ALL');
+  });
+
+  it('opens the task detail from the desktop task name', async () => {
+    const user = userEvent.setup();
+    server.use(...readHandlers());
+
+    renderListRoutes();
+
+    await user.click(await screen.findByText('凌晨回归'));
+    expect(await screen.findByText('定时任务详情页')).toBeInTheDocument();
+  });
+
+  it('confirms run-now and delete actions from the task list', async () => {
+    const user = userEvent.setup();
+    let runNowBody: { version?: number; requestId?: string } | null = null;
+    let deletedUrl: string | null = null;
+    const successSpy = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+    server.use(
+      ...readHandlers(),
+      http.post('/api/scheduled-tasks/7/run-now', async ({ request }) => {
+        runNowBody = await request.json() as { version?: number; requestId?: string };
+        return HttpResponse.json({ success: true, code: '0', message: '', data: { id: 500, scheduledTaskId: 7, status: 'QUEUED' } });
+      }),
+      http.delete('/api/scheduled-tasks/7', ({ request }) => {
+        deletedUrl = request.url;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: null });
+      }),
+    );
+
+    renderListRoutes();
+
+    await user.click(await screen.findByRole('button', { name: '立即运行' }));
+    const runTitles = await screen.findAllByText('立即创建一次运行实例？');
+    const runPopup = runTitles[runTitles.length - 1].closest('.ant-popconfirm') ?? document;
+    const runButtons = runPopup.querySelectorAll('.ant-popconfirm-buttons button');
+    expect(runButtons.length).toBeGreaterThan(0);
+    await user.click(runButtons[runButtons.length - 1] as HTMLButtonElement);
+    await waitFor(() => {
+      expect(runNowBody).not.toBeNull();
+      expect(runNowBody?.version).toBe(3);
+      expect(runNowBody?.requestId).toBeTruthy();
+    });
+
+    await user.click(screen.getByRole('button', { name: '删除' }));
+    await confirmPopconfirm(user);
+    await waitFor(() => expect(deletedUrl).toContain('/api/scheduled-tasks/7'));
+    expect(deletedUrl).toContain('version=3');
+    expect(successSpy).toHaveBeenCalledWith('定时任务已删除');
+    successSpy.mockRestore();
+  });
+
+  it('opens the task detail when a mobile row is tapped', async () => {
+    display.isMobile = true;
+    try {
+      const user = userEvent.setup();
+      server.use(...readHandlers());
+
+      renderListRoutes();
+
+      await screen.findByText('凌晨回归');
+      await user.click(screen.getByText('启用中'));
+      expect(await screen.findByText('定时任务详情页')).toBeInTheDocument();
+    } finally {
+      display.isMobile = false;
+    }
   });
 });
 

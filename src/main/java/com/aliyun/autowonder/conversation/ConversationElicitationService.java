@@ -51,6 +51,7 @@ public class ConversationElicitationService {
 
     private static final String TURN_STATUS_PROCESSING = "PROCESSING";
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedConversationReceiptService managedReceipts;
     private final AgentConversationElicitationDao elicitationDao;
     private final AgentConversationDao convDao;
     private final ConversationTransport transport;
@@ -120,6 +121,15 @@ public class ConversationElicitationService {
         return null;
     }
 
+    /** Non-action receipt can settle only the already committed question of this exact turn. */
+    public void settleReceipt(long tenant,long conversation,long turn,String payload) {
+        var root=JSON.parseObject(payload);var data=root==null?null:root.getJSONObject("data");
+        String request=data==null?null:data.getString("requestId");
+        var existing=request==null?null:elicitationDao.findByRequestId(tenant,conversation,request);
+        if(existing==null || !Long.valueOf(turn).equals(existing.getTurnId()))throw new SecurityException("resolved receipt has no matching original question");
+        onEvent(tenant,conversation,turn,EVENT_RESOLVED,payload);
+    }
+
     private String openPending(long tenantId, long conversationId, long turnId, String requestId,
             JSONObject data) {
         AgentConversationElicitationDO record = new AgentConversationElicitationDO();
@@ -146,6 +156,7 @@ public class ConversationElicitationService {
         }
         // 幂等靠 uk_conv_request 的 INSERT IGNORE，不在热路径上多一次查询。
         int inserted = elicitationDao.insertIfAbsent(record);
+        if(managedReceipts!=null)managedReceipts.freezeQuestion(tenantId,conversationId,requestId,inserted==1);
         if (STATUS_CANCELED.equals(record.getStatus())) {
             boolean settled = inserted == 1 || elicitationDao.settleIfPending(tenantId, conversationId,
                     requestId, STATUS_CANCELED, null) == 1;

@@ -42,6 +42,19 @@ class RuntimeVersionTest {
     }
 
     @Test
+    void recommendedVersionsUpgradeOnlyOlderInstancesWithoutDowngrade() {
+        assertTrue(RuntimeVersion.isBehind("0.3.61", "0.3.63"));
+        assertTrue(RuntimeVersion.isBehind("0.3.62", "0.3.63"));
+        assertFalse(RuntimeVersion.isBehind("0.3.63", "0.3.63"));
+        assertFalse(RuntimeVersion.isBehind("0.3.64", "0.3.63"));
+
+        assertTrue(RuntimeVersion.isBehind("0.4.13", "0.4.15"));
+        assertTrue(RuntimeVersion.isBehind("0.4.14", "0.4.15"));
+        assertFalse(RuntimeVersion.isBehind("0.4.15", "0.4.15"));
+        assertFalse(RuntimeVersion.isBehind("0.4.16", "0.4.15"));
+    }
+
+    @Test
     void refusesToOverflowOnAbsurdInput() {
         // 20 digits cannot be held as a positive long; the guard keeps comparison unknown instead of wrapping.
         assertTrue(RuntimeVersion.compare("99999999999999999999.0.0", "1.0.0").isEmpty());

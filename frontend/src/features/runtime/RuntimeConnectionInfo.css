@@ -1,0 +1,24 @@
+.aw-runtime-connection-installation {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.aw-runtime-connection-value {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.aw-runtime-connection-address-note {
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.aw-runtime-connection-guide {
+  padding-inline-start: 20px;
+}
+
+.aw-runtime-connection-guide li + li {
+  margin-top: 8px;
+}

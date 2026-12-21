@@ -97,7 +97,7 @@ export function WorkitemTagsEditor({
         autoFocus={autoFocus}
         style={{ width: '100%' }}
       />
-      <Typography.Text type={errorText ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
+      <Typography.Text type={errorText ? 'danger' : 'secondary'} style={{ fontSize: 'var(--aw-fs-table)' }}>
         {errorText ?? t('tags.count', { count: tags.length, max: MAX_WORKITEM_TAGS })}
       </Typography.Text>
       <Space>

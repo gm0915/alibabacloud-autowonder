@@ -12,6 +12,7 @@ public class AccessRequestVO {
     private Long tenantId;
     private Long requesterId;
     private String requesterName;
+    private String requesterEmail;
     private String requestedLevel;
     private String status;
     private Long reviewerId;

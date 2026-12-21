@@ -128,7 +128,9 @@ public class PlatformConversationService {
                 () -> turnDao.findActiveHistoryTurn(tenantId, conversationId));
 
         // 列表页不查这些：挂起卡片和命令快照都要额外读 Redis，逐会话查会白跑 N 次。
-        PlatformConversationVO vo = toVO(conv, userId);
+        Map<Long, AgentDO> agentCache = new HashMap<>();
+        PlatformConversationVO vo = toVO(conv, userId, agentCache);
+        vo.setCanContinue(continuationAvailable(conv, userId, cachedAgent(agentCache, conv.getAgentId())));
         vo.setTurns(turns);
         vo.setTurnsHasMore(page.hasMore());
         vo.setNextBeforeTurnId(page.nextBeforeTurnId());
@@ -316,10 +318,11 @@ public class PlatformConversationService {
             throw BizException.keyed(ErrorCode.PARAM_INVALID, "conversation.message_required", null, "消息内容不能为空");
         }
         AgentDO agent = requireUsableChief(tenantId, conv.getAgentId());
-        Long executorId = executorRouter.selectPlatform(tenantId, conv.getAgentId(),
-                agent.getOnlineVersionId(), conv.getExecutorId());
+        boolean managedContinuation=executorRouter.isManagedContinuation(conv);
+        Long executorId = managedContinuation ? executorRouter.selectContinuation(conv,true)
+                : executorRouter.selectPlatform(tenantId, conv.getAgentId(), agent.getOnlineVersionId(), conv.getExecutorId());
         if (executorId == null && !executorRouter.canQueueOnOwner(tenantId, conv.getAgentId(),
-                agent.getOnlineVersionId(), conv.getExecutorId(), true)) {
+                managedContinuation ? conv.getAgentVersionId() : agent.getOnlineVersionId(), conv.getExecutorId(), true)) {
             throw new IllegalStateException("RUNTIME_OFFLINE");
         }
         if (executorId != null && !executorId.equals(conv.getExecutorId())) {
@@ -425,6 +428,18 @@ public class PlatformConversationService {
         return Math.min(pageSize, MAX_PAGE_SIZE);
     }
 
+    private boolean continuationAvailable(AgentConversationDO conv,Long userId,AgentDO currentAgent) {
+        if(!accessService.isOwner(conv,userId) || conv.getArchivedAt()!=null || !STATUS_ACTIVE.equals(conv.getStatus())) return false;
+        try {
+            boolean managed=executorRouter.isManagedContinuation(conv);
+            Long version=managed?conv.getAgentVersionId():currentAgent==null?null:currentAgent.getOnlineVersionId();
+            if(version==null) return false;
+            if(managed) return executorRouter.selectContinuation(conv,true)!=null
+                    || executorRouter.canQueueOnOwner(conv.getTenantId(),conv.getAgentId(),version,conv.getExecutorId(),true);
+            return executorRouter.canStartPlatform(conv.getTenantId(),conv.getAgentId(),version)
+                    || executorRouter.canQueueOnOwner(conv.getTenantId(),conv.getAgentId(),version,conv.getExecutorId(),true);
+        } catch (IllegalStateException | IllegalArgumentException | com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.SessionIdentityMismatch unavailable) { return false; }
+    }
     private PlatformConversationVO toVO(AgentConversationDO conv, Long userId) {
         return toVO(conv, userId, new HashMap<>());
     }

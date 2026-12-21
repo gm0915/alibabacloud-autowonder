@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.insights.delivery;
 
 import org.junit.jupiter.api.Test;
+import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -14,7 +15,7 @@ class DeliveryAnalyticsCalculatorTest {
     static DeliveryAnalyticsData empty() {
         return new DeliveryAnalyticsData(List.of(),List.of(),List.of(),List.of(),List.of(),List.of());
     }
-    @Test void reopenedRoundsSubtractFinalHandoffAndAttributeFullDurationToStart() {
+    @Test void reopenedRoundsIgnoreManualReassignmentAndAttributeFullDurationToStart() {
         var events=List.of(
             event(1,"ASSIGN","HUMAN","HUMAN","AGENT","2026-10-10T10:00:00"),
             event(2,"ASSIGN","AGENT","AGENT","HUMAN","2026-10-11T10:00:00"),
@@ -29,12 +30,13 @@ class DeliveryAnalyticsCalculatorTest {
                 new Dispatch(1,1,LocalDateTime.parse("2026-10-10T10:00:00")),
                 new Dispatch(2,1,LocalDateTime.parse("2026-10-22T10:00:00"))),List.of(),List.of(),List.of(),List.of()),now,90);
         assertEquals(2,report.summary().delivered());
-        assertEquals(1,report.summary().humanTotal());
-        assertEquals(.5,report.summary().human());
-        assertEquals(1,report.summary().autonomous());
+        assertEquals(0,report.summary().humanTotal());
+        assertEquals(0d,report.summary().human());
+        assertEquals(1,report.summary().autonomous(),"The two handoffs in the first round must not affect the reopened round");
+        assertEquals(1,report.summary().autonomousRequirements());
         assertEquals(132,report.summary().duration());
         assertEquals(2,report.weeks().stream().mapToLong(w->w.metrics().durationSamples()).sum());
-        assertEquals(1,report.weeks().stream().mapToLong(w->w.metrics().humanTotal()).sum());
+        assertEquals(0,report.weeks().stream().mapToLong(w->w.metrics().humanTotal()).sum());
         assertTrue(report.weeks().getFirst().partial(),"The 90-day window starts mid-week and is truncated");
         var last=report.weeks().getLast();
         assertTrue(last.partial(),"The current week has not ended yet");
@@ -62,6 +64,81 @@ class DeliveryAnalyticsCalculatorTest {
         assertEquals(1,report.summary().autonomous(),"Only the round with its own formal dispatch is autonomous");
         assertEquals(1,report.summary().autonomousRequirements());
         assertEquals(1,report.weeks().stream().mapToLong(w->w.metrics().autonomous()).sum());
+    }
+
+    @Test void countsOnlyHumanCommentsAndKeepsGuidanceAndReassignmentOnlyRoundsAutonomous() {
+        var t=now.minusDays(4);
+        var comment = new Event(2,1,"COMMENT","HUMAN",null,null,null,t.plusMinutes(1));
+        var events=List.of(
+            new Event(1,1,"ASSIGN","HUMAN",null,"AGENT",null,t),
+            comment, comment,
+            new Event(2,1,"GUIDANCE","HUMAN",null,null,null,t.plusMinutes(2)),
+            new Event(3,1,"ASSIGN","HUMAN","HUMAN","AGENT","COMMENT_REWORK",t.plusMinutes(3)),
+            new Event(4,1,"ASSIGN","HUMAN","AGENT","AGENT",null,t.plusMinutes(4)),
+            new Event(4,1,"REASSIGN","HUMAN",null,"AGENT",null,t.plusMinutes(4)),
+            new Event(5,1,"REASSIGN","HUMAN",null,"AGENT",null,t.plusMinutes(5)),
+            new Event(6,1,"STATUS_CHANGE","SYSTEM","IN_PROGRESS","DONE",null,now.minusHours(6)),
+            new Event(7,1,"COMMENT","HUMAN",null,null,null,now.minusHours(5)),
+            new Event(8,1,"STATUS_CHANGE","SYSTEM","DONE","IN_PROGRESS",null,now.minusHours(4)),
+            new Event(15,1,"GUIDANCE","HUMAN",null,null,null,now.minusHours(3)),
+            new Event(16,1,"REASSIGN","HUMAN",null,"AGENT",null,now.minusHours(3)),
+            new Event(9,1,"COMMENT","AGENT",null,null,null,now.minusHours(3)),
+            new Event(10,1,"EXECUTION_CONTROL","HUMAN",null,null,"PAUSE",now.minusHours(3)),
+            new Event(11,1,"EXECUTION_CONTROL","HUMAN",null,null,"RESUME",now.minusHours(3)),
+            new Event(12,1,"APPROVAL","HUMAN",null,null,null,now.minusHours(3)),
+            new Event(13,1,"ASSIGN","AGENT","AGENT","HUMAN",null,now.minusHours(2)),
+            new Event(14,1,"STATUS_CHANGE","SYSTEM","IN_PROGRESS","DONE",null,now.minusHours(1)));
+        var ds=List.of(new Dispatch(1,1,t),new Dispatch(2,1,now.minusHours(4)));
+        var report=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(
+            new DeliveryAnalyticsData(events,ds,List.of(),List.of(),List.of(),List.of()),now,30);
+        var week=report.weeks().getLast().metrics();
+        assertEquals(1,week.humanTotal());
+        assertEquals(2,week.humanStartedDeliveries());
+        assertEquals(.5,week.human());
+        assertEquals(2,week.autonomous(),"Comments do not disqualify a native round");
+        assertEquals(1,week.autonomousRequirements());
+        assertEquals(week.humanTotal(),report.summary().humanTotal());
+        assertNull(report.weeks().get(report.weeks().size()-2).metrics().human());
+    }
+
+    @Test void nativeItemCountsSyncedAndLocalCommentsWithoutChangingAutonomy() {
+        var t=now.minusHours(5);
+        var inbound=new Event(1,1,"AONE_COMMENT","HUMAN",null,null,null,t.plusMinutes(1));
+        var done=new Event(2,1,"STATUS_CHANGE","SYSTEM","IN_PROGRESS","DONE",null,t.plusHours(1));
+        var afterClose=new Event(3,1,"AONE_COMMENT","HUMAN",null,null,null,t.plusHours(2));
+        var local=new Event(1,1,"COMMENT","HUMAN",null,null,null,t.plusMinutes(2));
+        var dispatches=List.of(new Dispatch(1,1,t,"SUCCEEDED"));
+        var calculator=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar());
+        var events=new ArrayList<>(List.of(inbound,inbound,done,afterClose));
+        var data=new DeliveryAnalyticsData(events,dispatches,List.of(),List.of(),List.of(),List.of());
+        var report=calculator.calculate(data,now,30);
+        assertEquals(1,report.summary().humanTotal());
+        assertEquals(1,report.summary().autonomous());
+        events.add(local);
+        assertEquals(2,calculator.calculate(data,now,30).summary().humanTotal());
+    }
+
+    @Test void onlyAgentInitiatedHandoffsToPeopleCountAgainstNativeAutonomy() {
+        var at=now.minusHours(4);
+        var handoff=new Event(1,1,"ASSIGN","AGENT","AGENT","HUMAN",null,at.plusMinutes(2));
+        var events=new ArrayList<>(List.of(
+            new Event(2,1,"COMMENT","HUMAN",null,null,null,at.plusMinutes(1)),
+            handoff, handoff, // duplicate event
+            new Event(3,1,"ASSIGN","HUMAN","AGENT","HUMAN",null,at.plusMinutes(3)),
+            new Event(4,1,"ASSIGN","AGENT","AGENT","AGENT",null,at.plusMinutes(4)),
+            new Event(5,1,"ASSIGN","HUMAN","HUMAN","AGENT",null,at.plusMinutes(5)),
+            new Event(6,1,"STATUS_CHANGE","HUMAN","IN_PROGRESS","DONE",null,at.plusMinutes(7))));
+        var data=new DeliveryAnalyticsData(events,List.of(new Dispatch(1,1,at)),List.of(),List.of(),List.of(),List.of());
+        var calculator=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar());
+        var one=calculator.calculate(data,now,30).summary();
+        assertEquals(1,one.autonomous());
+        assertEquals(1,one.humanTotal());
+        events.add(new Event(7,1,"ASSIGN","AGENT","AGENT","HUMAN",null,at.plusMinutes(6)));
+        var two=calculator.calculate(data,now,30).summary();
+        assertEquals(0,two.autonomous());
+        assertEquals(0,two.autonomousRequirements());
+        assertEquals(one.humanTotal(),two.humanTotal());
+        assertEquals(one.delivered(),two.delivered());
     }
 
     @Test void concurrentTasksSumAndNightHolidayOverlapOnlyOnce() {
@@ -312,6 +389,61 @@ class DeliveryAnalyticsCalculatorTest {
         assertEquals(DayOfWeek.MONDAY,weeks.getLast().start().getDayOfWeek());
     }
 
+    @Test void creditsMergeIntoWeeklyBucketsWithEmptyZeroAndSummaryDistinction() {
+        var credits=new DeliveryAnalyticsCredits(List.of(
+            new DeliveryAnalyticsCredits.CreditWeek(LocalDate.parse("2026-08-03"),new BigDecimal("100"),4),
+            new DeliveryAnalyticsCredits.CreditWeek(LocalDate.parse("2026-09-07"),BigDecimal.ZERO,2),
+            new DeliveryAnalyticsCredits.CreditWeek(LocalDate.parse("2026-10-26"),new BigDecimal("75.50"),3)),
+            new BigDecimal("175.50"),7);
+        var report=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(empty(),credits,now,90);
+
+        var first=report.weeks().getFirst();
+        assertTrue(first.partial(),"The 90-day window starts mid-week and is truncated");
+        assertEquals(0,new BigDecimal("100").compareTo(first.metrics().credits()));
+        assertEquals(4L,first.metrics().creditsWorkitems().longValue());
+        assertEquals(0,new BigDecimal("25.00").compareTo(first.metrics().creditsPerTask()));
+
+        var zero=report.weeks().stream().filter(w->w.start().toLocalDate().equals(LocalDate.parse("2026-09-07"))).findFirst().orElseThrow();
+        assertEquals(0,zero.metrics().credits().signum(),"A week with records but zero credits stays zero");
+        assertEquals(2L,zero.metrics().creditsWorkitems().longValue());
+        assertEquals(0,BigDecimal.ZERO.compareTo(zero.metrics().creditsPerTask()));
+
+        var missing=report.weeks().stream().filter(w->w.start().toLocalDate().equals(LocalDate.parse("2026-09-14"))).findFirst().orElseThrow();
+        assertNull(missing.metrics().credits(),"Weeks without records remain null instead of zero");
+        assertNull(missing.metrics().creditsWorkitems());
+        assertNull(missing.metrics().creditsPerTask());
+
+        var lastFull=report.weeks().stream().filter(w->w.start().toLocalDate().equals(LocalDate.parse("2026-10-26"))).findFirst().orElseThrow();
+        assertEquals(0,new BigDecimal("75.50").compareTo(lastFull.metrics().credits()));
+        assertEquals(3L,lastFull.metrics().creditsWorkitems().longValue());
+        assertEquals(0,new BigDecimal("25.17").compareTo(lastFull.metrics().creditsPerTask()));
+
+        assertEquals(0,new BigDecimal("175.50").compareTo(report.summary().credits()));
+        assertEquals(7L,report.summary().creditsWorkitems().longValue());
+        assertEquals(0,new BigDecimal("25.07").compareTo(report.summary().creditsPerTask()),
+            "Summary uses window credits divided by window workitems, not the mean of weekly means");
+    }
+
+    @Test void legacyCalculateOverloadKeepsCreditsEmpty() {
+        var report=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(empty(),now,30);
+        assertNull(report.weeks().getFirst().metrics().credits());
+        assertNull(report.weeks().getFirst().metrics().creditsWorkitems());
+        assertNull(report.weeks().getFirst().metrics().creditsPerTask());
+        assertEquals(0,BigDecimal.ZERO.compareTo(report.summary().credits()));
+        assertEquals(0L,report.summary().creditsWorkitems().longValue());
+        assertNull(report.summary().creditsPerTask());
+    }
+
+    @Test void perTaskRoundsHalfUpAndReturnsNullWithoutSamples() {
+        assertNull(DeliveryAnalyticsCredits.perTask(null,3L));
+        assertNull(DeliveryAnalyticsCredits.perTask(new BigDecimal("10"),null));
+        assertNull(DeliveryAnalyticsCredits.perTask(new BigDecimal("10"),0L));
+        assertNull(DeliveryAnalyticsCredits.perTask(BigDecimal.ZERO,0L));
+        assertEquals(new BigDecimal("0.00"),DeliveryAnalyticsCredits.perTask(BigDecimal.ZERO,2L));
+        assertEquals(new BigDecimal("0.01"),DeliveryAnalyticsCredits.perTask(new BigDecimal("0.005"),1L));
+        assertEquals(new BigDecimal("25.07"),DeliveryAnalyticsCredits.perTask(new BigDecimal("175.50"),7L));
+    }
+
     @Test void bucketDeliveredSumsToTheHeadlineUnderNaturalWeeks() {
         var time=LocalDateTime.parse("2026-11-17T16:00:00");
         var base=LocalDateTime.parse("2026-10-20T10:00:00");
@@ -329,4 +461,35 @@ class DeliveryAnalyticsCalculatorTest {
         }
     }
 
+
+    @Test void nightAndOffHoursBoundaryIs1800OnWorkingDaysAndCalendarDegradesOutside2026() {
+        var a=LocalDateTime.parse("2026-10-28T17:00:00");
+        var edges=List.of(new Edge(1,1,1,"session.started",a),
+            new Edge(2,1,1,"session.completed",a.plusHours(2)));
+        var r=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(
+            new DeliveryAnalyticsData(List.of(),List.of(new Dispatch(1,1,a)),edges,List.of(),List.of(),List.of()),now,30);
+        assertEquals(2,r.summary().workhours());
+        assertEquals(1,r.summary().offhours(),"18:00-19:00 must count as off-hours");
+        assertEquals(1,r.summary().regularhours());
+        assertEquals(1,r.summary().night());
+
+        var at18=LocalDateTime.parse("2026-10-28T18:00:00");
+        var nightEdges=List.of(new Edge(1,1,1,"agent.started",at18));
+        var nightOnly=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(
+            new DeliveryAnalyticsData(List.of(),List.of(new Dispatch(1,1,at18)),nightEdges,List.of(),List.of(),List.of()),now,30);
+        assertEquals(1,nightOnly.summary().night(),"18:00 activity counts as night");
+        var future=LocalDateTime.parse("2027-01-06T12:00:00");
+        assertDoesNotThrow(()->new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(empty(),future,30));
+    }
+
+    @Test void weeklyBucketsFollowTenantLocalNowBoundary() {
+        // Tenant-local Sunday 23:30 (America/New_York) is already Monday in Shanghai; buckets use the tenant local calendar.
+        var tenantNow=LocalDateTime.parse("2026-11-01T23:30:00");
+        var report=new DeliveryAnalyticsCalculator(new MainlandWorkCalendar()).calculate(
+            new DeliveryAnalyticsData(List.of(),List.of(),List.of(),List.of(),List.of(),List.of()),tenantNow,30);
+        var last=report.weeks().getLast();
+        assertEquals(LocalDateTime.parse("2026-10-26T00:00:00"),last.start());
+        assertEquals(LocalDate.parse("2026-11-01"),last.displayEnd());
+        assertEquals(tenantNow,report.end());
+    }
 }

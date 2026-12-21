@@ -316,7 +316,7 @@ export function NotificationReminderHost() {
               </article>
             ))}
           </div>
-          <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 11 }}>
+          <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 'var(--aw-fs-micro)' }}>
             {t('reminderPaused', { count: remainingSeconds })}
           </Text>
         </div>
@@ -330,7 +330,7 @@ export function NotificationReminderHost() {
     <section aria-label={t('reminders')} aria-live="polite" style={hostStyle}>
       <div style={cardStyle}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <Text type="secondary" style={{ fontSize: 12 }}>
+          <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>
             {stacked ? t('reminderCount', { count: queue.items.length }) : t('reminders')}
           </Text>
           <Button
@@ -362,7 +362,7 @@ export function NotificationReminderHost() {
             </Button>
           )}
         </div>
-        <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 11 }}>
+        <Text type="secondary" style={{ display: 'block', marginTop: 8, fontSize: 'var(--aw-fs-micro)' }}>
           {t('reminderDismissesIn', { count: remainingSeconds })}
         </Text>
       </div>

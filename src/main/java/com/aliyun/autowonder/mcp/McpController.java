@@ -57,6 +57,7 @@ public class McpController {
 
     @GetMapping(value = {
             "", "/rpc",
+            "/views/workitems", "/views/workitems/",
             "/{pathToken}", "/{pathToken}/",
             "/{pathToken}/rpc", "/{pathToken}/rpc/"
     })
@@ -123,13 +124,28 @@ public class McpController {
                                  @RequestParam(value = "token", required = false) String queryToken,
                                  @RequestHeader(value = "Accept", required = false) String accept,
                                  @RequestBody Map<String, Object> request) {
-        String token = resolveToken(pathToken, queryToken);
+        return respond(authorization, resolveToken(pathToken, queryToken), accept, request, false);
+    }
+
+    @PostMapping(value = {"/views/workitems", "/views/workitems/"}, produces = {
+            MediaType.APPLICATION_JSON_VALUE, MediaType.TEXT_EVENT_STREAM_VALUE
+    })
+    public ResponseEntity<?> workitemReader(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(value = "token", required = false) String token,
+            @RequestHeader(value = "Accept", required = false) String accept,
+            @RequestBody Map<String, Object> request) {
+        return respond(authorization, token, accept, request, true);
+    }
+
+    private ResponseEntity<?> respond(String authorization, String token, String accept,
+                                      Map<String, Object> request, boolean workitemReader) {
         if (!request.containsKey("id")) {
             acknowledgeNotification(authorization, token);
             return ResponseEntity.accepted().build();
         }
 
-        McpRpcResponse response = rpc(authorization, token, request);
+        McpRpcResponse response = rpc(authorization, token, request, workitemReader);
         if (acceptsEventStreamOnly(accept)) {
             DeliveryProgressSpill spill = DeliveryProgressSpill.usedByRequest();
             if (spill != null) {
@@ -147,10 +163,15 @@ public class McpController {
     public McpRpcResponse rpc(@RequestHeader(value = "Authorization", required = false) String authorization,
                               @RequestParam(value = "token", required = false) String token,
                               @RequestBody Map<String, Object> request) {
+        return rpc(authorization, token, request, false);
+    }
+
+    private McpRpcResponse rpc(String authorization, String token, Map<String, Object> request,
+                               boolean workitemReader) {
         Object id = request.get("id");
         try {
             McpAccessTokenService.Principal principal = tokenService.authenticate(authorization, token);
-            return withContext(principal, () -> handleRpc(principal, id, request));
+            return withContext(principal, () -> handleRpc(principal, id, request, workitemReader));
         } catch (MemoryStoreApplicationService.MemoryMaintenanceLeaseConflictException e) {
             return McpRpcResponse.error(id, -32009, "MEMORY_MAINTENANCE_LOCKED: retry later");
         } catch (BizException e) {
@@ -187,21 +208,25 @@ public class McpController {
         return acceptsEventStream && !acceptsJson;
     }
 
-    private McpRpcResponse handleRpc(McpAccessTokenService.Principal principal, Object id, Map<String, Object> request) {
+    private McpRpcResponse handleRpc(McpAccessTokenService.Principal principal, Object id,
+                                     Map<String, Object> request, boolean workitemReader) {
         String method = String.valueOf(request.get("method"));
         if ("initialize".equals(method)) {
             return McpRpcResponse.ok(id, Map.of(
                     "protocolVersion", "2025-06-18",
-                    "serverInfo", Map.of("name", "autowonder", "version", "1.0.0"),
+                    "serverInfo", Map.of("name", workitemReader ? "autowonder-workitems" : "autowonder", "version", "1.0.0"),
                     "capabilities", Map.of("tools", Map.of())));
         }
         if ("tools/list".equals(method)) {
-            return McpRpcResponse.ok(
-                    id, Map.of("tools", toolService.listTools(principal)));
+            return McpRpcResponse.ok(id, Map.of("tools", workitemReader
+                    ? toolService.listWorkitemReaderTools(principal) : toolService.listTools(principal)));
         }
         if ("tools/call".equals(method)) {
             Map<String, Object> params = map(request.get("params"));
-            Object result = toolService.call(principal, String.valueOf(params.get("name")), map(params.get("arguments")));
+            String name = String.valueOf(params.get("name"));
+            Map<String, Object> args = map(params.get("arguments"));
+            Object result = workitemReader ? toolService.callWorkitemReaderTool(principal, name, args)
+                    : toolService.call(principal, name, args);
             Object structuredContent = result instanceof List<?> ? Map.of("items", result) : result;
             DeliveryProgressSpill spill = result instanceof DeliveryProgressVO
                     ? DeliveryProgressSpill.usedByRequest() : null;

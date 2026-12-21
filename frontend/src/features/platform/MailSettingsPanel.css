@@ -2,8 +2,8 @@
 
 html .aw-mail-settings .mail-hint {
   margin: 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -25,8 +25,8 @@ html .aw-mail-settings .mail-form .ant-form-item-label {
 
 html .aw-mail-settings .mail-form .ant-form-item-label > label {
   height: auto;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-2);
 }
 
@@ -71,7 +71,7 @@ html .aw-mail-settings .mail-choice-group .ant-radio {
 
 html .aw-mail-settings .mail-choice-group strong {
   display: block;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
   color: var(--aw-text);
 }
@@ -79,8 +79,8 @@ html .aw-mail-settings .mail-choice-group strong {
 html .aw-mail-settings .mail-choice-group small {
   display: block;
   margin-top: 2px;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-micro);
   color: var(--aw-text-3);
 }
 
@@ -94,13 +94,13 @@ html .aw-mail-settings .mail-auth-group {
 html .aw-mail-settings .mail-auth-group .ant-radio-wrapper {
   display: inline-flex;
   align-items: center;
-  height: 30px;
+  height: calc(30px + var(--aw-height-boost));
   margin: 0;
   padding: 0 12px;
   border: 1px solid var(--aw-border);
   border-radius: 6px;
   background: var(--aw-panel);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
 }
 
@@ -120,7 +120,7 @@ html .aw-mail-settings .mail-test-block {
 
 html .aw-mail-settings .mail-test-block h4 {
   margin: 0 0 8px;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   color: var(--aw-text);
 }
@@ -139,8 +139,8 @@ html .aw-mail-settings .mail-test-combo .ant-btn {
 
 html .aw-mail-settings .mail-test-hint {
   margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -150,8 +150,8 @@ html .aw-mail-settings .mail-test-alert {
 
 html .aw-mail-settings .mail-test-time {
   margin-top: 8px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -169,23 +169,23 @@ html .aw-mail-settings .mail-policy-copy {
 
 html .aw-mail-settings .mail-policy-copy h3 {
   margin: 0 0 6px;
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
   color: var(--aw-text);
 }
 
 html .aw-mail-settings .mail-policy-hint {
   margin: 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
 html .aw-mail-settings .mail-policy-danger {
   margin: 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-error);
 }
 
@@ -197,7 +197,7 @@ html .aw-mail-settings .mail-switch-wrap {
 }
 
 html .aw-mail-settings .mail-switch-state {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
   white-space: nowrap;
 }
@@ -209,20 +209,20 @@ html .aw-mail-settings .mail-suffix-field {
 html .aw-mail-settings .mail-field-label {
   display: block;
   margin-bottom: 6px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-2);
 }
 
 html .aw-mail-settings .mail-suffix-field .ant-select-multiple .ant-select-selector {
-  min-height: 40px;
+  min-height: var(--aw-control-height-lg);
   padding: 5px 8px;
   border-radius: 6px;
 }
 
 html .aw-mail-settings .mail-suffix-field .ant-select-selection-item {
-  height: 22px;
-  line-height: 20px;
+  height: var(--aw-tag-height);
+  line-height: var(--aw-lh-body);
   border-radius: 4px;
 }
 
@@ -241,3 +241,6 @@ html .aw-mail-settings .mail-inline-actions {
     grid-template-columns: 1fr;
   }
 }
+
+html[data-ui-layout='mobile'] .aw-mail-settings .mail-form-grid,
+html[data-ui-layout='mobile'] .aw-mail-settings .mail-choice-group { grid-template-columns: minmax(0, 1fr); }

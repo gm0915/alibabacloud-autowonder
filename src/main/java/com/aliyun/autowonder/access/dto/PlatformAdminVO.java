@@ -8,6 +8,10 @@ import lombok.Setter;
 public class PlatformAdminVO {
     private Long userId;
     private String username;
+    private String displayUsername;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    private String displayEmail;
+    private boolean enterpriseIdentity;
     private String nickname;
     private String email;
     /** True when the row is a deactivated account that still holds {@code is_admin = 1}. */

@@ -1,0 +1,71 @@
+/* One responsive table contract: existing column renderers, commands and pagination stay shared. */
+.aw-mobile-cell,.aw-mobile-cell-value{display:contents}
+.aw-mobile-cell-label{display:none}
+html[data-ui-layout=mobile] .aw-mobile-table{min-width:0;max-width:100%}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table{background:transparent;font-size:var(--aw-fs-body)}
+html[data-ui-layout=mobile] .aw-mobile-table :is(.ant-table-container,.ant-table-content,.ant-table-body){max-width:100%;border:0;overflow-x:visible}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-content>table,
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-body>table{display:block;width:100%;min-width:0}
+/* Keep column headers in the accessibility tree; secondary fields retain inline labels. */
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-thead{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-thead:has([data-mobile-control=true],.ant-table-selection-column){position:static;display:block;width:100%;height:auto;clip-path:none;white-space:normal;margin-bottom:12px}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-thead:has([data-mobile-control=true],.ant-table-selection-column)>tr{display:flex;flex-wrap:wrap;gap:8px}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-thead :is(th[data-mobile-control=true],th.ant-table-selection-column){position:relative;display:flex;align-items:center;width:auto;height:auto;min-height:44px;clip-path:none;padding:10px 12px;border:1px solid var(--aw-border);border-radius:9px;font-size:var(--aw-fs-table)}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-thead th:not([data-mobile-control=true]):not(.ant-table-selection-column){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);padding:0}
+html[data-ui-layout=mobile] .aw-mobile-selection-all{display:flex;align-items:center;gap:10px}
+html[data-ui-layout=mobile] .aw-mobile-table colgroup{display:none}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-tbody{display:block;width:100%;background:var(--aw-panel)}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-tbody>.ant-table-row{
+  display:flex;flex-wrap:wrap;align-items:center;gap:0 8px;min-width:0;
+  padding:12px;border-bottom:1px solid var(--aw-border)
+}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-tbody>.ant-table-row>td{
+  position:static;display:block;min-width:0;max-width:100%;width:auto;border:0;box-shadow:none;
+  background:transparent;padding:0;text-align:start;white-space:normal;overflow:visible;overflow-wrap:anywhere
+}
+/* One flexible heading line (plus optional selection), then the visible metadata. */
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-row>td:is(.ant-table-selection-column,.ant-table-row-expand-icon-cell){order:-3;display:flex;align-items:center;min-height:44px}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-field=primary]{
+  order:-2;flex:1 1 0;font-size:calc(15px + var(--aw-font-boost));font-weight:600;color:var(--aw-text)
+}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-row>td[data-mobile-field=status]{
+  order:-1;flex:0 0 auto;max-width:40%;align-self:flex-start;font-size:var(--aw-fs-table)
+}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-field=status] .aw-mobile-cell-value{text-align:end}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-row:has(>td[data-mobile-field=meta])::after{
+  content:"";flex-basis:100%;height:0;order:0
+}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-row>td[data-mobile-field=meta]{
+  order:1;margin-top:5px;font-size:var(--aw-fs-micro);color:var(--aw-text-3)
+}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-key=mobileMeta]{flex-basis:100%}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-field=detail]{order:2;flex:1 0 100%;font-size:var(--aw-fs-table)}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-field=actions]{order:3;flex:1 0 100%;font-size:var(--aw-fs-table)}
+html[data-ui-layout=mobile] .aw-mobile-table td[data-mobile-field=actions] .aw-mobile-cell-value{text-align:end}
+html[data-ui-layout=mobile] .aw-mobile-table tr[data-mobile-open]{cursor:pointer}
+html[data-ui-layout=mobile] .aw-mobile-table tr[data-mobile-open]:active{background:var(--aw-primary-faint)}
+html[data-ui-layout=mobile] .aw-mobile-cell{display:flex;align-items:center;gap:6px;min-width:0}
+html[data-ui-layout=mobile] [data-mobile-field=detail]>.aw-mobile-cell{padding-block:4px;gap:10px}
+html[data-ui-layout=mobile] [data-mobile-field=detail]>.aw-mobile-cell>.aw-mobile-cell-label{display:block;flex:0 0 26%;color:var(--aw-text-3);text-align:start;white-space:normal}
+html[data-ui-layout=mobile] .aw-mobile-cell-value{display:block;flex:1;min-width:0;text-align:start;line-height:1.5;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-mobile-cell-value .ant-space{flex-wrap:wrap;row-gap:6px}
+html[data-ui-layout=mobile] .aw-mobile-cell-value a{display:inline-flex;align-items:center;min-height:44px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-mobile-cell-value :is(.ant-typography,.ant-tag){white-space:normal;max-width:100%;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-tbody>.ant-table-expanded-row{display:block;min-width:0}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-tbody>.ant-table-expanded-row>td{display:block;width:auto;padding:12px;white-space:normal}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-measure-row{display:none}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-placeholder{display:block;min-width:0;width:100%;border:1px solid var(--aw-border);border-radius:14px;background:var(--aw-panel)}
+html[data-ui-layout=mobile] .aw-mobile-table .ant-table-placeholder>td{display:block;width:auto}
+
+/* The same EllipsisText nodes remain mounted on desktop and mobile. */
+html[data-ui-layout=mobile] td[data-mobile-field=primary] [data-aw-ellipsis]{
+  display:block !important;white-space:normal !important;overflow:visible !important;
+  word-break:normal !important;overflow-wrap:anywhere
+}
+html[data-ui-layout=mobile] td[data-mobile-field=primary] .aw-mobile-cell-value a{
+  display:inline;white-space:normal;word-break:normal;overflow-wrap:anywhere;line-height:1.48
+}
+html[data-ui-layout=mobile] .aw-mobile-table tr[data-mobile-open] td[data-mobile-field=primary] .aw-mobile-cell-value a{color:var(--aw-text)}
+html[data-ui-layout=mobile] .aw-mobile-cell-value .ant-space-item{min-width:0;max-width:100%;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-mobile-table .aw-mobile-cell-value .ant-btn{min-width:44px;max-width:100%;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-mobile-cell-value .ant-tag:has(a,button){height:auto;min-height:44px}

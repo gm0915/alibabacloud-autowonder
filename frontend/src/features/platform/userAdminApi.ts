@@ -1,4 +1,5 @@
 import { apiClient } from '@/shared/api/client';
+import type { UserIdentityDisplayFields } from './userIdentityDisplay';
 
 export type UserAdminStatus = 'NORMAL' | 'PENDING_REVIEW' | 'DELETED' | 'DEACTIVATED';
 export type UserAdminStatusFilter = UserAdminStatus | 'ALL';
@@ -8,7 +9,7 @@ export type WorkspaceAccessLevel = 'READ_ONLY' | 'READ_WRITE' | 'ADMIN';
 export type RegistrationReviewDecision = 'APPROVE' | 'REJECT';
 export const REJECT_DECISION: RegistrationReviewDecision = 'REJECT';
 
-export interface UserAdminUser {
+export interface UserAdminUser extends UserIdentityDisplayFields {
   id: number;
   username: string;
   nickname: string | null;
@@ -62,6 +63,73 @@ export interface UserAdminListParams {
   size: number;
 }
 
+/** 目录同步来源（平台管理员可见的 IdP 来源清单）。 */
+export interface DirectorySource {
+  id: number;
+  name: string;
+}
+
+export type DirectoryOrganizationKind = 'DEPARTMENT' | 'GROUP';
+
+export interface DirectorySnapshotOrganization {
+  id: string;
+  name: string;
+  kind: DirectoryOrganizationKind;
+  parentId?: string | null;
+  managerId?: string | null;
+}
+
+export interface DirectorySnapshotRecord {
+  sourceMemberId: string;
+  scimExternalId?: string | null;
+  displayName: string | null;
+  departmentIds: string[];
+  primaryDepartmentId?: string | null;
+  groupIds?: string[];
+  userId?: number | null;
+  username?: string | null;
+  creationOrigin?: string | null;
+  managedSources?: string[];
+}
+
+export interface DirectorySnapshot {
+  sourceId: number;
+  sourceName: string;
+  lastSuccessfulSyncAt?: string | null;
+  organizations: DirectorySnapshotOrganization[];
+  records: DirectorySnapshotRecord[];
+}
+
+/** 平台注册用户（creationOrigin=SELF_REGISTRATION）的只读列表行。 */
+export interface RegisteredUser {
+  id: number;
+  username: string;
+  nickname: string | null;
+  creationOrigin: 'SELF_REGISTRATION';
+  email?: string | null;
+  status?: UserAdminStatus | null;
+  isAdmin?: boolean | null;
+  canCreateWorkspace?: boolean | null;
+  /** 老数据可能缺少该字段；缺失与空数组在产品语义上不同，界面必须区分。 */
+  managedSources?: string[] | null;
+}
+
+export interface RegisteredUserList {
+  pageNum: number;
+  pageSize: number;
+  total: number;
+  list: RegisteredUser[];
+}
+
+export interface RegisteredUserListParams {
+  keyword?: string;
+  status?: UserAdminStatusFilter;
+  type?: UserAdminTypeFilter;
+  canCreateWorkspace?: boolean;
+  page: number;
+  size: number;
+}
+
 export interface UserAdminProfileUpdate {
   nickname: string;
   email: string;
@@ -92,7 +160,29 @@ export function userAdminImQueryKey(userId: number) {
   return ['platform-users', 'im-identity', userId] as const;
 }
 
+// 目录数据与注册用户使用独立的键根：用户视图互不复用缓存，切换视图不会看到上一个视图的旧行。
+export const DIRECTORY_SOURCES_QUERY_KEY = ['platform-directory', 'sources'] as const;
+export const REGISTERED_USERS_QUERY_KEY = ['platform-registered-users'] as const;
+
+export function directorySnapshotQueryKey(sourceId: number) {
+  return ['platform-directory', 'snapshot', sourceId] as const;
+}
+
+export function registeredUserListQueryKey(params: RegisteredUserListParams) {
+  return [
+    ...REGISTERED_USERS_QUERY_KEY,
+    params.keyword ?? '',
+    params.status ?? 'ALL',
+    params.type ?? 'ALL',
+    params.canCreateWorkspace ?? 'ALL',
+    params.page,
+    params.size,
+  ] as const;
+}
+
 const USER_ADMIN_PATH = '/api/platform/users';
+const DIRECTORY_PATH = '/api/platform/directory';
+const REGISTERED_USERS_PATH = '/api/platform/users/by-origin/registered';
 
 export async function getUserAdminList(params: UserAdminListParams): Promise<UserAdminList> {
   const keyword = params.keyword.trim();
@@ -216,4 +306,34 @@ export async function updateUserAdminImIdentity(
 
 export async function sendUserAdminImTest(userId: number, provider: string): Promise<void> {
   await apiClient.post(`${USER_ADMIN_PATH}/${userId}/im-identity/${encodeURIComponent(provider)}/test`);
+}
+
+/** 目录同步来源清单；后端以 items 包裹，缺失时按空列表处理。 */
+export async function fetchDirectorySources(): Promise<DirectorySource[]> {
+  const resp = await apiClient.get<{ items?: DirectorySource[] }>(`${DIRECTORY_PATH}/sources`);
+  return resp.data?.items ?? [];
+}
+
+/** 单个来源的目录快照（组织树 + 成员记录），只读。 */
+export async function fetchDirectorySnapshot(sourceId: number): Promise<DirectorySnapshot> {
+  const resp = await apiClient.get<DirectorySnapshot>(
+    `${DIRECTORY_PATH}/sources/${encodeURIComponent(String(sourceId))}/snapshot`,
+  );
+  return resp.data;
+}
+
+/** 平台自助注册用户：只读分页列表，支持关键字与状态筛选。 */
+export async function getRegisteredUsers(params: RegisteredUserListParams): Promise<RegisteredUserList> {
+  const keyword = params.keyword?.trim() ?? '';
+  const resp = await apiClient.get<RegisteredUserList>(REGISTERED_USERS_PATH, {
+    params: {
+      ...(keyword ? { keyword } : {}),
+      ...(params.status && params.status !== 'ALL' ? { status: params.status } : {}),
+      ...(params.type && params.type !== 'ALL' ? { type: params.type } : {}),
+      ...(typeof params.canCreateWorkspace === 'boolean' ? { canCreateWorkspace: params.canCreateWorkspace } : {}),
+      page: params.page,
+      size: params.size,
+    },
+  });
+  return resp.data;
 }

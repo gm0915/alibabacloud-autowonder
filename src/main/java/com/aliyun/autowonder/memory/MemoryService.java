@@ -17,6 +17,7 @@ import java.util.*;
 @Service
 public class MemoryService {
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final MemoryDao memoryDao;
     private final MemoryReviewDao memoryReviewDao;
     private final AgentMemoryRefDao agentMemoryRefDao;
@@ -68,7 +69,19 @@ public class MemoryService {
         return toVO(m);
     }
 
+
+    @org.springframework.transaction.annotation.Transactional
     public MemoryVO createFromLearningDelta(CreateMemoryRequest req, long tenantId, long dispatchId, int entryIndex) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
+        return createLearningDelta(req,tenantId,dispatchId,entryIndex);
+    }
+    public MemoryVO createFromCompletionLearningDelta(CreateMemoryRequest req,long tenantId,long dispatchId,int entryIndex,
+            com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.MEMORY_DELTA,tenantId,req.getOwnerRef());
+        if(permit.dispatchId()!=dispatchId || !"AGENT".equals(req.getScope()) || !"memory".equals(req.getType()))throw new SecurityException("completion memory scope mismatch");
+        return createLearningDelta(req,tenantId,dispatchId,entryIndex);
+    }
+    private MemoryVO createLearningDelta(CreateMemoryRequest req,long tenantId,long dispatchId,int entryIndex) {
         if (req.getTitle() == null || req.getTitle().isBlank()) {
             throw new BizException(ErrorCode.MEMORY_TITLE_REQUIRED);
         }

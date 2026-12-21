@@ -8,6 +8,10 @@ import java.util.List;
 
 @Mapper
 public interface AgentConversationElicitationDao {
+    List<AgentConversationElicitationDO> recoveryQuestions(@Param("tenantId") long tenantId,
+            @Param("conversationId") long conversationId,
+            @Param("startId") long startId, @Param("endId") long endId);
+
     List<AgentConversationElicitationDO> listHistoryPage(@Param("tenantId") long tenantId,
             @Param("conversationId") long conversationId, @Param("turnId") long turnId,
             @Param("beforeId") Long beforeId, @Param("afterId") Long afterId, @Param("limit") int limit);
@@ -30,6 +34,8 @@ public interface AgentConversationElicitationDao {
             @Param("conversationId") long conversationId, @Param("turnId") long turnId);
     int finishAnswerDeliveriesForTurn(@Param("tenantId") long tenantId,@Param("executorId") long executorId,
             @Param("conversationId") long conversationId,@Param("turnId") long turnId,@Param("attempt") int attempt);
+    int confirmFailedAttempt(@Param("tenantId") long tenantId, @Param("executorId") long executorId,
+            @Param("conversationId") long conversationId, @Param("turnId") long turnId, @Param("attempt") int attempt);
     int finishAnswerDelivery(@Param("id") long id, @Param("answerId") String answerId);
     int saveAnswerIfPending(AgentConversationElicitationDO row);
 

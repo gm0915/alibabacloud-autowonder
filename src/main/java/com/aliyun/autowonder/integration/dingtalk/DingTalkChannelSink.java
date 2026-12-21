@@ -280,6 +280,10 @@ public class DingTalkChannelSink implements ConversationChannelSink {
         if (!STATUS_ENABLED.equals(binding.getStatus())) {
             return "钉钉绑定已停用";
         }
+        if (MODE_SHARED.equals(binding.getBindingMode())
+                && Integer.valueOf(1).equals(binding.getNeedsRebind())) {
+            return "共享群聊绑定需重新确认";
+        }
         if (routeVersion(binding) != snapshot.bindingRouteVersion()) {
             return "钉钉绑定路由已变更";
         }

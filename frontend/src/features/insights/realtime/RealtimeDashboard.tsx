@@ -1,3 +1,4 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import { Alert, Button, Empty, Spin } from 'antd';
@@ -17,9 +18,9 @@ export default function RealtimeDashboard() {
   const [activeKpi, setActiveKpi] = useState<KpiKey | null>(null);
   const { data, isLoading, isError, error, refetch } = useRealtimeDashboard();
   const cost = useRealtimeCost();
+  const {isMobile}=useDisplayMode();
 
-  return (
-    <div className="insight-realtime">
+  const costs = (
       <RealtimeCostPanel
         workerId={cost.workerId}
         onWorkerChange={cost.setWorkerId}
@@ -33,14 +34,17 @@ export default function RealtimeDashboard() {
         error={cost.error}
       />
 
-      <div className="insight-scope-divider" role="separator"><span>{t('realtime.scopeDivider')}</span></div>
-
-      <OverviewPanel onKpiClick={(key) => setActiveKpi(key)} />
-
-      <div className="insight-scope-divider" role="separator"><span>{t('overview.divider')}</span></div>
-
-      <PipelineHealthPanel />
-
+  );
+  const overview = <OverviewPanel onKpiClick={setActiveKpi}/>;
+  return (
+    <div className="insight-realtime">
+      {isMobile ? overview : <>
+        {costs}
+        <div className="insight-scope-divider" role="separator"><span>{t('realtime.scopeDivider')}</span></div>
+        {overview}
+        <div className="insight-scope-divider" role="separator"><span>{t('overview.divider')}</span></div>
+        <PipelineHealthPanel />
+      </>}
       {isError && (
         <Alert
           type="error"
@@ -66,9 +70,10 @@ export default function RealtimeDashboard() {
         </div>
       ) : data ? (
         <div className="insight-realtime-blocks">
-          <SquadLines squads={data.squads} />
+          {!isMobile && <SquadLines squads={data.squads} />}
           <WorkstationWall workstations={data.workstations} />
           <ActivityFeed running={data.runningFeed} recent={data.recentFeed} />
+          {isMobile && <SquadLines squads={data.squads} />}
         </div>
       ) : !isError ? (
         <div className="insight-realtime-blocks">
@@ -76,6 +81,7 @@ export default function RealtimeDashboard() {
         </div>
       ) : null}
 
+      {isMobile && <><PipelineHealthPanel/>{costs}</>}
       <KpiDetailModal kpiKey={activeKpi} onClose={() => setActiveKpi(null)} />
     </div>
   );

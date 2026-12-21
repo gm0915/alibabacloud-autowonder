@@ -2,6 +2,7 @@ package com.aliyun.autowonder.im.notification;
 
 import com.aliyun.autowonder.branding.PlatformBrandingService;
 import com.aliyun.autowonder.branding.dto.PlatformBrandingVO;
+import com.aliyun.autowonder.configuration.RedisConfig.PollingRedis;
 import com.aliyun.autowonder.im.*;
 import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.user.*;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.i18n.LocaleContextHolder;
+import redis.clients.jedis.JedisPool;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -75,10 +77,11 @@ class ImNotificationRecipientLocaleTest {
     }
 
     @Test
-    void queuedEnglishSurvivesPreferenceChangesReadClaimRetryAndDlqForBothFakeChannels() throws Exception {
-        for (String channel : List.of("DINGTALK", "FEISHU")) {
+    void queuedEnglishSurvivesPreferenceChangesReadClaimRetryAndDlqForAllChannels() throws Exception {
+        for (String channel : List.of("DINGTALK", "FEISHU", "WECOM")) {
             try (var c = context()) {
                 var redis = c.getBean(RedisManager.class); var settings = c.getBean(UserSettingDao.class);
+                var polling = c.getBean(PollingRedis.class).manager();
                 var queue = c.getBean(RedisImNotificationQueue.class);
                 var properties = c.getBean(ImNotificationProperties.class); properties.setConsumer("worker-1");
                 when(settings.findLive(9L, "ui.locale")).thenReturn(setting("\"en-US\""));
@@ -91,11 +94,13 @@ class ImNotificationRecipientLocaleTest {
                 String payload = (String) fields.getValue().get("payload");
                 when(settings.findLive(9L, "ui.locale")).thenReturn(setting("\"zh-CN\""));
                 var entry = new redis.clients.jedis.StreamEntry(new redis.clients.jedis.StreamEntryID("1-0"), Map.of("payload", payload));
-                when(redis.xreadGroup(properties.getStreamKey(), properties.getGroup(), "worker-1", 10, 0)).thenReturn(List.of(entry));
-                when(redis.xautoClaim(properties.getStreamKey(), properties.getGroup(), "worker-1", 30000L, 10)).thenReturn(List.of(entry));
-                when(redis.xpendingDeliveryCount(properties.getStreamKey(), properties.getGroup(), "1-0")).thenReturn(2L);
+                when(polling.xreadGroup(properties.getStreamKey(), properties.getGroup(), "worker-1", 10, 0)).thenReturn(List.of(entry));
+                when(polling.xautoClaim(properties.getStreamKey(), properties.getGroup(), "worker-1", 30000L, 10)).thenReturn(List.of(entry));
+                when(polling.xpendingDeliveryCount(properties.getStreamKey(), properties.getGroup(), "1-0")).thenReturn(2L);
                 var initial = queue.readNew("worker-1", 10).get(0);
                 var claimed = queue.claimStale("worker-1", 10).get(0);
+                assertEquals(channel, initial.task().provider());
+                assertEquals(channel, claimed.task().provider());
                 assertEquals(initial.task(), claimed.task()); assertEquals(payload, claimed.payload()); assertEquals(2L, claimed.deliveryCount());
                 var identities = mock(UserImIdentityService.class); var identity = new UserImIdentityDO(); identity.setExternalUserId("fake-user");
                 when(identities.find(9L, channel)).thenReturn(identity);
@@ -167,7 +172,8 @@ class ImNotificationRecipientLocaleTest {
             var task = new ObjectMapper().readValue(legacy, ImNotificationTask.class);
             assertSame(failure, assertThrows(IllegalStateException.class, () -> queue.enqueue(task)));
             verify(redis, never()).xadd(anyString(), anyMap(), anyLong());
-            when(redis.xreadGroup("autowonder:im-notification:stream", "autowonder-im-notification", "w", 1, 0))
+            var polling = c.getBean(PollingRedis.class).manager();
+            when(polling.xreadGroup("autowonder:im-notification:stream", "autowonder-im-notification", "w", 1, 0))
                     .thenReturn(List.of(new redis.clients.jedis.StreamEntry(new redis.clients.jedis.StreamEntryID("1-0"), Map.of("payload", legacy))));
             var read = queue.readNew("w", 1).get(0);
             assertEquals(legacy, read.payload()); assertNull(read.task().recipientLocale());
@@ -184,6 +190,11 @@ class ImNotificationRecipientLocaleTest {
     static AnnotationConfigApplicationContext context() {
         var c = new AnnotationConfigApplicationContext();
         c.registerBean(RedisManager.class, () -> mock(RedisManager.class));
+        c.registerBean(PollingRedis.class, () -> {
+            var polling = mock(RedisManager.class);
+            when(polling.getJedisPool()).thenReturn(mock(JedisPool.class));
+            return new PollingRedis(polling);
+        });
         c.registerBean(ImNotificationProperties.class);
         c.registerBean(UserSettingDao.class, () -> mock(UserSettingDao.class));
         c.registerBean(UserSettingService.class);

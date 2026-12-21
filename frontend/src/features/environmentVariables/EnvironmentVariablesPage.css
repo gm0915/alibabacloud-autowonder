@@ -8,7 +8,7 @@
 
 .env-vars-time {
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -18,7 +18,7 @@
 /* 41 号原型 C2 弹窗：头/尾分割线，正文 14/18，字段间距 14 */
 html .env-vars-editor .ant-modal-content { padding: 0; }
 html .env-vars-editor .ant-modal-header { margin: 0; padding: 14px 18px; border-bottom: 1px solid var(--aw-border); background: transparent; }
-html .env-vars-editor .ant-modal-title { padding-right: 24px; font-size: 15px; font-weight: 600; line-height: 22px; }
+html .env-vars-editor .ant-modal-title { padding-right: 24px; font-size: calc(15px + var(--aw-font-boost)); font-weight: 600; line-height: calc(22px + var(--aw-line-boost)); }
 html .env-vars-editor .ant-modal-close { top: 12px; right: 14px; width: 24px; height: 24px; }
 html .env-vars-editor .ant-modal-body { padding: 14px 18px; }
 html .env-vars-editor .ant-modal-footer { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0; padding: 12px 18px; border-top: 1px solid var(--aw-border); }
@@ -27,13 +27,36 @@ html .env-vars-editor .ant-modal-footer .ant-btn { margin-inline-start: 0; }
 /* 快捷创建块：对应原型 .quick-card（浅底、1px 边框、10/12 内距、14 下距） */
 .env-quick-create { padding: 10px 12px; margin-bottom: 14px; border: 1px solid var(--aw-border); border-radius: 6px; background: var(--aw-header-bg); }
 .env-quick-head { display: flex; align-items: center; gap: 8px; min-height: 20px; }
-.env-quick-title { font-size: 12px; font-weight: 600; line-height: 20px; color: var(--aw-text); }
-.env-quick-reset.ant-btn { margin-left: auto; padding: 0; height: auto; font-size: 11px; }
+.env-quick-title { font-size: var(--aw-fs-table); font-weight: 600; line-height: var(--aw-lh-body); color: var(--aw-text); }
+.env-quick-reset.ant-btn { margin-left: auto; padding: 0; height: auto; font-size: var(--aw-fs-micro); }
 .env-quick-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
-.env-quick-hint { margin-top: 6px; font-size: 11px; line-height: 16px; color: var(--aw-text-3); }
+.env-quick-hint { margin-top: 6px; font-size: var(--aw-fs-micro); line-height: var(--aw-lh-micro); color: var(--aw-text-3); }
 
 html .env-vars-editor .env-vars-form .ant-form-item { margin-bottom: 14px; }
-html .env-vars-editor .env-vars-form .ant-form-item-label > label { height: auto; font-size: 12px; line-height: 18px; color: var(--aw-text-2); }
-html .env-vars-editor .env-vars-form .ant-form-item .ant-form-item-extra { margin-top: 4px; font-size: 11px; line-height: 16px; color: var(--aw-text-3); }
+html .env-vars-editor .env-vars-form .ant-form-item-label > label { height: auto; font-size: var(--aw-fs-table); line-height: var(--aw-lh-table); color: var(--aw-text-2); }
+html .env-vars-editor .env-vars-form .ant-form-item .ant-form-item-extra { margin-top: 4px; font-size: var(--aw-fs-micro); line-height: var(--aw-lh-micro); color: var(--aw-text-3); }
 html .env-vars-editor .env-vars-form .ant-input,
-html .env-vars-editor .env-vars-form .ant-input-affix-wrapper { font-size: 12px; }
+html .env-vars-editor .env-vars-form .ant-input-affix-wrapper { font-size: var(--aw-fs-table); }
+
+html[data-ui-layout='mobile'] .env-vars-toolbar { flex-wrap: wrap; gap: 10px; }
+html[data-ui-layout='mobile'] .env-quick-btns { flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .env-vars-editor .ant-modal-close { width: 44px; height: 44px; }
+html[data-ui-layout='mobile'] .env-vars-editor .ant-modal-title { padding-right: 36px; }
+html[data-ui-layout='mobile'] .env-quick-reset.ant-btn { min-width: 44px; min-height: 44px; }
+html[data-ui-layout='mobile'] .env-vars-toolbar {
+  display: flex;
+  align-items: center;
+  padding: 10px 0;
+}
+html[data-ui-layout='mobile'] .env-vars-toolbar > .ant-select { min-width: 90px; flex: 1; }
+html[data-ui-layout='mobile'] .env-vars-toolbar .ant-btn { white-space: normal; height: auto; }
+html[data-ui-layout='mobile'] .aw-env-name {
+  text-align: start;
+  padding: 0;
+  border: none;
+  width: 100%;
+  color: var(--aw-text);
+  font: inherit;
+  background: transparent;
+  overflow-wrap: anywhere;
+}

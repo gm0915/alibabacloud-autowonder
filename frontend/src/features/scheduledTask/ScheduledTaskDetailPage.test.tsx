@@ -14,6 +14,36 @@ import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { ScheduledTaskDetailPage } from './ScheduledTaskDetailPage';
 
+function detailTask(status: 'ACTIVE' | 'PAUSED') {
+  return { id: 901, name: '主干夜间回归', instructionMd: '执行回归', squadId: 2, initialAgentId: 5, status, scheduleType: 'CRON', cronExpression: '0 0 2 * * *', timezone: 'Asia/Shanghai', overlapPolicy: 'SKIP', misfirePolicy: 'FIRE_LATEST', sessionMode: 'ISOLATED', nextFireAt: '2026-08-12T18:00:00Z', version: 1 };
+}
+
+function detailHandlers(status: 'ACTIVE' | 'PAUSED') {
+  return [
+    http.get('/api/scheduled-tasks/901', () => HttpResponse.json({ success: true, code: '0', message: '', data: detailTask(status) })),
+    http.get('/api/scheduled-tasks/901/runs', () => HttpResponse.json({ success: true, code: '0', message: '', data: [] })),
+    http.get('/api/scheduled-tasks/901/documents', () => HttpResponse.json({ success: true, code: '0', message: '', data: [] })),
+    http.get('/api/scheduled-tasks/901/health', () => HttpResponse.json({ success: true, code: '0', message: '', data: { success30d: 0, completed30d: 0 } })),
+    http.get('/api/squads', () => HttpResponse.json({ success: true, code: '0', message: '', data: { list: [], total: 0, pageNum: 1, pageSize: 100 } })),
+    http.get('/api/agents', () => HttpResponse.json({ success: true, code: '0', message: '', data: [] })),
+  ];
+}
+
+function renderDetail() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/scheduled-tasks/901']}>
+        <Routes>
+          <Route path="/scheduled-tasks/:id" element={<ScheduledTaskDetailPage />} />
+          <Route path="/scheduled-tasks/:id/edit" element={<div>编辑定时任务页</div>} />
+          <Route path="/scheduled-tasks" element={<div>定时任务列表</div>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
 describe('ScheduledTaskDetailPage', () => {
   it('shows task policy and paged run history', async () => {
     const user = userEvent.setup();
@@ -173,6 +203,75 @@ describe('ScheduledTaskDetailPage', () => {
     expect(deleteCalled).toBe(false);
     expect(screen.getByText('需求说明.md')).toBeInTheDocument();
     errorSpy.mockRestore();
+  });
+
+  it('navigates to the edit page from the edit action', async () => {
+    useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+    const user = userEvent.setup();
+    server.use(...detailHandlers('ACTIVE'));
+    renderDetail();
+    await user.click(await screen.findByRole('button', { name: '编辑' }));
+    expect(await screen.findByText('编辑定时任务页')).toBeInTheDocument();
+  });
+
+  it('pauses an active task from the detail action', async () => {
+    useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+    const user = userEvent.setup();
+    let pauseSearch = '';
+    server.use(
+      ...detailHandlers('ACTIVE'),
+      http.post('/api/scheduled-tasks/901/pause', ({ request }) => {
+        pauseSearch = new URL(request.url).search;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: detailTask('PAUSED') });
+      }),
+    );
+    renderDetail();
+    await user.click(await screen.findByRole('button', { name: '暂停未来触发' }));
+    await waitFor(() => expect(pauseSearch).toContain('version=1'));
+  });
+
+  it('enables a paused task from the detail action', async () => {
+    useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+    const user = userEvent.setup();
+    let enableSearch = '';
+    server.use(
+      ...detailHandlers('PAUSED'),
+      http.post('/api/scheduled-tasks/901/enable', ({ request }) => {
+        enableSearch = new URL(request.url).search;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: detailTask('ACTIVE') });
+      }),
+    );
+    renderDetail();
+    await user.click(await screen.findByRole('button', { name: '启用' }));
+    await waitFor(() => expect(enableSearch).toContain('version=1'));
+  });
+
+  it('cancels the delete confirmation without deleting the task', async () => {
+    useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+    const user = userEvent.setup();
+    let deleteCalled = false;
+    server.use(
+      ...detailHandlers('ACTIVE'),
+      http.delete('/api/scheduled-tasks/901', () => {
+        deleteCalled = true;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: null });
+      }),
+    );
+    renderDetail();
+    await screen.findByText('主干夜间回归');
+    await user.click(screen.getByRole('button', { name: '更多操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: /删除任务/ }));
+    const titles = await screen.findAllByText('删除后不再调度，且不可恢复');
+    const popup = titles[titles.length - 1].closest('.ant-popconfirm') ?? document;
+    const buttons = popup.querySelectorAll('.ant-popconfirm-buttons button');
+    expect(buttons.length).toBeGreaterThan(0);
+    await user.click(buttons[0] as HTMLButtonElement);
+    await waitFor(() => {
+      const remaining = screen.queryAllByText('删除后不再调度，且不可恢复');
+      if (remaining.length > 0) expect(remaining[0]).not.toBeVisible();
+    }, { timeout: 2500 });
+    expect(deleteCalled).toBe(false);
+    expect(screen.getByText('主干夜间回归')).toBeInTheDocument();
   });
 });
 

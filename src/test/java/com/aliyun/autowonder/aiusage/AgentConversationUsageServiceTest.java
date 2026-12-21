@@ -21,6 +21,13 @@ import static org.mockito.Mockito.when;
 
 class AgentConversationUsageServiceTest {
 
+    @Test
+    void reliableUsagePropagatesPersistenceFailureForDeliveryRetry() {
+        doThrow(new IllegalStateException("table unavailable")).when(usageDao).upsert(any());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> service.recordTurnUsageReliable(1L, conversation("DINGTALK", null, null), 55L, usage("1")));
+    }
+
     private final AgentConversationUsageDao usageDao = mock(AgentConversationUsageDao.class);
     private final AgentConversationUsageService service =
             new AgentConversationUsageService(usageDao);

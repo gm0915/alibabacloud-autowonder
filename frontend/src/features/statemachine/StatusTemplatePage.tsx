@@ -59,7 +59,7 @@ export function StatusTemplatePage() {
           'READ_WRITE', t('actions.createTemplate'), () => setCreateOpen(true),
         )}>{t('page.create')}</Button>}
       />
-      <Tabs
+      <Tabs className="ms-template-tabs"
         activeKey={activeType}
         onChange={(k) => setActiveType(k as WorkType)}
         items={workTypes.map((wt) => ({ key: wt.key, label: wt.label }))}

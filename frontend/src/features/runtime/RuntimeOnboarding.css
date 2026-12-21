@@ -1,0 +1,15 @@
+.aw-runtime-command {
+  margin: 16px 0;
+  padding: 16px;
+  max-height: min(320px, 40vh);
+  overflow: auto;
+  border: 1px solid var(--aw-border);
+  border-radius: 6px;
+  background: var(--aw-gray-bg);
+  color: var(--aw-text);
+  font-family: var(--aw-font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

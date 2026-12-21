@@ -44,8 +44,10 @@ public class ImChannelRuntimeStatusService {
     public RuntimeStatus status(String provider) {
         String normalized = ImProviderType.normalize(provider);
         Counts counts = counts(normalized);
+        boolean wecom = "WECOM".equals(normalized);
         PlatformImChannelConfigDO config =
-                configDao.findByProviderAndPurpose(normalized, ImChannelPurpose.GROUP_CHAT.name());
+                configDao.findByProviderAndPurpose(normalized, wecom
+                        ? ImChannelPurpose.NOTIFY.name() : ImChannelPurpose.GROUP_CHAT.name());
         if (config == null || !Integer.valueOf(1).equals(config.getEnabled())) {
             return new RuntimeStatus(Status.DISABLED, counts.draining(), counts.failed(),
                     counts.unknown());
@@ -76,7 +78,8 @@ public class ImChannelRuntimeStatusService {
             long outbound = countOutbound(provider, "PENDING", "SENDING");
             long failed = countOutbound(provider, "FAILED");
             long unknown = countOutbound(provider, "UNKNOWN");
-            long inbox = "FEISHU".equals(provider) ? countFeishuInbox() : 0;
+            long inbox = "FEISHU".equals(provider) ? countFeishuInbox()
+                    : "WECOM".equals(provider) ? countWecomInbox() : 0;
             return new Counts(inbound + outbound + inbox, failed, unknown);
         } catch (RuntimeException e) {
             log.warn("IM channel runtime counts unavailable provider={} errorType={}", provider,
@@ -120,7 +123,26 @@ public class ImChannelRuntimeStatusService {
         return count == null ? 0 : count;
     }
 
+    private long countWecomInbox() {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM wecom_message_inbox "
+                        + "WHERE status IN ('PENDING','PROCESSING')",
+                Long.class);
+        return count == null ? 0 : count;
+    }
+
     private boolean isReady(PlatformImChannelConfigDO config) {
+        if ("WECOM".equals(config.getProvider())) {
+            if (PlatformImChannelConfigService.isLongConnection(config)) {
+                return hasText(config.getAppKey()) && hasText(config.getCredentialRef());
+            }
+            try {
+                return hasText(config.getCredentialRef()) && PlatformImChannelConfigService.isWecomCallbackReady(
+                        ImGroupChatCredentials.parse(objectMapper, secretCrypto.decrypt(config.getCredentialRef())));
+            } catch (RuntimeException e) {
+                return false;
+            }
+        }
         if (!hasText(config.getAppKey()) || !hasText(config.getCredentialRef())
                 || (!"FEISHU".equals(config.getProvider()) && !hasText(config.getRobotCode()))) {
             return false;
@@ -132,6 +154,7 @@ public class ImChannelRuntimeStatusService {
                 return false;
             }
             return !"FEISHU".equals(config.getProvider())
+                    || PlatformImChannelConfigService.isLongConnection(config)
                     || hasText(credentials.verificationToken());
         } catch (RuntimeException e) {
             return false;

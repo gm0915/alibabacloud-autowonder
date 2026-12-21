@@ -194,9 +194,13 @@ public class AccessRequestService {
             }
         }
         Map<Long, String> nameByUserId = new HashMap<>();
+        Map<Long, String> emailByUserId = new HashMap<>();
         if (!userIds.isEmpty()) {
             for (UserDO user : userDao.listByIdsIncludingDeleted(userIds)) {
                 nameByUserId.put(user.getId(), UserAccountStates.displayName(user));
+                if (!UserAccountStates.isDeleted(user)) {
+                    emailByUserId.put(user.getId(), user.getEmail());
+                }
             }
         }
 
@@ -207,6 +211,7 @@ public class AccessRequestService {
             vo.setTenantId(request.getTenantId());
             vo.setRequesterId(request.getRequesterId());
             vo.setRequesterName(nameByUserId.get(request.getRequesterId()));
+            vo.setRequesterEmail(emailByUserId.get(request.getRequesterId()));
             vo.setRequestedLevel(request.getRequestedLevel());
             vo.setStatus(request.getStatus());
             vo.setReviewerId(request.getReviewerId());

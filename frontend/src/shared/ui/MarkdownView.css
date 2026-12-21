@@ -1,4 +1,11 @@
-.aw-markdown { color: var(--aw-text); }
+.aw-markdown { color: var(--aw-text); font-size: var(--aw-fs-body); line-height: var(--aw-lh-body); }
+/* Markdown 语义标题保留字重与层级，但字号随三档字阶变化；代码保持等宽与相对字号。 */
+.aw-markdown :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; }
+.aw-markdown h1 { font-size: calc(20px + var(--aw-font-boost)); line-height: calc(28px + var(--aw-line-boost)); }
+.aw-markdown h2 { font-size: calc(18px + var(--aw-font-boost)); line-height: calc(26px + var(--aw-line-boost)); }
+.aw-markdown h3 { font-size: calc(16px + var(--aw-font-boost)); line-height: calc(24px + var(--aw-line-boost)); }
+.aw-markdown h4 { font-size: var(--aw-fs-card); line-height: var(--aw-lh-card); }
+.aw-markdown h5, .aw-markdown h6 { font-size: var(--aw-fs-body); line-height: var(--aw-lh-body); }
 .aw-markdown pre { background: var(--aw-raised); border: 1px solid var(--aw-border); border-radius: 8px; padding: 12px; }
 .aw-markdown code { background: var(--aw-raised); border-radius: 4px; padding: 1px 4px; }
 .aw-markdown pre code { background: transparent; padding: 0; }
@@ -8,7 +15,8 @@
 .aw-markdown blockquote { border-left: 3px solid var(--aw-border); color: var(--aw-muted); padding-left: 12px; }
 .aw-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 .aw-markdown th, .aw-markdown td { border: 1px solid var(--aw-border); padding: 6px 10px; }
-.aw-markdown th { background: var(--aw-raised); text-align: center; }
+/* GFM writes explicit column alignment inline on both header and body cells. */
+.aw-markdown th { background: var(--aw-raised); text-align: center !important; }
 .aw-markdown a { color: var(--aw-accent-text); }
 /* 相对链接在应用内跳转：外观与普通链接一致，但用按钮避免浏览器把相对路径当页面打开。 */
 .aw-markdown-relative-link {

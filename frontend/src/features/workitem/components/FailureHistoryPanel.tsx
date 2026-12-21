@@ -12,7 +12,7 @@ const headerButton: CSSProperties = {
   display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 4px',
   border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', textAlign: 'left',
 };
-const secondary: CSSProperties = { color: 'var(--aw-text-secondary)', fontSize: 11 };
+const secondary: CSSProperties = { color: 'var(--aw-text-secondary)', fontSize: 'var(--aw-fs-micro)' };
 
 function joined(parts: Array<string | null | undefined>): string {
   return parts.filter((part): part is string => typeof part === 'string' && part.length > 0).join(' · ');
@@ -35,6 +35,40 @@ function roundMeta(round: RuntimeFailureRound): string {
 function yesNo(value?: boolean | null): string | undefined {
   if (value == null) return undefined;
   return value ? i18n.t('workitem:failureHistory.yes') : i18n.t('workitem:failureHistory.no');
+}
+
+const QODER_FAILURE_HINT_KEYS = {
+  qoderLoginExpired: 'failureHistory.qoderLoginExpired',
+  qoderProxyAuth: 'failureHistory.qoderProxyAuth',
+  qoderCreditsExhausted: 'failureHistory.qoderCreditsExhausted',
+  qoderQueueFailed: 'failureHistory.qoderQueueFailed',
+  qoderModelDenied: 'failureHistory.qoderModelDenied',
+  qoderAccessUnknown: 'failureHistory.qoderAccessUnknown',
+} as const;
+type QoderFailureHintKey = keyof typeof QODER_FAILURE_HINT_KEYS;
+
+function explicitHttpStatus(text: string, status: '401' | '403' | '407'): boolean {
+  return new RegExp(`\\bhttp(?:\\/\\d(?:\\.\\d)?)?\\s+${status}\\b`, 'i').test(text)
+    || new RegExp(`\\b(?:http[\\s_-]?status|statuscode|status)\\s*[:=]?\\s*${status}\\b`, 'i').test(text)
+    || new RegExp(`\\b${status}\\s+(?:unauthorized|forbidden|proxy\\s+authentication\\s+required)\\b`, 'i').test(text);
+}
+
+function qoderFailureHint(round: RuntimeFailureRound): QoderFailureHintKey | null {
+  if (round.provider !== 'qoder' && round.provider !== 'qodercn') return null;
+  if (round.status !== 'failed') return null;
+  const text = typeof round.error === 'string' ? round.error : '';
+  if (!text.trim()) return null;
+  const signals: QoderFailureHintKey[] = [];
+  if (/\blogin\s+expired\b/i.test(text)) signals.push('qoderLoginExpired');
+  if (/\bproxy\s+authentication\s+required\b/i.test(text) && explicitHttpStatus(text, '407')) signals.push('qoderProxyAuth');
+  if (/\bcredits?[\s_-]+exhausted\b/i.test(text)) signals.push('qoderCreditsExhausted');
+  if (/\bmodel[_\s-]?queued\b/i.test(text)) signals.push('qoderQueueFailed');
+  if (/\bdoes\s+not\s+have\s+access\s+to\s+the\s+model\b/i.test(text)) signals.push('qoderModelDenied');
+  if (signals.length > 1) return null;
+  if (signals.length === 1) return signals[0];
+  if (/\bauthentication\s+required\s*:\s*fetch\s+failed\b/i.test(text)) return 'qoderAccessUnknown';
+  if (explicitHttpStatus(text, '401') || explicitHttpStatus(text, '403')) return 'qoderAccessUnknown';
+  return null;
 }
 
 function roundText(round: RuntimeFailureRound, index: number): string {
@@ -63,7 +97,7 @@ function roundText(round: RuntimeFailureRound, index: number): string {
 
 function Field({ label, value }: { label: string; value?: string | number | null }) {
   if (value === undefined || value === null || value === '') return null;
-  return <div style={{ display: 'flex', gap: 6, fontSize: 11 }}>
+  return <div style={{ display: 'flex', gap: 6, fontSize: 'var(--aw-fs-micro)' }}>
     <span style={{ ...secondary, flex: '0 0 auto', minWidth: 92 }}>{label}</span>
     <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{value}</span>
   </div>;
@@ -79,7 +113,7 @@ function DiagnosticItem({ diagnostic, index, open, onToggle }: {
       <button type="button" onClick={onToggle} aria-expanded={open}
         aria-label={open ? t('failureHistory.collapseDiagnostic', { index: index + 1 }) : t('failureHistory.expandDiagnostic', { index: index + 1 })}
         style={headerButton}>
-        <span style={{ fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{message}</span>
+        <span style={{ fontSize: 'var(--aw-fs-table)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{message}</span>
         {diagnostic.occurrences != null && diagnostic.occurrences > 1 &&
           <span style={{ ...secondary, border: '1px solid var(--aw-border)', borderRadius: 8, padding: '0 6px' }}>
             {t('failureHistory.occurrences', { count: diagnostic.occurrences })}
@@ -118,26 +152,27 @@ export function FailureHistoryPanel({ history, summary, testId }: {
   return <section data-testid={testId ?? 'failure-history'}
     style={{ border: '1px solid var(--aw-border)', borderRadius: 8, background: 'var(--aw-raised)', padding: '10px 12px' }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-      <strong style={{ fontSize: 12 }}>{t('failureHistory.title')}</strong>
+      <strong style={{ fontSize: 'var(--aw-fs-table)' }}>{t('failureHistory.title')}</strong>
       <span style={secondary}>{t('failureHistory.roundCount', { count: rounds.length })}</span>
       {history.truncated && <span data-testid="failure-history-truncated" style={secondary}>
         {t('failureHistory.truncated', { count: history.omittedRounds ?? 0 })}
       </span>}
     </div>
     {summary?.trim() && <p data-testid="failure-history-summary"
-      style={{ margin: '6px 0 0', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+      style={{ margin: '6px 0 0', fontSize: 'var(--aw-fs-table)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
       {redactDiagnostic(summary)}
     </p>}
     <ol style={{ margin: '8px 0 0', padding: 0, listStyle: 'none', display: 'grid', gap: 8 }}>
       {rounds.map((round, index) => {
         const key = keyOf(round, index);
         const open = openRounds.includes(key);
+        const hintKey = qoderFailureHint(round);
         return <li key={key} style={{ border: '1px solid var(--aw-border)', borderRadius: 8, padding: '8px 10px', background: 'var(--aw-panel)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button type="button" onClick={() => setOpenRounds(toggle(openRounds, key))} aria-expanded={open}
               aria-label={open ? t('failureHistory.collapseRound', { index: roundLabel(round, index) }) : t('failureHistory.expandRound', { index: roundLabel(round, index) })}
               style={headerButton}>
-              <span style={{ fontWeight: 600, fontSize: 12 }}>{t('failureHistory.round', { index: roundLabel(round, index) })}</span>
+              <span style={{ fontWeight: 600, fontSize: 'var(--aw-fs-table)' }}>{t('failureHistory.round', { index: roundLabel(round, index) })}</span>
               <span style={secondary}>{roundMeta(round)}</span>
             </button>
             <span style={{ flex: 1 }} />
@@ -147,8 +182,12 @@ export function FailureHistoryPanel({ history, summary, testId }: {
             </button>
           </div>
           {round.error && <p data-testid={`failure-history-round-error-${roundLabel(round, index)}`}
-            style={{ margin: '6px 0 0', fontSize: 12, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            style={{ margin: '6px 0 0', fontSize: 'var(--aw-fs-table)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
             {redactDiagnostic(round.error)}
+          </p>}
+          {hintKey && <p data-testid={`failure-history-round-hint-${roundLabel(round, index)}`}
+            style={{ ...secondary, margin: '4px 0 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            {t(QODER_FAILURE_HINT_KEYS[hintKey])}
           </p>}
           {open && <div style={{ marginTop: 6, display: 'grid', gap: 4 }}>
             <Field label={t('failureHistory.sessionLabel')} value={round.sessionId} />

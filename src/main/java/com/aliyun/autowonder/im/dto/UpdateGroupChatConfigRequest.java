@@ -23,6 +23,8 @@ public class UpdateGroupChatConfigRequest {
     private String encryptKey;
     @Size(max = 512)
     private String baseUrl;
+    @Size(max = 16)
+    private String subscriptionMode;
     private boolean clearEncryptKey;
     private boolean enabled;
     private Integer version;

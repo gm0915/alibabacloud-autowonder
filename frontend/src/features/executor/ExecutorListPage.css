@@ -25,7 +25,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
   white-space: nowrap;
   cursor: help;
@@ -35,10 +35,10 @@
    归属列小队标签用 outline 样式（透明底、灰边框、灰字），与原型 .tag.sm.outline 一致。 */
 html .ant-tag.executor-tag-sm,
 html .executor-owner-cell .ant-tag {
-  height: 18px;
+  height: calc(18px + var(--aw-height-boost));
   padding: 0 6px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   margin-inline-end: 0;
 }
 
@@ -54,17 +54,44 @@ html .executor-owner-cell .ant-tag a:hover {
 }
 
 .executor-owner-name {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
+  min-width: 0;
+}
+
+/* 归属列整体可收缩：小队标签按列宽换行/省略，不越界压到「机器」列。 */
+.executor-owner-cell {
+  min-width: 0;
 }
 
 /* 表格单元：名称常规字重 13px，次要行 11px 灰。 */
 html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link {
+  display: flex;
+  align-items: center;
+  width: 100%;
   height: auto;
   max-width: 100%;
+  overflow: hidden;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 400;
+  text-align: left;
   color: var(--aw-text);
+}
+
+/* antd Button 默认 nowrap 且不裁剪：内层文本块负责单行省略，按钮只负责点击与聚焦。 */
+.executor-name-text {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.executor-owner-cell .ant-tag {
+  max-width: 100%;
+  min-width: 0;
 }
 
 html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link:not(:disabled):hover {
@@ -74,13 +101,13 @@ html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link:not(:disabled):ho
 .executor-sub {
   margin-top: 1px;
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
 .executor-cell-sub {
   display: block;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -96,7 +123,7 @@ html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link:not(:disabled):ho
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
 }
 
@@ -105,7 +132,7 @@ html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link:not(:disabled):ho
   height: 7px;
   flex-shrink: 0;
   border-radius: 50%;
-  background: #AAAAAA;
+  background: var(--aw-executor-offline);
 }
 
 .executor-state-dot--success {
@@ -114,6 +141,12 @@ html .ant-table-tbody .ant-btn.ant-btn-link.executor-name-link:not(:disabled):ho
 
 .executor-state-dot--processing {
   background: var(--aw-warning);
+}
+
+.executor-state-link {
+  color: var(--aw-text-2);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .executor-dim {
@@ -192,12 +225,12 @@ html .aw-executor-groups .ant-table-tbody > tr:last-child > td {
   align-items: center;
   gap: 2px 6px;
   min-width: 0;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 .aw-executor-group-name {
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   color: var(--aw-text);
 }
@@ -211,7 +244,7 @@ html .aw-executor-groups .ant-table-tbody > tr:last-child > td {
 }
 
 .aw-executor-group-count {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -229,8 +262,8 @@ html .aw-executor-groups .ant-table-tbody > tr:last-child > td {
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .executor-status-badge--green {
@@ -286,9 +319,9 @@ html .executor-modal .ant-modal-header {
 
 html .executor-modal .ant-modal-title {
   padding-right: 24px;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 html .executor-modal .ant-modal-close {
@@ -357,8 +390,8 @@ html .executor-modal .executor-copy-split > :last-child .ant-btn {
 }
 
 html .executor-modal .ant-modal-body .ant-typography {
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 html .executor-modal .ant-modal-body .ant-typography.ant-typography-secondary,
@@ -370,18 +403,18 @@ html .executor-modal .ant-alert .ant-alert-message,
 html .executor-modal .ant-alert .ant-alert-description,
 html .executor-detail .ant-alert .ant-alert-message,
 html .executor-detail .ant-alert .ant-alert-description {
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 html .executor-os-segmented.ant-segmented {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 html .executor-os-segmented.ant-segmented .ant-segmented-item-label {
-  min-height: 26px;
+  min-height: var(--aw-control-height-sm);
   padding: 0 12px;
-  line-height: 26px;
+  line-height: calc(26px + var(--aw-line-boost));
 }
 
 .executor-cmd-box {
@@ -391,8 +424,8 @@ html .executor-os-segmented.ant-segmented .ant-segmented-item-label {
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
   font-family: var(--aw-font-mono);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   white-space: pre-wrap;
   word-break: break-all;
 }
@@ -408,9 +441,9 @@ html .executor-drawer .ant-drawer-header {
 }
 
 html .executor-drawer .ant-drawer-title {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 html .executor-drawer .ant-drawer-body {
@@ -424,9 +457,9 @@ html .executor-drawer .ant-drawer-body {
 html .executor-detail .ant-descriptions-title,
 html .executor-detail h5.ant-typography {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 .executor-detail .ant-descriptions-item {
@@ -435,8 +468,8 @@ html .executor-detail h5.ant-typography {
 
 html .executor-detail .ant-descriptions-item-label,
 html .executor-detail .ant-descriptions-item-content {
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 .executor-detail .ant-descriptions-item-label {
@@ -447,8 +480,8 @@ html .executor-detail .ant-descriptions-item-content {
 
 html .executor-detail div.ant-typography.ant-typography-secondary {
   margin: 0 0 10px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 .executor-mono {
@@ -465,8 +498,8 @@ html .executor-detail div.ant-typography.ant-typography-secondary {
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
   font-family: var(--aw-font-mono);
-  font-size: 11px;
-  line-height: 20px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-body);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -481,7 +514,7 @@ html .executor-detail div.ant-typography.ant-typography-secondary {
 /* 任务模型自动升级：标签与小开关同排，删除等级为图标钮并与输入框底对齐。 */
 html .executor-detail .executor-policy-default {
   margin: 0 0 10px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .executor-policy-switch {
@@ -492,14 +525,14 @@ html .executor-detail .executor-policy-default {
 }
 
 .executor-policy-switch-label {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
 }
 
 .executor-policy-help {
   margin: 0 0 10px;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -530,4 +563,21 @@ html .executor-policy .ant-form-vertical .ant-form-item-label {
 
 .executor-policy-actions-spacer {
   flex: 1;
+}
+
+/* Group labels can be user-authored, unbroken names. Reserve a readable row before badges. */
+html[data-ui-layout='mobile'] .aw-executor-group-name { flex: 0 1 100%; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-executor-group-count { flex-shrink: 0; }
+html[data-ui-layout='mobile'] .aw-executor-group-badges { min-width: 0; max-width: 100%; flex-wrap: wrap; margin-left: 0; }
+html[data-ui-layout='mobile'] .aw-executor-group-badges .executor-status-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+html[data-ui-layout='mobile'] .executor-name-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+html[data-ui-layout='mobile'] .aw-executor-groups > section > header {
+  padding: 8px 12px;
+  background: var(--aw-gray-bg);
 }

@@ -2,9 +2,10 @@ import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import { Alert, Button, Collapse, Form, Input, message, Modal, Segmented, Space, Tag, Typography } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
@@ -22,6 +23,7 @@ import {
   type McpTool,
 } from './api';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
+import { McpConfigurationGuide } from './McpConfigurationGuide';
 
 const { Text } = Typography;
 
@@ -29,6 +31,7 @@ const TOKEN_PLACEHOLDER = '<MCP_TOKEN>';
 const MISSING_VALUE = '—';
 const INPUT_SCHEMA_TEST_ID = 'mcp-input-schema-table';
 const OUTPUT_SCHEMA_TEST_ID = 'mcp-output-schema-table';
+export const MCP_VIEW_GUIDE = 3;
 
 export function getMcpPermissionHint() {
   return i18n.t('mcp:permissionHint');
@@ -65,7 +68,7 @@ const CAPABILITIES: CapabilityMeta[] = [
     get title() { return i18n.t('mcp:capabilities.workitem.title'); },
     get description() { return i18n.t('mcp:capabilities.workitem.description'); },
     color: 'blue',
-    match: (name) => name.includes('workitem') || name.includes('comment') || name.includes('pause') || name.includes('resume') || name.includes('transition'),
+    match: (name) => name.includes('discussion') || name.includes('workitem') || name.includes('comment') || name.includes('pause') || name.includes('resume') || name.includes('transition'),
   },
   {
     key: 'sdlc',
@@ -209,12 +212,29 @@ url = "${endpoint}"`,
   ];
 }
 
-export function McpTokenSettingsPanel() {
+export function McpTokenSettingsPanel({
+  createOnOpen = false,
+  initialView = 0,
+  guideRequested = false,
+  onViewChange,
+}: {
+  createOnOpen?: boolean;
+  initialView?: number;
+  guideRequested?: boolean;
+  onViewChange?: (view: number) => void;
+}) {
   const { t } = useTranslation('mcp');
   const queryClient = useQueryClient();
-  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const [tokenModalOpen, setTokenModalOpen] = useState(createOnOpen);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
-  const [mcpView, setMcpView] = useState(0);
+  const [mcpView, setMcpView] = useState(initialView);
+  const changeMcpView = (view: number) => {
+    setMcpView(view);
+    onViewChange?.(view);
+  };
+  useEffect(() => {
+    if (guideRequested) setMcpView(MCP_VIEW_GUIDE);
+  }, [guideRequested]);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
   const toggleGroup = (key: string) => {
     setExpandedGroups((previous) => {
@@ -286,16 +306,18 @@ export function McpTokenSettingsPanel() {
   };
 
   const tokenColumns: ColumnsType<McpToken> = [
-    { title: t('name'), dataIndex: 'name' },
-    { title: t('prefix'), dataIndex: 'tokenPrefix', render: (value: string) => <Text code>{value}</Text> },
-    { title: t('created'), dataIndex: 'gmtCreate', render: (value?: string | null) => value ? formatDateTime(value) : '-' },
-    { title: t('lastUsed'), dataIndex: 'lastUsedAt', render: (value?: string | null) => value ? formatDateTime(value) : '-' },
+    { title: t('name'), dataIndex: 'name', render: (name: string) => <EllipsisText tooltip={name}>{name}</EllipsisText> },
+    { title: t('prefix'), align: 'center', dataIndex: 'tokenPrefix', render: (value: string) => <Text code>{value}</Text> },
+    { title: t('created'), align: 'center', dataIndex: 'gmtCreate', render: (value?: string | null) => value ? formatDateTime(value) : '-' },
+    { title: t('lastUsed'), align: 'center', dataIndex: 'lastUsedAt', render: (value?: string | null) => value ? formatDateTime(value) : '-' },
     {
       title: t('status'),
+      align: 'center',
       render: (_, record) => record.revokedAt ? <Tag>{t('revoked')}</Tag> : <Tag color="green">{t('active')}</Tag>,
     },
     {
       title: t('actions'),
+      align: 'center',
       fixed: 'right',
       width: 90,
       render: (_, record) => (
@@ -358,8 +380,11 @@ export function McpTokenSettingsPanel() {
   );
 
   const toolColumns: ColumnsType<McpTool> = [
-    { title: t('tools'), dataIndex: 'name', align: 'left', width: 260, render: (value: string) => <span className="mcp-tool-name" title={value}>{value}</span> },
-    { title: t('description'), dataIndex: 'description', align: 'left' },
+    { title: t('tools'), dataIndex: 'name', align: 'center', width: 260, render: (value: string) => <span className="mcp-tool-name" title={value}>{value}</span> },
+    { title: t('description'), dataIndex: 'description', align: 'left', render: (value: string | null | undefined) => {
+      const text = value ?? '';
+      return <EllipsisText tooltip={text}>{text}</EllipsisText>;
+    } },
   ];
 
   const endpointUnavailableText = brandingQuery.isLoading
@@ -378,7 +403,7 @@ export function McpTokenSettingsPanel() {
   const snippetCollapseItem = (client: { key: string; label: string; command: string }) => ({
     key: client.key,
     label: t('clientConfig', { client: client.label }),
-    children: <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12 }}>{client.command}</pre>,
+    children: <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 'var(--aw-fs-table)' }}>{client.command}</pre>,
     extra: <Button aria-label={t('copy')} size="small" icon={<AwStrokeIcon name="copy" />} onClick={(event) => {
       event.stopPropagation();
       copyText(client.command);
@@ -410,12 +435,14 @@ export function McpTokenSettingsPanel() {
       </div>
       <div className="prof-sec-body">
         <Segmented
+          className="mcp-settings-views"
           value={mcpView}
-          onChange={(value) => setMcpView(Number(value))}
+          onChange={(value) => changeMcpView(Number(value))}
           options={[
             { label: t('overview'), value: 0 },
             { label: t('tools'), value: 1 },
             { label: t('install'), value: 2 },
+            { label: t('guide.tab'), value: MCP_VIEW_GUIDE },
           ]}
           style={{ marginBottom: 14 }}
         />
@@ -538,6 +565,7 @@ export function McpTokenSettingsPanel() {
             </div>
           </>
         ) : null}
+        {mcpView === MCP_VIEW_GUIDE ? <McpConfigurationGuide onOpenInstall={() => changeMcpView(2)} /> : null}
       </div>
 
       <Modal
@@ -548,7 +576,7 @@ export function McpTokenSettingsPanel() {
           disabled: !issuedToken && !tokenName.trim(),
         }}
         title={t('newTitle')}
-        open={tokenModalOpen}
+        open={tokenModalOpen && Boolean(mcpEndpoint)}
         onOk={issuedToken ? closeTokenModal : submitToken}
         okText={issuedToken ? t('done') : t('create')}
         confirmLoading={createTokenMutation.isPending}

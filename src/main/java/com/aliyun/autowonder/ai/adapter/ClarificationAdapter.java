@@ -36,19 +36,22 @@ public class ClarificationAdapter implements SceneAdapter {
     private final RepoDao repoDao;
     private final RepoConclusionDao repoConclusionDao;
     private final WorkspaceDomainGuard domainGuard;
+    private final com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors;
 
     public ClarificationAdapter(ClarificationDao clarificationDao,
             WorkitemDao workitemDao,
             WorkitemCommentDao workitemCommentDao,
             RepoDao repoDao,
             RepoConclusionDao repoConclusionDao,
-            WorkspaceDomainGuard domainGuard) {
+            WorkspaceDomainGuard domainGuard,
+            com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors) {
         this.clarificationDao = clarificationDao;
         this.workitemDao = workitemDao;
         this.workitemCommentDao = workitemCommentDao;
         this.repoDao = repoDao;
         this.repoConclusionDao = repoConclusionDao;
         this.domainGuard = domainGuard;
+        this.inputAuthors = inputAuthors;
     }
 
     @Override
@@ -177,11 +180,13 @@ public class ClarificationAdapter implements SceneAdapter {
     }
 
     @Override
+    @org.springframework.transaction.annotation.Transactional
     public void persistConfirmedResult(AiSessionDO session, String resultJson) {
         domainGuard.requireWritableDomains(session.getTenantId(), AutoWonderContext.get().getUserId(),
                 "确认AI会话", "access.action.confirm_an_ai_session", WorkspaceDomain.CLARIFICATION);
         JSONObject obj = JSON.parseObject(resultJson);
         String md = obj.getString("clarificationMd");
+        inputAuthors.beginClarificationChange(session.getTenantId(), session.getBizRefId());
 
         ClarificationDO existing = clarificationDao.findByWorkitem(session.getBizRefId());
         if (existing == null) {
@@ -193,5 +198,7 @@ public class ClarificationAdapter implements SceneAdapter {
         } else {
             clarificationDao.update(existing.getId(), session.getTenantId(), md);
         }
+        inputAuthors.recordClarificationAuthors(session.getTenantId(), session.getBizRefId(), md,
+                session.getCreatorId(), AutoWonderContext.get().getUserId());
     }
 }

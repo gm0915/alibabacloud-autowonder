@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.insights.SquadDeliveryDao">
+    <sql id="workitemDispatchFence"><include refid="com.aliyun.autowonder.dashboard.DashboardDao.workitemDispatchFence"/></sql>
+    <!-- kanbanCategoryExpr 内部的相对 refid 会解析到本命名空间，故按 MemberDeliveryDao 的模式提供同名转发。 -->
+    <sql id="dispatchActive"><include refid="com.aliyun.autowonder.workitem.WorkitemDao.dispatchActive"/></sql>
+    <sql id="dispatchStarted"><include refid="com.aliyun.autowonder.workitem.WorkitemDao.dispatchStarted"/></sql>
+    <sql id="pendingHumanRequest"><include refid="com.aliyun.autowonder.workitem.WorkitemDao.pendingHumanRequest"/></sql>
+    <sql id="squadDispatchSourceFence"><include refid="com.aliyun.autowonder.workitem.WorkitemDao.squadDispatchSourceFence"/></sql>
+    <sql id="squadConversationSoftDeleteFence"><include refid="com.aliyun.autowonder.workitem.WorkitemDao.squadConversationSoftDeleteFence"/></sql>
+    <!-- 归属对：工单 × 启用小队。派发（source_type=WORKITEM，状态不限）与澄清/PRD 会话（未软删）UNION 去重，
+         与 WorkitemDao.squadAttributionJoin 口径一致；同一工单命中多小队产生多对。 -->
+    <sql id="squadAttributionPairs">
+        SELECT DISTINCT d.workitem_id AS workitemId, sm.squad_id AS squadId
+        FROM dispatch d
+        JOIN squad_member sm ON sm.tenant_id = d.tenant_id AND sm.agent_id = d.agent_id
+        JOIN squad sq ON sq.id = sm.squad_id AND sq.tenant_id = sm.tenant_id AND sq.is_deleted = 0 AND sq.status = 0
+        JOIN agent a ON a.id = sm.agent_id AND a.tenant_id = sm.tenant_id AND a.is_deleted = 0
+        WHERE d.tenant_id = #{tenantId} AND d.is_deleted = 0
+        <include refid="squadDispatchSourceFence"/>
+        UNION
+        SELECT DISTINCT c.biz_ref_id AS workitemId, sm.squad_id AS squadId
+        FROM agent_conversation c
+        JOIN squad_member sm ON sm.tenant_id = c.tenant_id AND sm.agent_id = c.agent_id
+        JOIN squad sq ON sq.id = sm.squad_id AND sq.tenant_id = sm.tenant_id AND sq.is_deleted = 0 AND sq.status = 0
+        JOIN agent a ON a.id = sm.agent_id AND a.tenant_id = sm.tenant_id AND a.is_deleted = 0
+        WHERE c.tenant_id = #{tenantId} AND c.channel = 'WORKITEM_CLARIFICATION' AND c.biz_ref_type = 'WORKITEM'
+        <include refid="squadConversationSoftDeleteFence"/>
+        UNION
+        SELECT DISTINCT c.biz_ref_id AS workitemId, sm.squad_id AS squadId
+        FROM agent_conversation c
+        JOIN squad_member sm ON sm.tenant_id = c.tenant_id AND sm.agent_id = c.agent_id
+        JOIN squad sq ON sq.id = sm.squad_id AND sq.tenant_id = sm.tenant_id AND sq.is_deleted = 0 AND sq.status = 0
+        JOIN agent a ON a.id = sm.agent_id AND a.tenant_id = sm.tenant_id AND a.is_deleted = 0
+        WHERE c.tenant_id = #{tenantId} AND c.channel = 'WORKITEM_PRD' AND c.biz_ref_type = 'WORKITEM'
+        <include refid="squadConversationSoftDeleteFence"/>
+    </sql>
+    <select id="squads" resultType="com.aliyun.autowonder.insights.SquadDeliveryService$Squad">
+        SELECT id AS squadId, name AS squadName
+        FROM squad
+        WHERE tenant_id=#{tenantId} AND is_deleted=0 AND status=0
+    </select>
+    <select id="counts" resultType="com.aliyun.autowonder.insights.SquadDeliveryService$SquadCount">
+        <!-- 与 MemberDeliveryDao#counts 同窗口同分类；LEFT JOIN 归属对使未命中工单落入 squadId=NULL 组。 -->
+        SELECT attr.squadId AS squadId, COUNT(*) AS total,
+          SUM(t.createdInPeriod) AS created,
+          SUM(CASE WHEN t.successInPeriod = 1 THEN 1 ELSE 0 END) AS completed,
+          SUM(CASE WHEN t.category = 'IN_PROGRESS' AND t.successInPeriod = 0 THEN 1 ELSE 0 END) AS inProgress,
+          SUM(CASE WHEN t.category = 'NEW' AND t.successInPeriod = 0 THEN 1 ELSE 0 END) AS notStarted,
+          SUM(CASE WHEN t.category = 'PENDING_DECISION' AND t.successInPeriod = 0 THEN 1 ELSE 0 END) AS pendingDecision,
+          SUM(CASE WHEN t.workType = 'REQ' AND t.successInPeriod = 1 THEN 1 ELSE 0 END) AS requirements
+        FROM (
+          SELECT w.id AS workitemId, w.work_type AS workType,
+            CASE WHEN w.gmt_create &gt;= #{start} AND w.gmt_create &lt; #{end} THEN 1 ELSE 0 END AS createdInPeriod,
+            CASE WHEN success.success_at &gt;= #{start} AND success.success_at &lt; #{end} THEN 1 ELSE 0 END AS successInPeriod,
+            <include refid="com.aliyun.autowonder.workitem.WorkitemDao.kanbanCategoryExpr"/> AS category
+          FROM workitem w
+          LEFT JOIN status_node sn ON sn.id=w.status_node_id AND sn.tenant_id=w.tenant_id
+          LEFT JOIN (<include refid="com.aliyun.autowonder.dashboard.DashboardDao.endToEndSuccessfulWorkitems"/>) success ON success.id=w.id
+          WHERE w.tenant_id=#{tenantId} AND w.is_deleted=0
+            AND COALESCE(UPPER(sn.category), '') &lt;&gt; 'CANCELED'
+            AND (
+              (w.gmt_create &gt;= #{start} AND w.gmt_create &lt; #{end})
+              OR (success.success_at &gt;= #{start} AND success.success_at &lt; #{end})
+              OR EXISTS (SELECT 1 FROM workitem_event e WHERE e.tenant_id=w.tenant_id AND e.workitem_id=w.id
+                AND e.gmt_create &gt;= #{start} AND e.gmt_create &lt; #{end})
+              OR EXISTS (SELECT 1 FROM dispatch d WHERE d.tenant_id=w.tenant_id AND d.workitem_id=w.id AND d.is_deleted=0
+                <include refid="com.aliyun.autowonder.dashboard.DashboardDao.workitemDispatchFence"/>
+                AND d.gmt_create &lt; #{end} AND (d.gmt_modified &gt;= #{start}
+                  OR d.status IN ('PENDING','PACKAGING','DISPATCHED','ACKED','RUNNING','PAUSING')))
+            )
+        ) t
+        LEFT JOIN (<include refid="squadAttributionPairs"/>) attr ON attr.workitemId = t.workitemId
+        GROUP BY attr.squadId
+    </select>
+</mapper>

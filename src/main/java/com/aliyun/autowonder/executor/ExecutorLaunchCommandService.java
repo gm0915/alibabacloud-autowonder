@@ -66,7 +66,14 @@ public class ExecutorLaunchCommandService {
         ExecutorVO executor = executors.getDetail(executorId, tenantId);
         String token = executors.getToken(executorId, tenantId);
         ExecutorLaunchConfigService.LaunchConfig config = configs.requireCompleteConfig(executorId, tenantId);
+        applyCeiling(config, executor.getMaxConcurrentDispatchesCeiling());
         return buildAt(token, executorId, executor.getClientKind(), config, os, debug, shell);
+    }
+
+    /** The command carries the effective value: a saved value above the executor's ceiling is capped. */
+    private static void applyCeiling(ExecutorLaunchConfigService.LaunchConfig config, Integer ceiling) {
+        int saved = ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(config.maxConcurrentDispatches);
+        config.maxConcurrentDispatches = ceiling == null ? saved : Math.min(saved, ceiling);
     }
 
     public ExecutorLaunchConfigVO saveCommand(long executorId, long tenantId, long userId,
@@ -84,6 +91,7 @@ public class ExecutorLaunchCommandService {
         ExecutorVO executor = executorService.getDetail(executorId, tenantId);
         ExecutorLaunchConfigService.LaunchConfig config = launchConfigService.previewConfig(executorId, tenantId,
                 request.getConfig());
+        applyCeiling(config, executor.getMaxConcurrentDispatchesCeiling());
         String token = executorService.getToken(executorId, tenantId);
         return buildAt(token, executorId, executor.getClientKind(), config, request.getOs(),
                 Boolean.TRUE.equals(request.getDebug()), request.getShell());
@@ -99,6 +107,7 @@ public class ExecutorLaunchCommandService {
         ExecutorVO executor = executorService.getDetail(executorId, tenantId);
         ExecutorLaunchConfigService.LaunchConfig config = launchConfigService.previewConfig(executorId, tenantId,
                 request.getConfig());
+        applyCeiling(config, executor.getMaxConcurrentDispatchesCeiling());
         return buildAt(REDACTED_TOKEN_PLACEHOLDER, executorId, executor.getClientKind(), config, request.getOs(),
                 Boolean.TRUE.equals(request.getDebug()), request.getShell());
     }
@@ -176,9 +185,6 @@ public class ExecutorLaunchCommandService {
             argv.addAll(List.of("--model", model,
                     "--reasoning-effort", reasoningEffort,
                     "--context-window", contextWindow));
-        }
-        if (qoderFamily) {
-            argv.add("--token-aware-enable");
         }
         if (config.workspaceRoot != null) argv.addAll(List.of("--workspace-root", config.workspaceRoot));
         if (config.daemonName != null) argv.addAll(List.of("--name", config.daemonName));
@@ -269,7 +275,8 @@ public class ExecutorLaunchCommandService {
     }
 
     private static String joinPosix(List<String> argv) {
-        return String.join(" ", argv.stream().map(ExecutorLaunchCommandService::quotePosixArg).toList());
+        return "NODE_USE_SYSTEM_CA=1 "
+                + String.join(" ", argv.stream().map(ExecutorLaunchCommandService::quotePosixArg).toList());
     }
 
     private static String joinPowerShell(List<String> argv) {
@@ -291,7 +298,7 @@ public class ExecutorLaunchCommandService {
     }
 
     private static String encodedPowerShell(String command) {
-        String script = POWERSHELL_UTF8_PREAMBLE + command;
+        String script = POWERSHELL_UTF8_PREAMBLE + "$env:NODE_USE_SYSTEM_CA='1'; " + command;
         byte[] utf16Le = script.getBytes(StandardCharsets.UTF_16LE);
         return "powershell -NoProfile -EncodedCommand " + Base64.getEncoder().encodeToString(utf16Le);
     }

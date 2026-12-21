@@ -13,6 +13,20 @@ import static org.mockito.Mockito.*;
 
 class ConversationExecutorRouterTest {
     @Test
+    void newChiefOwnerQueueRequiresNewWorkEligibilityAndEveryPlatformFeature() {
+        var refs = mock(AgentEnvironmentVariableRefDao.class);
+        var selector = mock(ExecutorSelector.class);
+        var router = new ConversationExecutorRouter(refs,selector);
+        router.canQueueNewPlatformOnOwner(1L,3L,50L,9L);
+        verify(selector).canQueueNewOnOwner(3L,9L,ConversationProtocolFeatures.TURN_EVENT);
+        when(refs.listByVersion(1L,50L)).thenReturn(List.of(new AgentEnvironmentVariableRefDO()));
+        router.canQueueNewPlatformOnOwner(1L,3L,50L,9L);
+        verify(selector).canQueueNewOnOwner(3L,9L,ConversationProtocolFeatures.TURN_EVENT + ","
+                + ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1);
+        verify(selector,never()).canQueueOnOwner(anyLong(),any(),any());
+    }
+
+    @Test
     void ownerQueueProbeKeepsRouteAndVersionFeatureRequirements() {
         var refs = mock(AgentEnvironmentVariableRefDao.class);
         var selector = mock(ExecutorSelector.class);

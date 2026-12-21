@@ -54,8 +54,8 @@
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-2);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .agent-summary-badge b {
@@ -146,7 +146,7 @@
 
 .agent-card-title {
   color: var(--aw-text);
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   line-height: 1.35;
   overflow: hidden;
@@ -157,7 +157,7 @@
 .agent-card-role {
   margin-top: 2px;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -176,11 +176,11 @@
 }
 
 .agent-exec-state {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .agent-exec-dot {
@@ -201,7 +201,7 @@
   gap: 6px;
   min-width: 0;
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .agent-card-sdlc-k {
@@ -258,7 +258,7 @@ a.agent-card-sdlc-v {
   gap: 12px;
   color: var(--aw-text-3);
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .agent-card-metrics {
@@ -276,20 +276,20 @@ a.agent-card-sdlc-v {
 
 .agent-card-metric-k {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .agent-card-metric-v {
   margin-top: 2px;
   color: var(--aw-text);
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
 }
 
 .agent-mono {
   color: var(--aw-text-3);
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .agent-cell {
@@ -318,7 +318,17 @@ a.agent-card-sdlc-v {
 
 .agent-cell-role {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
+}
+
+.agent-status-stack {
+  max-width: 100%;
+}
+
+.agent-status-stack .agent-draft-pending {
+  height: auto;
+  white-space: normal;
+  text-align: center;
 }
 
 .agent-num-pill {
@@ -326,12 +336,12 @@ a.agent-card-sdlc-v {
   align-items: center;
   justify-content: center;
   min-width: 20px;
-  height: 18px;
+  height: calc(18px + var(--aw-height-boost));
   padding: 0 6px;
   border-radius: 9px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .agent-num-pill.is-on {
@@ -366,7 +376,7 @@ a.agent-card-sdlc-v {
   padding: 10px 12px;
   background: var(--aw-panel);
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   cursor: pointer;
 }
@@ -393,7 +403,7 @@ a.agent-card-sdlc-v {
 }
 
 .agent-squad-group-header strong {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -411,7 +421,7 @@ a.agent-card-sdlc-v {
 
 .agent-squad-group-count {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 400;
 }
 
@@ -513,7 +523,7 @@ a.agent-card-sdlc-v {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -525,3 +535,42 @@ a.agent-card-sdlc-v {
   flex-shrink: 0;
   justify-content: flex-end;
 }
+
+html[data-ui-layout='mobile'] .agent-squad-group {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+html[data-ui-layout='mobile'] .agent-squad-group-body { padding: 0; }
+.agent-mobile-meta {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.agent-mobile-meta .agent-squad-links,
+.agent-mobile-meta .agent-squad-links .agent-text-link {
+  flex-wrap: wrap;
+  overflow: visible;
+  white-space: normal;
+  color: inherit;
+}
+.agent-mobile-meta .agent-tags-cell { margin: 0; color: var(--aw-text-3); }
+html[data-ui-layout='mobile'] .agent-tags-editor { max-width: calc(100vw - 56px); }
+html[data-ui-layout='mobile'] .agent-toolbar-filters,
+html[data-ui-layout='mobile'] .agent-toolbar-actions,
+html[data-ui-layout='mobile'] .agent-review-ops { flex-wrap: wrap; gap: 8px; max-width: 100%; }
+html[data-ui-layout='mobile'] .agent-toolbar-filters { flex-basis: 100%; }
+html[data-ui-layout='mobile'] .agent-toolbar-filters > :is(.ant-input-affix-wrapper, .ant-select-multiple) { flex: 1 1 100%; }
+html[data-ui-layout='mobile'] .agent-toolbar-filters > .ant-select-single { flex: 1 1 120px; min-width: 0; }
+html[data-ui-layout='mobile']:lang(en) .agent-toolbar-filters > .ant-select-single { flex-basis: 160px; }
+html[data-ui-layout='mobile'] .agent-squad-group-header {
+  padding: 4px 12px;
+  cursor: default;
+  background: var(--aw-gray-bg);
+}
+html[data-ui-layout='mobile'] .agent-tags-editor-bar { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .agent-squad-group-header strong { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .agent-squad-group-count { flex-shrink: 0; }
+html[data-ui-layout='mobile'] .agent-squad-group-header strong > a { display: flex; align-items: center; min-height: 44px; }

@@ -878,6 +878,235 @@ class PlatformImChannelConfigServiceTest {
         assertFalse(service.isReady("DINGTALK"));
     }
 
+    @Test
+    void groupChatSubscriptionModeDefaultsToHttpForLegacyRows() {
+        assertFalse(PlatformImChannelConfigService.isLongConnection(null));
+        PlatformImChannelConfigDO legacy = groupRow("FEISHU", 1, "cli_shared", null);
+        assertEquals("HTTP", PlatformImChannelConfigService.subscriptionMode(legacy));
+        assertFalse(PlatformImChannelConfigService.isLongConnection(legacy));
+
+        legacy.setSubscriptionMode("LONG_CONNECTION");
+        assertEquals("LONG_CONNECTION", PlatformImChannelConfigService.subscriptionMode(legacy));
+        assertTrue(PlatformImChannelConfigService.isLongConnection(legacy));
+
+        PlatformImChannelConfigDO dingtalk = groupRow("DINGTALK", 1, "key", "robot");
+        dingtalk.setSubscriptionMode("LONG_CONNECTION");
+        assertFalse(PlatformImChannelConfigService.isLongConnection(dingtalk));
+
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT")).thenReturn(null);
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, mock(SecretCrypto.class));
+        GroupChatConfigVO vo = service.groupChat("FEISHU");
+        assertEquals("HTTP", vo.getSubscriptionMode());
+        assertEquals("NOT_APPLICABLE", vo.getConnectionStatus());
+    }
+
+    @Test
+    void updateGroupChatDefaultsNewFeishuConfigToHttpCallback() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://bundle");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        when(secretCrypto.encrypt(anyString())).thenReturn("kms://bundle");
+        when(secretCrypto.decrypt("kms://bundle"))
+                .thenReturn("{\"v\":1,\"appSecret\":\"s\",\"verificationToken\":\"vt\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto, new ObjectMapper());
+        UpdateGroupChatConfigRequest request = groupRequest(true, null, null, "s");
+        request.setAppId("cli_shared");
+        request.setVerificationToken("vt");
+
+        GroupChatConfigVO vo = service.updateGroupChat(100L, "FEISHU", request);
+
+        assertEquals("HTTP", saved.get().getSubscriptionMode());
+        assertEquals("HTTP", vo.getSubscriptionMode());
+        assertTrue(vo.isReady());
+    }
+
+    @Test
+    void updateGroupChatPreservesStoredLongConnectionWhenRequestOmitsMode() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        PlatformImChannelConfigDO existing = groupRow("FEISHU", 1, "cli_shared", null);
+        existing.setSubscriptionMode("LONG_CONNECTION");
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get() == null ? existing : saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://ref");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        when(secretCrypto.decrypt("kms://ref")).thenReturn("{\"v\":1,\"appSecret\":\"old\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto, new ObjectMapper());
+        UpdateGroupChatConfigRequest request = groupRequest(true, null, null, null);
+        request.setAppId("cli_shared");
+
+        GroupChatConfigVO vo = service.updateGroupChat(100L, "FEISHU", request);
+
+        assertEquals("LONG_CONNECTION", saved.get().getSubscriptionMode());
+        assertEquals("LONG_CONNECTION", vo.getSubscriptionMode());
+        // A persistent connection authenticates with App ID + AppSecret only.
+        assertTrue(vo.isReady());
+    }
+
+    @Test
+    void updateGroupChatLongConnectionNeedsNoVerificationTokenForANewApplication() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://bundle");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        when(secretCrypto.encrypt(anyString())).thenReturn("kms://bundle");
+        when(secretCrypto.decrypt("kms://bundle")).thenReturn("{\"v\":1,\"appSecret\":\"s\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto, new ObjectMapper());
+        UpdateGroupChatConfigRequest request = groupRequest(true, null, null, "s");
+        request.setAppId("cli_shared");
+        request.setSubscriptionMode("LONG_CONNECTION");
+
+        GroupChatConfigVO vo = service.updateGroupChat(100L, "FEISHU", request);
+
+        assertEquals("LONG_CONNECTION", saved.get().getSubscriptionMode());
+        assertTrue(vo.isReady());
+        assertFalse(vo.isVerificationTokenConfigured());
+    }
+
+    @Test
+    void updateGroupChatRejectsUnknownSubscriptionMode() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, mock(SecretCrypto.class));
+        UpdateGroupChatConfigRequest request = groupRequest(false, "cli_shared", null, null);
+        request.setSubscriptionMode("STREAM");
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.updateGroupChat(100L, "FEISHU", request));
+
+        assertEquals("im.subscription_mode_invalid", error.getMessageKey());
+        verify(dao, never()).upsert(any());
+    }
+
+    @Test
+    void updateGroupChatModeSwitchKeepsRouteVersion() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        PlatformImChannelConfigDO existing = groupRow("FEISHU", 1, "cli_shared", null);
+        existing.setRouteVersion(5L);
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get() == null ? existing : saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://ref");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        when(secretCrypto.decrypt("kms://ref"))
+                .thenReturn("{\"v\":1,\"appSecret\":\"s\",\"verificationToken\":\"vt\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto, new ObjectMapper());
+        UpdateGroupChatConfigRequest request = groupRequest(true, null, null, null);
+        request.setAppId("cli_shared");
+        request.setSubscriptionMode("LONG_CONNECTION");
+
+        GroupChatConfigVO vo = service.updateGroupChat(100L, "FEISHU", request);
+
+        assertEquals("LONG_CONNECTION", saved.get().getSubscriptionMode());
+        assertEquals(5L, saved.get().getRouteVersion());
+        assertEquals(5L, vo.getRouteVersion());
+    }
+
+    @Test
+    void updateGroupChatSwitchingBackToHttpRequiresTheStoredVerificationToken() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        PlatformImChannelConfigDO existing = groupRow("FEISHU", 1, "cli_shared", null);
+        existing.setSubscriptionMode("LONG_CONNECTION");
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get() == null ? existing : saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://ref");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        when(secretCrypto.decrypt("kms://ref")).thenReturn("{\"v\":1,\"appSecret\":\"s\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto, new ObjectMapper());
+        UpdateGroupChatConfigRequest request = groupRequest(true, null, null, null);
+        request.setAppId("cli_shared");
+        request.setSubscriptionMode("HTTP");
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.updateGroupChat(100L, "FEISHU", request));
+
+        assertEquals("28001", error.getCode());
+    }
+
+    @Test
+    void updateGroupChatIgnoresSubscriptionModeForDingTalk() {
+        PlatformImChannelConfigDao dao = mock(PlatformImChannelConfigDao.class);
+        PlatformImChannelConfigDO existing = groupRow("DINGTALK", 1, "key", "robot");
+        AtomicReference<PlatformImChannelConfigDO> saved = new AtomicReference<>();
+        when(dao.findByProviderAndPurpose("DINGTALK", "GROUP_CHAT"))
+                .thenAnswer(invocation -> saved.get() == null ? existing : saved.get());
+        doAnswer(invocation -> {
+            PlatformImChannelConfigDO config = invocation.getArgument(0);
+            if (config.getCredentialRef() == null) {
+                config.setCredentialRef("kms://ref");
+            }
+            saved.set(config);
+            return 1;
+        }).when(dao).upsert(any());
+        SecretCrypto secretCrypto = mock(SecretCrypto.class);
+        when(secretCrypto.decrypt("kms://ref")).thenReturn("{\"v\":1,\"appSecret\":\"s\"}");
+        PlatformImChannelConfigService service =
+                new PlatformImChannelConfigService(dao, secretCrypto);
+
+        service.updateGroupChat(100L, "DINGTALK",
+                groupRequestFromMode(true, "key", "robot", null, "LONG_CONNECTION"));
+
+        assertEquals("HTTP", saved.get().getSubscriptionMode());
+    }
+
+    private static UpdateGroupChatConfigRequest groupRequestFromMode(boolean enabled,
+                                                                     String appKey,
+                                                                     String robotCode,
+                                                                     String appSecret,
+                                                                     String mode) {
+        UpdateGroupChatConfigRequest request = groupRequest(enabled, appKey, robotCode, appSecret);
+        request.setSubscriptionMode(mode);
+        return request;
+    }
+
     private static void assertInvalid(PlatformImChannelConfigService service,
                                       UpdateDingTalkChannelRequest request) {
         assertEquals("10001", assertThrows(BizException.class,

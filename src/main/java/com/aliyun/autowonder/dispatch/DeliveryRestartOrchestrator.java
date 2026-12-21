@@ -34,6 +34,13 @@ public class DeliveryRestartOrchestrator {
     private final DispatchRecoveryService recoveryService;
     private final DeliveryRestartProgressStore progressStore;
     private final DeliveryRestartStore restartStore;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        executionApprovalGuard = value;
+    }
+    private com.aliyun.autowonder.workitem.AssignDispatchLinkService assignDispatchLinkService;
 
     public DeliveryRestartOrchestrator(DispatchService dispatchService,
             DispatchRecoveryService recoveryService, DeliveryRestartProgressStore progressStore,
@@ -42,6 +49,12 @@ public class DeliveryRestartOrchestrator {
         this.recoveryService = recoveryService;
         this.progressStore = progressStore;
         this.restartStore = restartStore;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAssignDispatchLinkService(
+            com.aliyun.autowonder.workitem.AssignDispatchLinkService assignDispatchLinkService) {
+        this.assignDispatchLinkService = assignDispatchLinkService;
     }
 
     // AFTER_COMMIT like DispatchAssignmentListener: the restart must not stop old
@@ -58,10 +71,9 @@ public class DeliveryRestartOrchestrator {
             restart(e.getTenantId(), e.getWorkitemId(), e.getSdlcStepId(), e.getAgentId(),
                     e.getUserId(), e.getIdempotencyKey());
         } catch (RuntimeException failure) {
-            log.error("delivery restart failed workitemId={} key={}", e.getWorkitemId(),
-                    e.getIdempotencyKey(), failure);
+            logRestartFailure(e.getWorkitemId(), e.getIdempotencyKey(), failure);
             progressStore.markFailed(e.getTenantId(), e.getWorkitemId(), e.getIdempotencyKey(),
-                    rootMessage(failure));
+                    failureMessage(failure));
         }
     }
 
@@ -75,6 +87,7 @@ public class DeliveryRestartOrchestrator {
             return;
         }
         if (!restartStore.mayStart(tenantId, workitemId, idempotencyKey)) return;
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(tenantId, workitemId);
         List<DispatchDO> oldFormal = nonTerminalFormal(tenantId, workitemId);
         if (!oldFormal.isEmpty()) {
             progressStore.markStoppingOld(tenantId, workitemId, idempotencyKey, oldFormal.size());
@@ -122,8 +135,8 @@ public class DeliveryRestartOrchestrator {
             startRound(round.tenantId(), round.workitemId(), round.sdlcStepId(), round.agentId(),
                     round.requestedBy(), key);
         } catch (RuntimeException failure) {
-            log.error("delivery restart advancement failed workitemId={} key={}", round.workitemId(), key, failure);
-            progressStore.markFailed(round.tenantId(), round.workitemId(), key, rootMessage(failure));
+            logRestartFailure(round.workitemId(), key, failure);
+            progressStore.markFailed(round.tenantId(), round.workitemId(), key, failureMessage(failure));
         }
     }
 
@@ -139,6 +152,9 @@ public class DeliveryRestartOrchestrator {
         progressStore.markStarting(tenantId, workitemId, idempotencyKey);
         DispatchDO next = dispatchService.enqueueRestartAssignment(tenantId, workitemId,
                 sdlcStepId, agentId, idempotencyKey, userId == 0 ? SYSTEM_USER_ID : userId);
+        if (assignDispatchLinkService != null) {
+            assignDispatchLinkService.linkLatest(tenantId, workitemId, agentId, next.getId());
+        }
         progressStore.markStarted(tenantId, workitemId, idempotencyKey, next.getId());
         dispatchService.runPending(next.getId());
     }
@@ -161,5 +177,24 @@ public class DeliveryRestartOrchestrator {
 
     private static String rootMessage(Throwable failure) {
         return failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+    }
+
+    private void logRestartFailure(long workitemId, String key, RuntimeException failure) {
+        if (failure instanceof com.aliyun.autowonder.common.error.BizException biz
+                && com.aliyun.autowonder.approval.ApprovalAdmissionGuard.isExecutionBlocked(biz)) {
+            log.info("delivery restart awaits execution approval workitemId={} key={} messageKey={}",
+                    workitemId, key, biz.getMessageKey());
+        } else {
+            log.error("delivery restart failed workitemId={} key={}", workitemId, key, failure);
+        }
+    }
+
+    private static String failureMessage(RuntimeException failure) {
+        if (failure instanceof com.aliyun.autowonder.common.error.BizException biz
+                && com.aliyun.autowonder.approval.ApprovalAdmissionGuard.isExecutionBlocked(biz)) {
+            return com.aliyun.autowonder.common.i18n.SystemMessages.render(
+                    biz.getMessageKey(), biz.getMessageArgs(), biz.getMessage());
+        }
+        return rootMessage(failure);
     }
 }

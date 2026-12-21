@@ -1,5 +1,5 @@
-import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -8,6 +8,7 @@ import { message } from 'antd';
 import { server } from '@/test/mocks/server';
 import { AgentEditPage } from './AgentEditPage';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 
 function renderPage(id = '1') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1599,5 +1600,1029 @@ describe('AgentEditPage', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog', { name: '挂载环境变量' })).not.toBeInTheDocument());
     expect(screen.queryByRole('button', { name: '挂载环境变量' })).not.toBeInTheDocument();
+  });
+
+  it('marks published bindings separately from draft-pending bindings and offers a publish entry', async () => {
+    server.use(
+      http.get('/api/agents/1', () => ok({
+        ...agentData,
+        status: 'ONLINE',
+        onlineVersionId: 5,
+        editingVersionId: 6,
+        latestVersionNo: 2,
+        hasDraft: true,
+        draftVersionNo: 2,
+        environmentVariables: [{ id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' }],
+      })),
+      http.get('/api/agents/1/versions/2', () => ok({
+        ...versionData,
+        versionNo: 2,
+        status: 'DRAFT',
+        environmentVariables: [
+          { id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' },
+          { id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' },
+        ],
+      })),
+      http.get('/api/repos', () => okPage([])),
+      http.get('/api/skills', () => okPage([])),
+      http.get('/api/memories', () => okPage([])),
+      http.get('/api/sdlcs', () => okPage([])),
+      http.get('/api/environment-variables', () => ok([
+        { id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' },
+        { id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' },
+      ])),
+    );
+
+    renderPage();
+    const card = (await screen.findByText('环境变量')).closest('.aw-agent-sec') as HTMLElement;
+
+    expect(await within(card).findByText('CACHE_HOST')).toBeInTheDocument();
+    const publishedRow = within(card).getByText('API_TOKEN').closest('tr') as HTMLElement;
+    const pendingRow = within(card).getByText('CACHE_HOST').closest('tr') as HTMLElement;
+    expect(within(publishedRow).getByText('已发布')).toBeInTheDocument();
+    expect(within(pendingRow).getByText('待发布')).toBeInTheDocument();
+    expect(within(card).getByText('存在未发布的环境变量绑定变更')).toBeInTheDocument();
+    expect(within(card).getByText(/当前版本 v2 尚未发布/)).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: '提交发布' })).toBeInTheDocument();
+  });
+
+  it('confirms draft persistence after mounting and unmounting environment bindings', async () => {
+    let mounted = false;
+    server.use(
+      http.get('/api/agents/1', () => ok(agentData)),
+      http.get('/api/agents/1/versions/1', () => ok({
+        ...versionData,
+        environmentVariables: mounted
+          ? [{ id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' }]
+          : [],
+      })),
+      http.get('/api/repos', () => okPage([])),
+      http.get('/api/skills', () => okPage([])),
+      http.get('/api/memories', () => okPage([])),
+      http.get('/api/sdlcs', () => okPage([])),
+      http.get('/api/environment-variables', () => ok([
+        { id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' },
+      ])),
+      http.post('/api/agents/1/environment-variables/82', () => {
+        mounted = true;
+        return ok(null);
+      }),
+      http.delete('/api/agents/1/environment-variables/82', () => {
+        mounted = false;
+        return ok(null);
+      }),
+    );
+
+    renderPage();
+    await screen.findByText('环境变量');
+    await userEvent.click(screen.getByRole('button', { name: /挂载环境变量/ }));
+    const dialog = await screen.findByRole('dialog', { name: '挂载环境变量' });
+    await userEvent.click(within(dialog).getByRole('combobox', { name: '选择环境变量' }));
+    await userEvent.click(await screen.findByText(/CACHE_HOST.*Redis 集群地址/));
+    await userEvent.click(within(dialog).getByRole('button', { name: /挂.*载/ }));
+
+    expect(await screen.findByText('已保存到草稿，发布后生效')).toBeInTheDocument();
+
+    const row = (await screen.findByText('CACHE_HOST')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: '解绑 CACHE_HOST' }));
+    await userEvent.click(await screen.findByRole('button', { name: '确认解绑' }));
+
+    expect(await screen.findByText('已从草稿解绑，发布后生效')).toBeInTheDocument();
+  });
+
+  it('marks pending-review bindings as unpublished without offering a duplicate submit', async () => {
+    server.use(
+      http.get('/api/agents/1', () => ok({
+        ...agentData,
+        status: 'PENDING_REVIEW',
+        onlineVersionId: null,
+        editingVersionId: null,
+        latestVersionNo: 1,
+        environmentVariables: [{ id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' }],
+      })),
+      http.get('/api/agents/1/versions/1', () => ok({
+        ...versionData,
+        status: 'PENDING_REVIEW',
+        environmentVariables: [{ id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' }],
+      })),
+      http.get('/api/repos', () => okPage([])),
+      http.get('/api/skills', () => okPage([])),
+      http.get('/api/memories', () => okPage([])),
+      http.get('/api/sdlcs', () => okPage([])),
+      http.get('/api/environment-variables', () => ok([
+        { id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' },
+      ])),
+    );
+
+    renderPage();
+    const card = (await screen.findByText('环境变量')).closest('.aw-agent-sec') as HTMLElement;
+
+    expect(await within(card).findByText('API_TOKEN')).toBeInTheDocument();
+    expect(within(card).getByText('待发布')).toBeInTheDocument();
+    expect(within(card).queryByText('已发布')).not.toBeInTheDocument();
+    expect(within(card).getByText('存在未发布的环境变量绑定变更')).toBeInTheDocument();
+    expect(within(card).getByText(/正在审核/)).toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: '提交发布' })).not.toBeInTheDocument();
+  });
+
+  it('triggers the review submission flow from the unpublished-binding warning', async () => {
+    let configUpdates = 0;
+    let submitted = 0;
+    server.use(
+      http.get('/api/agents/1', () => ok({
+        ...agentData,
+        status: 'ONLINE',
+        onlineVersionId: 5,
+        editingVersionId: 6,
+        latestVersionNo: 2,
+        hasDraft: true,
+        draftVersionNo: 2,
+        environmentVariables: [{ id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' }],
+      })),
+      http.get('/api/agents/1/versions/2', () => ok({
+        ...versionData,
+        versionNo: 2,
+        status: 'DRAFT',
+        environmentVariables: [
+          { id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' },
+          { id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' },
+        ],
+      })),
+      http.put('/api/agents/1/config', () => {
+        configUpdates += 1;
+        return ok(versionData);
+      }),
+      http.post('/api/agents/1/submit', () => {
+        submitted += 1;
+        return ok({ ...agentData, status: 'PENDING_REVIEW' });
+      }),
+      http.get('/api/repos', () => okPage([])),
+      http.get('/api/skills', () => okPage([])),
+      http.get('/api/memories', () => okPage([])),
+      http.get('/api/sdlcs', () => okPage([])),
+      http.get('/api/environment-variables', () => ok([
+        { id: 81, name: 'API_TOKEN', description: '服务调用凭证', value: '**' },
+        { id: 82, name: 'CACHE_HOST', description: 'Redis 集群地址', value: '**' },
+      ])),
+    );
+
+    renderPage();
+    const card = (await screen.findByText('环境变量')).closest('.aw-agent-sec') as HTMLElement;
+    await userEvent.click(await within(card).findByRole('button', { name: '提交发布' }));
+
+    expect(await screen.findByLabelText('提交说明')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认提交' }));
+
+    await waitFor(() => expect(submitted).toBe(1));
+    expect(configUpdates).toBe(1);
+  });
+});
+
+
+describe('AgentEditPage capability deep link', () => {
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 10002, name: '主空间', description: '' }, 'READ_WRITE');
+    Element.prototype.scrollIntoView = vi.fn();
+    server.use(
+      http.get('/api/repos', () => okPage([])),
+      http.get('/api/skills', () => okPage([{ id: 42, name: '同名能力', type: 'SKILL', version: 1 }])),
+      http.get('/api/sdlcs', () => okPage([])),
+      http.get('/api/environment-variables', () => ok([])),
+      http.get('/api/memories', () => okPage([])),
+    );
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+    useAuthStore.getState().clear();
+  });
+
+  function renderDeepLink(search = '?workspaceId=10002&skillId=9999#capability') {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[`/agents/1/edit${search}`]}>
+          <Routes>
+            <Route path="/agents/:id/edit" element={<DisplayModeProvider><AgentEditPage /></DisplayModeProvider>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  function versionDetail(overrides: Record<string, unknown> = {}) {
+    return {
+      id: 24,
+      agentId: 1,
+      versionNo: 4,
+      status: 'DRAFT',
+      roleName: '前端开发',
+      roleCode: 'FE_DEV',
+      businessBackground: '业务背景',
+      responsibilities: '负责前端',
+      sdlcId: null,
+      identityJson: null,
+      reviewerId: null,
+      reviewComment: null,
+      reviewedAt: null,
+      version: 1,
+      gmtCreate: '2026-07-01',
+      repoPerms: [],
+      environmentVariables: [],
+      skills: [],
+      ...overrides,
+    };
+  }
+
+  const baseAgent = {
+    id: 1, name: 'Alpha', avatarUrl: null, status: 'DRAFT',
+    onlineVersionId: 23, editingVersionId: 24, latestVersionNo: 5,
+    version: 2, gmtCreate: '2026-07-01',
+  };
+
+  const versionSummaries = [
+    { id: 23, versionNo: 3, status: 'APPROVED', roleName: '前端开发', gmtCreate: '2026-07-01' },
+    { id: 24, versionNo: 4, status: 'DRAFT', roleName: '前端开发', gmtCreate: '2026-07-02' },
+    { id: 25, versionNo: 5, status: 'DRAFT', roleName: '前端开发', gmtCreate: '2026-07-03' },
+  ];
+
+  async function confirmRemovePopconfirm() {
+    const title = await screen.findByText('确认移除?');
+    const popup = title.closest('.ant-popconfirm') as HTMLElement;
+    await userEvent.click(popup.querySelector('.ant-popconfirm-buttons .ant-btn-primary') as HTMLElement);
+  }
+
+  async function cancelRemovePopconfirm() {
+    const title = await screen.findByText('确认移除?');
+    const popup = title.closest('.ant-popconfirm') as HTMLElement;
+    const primary = popup.querySelector('.ant-popconfirm-buttons .ant-btn-primary');
+    const cancel = Array.from(popup.querySelectorAll('.ant-popconfirm-buttons button'))
+      .find((button) => button !== primary) as HTMLElement;
+    await userEvent.click(cancel);
+  }
+
+  it('targets the editing version, highlights by skill id, and removes only the target draft binding', async () => {
+    let bound = true;
+    const requestedVersions: string[] = [];
+    const writes: string[] = [];
+    const removedSkills: string[] = [];
+    let refCalls = 0;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        if (String(params.versionNo) === '4') {
+          return ok(versionDetail({
+            skills: bound
+              ? [
+                { skillId: 9999, skillName: '服务端目标能力' },
+                { skillId: 77, skillName: '服务端目标能力' },
+              ]
+              : [{ skillId: 77, skillName: '服务端目标能力' }],
+          }));
+        }
+        return ok(versionDetail({ id: 25, versionNo: 5, skills: [{ skillId: 888, skillName: '最新草稿能力' }] }));
+      }),
+      http.get('/api/skills/9999/references', () => {
+        refCalls += 1;
+        return ok({
+          skillId: '9999',
+          agentCount: 1,
+          agents: [{
+            agentId: '1',
+            agentName: 'Alpha',
+            editingStatus: 'DRAFT',
+            references: bound
+              ? [{ source: 'ONLINE', versionNo: 3 }, { source: 'DRAFT', versionNo: 4 }]
+              : [{ source: 'ONLINE', versionNo: 3 }],
+          }],
+        });
+      }),
+      http.delete('/api/agents/1/skills/:skillId', ({ params }) => {
+        removedSkills.push(String(params.skillId));
+        writes.push(`DELETE /api/agents/1/skills/${params.skillId}`);
+        bound = false;
+        return ok(null);
+      }),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+      http.post('/api/agents/1/skills', () => {
+        writes.push('POST skills');
+        return ok(null);
+      }),
+      http.post('/api/agents/1/submit', () => {
+        writes.push('POST submit');
+        return ok(baseAgent);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+
+    await waitFor(() => expect(requestedVersions).toContain('4'));
+    expect(requestedVersions).not.toContain('5');
+    const capability = document.querySelector('[data-sec="capability"]') as HTMLElement;
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).not.toBeNull());
+    const focusedRows = capability.querySelectorAll('.focused-skill');
+    expect(focusedRows).toHaveLength(1);
+    expect(focusedRows[0]).toHaveTextContent('服务端目标能力');
+    expect(within(focusedRows[0] as HTMLElement).getByRole('button', { name: '移除 服务端目标能力 能力' })).toBeInTheDocument();
+    await waitFor(() => expect(document.activeElement).toBe(capability));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
+    await screen.findByText('移除只会更新草稿。提交审核并通过后，在线版本才会解除引用。');
+    expect(writes).toEqual([]);
+    expect(refCalls).toBe(1);
+
+    const targetRow = capability.querySelector('.focused-skill') as HTMLElement;
+    await userEvent.click(within(targetRow).getByRole('button', { name: '移除 服务端目标能力 能力' }));
+    await confirmRemovePopconfirm();
+
+    await waitFor(() => expect(removedSkills).toEqual(['9999']));
+    expect(writes).toEqual(['DELETE /api/agents/1/skills/9999']);
+    await screen.findByText('草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。');
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).toBeNull());
+    expect(within(capability).getByText('服务端目标能力')).toBeInTheDocument();
+    expect(removedSkills).toEqual(['9999']);
+  });
+
+  it('finds the online version beyond the first page and stops once matched without creating a draft', async () => {
+    const pages: number[] = [];
+    const requestedVersions: string[] = [];
+    const writes: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok({
+        ...baseAgent, onlineVersionId: 23, editingVersionId: null, latestVersionNo: 5,
+      })),
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const page = Number(params.get('page'));
+        pages.push(page);
+        // The server can cap the requested page size. Stop before the unrelated third page.
+        const list = page === 1 ? [versionSummaries[2]] : [versionSummaries[0]];
+        return ok({ list, total: 3, pageNum: page, pageSize: 1 });
+      }),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        if (String(params.versionNo) === '3') {
+          return ok(versionDetail({
+            id: 23, versionNo: 3, status: 'APPROVED',
+            skills: [{ skillId: 9999, skillName: '在线目标能力' }],
+          }));
+        }
+        return ok(versionDetail({ id: 25, versionNo: 5, skills: [] }));
+      }),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: null,
+          references: [{ source: 'ONLINE', versionNo: 3 }],
+        }],
+      })),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+      http.post('/api/agents/1/skills', () => {
+        writes.push('POST skills');
+        return ok(null);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('请确认移除高亮的能力，完成后回原标签页刷新引用。');
+    await waitFor(() => expect(requestedVersions).toContain('3'));
+    expect(pages).toEqual([1, 2]);
+    expect(requestedVersions).not.toContain('5');
+    expect(writes).toEqual([]);
+    const capability = document.querySelector('[data-sec="capability"]') as HTMLElement;
+    const focused = capability.querySelector('.focused-skill') as HTMLElement;
+    expect(focused).toHaveTextContent('在线目标能力');
+  });
+
+  it.each(['desktop', 'mobile'])('blocks writes and hides removal while the editing version is pending review on %s', async (mode) => {
+    if (mode === 'mobile') vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    const writes: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        status: 'PENDING_REVIEW',
+        skills: [{ skillId: 9999, skillName: '待审目标能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'PENDING_REVIEW',
+          references: [{ source: 'ONLINE', versionNo: 3 }, { source: 'PENDING_REVIEW', versionNo: 4 }],
+        }],
+      })),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+      http.post('/api/agents/1/submit', () => {
+        writes.push('POST submit');
+        return ok(baseAgent);
+      }),
+    );
+
+    renderDeepLink();
+    if (mode === 'mobile') await screen.findByText(/名称和头像保存后立即生效/);
+    else await screen.findByText(/编辑配置/);
+    await screen.findByText('当前版本正在审核中，请等待审核结果，暂不可修改。');
+    expect(screen.queryByRole('button', { name: /移除 .* 能力/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /提交审核/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /添加能力/ })).toBeDisabled();
+    expect(writes).toEqual([]);
+    expect(document.querySelector('[data-sec="capability"]')).toHaveTextContent('请等待审核结果');
+  });
+
+  it('stops writable guidance when the agent domain is read-only and names who to contact', async () => {
+    const writes: string[] = [];
+    useAuthStore.getState().setReadOnlyDomains(['AGENT']);
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 9999, skillName: '目标能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+          references: [{ source: 'DRAFT', versionNo: 4 }],
+        }],
+      })),
+      http.delete('/api/agents/1/skills/9999', () => {
+        writes.push('DELETE skill');
+        return ok(null);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('当前角色对数字员工仅只读，无法解绑能力。请联系有权限的成员处理。');
+    expect(screen.queryByRole('button', { name: /移除 .* 能力/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /提交审核/ })).toBeDisabled();
+    expect(writes).toEqual([]);
+  });
+
+  it('stops writable guidance when the account lost read-write permission', async () => {
+    const writes: string[] = [];
+    useAuthStore.getState().setAccessLevel('READ_ONLY');
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 9999, skillName: '目标能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+          references: [{ source: 'DRAFT', versionNo: 4 }],
+        }],
+      })),
+      http.delete('/api/agents/1/skills/9999', () => {
+        writes.push('DELETE skill');
+        return ok(null);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('当前账号为只读权限，无法解绑能力。请返回原页刷新或联系有权限的成员。');
+    expect(screen.queryByRole('button', { name: /移除 .* 能力/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeDisabled();
+    expect(writes).toEqual([]);
+  });
+
+  it('confirms an unbound draft through latest references instead of showing a false highlight', async () => {
+    const writes: string[] = [];
+    let refsCalls = 0;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 77, skillName: '其他能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => {
+        refsCalls += 1;
+        return ok({
+          skillId: '9999',
+          agentCount: 1,
+          agents: [{
+            agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+            references: [{ source: 'ONLINE', versionNo: 3 }],
+          }],
+        });
+      }),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。');
+    expect(refsCalls).toBe(1);
+    expect(document.querySelector('.focused-skill')).toBeNull();
+    expect(screen.getByRole('button', { name: /提交审核/ })).toBeEnabled();
+    expect(writes).toEqual([]);
+  });
+
+  it('does not treat a references query failure as removed and recovers on retry', async () => {
+    let failReferences = true;
+    let refsCalls = 0;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 77, skillName: '其他能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => {
+        refsCalls += 1;
+        if (failReferences) {
+          return HttpResponse.json({
+            success: false, code: '10000', message: '引用查询暂不可用', traceId: null, data: null,
+          });
+        }
+        return ok({ skillId: '9999', agentCount: 0, agents: [] });
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('无法确认最新引用状态，请刷新重试。');
+    expect(screen.queryByText('目标能力已从当前配置中移除，请回原标签页刷新引用。')).not.toBeInTheDocument();
+    expect(document.querySelector('.focused-skill')).toBeNull();
+    expect(refsCalls).toBe(1);
+
+    failReferences = false;
+    await userEvent.click(within(document.querySelector('[data-sec="capability"]') as HTMLElement).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('目标能力已从当前配置中移除，请回原标签页刷新引用。');
+    expect(refsCalls).toBe(2);
+  });
+
+  it('stops guidance on version failure and recovers when retried', async () => {
+    const requestedVersions: string[] = [];
+    const writes: string[] = [];
+    let failVersion = true;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        if (failVersion) {
+          return HttpResponse.json({
+            success: false, code: '10000', message: '版本加载失败', traceId: null, data: null,
+          });
+        }
+        return ok(versionDetail({ skills: [{ skillId: 9999, skillName: '恢复后的目标能力' }] }));
+      }),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+          references: [{ source: 'DRAFT', versionNo: 4 }],
+        }],
+      })),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('版本信息加载失败，无法定位目标能力。请返回原页刷新后重试。');
+    expect(requestedVersions).toContain('4');
+    expect(requestedVersions).not.toContain('5');
+    expect(screen.queryByRole('button', { name: /移除 .* 能力/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeDisabled();
+    expect(writes).toEqual([]);
+    expect(document.querySelector('.focused-skill')).toBeNull();
+
+    failVersion = false;
+    await userEvent.click(within(document.querySelector('[data-sec="capability"]') as HTMLElement).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('请确认移除高亮的能力，完成后回原标签页刷新引用。');
+    expect(document.querySelector('.focused-skill')).toHaveTextContent('恢复后的目标能力');
+  });
+
+  it('retries after a later version page fails without selecting the online version', async () => {
+    let failList = true;
+    const pages: number[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        pages.push(page);
+        if (page === 1) return ok({ list: [versionSummaries[0]], pageNum: 1, pageSize: 1, total: 2 });
+        if (failList) {
+          return HttpResponse.json({
+            success: false, code: '10000', message: '版本列表加载失败', traceId: null, data: null,
+          });
+        }
+        return ok({ list: [versionSummaries[1]], pageNum: 2, pageSize: 1, total: 2 });
+      }),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 9999, skillName: '列表恢复后的能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+          references: [{ source: 'DRAFT', versionNo: 4 }],
+        }],
+      })),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('版本信息加载失败，无法定位目标能力。请返回原页刷新后重试。');
+
+    expect(pages).toEqual([1, 2]);
+    failList = false;
+    await userEvent.click(within(document.querySelector('[data-sec="capability"]') as HTMLElement).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('请确认移除高亮的能力，完成后回原标签页刷新引用。');
+    expect(pages).toEqual([1, 2, 1, 2]);
+    expect(document.querySelector('.focused-skill')).toHaveTextContent('列表恢复后的能力');
+  });
+
+  it('refreshes the target state when references show another editing binding', async () => {
+    let changed = true;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 77, skillName: '其他能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => {
+        if (changed) {
+          return ok({
+            skillId: '9999',
+            agentCount: 1,
+            agents: [{
+              agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+              references: [{ source: 'DRAFT', versionNo: 4 }],
+            }],
+          });
+        }
+        return ok({ skillId: '9999', agentCount: 0, agents: [] });
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('配置状态已变化，请刷新页面后重试。');
+    expect(document.querySelector('.focused-skill')).toBeNull();
+
+    changed = false;
+    await userEvent.click(within(document.querySelector('[data-sec="capability"]') as HTMLElement).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('目标能力已从当前配置中移除，请回原标签页刷新引用。');
+  });
+
+  it('shows the normal edit load error screen and back action outside deep links', async () => {
+    server.use(
+      http.get('/api/agents/1', () => HttpResponse.json({
+        success: false, code: '14001', message: '数字员工不存在', traceId: null, data: null,
+      })),
+    );
+
+    renderDeepLink('');
+    await screen.findByText('加载失败');
+    await userEvent.click(screen.getByRole('button', { name: /返\s*回/ }));
+  });
+
+  it('rejects a mismatched version response instead of showing stale guidance', async () => {
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        agentId: 2,
+        skills: [{ skillId: 9999, skillName: '目标能力' }],
+      }))),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('版本信息与当前数字员工不一致，已停止定位。请返回原页刷新后重试。');
+    expect(document.querySelector('.focused-skill')).toBeNull();
+  });
+
+  it('rejects invalid deep-link ids and workspace mismatches without querying versions', async () => {
+    const requestedVersions: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => {
+        requestedVersions.push('list');
+        return okPage(versionSummaries);
+      }),
+    );
+
+    renderDeepLink('?workspaceId=10002&skillId=9007199254740993#capability');
+    await screen.findByText('能力定位链接无效，无法定位目标能力。请返回原页刷新后重试。');
+    await userEvent.click(screen.getByRole('button', { name: /返\s*回/ }));
+    expect(requestedVersions).toEqual([]);
+    cleanup();
+
+    renderDeepLink('?workspaceId=999&skillId=9999#capability');
+    await screen.findByText('当前工作空间与链接不一致，请切换回原工作空间并刷新。');
+    await userEvent.click(screen.getByRole('button', { name: /返\s*回/ }));
+    expect(requestedVersions).toEqual([]);
+  });
+
+  it('shows a clear reason when the linked agent was deleted', async () => {
+    server.use(
+      http.get('/api/agents/1', () => HttpResponse.json({
+        success: false, code: '14001', message: '数字员工不存在', traceId: null, data: null,
+      })),
+    );
+
+    renderDeepLink();
+    await screen.findByText('该数字员工已被删除，无法继续配置。请返回原页刷新引用。');
+    expect(document.querySelector('.focused-skill')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: /返\s*回/ }));
+  });
+
+  it('does not fall back to online or latest when the editing id is absent from all pages', async () => {
+    const pages: number[] = [];
+    const requestedVersions: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page'));
+        pages.push(page);
+        const list = page === 1 ? [versionSummaries[2]] : [versionSummaries[0]];
+        return ok({ list, total: 2, pageNum: page, pageSize: 1 });
+      }),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        return ok(versionDetail());
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText('未找到可用的配置版本，无法定位目标能力。请返回原页刷新后重试。');
+    expect(pages).toEqual([1, 2]);
+    expect(requestedVersions).toEqual([]);
+  });
+
+  it('reports no valid version when the agent has neither online nor editing version', async () => {
+    const requestedVersions: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok({
+        ...baseAgent, onlineVersionId: null, editingVersionId: null, latestVersionNo: 5,
+      })),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        return ok(versionDetail());
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('未找到可用的配置版本，无法定位目标能力。请返回原页刷新后重试。');
+    expect(requestedVersions).toEqual([]);
+  });
+
+  it('keeps the draft binding when removal confirmation is cancelled and allows confirming later', async () => {
+    let bound = true;
+    const deleteAttempts: string[] = [];
+    const writes: string[] = [];
+    const requestedVersions: string[] = [];
+    let refCalls = 0;
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/:versionNo', ({ params }) => {
+        requestedVersions.push(String(params.versionNo));
+        if (String(params.versionNo) === '4') {
+          return ok(versionDetail({
+            skills: bound
+              ? [
+                { skillId: 9999, skillName: '服务端目标能力' },
+                { skillId: 77, skillName: '服务端目标能力' },
+              ]
+              : [{ skillId: 77, skillName: '服务端目标能力' }],
+          }));
+        }
+        return ok(versionDetail({ id: 25, versionNo: 5, skills: [] }));
+      }),
+      http.get('/api/skills/9999/references', () => {
+        refCalls += 1;
+        return ok({
+          skillId: '9999',
+          agentCount: 1,
+          agents: [{
+            agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+            references: bound
+              ? [{ source: 'ONLINE', versionNo: 3 }, { source: 'DRAFT', versionNo: 4 }]
+              : [{ source: 'ONLINE', versionNo: 3 }],
+          }],
+        });
+      }),
+      http.delete('/api/agents/1/skills/:skillId', ({ params }) => {
+        deleteAttempts.push(String(params.skillId));
+        writes.push(`DELETE /api/agents/1/skills/${params.skillId}`);
+        bound = false;
+        return ok(null);
+      }),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+      http.post('/api/agents/1/skills', () => {
+        writes.push('POST skills');
+        return ok(null);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('移除只会更新草稿。提交审核并通过后，在线版本才会解除引用。');
+    const capability = document.querySelector('[data-sec="capability"]') as HTMLElement;
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).not.toBeNull());
+    const targetRow = capability.querySelector('.focused-skill') as HTMLElement;
+
+    await userEvent.click(within(targetRow).getByRole('button', { name: '移除 服务端目标能力 能力' }));
+    await cancelRemovePopconfirm();
+
+    expect(deleteAttempts).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(screen.queryByText('草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。')).not.toBeInTheDocument();
+    expect(capability.querySelector('.focused-skill')).toHaveTextContent('服务端目标能力');
+    expect(within(capability.querySelector('.focused-skill') as HTMLElement)
+      .getByRole('button', { name: '移除 服务端目标能力 能力' })).toBeEnabled();
+    expect(requestedVersions).toContain('4');
+
+    await userEvent.click(within(capability.querySelector('.focused-skill') as HTMLElement)
+      .getByRole('button', { name: '移除 服务端目标能力 能力' }));
+    await confirmRemovePopconfirm();
+
+    await waitFor(() => expect(deleteAttempts).toEqual(['9999']));
+    expect(writes).toEqual(['DELETE /api/agents/1/skills/9999']);
+    await screen.findByText('草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。');
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).toBeNull());
+    expect(refCalls).toBe(2);
+  });
+
+  it('keeps the binding and shows the error when removal fails, then recovers on retry', async () => {
+    let bound = true;
+    let failDelete = true;
+    const deleteAttempts: string[] = [];
+    const successfulDeletes: string[] = [];
+    const writes: string[] = [];
+    let refCalls = 0;
+    const errorSpy = vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: bound
+          ? [{ skillId: 9999, skillName: '失败恢复目标' }]
+          : [{ skillId: 77, skillName: '其他能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => {
+        refCalls += 1;
+        if (!bound) {
+          return ok({ skillId: '9999', agentCount: 0, agents: [] });
+        }
+        return ok({
+          skillId: '9999',
+          agentCount: 1,
+          agents: [{
+            agentId: '1', agentName: 'Alpha', editingStatus: 'DRAFT',
+            references: [{ source: 'DRAFT', versionNo: 4 }],
+          }],
+        });
+      }),
+      http.delete('/api/agents/1/skills/:skillId', ({ params }) => {
+        const skillId = String(params.skillId);
+        deleteAttempts.push(skillId);
+        writes.push(`DELETE /api/agents/1/skills/${skillId}`);
+        if (failDelete) {
+          return HttpResponse.json({
+            success: false, code: '10000', message: '移除失败，请稍后重试', traceId: null, data: null,
+          });
+        }
+        successfulDeletes.push(skillId);
+        bound = false;
+        return ok(null);
+      }),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+      http.post('/api/agents/1/submit', () => {
+        writes.push('POST submit');
+        return ok(baseAgent);
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('请确认移除高亮的能力，完成后回原标签页刷新引用。');
+    const capability = document.querySelector('[data-sec="capability"]') as HTMLElement;
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).not.toBeNull());
+
+    await userEvent.click(within(capability.querySelector('.focused-skill') as HTMLElement)
+      .getByRole('button', { name: '移除 失败恢复目标 能力' }));
+    await confirmRemovePopconfirm();
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('移除失败，请稍后重试'));
+    expect(deleteAttempts).toEqual(['9999']);
+    expect(successfulDeletes).toEqual([]);
+    expect(writes).toEqual(['DELETE /api/agents/1/skills/9999']);
+    expect(screen.queryByText('草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。')).not.toBeInTheDocument();
+    expect(capability.querySelector('.focused-skill')).toHaveTextContent('失败恢复目标');
+    expect(within(capability.querySelector('.focused-skill') as HTMLElement)
+      .getByRole('button', { name: '移除 失败恢复目标 能力' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /提交审核/ })).toBeEnabled();
+    expect(refCalls).toBe(1);
+
+    failDelete = false;
+    await userEvent.click(within(capability.querySelector('.focused-skill') as HTMLElement)
+      .getByRole('button', { name: '移除 失败恢复目标 能力' }));
+    await confirmRemovePopconfirm();
+
+    await waitFor(() => expect(successfulDeletes).toEqual(['9999']));
+    await screen.findByText('目标能力已从当前配置中移除，请回原标签页刷新引用。');
+    await waitFor(() => expect(capability.querySelector('.focused-skill')).toBeNull());
+    expect(refCalls).toBe(2);
+    expect(deleteAttempts).toEqual(['9999', '9999']);
+    expect(writes).toEqual(['DELETE /api/agents/1/skills/9999', 'DELETE /api/agents/1/skills/9999']);
+  });
+
+  it('does not describe a draft as online-backed when reference data is unavailable', async () => {
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        skills: [{ skillId: 9999, skillName: '仅草稿目标' }],
+      }))),
+      http.get('/api/skills/9999/references', () => HttpResponse.json({
+        success: false, code: '10000', message: '引用查询暂不可用', traceId: null, data: null,
+      })),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('请确认移除高亮的能力，完成后回原标签页刷新引用。');
+    expect(screen.queryByText('移除只会更新草稿。提交审核并通过后，在线版本才会解除引用。')).not.toBeInTheDocument();
+    expect(document.querySelector('.focused-skill')).toHaveTextContent('仅草稿目标');
+  });
+
+  it('explains pending unbound references without offering writable guidance', async () => {
+    const writes: string[] = [];
+    server.use(
+      http.get('/api/agents/1', () => ok(baseAgent)),
+      http.get('/api/agents/1/versions', () => okPage(versionSummaries)),
+      http.get('/api/agents/1/versions/4', () => ok(versionDetail({
+        status: 'PENDING_REVIEW',
+        skills: [{ skillId: 77, skillName: '其他能力' }],
+      }))),
+      http.get('/api/skills/9999/references', () => ok({
+        skillId: '9999',
+        agentCount: 1,
+        agents: [{
+          agentId: '1', agentName: 'Alpha', editingStatus: 'PENDING_REVIEW',
+          references: [{ source: 'ONLINE', versionNo: 3 }],
+        }],
+      })),
+      http.put('/api/agents/1/config', () => {
+        writes.push('PUT config');
+        return ok(versionDetail());
+      }),
+    );
+
+    renderDeepLink();
+    await screen.findByText(/编辑配置/);
+    await screen.findByText('解绑待审核，请等待审核结果。审核通过后回原标签页刷新引用。');
+    expect(document.querySelector('.focused-skill')).toBeNull();
+    expect(screen.queryByRole('button', { name: /移除 .* 能力/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /保存草稿/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /提交审核/ })).toBeDisabled();
+    expect(writes).toEqual([]);
   });
 });

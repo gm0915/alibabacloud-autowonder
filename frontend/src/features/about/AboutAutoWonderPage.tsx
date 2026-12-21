@@ -1,5 +1,8 @@
+import { MobileAccountHeading } from '@/features/auth/MobileAccountHeading';
 import { useTranslation } from 'react-i18next';
 import { PageHeading } from '@/shared/ui/PageHeading';
+import { Link } from 'react-router-dom';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useId } from 'react';
 import { ExperimentOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -16,13 +19,14 @@ const deliverySteps = [
   { id: 'development', icon: <AwStrokeIcon name="code" size={22} />, accent: true },
   { id: 'verification', icon: <AwStrokeIcon name="shield" size={22} />, accent: true },
   { id: 'review', icon: <AwStrokeIcon name="audit" size={22} />, accent: true },
-  { id: 'deployment', icon: <AwStrokeIcon name="upload" size={22} />, accent: true },
   { id: 'testing', icon: <ExperimentOutlined aria-hidden="true" />, accent: true },
+  { id: 'deployment', icon: <AwStrokeIcon name="upload" size={22} />, accent: true },
   { id: 'delivery', icon: <AwStrokeIcon name="check" size={22} />, accent: true },
 ] as const;
 
 export function AboutAutoWonderPage() {
   const { t } = useTranslation('about');
+  const { isMobile } = useDisplayMode();
   const gridId = useId();
   const { data: branding } = useQuery({
     queryKey: BRANDING_QUERY_KEY,
@@ -33,7 +37,7 @@ export function AboutAutoWonderPage() {
 
   return (
     <section className="about-aw-page" aria-label={t('title')}>
-      <PageHeading title={t('title')} />
+      <MobileAccountHeading title={t('title')} fallback={<PageHeading title={t('title')} />} />
       <header className="about-aw-header">
         <div className="about-aw-intro">
           <p className="about-aw-eyebrow">{t('tagline')}</p>
@@ -67,6 +71,9 @@ export function AboutAutoWonderPage() {
         </ol>
         <figcaption>{t('iteration')}</figcaption>
       </figure>
+      {isMobile && <Link className="about-aw-support" to="/help">
+        <AwStrokeIcon name="help" size={18} />{t('support')}<AwStrokeIcon name="chev-r" size={16} />
+      </Link>}
     </section>
   );
 }

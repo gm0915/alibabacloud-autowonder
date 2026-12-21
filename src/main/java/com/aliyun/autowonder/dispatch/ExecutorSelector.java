@@ -23,6 +23,51 @@ public class ExecutorSelector {
     private final ExecutorRegistry executorRegistry;
     private final PresenceManager presenceManager;
     private final DispatchDao dispatchDao;
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy bindingPolicy;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setBindingPolicy(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy value) { bindingPolicy=value; }
+    public record TaskRequirements(long agentId, Long preferredExecutorId, String requiredFeature,Set<String> requiredCapabilities) {
+        public TaskRequirements { requiredCapabilities=Set.copyOf(requiredCapabilities); }
+        public TaskRequirements(long agentId,Long preferredExecutorId,String requiredFeature) { this(agentId,preferredExecutorId,requiredFeature,Set.of("task")); }
+    }
+    /** Conversation-only admission is queued, so a busy Chief remains ready.
+     * Formal task admission and actual selection still enforce remaining capacity. */
+    public boolean canStartNewExecution(TaskRequirements task) {
+        boolean queuedConversation = task.requiredCapabilities().equals(Set.of("conversation"));
+        var members=redisManager.smembers(execsKey(task.agentId()));
+        if(members==null) return false;
+        for(var member:members) {
+            try { long id=Long.parseLong(member);
+                if(!isRuntimeAvailable(id,task.requiredCapabilities()) || !supportsFeature(id,task.requiredFeature())) continue;
+                var snapshot=executorRegistry.currentDispatchSnapshot(id);
+                if(snapshot.isPresent() && snapshot.get().capacity()>0
+                        && (!snapshot.get().authoritativeInventory() || snapshot.get().inventoryReady()
+                            && snapshot.get().inventoryError()==null)
+                        && (queuedConversation || hasRemainingCapacity(id,false))) return true;
+            } catch(NumberFormatException ignored) { }
+        }
+        return false;
+    }
+    public Long selectNewExecution(TaskRequirements task) {
+        return select(task.agentId(),task.preferredExecutorId(),false,task.requiredFeature(),task.requiredCapabilities());
+    }
+    /** Original session only: never advance the new-work cursor or try another provider. */
+    public Long selectContinuation(long agentId,long executorId,String requiredFeature) {
+        Set<String> members=redisManager.smembers(execsKey(agentId));
+        if(members==null || !members.contains(String.valueOf(executorId))
+                || !executorRegistry.isAvailable(executorId) || !bindingEligible(executorId,true,Set.of("conversation"))) return null;
+        requireFeature(executorId,requiredFeature);
+        return hasRemainingCapacity(executorId,false)?executorId:null;
+    }
+    private boolean bindingEligible(long executorId,boolean continuation) { return bindingEligible(executorId,continuation,Set.of("task")); }
+    private boolean bindingEligible(long executorId,boolean continuation,Set<String> required) {
+        if(bindingPolicy==null) return true; // Existing direct legacy constructors; production always injects policy.
+        var snapshot=executorRegistry.currentDispatchSnapshot(executorId);
+        return snapshot.isPresent() && bindingPolicy.currentWorker(executorId,snapshot.get().workerGeneration())
+                && (snapshot.get().workerGeneration()==null || snapshot.get().inventoryReady() && snapshot.get().inventoryError()==null)
+                && bindingPolicy.eligible(executorId,continuation,required);
+    }
+
     public ExecutorSelector(RedisManager redisManager, ExecutorRegistry executorRegistry,
             PresenceManager presenceManager, DispatchDao dispatchDao) {
         this.redisManager = redisManager;
@@ -110,7 +155,7 @@ public class ExecutorSelector {
      * can wait for their original runtime without exposing Runtime internals.
      */
     public boolean isAvailable(long executorId) {
-        return hasCapacity(executorId, false);
+        return executorRegistry.isAvailable(executorId) && bindingEligible(executorId,true) && hasRemainingCapacity(executorId,false);
     }
 
     /** Read-only availability probe; does not advance the scheduling cursor or reserve capacity. */
@@ -139,7 +184,7 @@ public class ExecutorSelector {
     public Long selectStrict(long agentId, long executorId, String requiredFeature) {
         Set<String> members = redisManager.smembers(execsKey(agentId));
         if (members == null || !members.contains(String.valueOf(executorId))
-                || !isRuntimeAvailable(executorId)) {
+                || !executorRegistry.isAvailable(executorId) || !bindingEligible(executorId,true)) {
             return null;
         }
         requireFeature(executorId, requiredFeature);
@@ -153,20 +198,35 @@ public class ExecutorSelector {
      * It neither reserves capacity nor changes the selection cursor or owner.
      */
     public boolean canQueueOnOwner(long agentId, Long executorId, String requiredFeature) {
+        return canQueueOnOwner(agentId, executorId, requiredFeature, true);
+    }
+
+    /** A new server Chief conversation may wait, but cannot borrow continuation-only eligibility. */
+    public boolean canQueueNewOnOwner(long agentId, Long executorId, String requiredFeature) {
+        return canQueueOnOwner(agentId, executorId, requiredFeature, false);
+    }
+
+    private boolean canQueueOnOwner(long agentId, Long executorId, String requiredFeature, boolean continuation) {
         if (executorId == null) return false;
         Set<String> members = redisManager.smembers(execsKey(agentId));
         if (members == null || !members.contains(String.valueOf(executorId))
-                || !isRuntimeAvailable(executorId)) return false;
+                || !executorRegistry.isAvailable(executorId)
+                || !bindingEligible(executorId,continuation,Set.of("conversation"))) return false;
         var snapshot = executorRegistry.currentDispatchSnapshot(executorId);
         if (snapshot.isEmpty() || snapshot.get().capacity() <= 0
                 || (snapshot.get().authoritativeInventory() && (!snapshot.get().inventoryReady()
                     || snapshot.get().inventoryError() != null))) return false;
+        if (!continuation) return supportsFeature(executorId, requiredFeature);
         requireFeature(executorId, requiredFeature);
         return true;
     }
 
+    private Long select(long agentId, Long preferredExecutorId, boolean interaction,String requiredFeature) {
+        return select(agentId,preferredExecutorId,interaction,requiredFeature,Set.of("task"));
+    }
+
     private Long select(long agentId, Long preferredExecutorId, boolean interaction,
-            String requiredFeature) {
+            String requiredFeature,Set<String> requiredCapabilities) {
         Set<String> members = redisManager.smembers(execsKey(agentId));
         if (members == null || members.isEmpty()) {
             log.info("executor select none agentId={} (no members)", agentId);
@@ -185,7 +245,7 @@ public class ExecutorSelector {
         boolean supportingRuntimeExists = false;
         boolean unsupportedWithCapacity = false;
         if (preferredExecutorId != null && ids.contains(preferredExecutorId)
-                && isRuntimeAvailable(preferredExecutorId)) {
+                && isRuntimeAvailable(preferredExecutorId,requiredCapabilities)) {
             boolean supports = supportsFeature(preferredExecutorId, requiredFeature);
             boolean hasCapacity = hasRemainingCapacity(preferredExecutorId, interaction);
             supportingRuntimeExists = supports;
@@ -201,7 +261,7 @@ public class ExecutorSelector {
             if (id.equals(preferredExecutorId)) {
                 continue;
             }
-            if (!isRuntimeAvailable(id)) {
+            if (!isRuntimeAvailable(id,requiredCapabilities)) {
                 continue;
             }
             boolean supports = supportsFeature(id, requiredFeature);
@@ -255,8 +315,9 @@ public class ExecutorSelector {
         return hasRemainingCapacity(executorId, interaction);
     }
 
-    private boolean isRuntimeAvailable(long executorId) {
-        return executorRegistry.isAvailable(executorId);
+    private boolean isRuntimeAvailable(long executorId) { return isRuntimeAvailable(executorId,Set.of("task")); }
+    private boolean isRuntimeAvailable(long executorId,Set<String> required) {
+        return executorRegistry.isAvailable(executorId) && bindingEligible(executorId,false,required);
     }
 
     private boolean hasRemainingCapacity(long executorId, boolean interaction) {
@@ -269,7 +330,7 @@ public class ExecutorSelector {
             return false;
         }
         int capacity = snapshot.get().capacity();
-        int capacityLimit = capacityLimit(capacity, interaction);
+        int capacityLimit = capacityLimit(capacity, interaction || capacity > 1 && fullDispatchCapacity(executorId));
         long active = usedCapacity(executorId, snapshot.get());
         return capacityLimit > 0 && active < capacityLimit;
     }
@@ -283,6 +344,11 @@ public class ExecutorSelector {
         }
         occupied.addAll(snapshot.runningDispatchIds());
         return occupied.size() + snapshot.capacityConversationTurnIds().size();
+    }
+
+    /** Managed QCA: configured concurrency is exactly the formal dispatch limit (no interaction reservation). */
+    private boolean fullDispatchCapacity(long executorId) {
+        return bindingPolicy != null && bindingPolicy.usesFullDispatchCapacity(executorId);
     }
 
     private int capacityLimit(int capacity, boolean interaction) {

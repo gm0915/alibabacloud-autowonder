@@ -16,6 +16,8 @@ export type TimelineNodeKind =
   | 'plan'
   | 'commands'
   | 'elicitation'
+  | 'model'
+  | 'usage'
   | 'status'
   | 'error'
   | 'log'
@@ -78,6 +80,7 @@ export interface TimelineNode {
   turnId: number;
   eventSeq: number;
   text?: string;
+  modelPhase?: 'started' | 'completed' | 'failed';
   status?: string;
   tool?: TimelineToolCall;
   plan?: TimelinePlan;
@@ -264,6 +267,28 @@ export function buildTimeline(events: readonly TimelineInputEvent[]): TimelineNo
         nodes.push({ ...base(event, 'status'), status: payload?.status });
         break;
 
+      case 'llm_started':
+      case 'llm_completed':
+      case 'llm_failed':
+        // Model-call progress is not a conversation terminal result. Keep each
+        // report's original turn/attempt identity and ignore untrusted metrics.
+        nodes.push({
+          ...base(event, 'model'),
+          modelPhase: event.eventType === 'llm_started' ? 'started'
+            : event.eventType === 'llm_completed' ? 'completed' : 'failed',
+          text: progressText(payload),
+          raw: { eventType: event.eventType, payload },
+        });
+        break;
+
+      case 'usage':
+        nodes.push({
+          ...base(event, 'usage'),
+          text: progressText(payload),
+          raw: { eventType: event.eventType, payload },
+        });
+        break;
+
       case 'error':
       case 'log':
         nodes.push({ ...base(event, event.eventType), text: payload?.content ?? payload?.output ?? '' });
@@ -305,6 +330,11 @@ function base(event: TimelineInputEvent, kind: TimelineNodeKind): TimelineNode {
 
 function nodeAt(nodes: TimelineNode[], index: number | undefined): TimelineNode | undefined {
   return index === undefined ? undefined : nodes[index];
+}
+
+function progressText(payload: ProviderEventPayload | null): string | undefined {
+  if (typeof payload?.content !== 'string') return undefined;
+  return payload.content;
 }
 
 function stringify(value: unknown): string | undefined {

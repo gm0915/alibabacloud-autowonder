@@ -153,6 +153,7 @@ class DispatchUsageReportIntegrationTest {
         dispatch.setWorkitemId(60057L);
         dispatch.setAgentId(30L);
         dispatch.setExecutorId(40L);
+        dispatch.setStatus("CANCELED");
         return dispatch;
     }
 

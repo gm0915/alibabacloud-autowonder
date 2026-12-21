@@ -41,8 +41,8 @@ function mockOverview(overrides: Record<string, unknown> = {}) {
       perCompletedWorkitem: null,
       topCredits: [],
       topCreditsTotal: 0,
-      bottomCredits: [{ workspaceId: 1, workspaceName: '星云工坊', value: 0 }],
-      bottomCreditsTotal: 1,
+      bottomCredits: [],
+      bottomCreditsTotal: 0,
     },
     ...overrides,
   }))));
@@ -68,6 +68,7 @@ function renderAt(path: string) {
 describe('WorkspaceSelectPage dashboard tab', () => {
   beforeEach(() => {
     localStorage.clear();
+    localStorage.setItem('autowonder.mcpSkillEntry.hintSeen', '1');
     useAuthStore.getState().clear();
   });
 
@@ -132,7 +133,7 @@ describe('WorkspaceSelectPage dashboard tab', () => {
 
     expect(await screen.findByTestId('space-dashboard-page')).toBeInTheDocument();
     expect(screen.getByTestId('workspace-dashboard-tab')).toBeInTheDocument();
-    expect(screen.getByTestId('space-dashboard-scope')).toHaveTextContent('统计范围：全平台 3 个空间');
+    expect(screen.queryByTestId('space-dashboard-scope')).toBeNull();
     expect(screen.getByTestId('location')).toHaveTextContent('/workspaces/dashboard');
   });
 });

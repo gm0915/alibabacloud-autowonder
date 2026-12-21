@@ -1,10 +1,18 @@
-import type { DispatchAttempt } from '@/shared/types/workitem';
+import type { DeliveryProgress, DispatchAttempt, Workitem } from '@/shared/types/workitem';
 import type { ExecutionActionKind } from './hooks';
 
 export interface DisabledExecutionAction {
   action: ExecutionActionKind;
   reasonKey: string;
   reasonArgs?: string[];
+}
+
+export function hasStartedDelivery(workitem: Pick<Workitem, 'currentStepId'>, progress?: DeliveryProgress): boolean {
+  return workitem.currentStepId != null || Boolean(progress?.executions?.length)
+    // Older progress responses omit dispatch history and the bound current step.
+    // Their completed/running step states still identify an actual delivery.
+    || Boolean(progress?.steps?.some((step) => step.attempts?.length
+      || ['active', 'done', 'paused', 'failed', 'cancelled', 'reused', 'skipped', 'stale'].includes(step.status)));
 }
 
 export interface ResolvedExecutionActions {

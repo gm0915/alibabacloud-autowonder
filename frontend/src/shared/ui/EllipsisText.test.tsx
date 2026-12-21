@@ -1,5 +1,5 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { EllipsisText } from './EllipsisText';
 
 function mockMeasurements(overflowing: boolean) {
@@ -35,5 +35,35 @@ describe('EllipsisText', () => {
     render(<EllipsisText tooltip="完整标题">短标题</EllipsisText>);
     fireEvent.mouseEnter(screen.getByText('短标题'));
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('re-measures when the observed element resizes', () => {
+    let notify: (() => void) | undefined;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { notify = () => callback([], this as unknown as ResizeObserver); }
+      observe = observe;
+      disconnect = disconnect;
+    });
+    mockMeasurements(false);
+    try {
+      render(<EllipsisText tooltip="完整标题">被截断的标题</EllipsisText>);
+      const text = screen.getByText('被截断的标题');
+      expect(text).not.toHaveAttribute('tabindex');
+      expect(observe).toHaveBeenCalledTimes(1);
+      const observed = observe.mock.calls[0][0] as HTMLElement;
+      expect(observed).toBeInstanceOf(HTMLElement);
+      expect(observed.textContent).toBe('被截断的标题');
+
+      mockMeasurements(true);
+      act(() => { notify?.(); });
+      expect(screen.getByText('被截断的标题')).toHaveAttribute('tabindex', '0');
+
+      cleanup();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

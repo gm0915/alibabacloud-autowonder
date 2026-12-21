@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS `user` (
   `verified_email`  VARCHAR(128)   DEFAULT NULL COMMENT '最近一次验证成功的邮箱快照；与 email 不一致即未验证（V083）',
   `verified_at`     DATETIME(3)    DEFAULT NULL COMMENT '最近一次验证成功时间（V083）',
   `first_verified_at` DATETIME(3)  DEFAULT NULL COMMENT '首次验证成功时间；用于区分新账号首次验证（V083）',
+  `enterprise_email` VARCHAR(128)  DEFAULT NULL COMMENT 'IdP/目录维护的企业邮箱投影；本地密码找回仍使用 email/verified_email（V145）',
   `verification_invalidated` TINYINT NOT NULL DEFAULT 0 COMMENT '0 有效 / 1 被后缀策略等置为需重新验证（V083）',
   `deactivated_at`          DATETIME(3) DEFAULT NULL COMMENT '注销申请时间（历史冷静期字段，不再写入）',
   `cooling_off_expires_at`  DATETIME(3) DEFAULT NULL COMMENT '冷静期截止时间（历史冷静期字段，不再写入）',
@@ -87,8 +88,8 @@ CREATE TABLE IF NOT EXISTS `platform_branding_config` (
   `platform_name`     VARCHAR(128)    NOT NULL DEFAULT 'AutoWonder' COMMENT '平台展示名称',
   `logo_oss_ref`      VARCHAR(512)    DEFAULT NULL COMMENT 'Logo 对象存储引用',
   `logo_content_type` VARCHAR(128)    DEFAULT NULL COMMENT 'Logo MIME 类型',
-  `theme_key`         VARCHAR(64)     NOT NULL DEFAULT 'aliyun-orange' COMMENT '主题配色 key',
-  `primary_color`     VARCHAR(16)     NOT NULL DEFAULT '#f97316' COMMENT '主品牌色',
+  `theme_key`         VARCHAR(64)     NOT NULL DEFAULT 'alicloud-blue' COMMENT '主题配色 key',
+  `primary_color`     VARCHAR(16)     NOT NULL DEFAULT '#0064C8' COMMENT '主品牌色',
   `domain`            VARCHAR(512)    DEFAULT NULL COMMENT '私有化部署访问域名',
   `creator_id`        BIGINT UNSIGNED DEFAULT NULL,
   `modifier_id`       BIGINT UNSIGNED DEFAULT NULL,
@@ -102,7 +103,7 @@ CREATE TABLE IF NOT EXISTS `platform_branding_config` (
 INSERT INTO `platform_branding_config`
     (`id`, `platform_name`, `theme_key`, `primary_color`, `domain`, `is_deleted`, `version`)
 VALUES
-    (1, 'AutoWonder', 'aliyun-orange', '#f97316', NULL, 0, 0)
+    (1, 'AutoWonder', 'alicloud-blue', '#0064C8', NULL, 0, 0)
 ON DUPLICATE KEY UPDATE `id` = `id`;
 
 -- 平台 IM 通道配置（全局表，无 tenant_id）：通知与共享群聊按 purpose 隔离，同渠道各一套身份。
@@ -118,6 +119,7 @@ CREATE TABLE IF NOT EXISTS `platform_im_channel_config` (
   `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `provider`       VARCHAR(32)     NOT NULL COMMENT 'IM provider canonical key',
   `purpose`        VARCHAR(16)     NOT NULL DEFAULT 'NOTIFY' COMMENT 'NOTIFY 通知 / GROUP_CHAT 共享群聊',
+  `subscription_mode` VARCHAR(16)  NOT NULL DEFAULT 'HTTP' COMMENT '飞书共享群聊事件订阅方式：HTTP 回调 / LONG_CONNECTION 长连接',
   `enabled`        TINYINT         NOT NULL DEFAULT 0 COMMENT '是否启用',
   `app_key`        VARCHAR(128)    DEFAULT NULL COMMENT 'Provider application key',
   `credential_ref` TEXT            DEFAULT NULL COMMENT '加密后的 application secret 引用',
@@ -133,6 +135,18 @@ CREATE TABLE IF NOT EXISTS `platform_im_channel_config` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_platform_im_provider_purpose` (`provider`, `purpose`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='平台级 IM 通道配置（通知/共享群聊）';
+
+-- 平台 IM 渠道级机器人模式与订阅方式（全局表，无 tenant_id）：每渠道一行。
+CREATE TABLE IF NOT EXISTS `platform_im_channel_settings` (
+  `provider`          VARCHAR(32) NOT NULL COMMENT 'IM provider canonical key',
+  `robot_mode`        VARCHAR(16) NOT NULL DEFAULT 'SPLIT' COMMENT 'COMBINED 合一 / SPLIT 拆分',
+  `subscription_mode` VARCHAR(16) NOT NULL DEFAULT 'HTTP' COMMENT '飞书渠道级事件订阅方式：HTTP / LONG_CONNECTION',
+  `version`           INT         NOT NULL DEFAULT 0 COMMENT '渠道配置统一版本',
+  `explicit_saved`    TINYINT     NOT NULL DEFAULT 0 COMMENT '是否已通过统一配置入口显式保存',
+  `gmt_create`        DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified`      DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`provider`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台 IM 渠道级机器人模式与订阅方式';
 
 -- 用户 IM 身份（全局表，无 tenant_id）
 CREATE TABLE IF NOT EXISTS `user_im_identity` (
@@ -249,7 +263,12 @@ CREATE TABLE IF NOT EXISTS `audit_log` (
   KEY `idx_tenant_time` (`tenant_id`, `gmt_create`),
   KEY `idx_module_action` (`tenant_id`, `module`, `action`),
   KEY `idx_actor` (`tenant_id`, `actor_id`),
-  KEY `idx_target` (`tenant_id`, `target_type`, `target_id`)
+  KEY `idx_target` (`tenant_id`, `target_type`, `target_id`),
+  KEY `idx_audit_tenant_time_id` (`tenant_id`, `gmt_create`, `id`),
+  KEY `idx_audit_tenant_module_time` (`tenant_id`, `module`, `gmt_create`, `id`),
+  KEY `idx_audit_tenant_action_time` (`tenant_id`, `action`, `gmt_create`, `id`),
+  KEY `idx_audit_tenant_actor_time` (`tenant_id`, `actor_id`, `gmt_create`, `id`),
+  KEY `idx_audit_tenant_target_time` (`tenant_id`, `target_type`, `target_id`, `gmt_create`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审计/操作日志';
 
 -- =============================================================================
@@ -288,7 +307,8 @@ CREATE TABLE IF NOT EXISTS `status_node` (
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_template_code` (`template_id`, `code`),
   KEY `idx_tenant_template` (`tenant_id`, `template_id`),
-  KEY `idx_status_node_participation` (`template_id`, `code`, `category`)
+  KEY `idx_status_node_participation` (`template_id`, `code`, `category`),
+  KEY `idx_status_node_alert_category` (`category`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='状态节点';
 
 -- 状态迁移（允许的有向边）
@@ -429,6 +449,7 @@ CREATE TABLE IF NOT EXISTS `workitem` (
   KEY `idx_recycled` (`tenant_id`, `is_deleted`, `deleted_at`),
   KEY `idx_workitem_origin` (`tenant_id`, `origin_type`, `origin_id`),
   KEY `idx_workitem_scheduled` (`tenant_id`, `scheduled_start_at`, `assignee_type`, `sdlc_id`),
+  KEY `idx_workitem_alert_status_node` (`status_node_id`, `is_deleted`, `tenant_id`),
   UNIQUE KEY `uk_workitem_external_share_token` (`external_share_token`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='工单';
 
@@ -528,8 +549,20 @@ CREATE TABLE IF NOT EXISTS `executor` (
   `creator_id`     BIGINT UNSIGNED DEFAULT NULL,
   `modifier_id`    BIGINT UNSIGNED DEFAULT NULL,
   `is_deleted`     TINYINT         NOT NULL DEFAULT 0,
+  `runtime_instance_id` BIGINT NULL,
+  `management_mode` VARCHAR(16) NULL,
+  `provider_id` VARCHAR(128) NULL,
+  `provider_credential_ref` TEXT NULL,
+  `desired_state` VARCHAR(32) NULL,
+  `observed_config_version` BIGINT NULL,
+  `worker_generation` BIGINT NULL,
+  `provider_identity` JSON NULL,
+  `runtime_binding_request_id` VARCHAR(128) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  `runtime_binding_request_sha256` VARCHAR(64) NULL,
   PRIMARY KEY (`id`),
-  KEY `idx_agent` (`tenant_id`, `agent_id`)
+  UNIQUE KEY `uk_runtime_binding_request` (`tenant_id`, `runtime_instance_id`, `runtime_binding_request_id`),
+  KEY `idx_agent` (`tenant_id`, `agent_id`),
+  KEY `idx_executor_runtime` (`tenant_id`, `runtime_instance_id`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='执行器接入';
 
 -- 调度派发
@@ -567,6 +600,11 @@ CREATE TABLE IF NOT EXISTS `dispatch` (
   `modifier_id`      BIGINT UNSIGNED DEFAULT NULL,
   `is_deleted`       TINYINT         NOT NULL DEFAULT 0,
   `version`          INT             NOT NULL DEFAULT 0,
+  `execution_epoch` BIGINT NULL,
+  `owner_worker_generation` BIGINT NULL,
+  `lease_expires_at` DATETIME(3) NULL,
+  `provider_config_snapshot` JSON NULL,
+  `execution_authority` JSON NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_idempotency` (`tenant_id`, `idempotency_key`),
   UNIQUE KEY `uk_dispatch_normalized_idempotency` (`tenant_id`, `normalized_idempotency_key`),
@@ -577,7 +615,9 @@ CREATE TABLE IF NOT EXISTS `dispatch` (
   KEY `idx_dispatch_source` (`tenant_id`, `source_type`, `workitem_id`, `id`),
   KEY `idx_dispatch_executor_status` (`executor_id`, `status`, `is_deleted`),
   KEY `idx_dispatch_formal_created` (`tenant_id`, `source_type`, `gmt_create`, `status`),
-  KEY `idx_delivery_insight_modified` (`tenant_id`, `source_type`, `gmt_modified`, `id`)
+  KEY `idx_delivery_insight_modified` (`tenant_id`, `source_type`, `gmt_modified`, `id`),
+  KEY `idx_dispatch_alert_scan` (`is_deleted`, `status`, `gmt_modified`, `id`),
+  KEY `idx_dispatch_managed_active` (`tenant_id`, `executor_id`, `status`, `lease_expires_at`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='调度派发';
 
 -- 小队 debug 日志登记（V058）
@@ -600,6 +640,7 @@ CREATE TABLE IF NOT EXISTS `debug_log` (
   `error_message`    VARCHAR(1024)   DEFAULT NULL,
   `gmt_create`       DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `gmt_modified`     DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `managed_storage` JSON NULL COMMENT 'managed origin and private storage references',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_dispatch` (`dispatch_id`),
   UNIQUE KEY `uk_source_agent_run` (`source_type`, `source_id`, `agent_id`, `run_no`),
@@ -681,7 +722,8 @@ CREATE TABLE IF NOT EXISTS `artifact` (
   KEY `idx_dispatch` (`tenant_id`, `dispatch_id`),
   UNIQUE KEY `uk_artifact_dispatch_name` (`tenant_id`, `dispatch_id`, `name`),
   KEY `idx_artifact_source` (`tenant_id`, `source_type`, `workitem_id`, `id`),
-  KEY `idx_artifact_exposed` (`tenant_id`, `workitem_id`, `external_exposed`)
+  KEY `idx_artifact_exposed` (`tenant_id`, `workitem_id`, `external_exposed`),
+  KEY `idx_artifact_tenant_oss_ref` (`tenant_id`,`oss_ref`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='产物';
 
 -- =============================================================================
@@ -738,12 +780,14 @@ CREATE TABLE IF NOT EXISTS `agent_version` (
   KEY `idx_agent_status` (`tenant_id`, `agent_id`, `status`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='数字员工版本';
 
--- 工作空间环境变量库（值始终为 SecretCrypto 密文）
+-- 工作空间环境变量库（默认私密，支持显式选择明文）
 CREATE TABLE IF NOT EXISTS `environment_variable` (
   `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `tenant_id`      BIGINT UNSIGNED NOT NULL,
   `name`           VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `credential_ref` TEXT            NOT NULL COMMENT 'SecretCrypto 密文引用；禁止返回客户端或写入日志',
+  `value_type`     VARCHAR(16)     NOT NULL DEFAULT 'SECRET' COMMENT '存储方式：SECRET 密文 / PLAIN 明文；存量默认私密',
+  `credential_ref` MEDIUMTEXT      NOT NULL COMMENT 'SECRET 行的 SecretCrypto 密文；PLAIN 行为空串；禁止返回客户端或写入日志',
+  `plain_value`    TEXT            DEFAULT NULL COMMENT 'PLAIN 行的明文值；SECRET 行为 NULL',
   `description`    VARCHAR(512)    DEFAULT NULL,
   `description_label_key` VARCHAR(64) DEFAULT NULL COMMENT '预置说明展示键；用户编辑说明或改名后置空',
   `gmt_create`     DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -817,6 +861,7 @@ CREATE TABLE IF NOT EXISTS `squad` (
   `owner_id`     BIGINT UNSIGNED DEFAULT NULL COMMENT '负责人（可空）',
   `status`       TINYINT         NOT NULL DEFAULT 0 COMMENT '0 正常 / 1 解散',
   `debug_log_enabled` TINYINT NOT NULL DEFAULT 0 COMMENT '小队级 debug 日志收集开关',
+  `initial_plan` MEDIUMTEXT DEFAULT NULL COMMENT '首次规划：NULL 无引导，OPEN 待提交，完成后保留只读回执',
   `gmt_create`   DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `gmt_modified` DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   `creator_id`   BIGINT UNSIGNED DEFAULT NULL,
@@ -850,6 +895,7 @@ CREATE TABLE IF NOT EXISTS `ai_session` (
   `scene`           VARCHAR(20)     NOT NULL COMMENT 'REPO_SCAN/MEMORY_IMPORT/SDLC_GEN/CLARIFICATION',
   `biz_ref_type`    VARCHAR(16)     DEFAULT NULL COMMENT 'REPO/MEMORY/SDLC/WORKITEM/NONE',
   `biz_ref_id`      BIGINT UNSIGNED DEFAULT NULL,
+  `biz_ref_version_no` INT          DEFAULT NULL COMMENT '会话创建时固化的来源流程版本号（AI 优化场景）',
   `status`          VARCHAR(16)     NOT NULL DEFAULT 'QUEUED'
                     COMMENT 'QUEUED/RUNNING/WAIT_USER/COMPLETED/FAILED/CANCELED',
   `cli_session_ref` VARCHAR(128)    DEFAULT NULL COMMENT 'CLI 侧会话标识（--resume）',
@@ -894,6 +940,8 @@ CREATE TABLE IF NOT EXISTS `repo` (
   `url`            VARCHAR(512)    NOT NULL COMMENT '仓库地址（https/ssh）',
   `default_branch` VARCHAR(128)    DEFAULT NULL COMMENT '默认分支',
   `design_base_branch` VARCHAR(128) DEFAULT NULL COMMENT '交互设计基线分支',
+  `access_token_ref` TEXT          DEFAULT NULL,
+  `access_token_updated_at` DATETIME DEFAULT NULL,
   `description`    VARCHAR(512)    DEFAULT NULL,
   `scan_status`    VARCHAR(16)     NOT NULL DEFAULT 'UNSCANNED' COMMENT 'UNSCANNED/SCANNING/CONCLUDED',
   `gmt_create`     DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -992,6 +1040,9 @@ CREATE TABLE IF NOT EXISTS `skill` (
   `name`         VARCHAR(128)    NOT NULL COMMENT '真实名称（执行器据此加载）',
   `install_spec` JSON            DEFAULT NULL COMMENT '安装与下载规格',
   `description`  VARCHAR(2048)   DEFAULT NULL,
+  `display_name`        VARCHAR(128)  DEFAULT NULL COMMENT '自定义展示名称；NULL 表示跟随真实名称',
+  `display_description` VARCHAR(2048) DEFAULT NULL COMMENT '自定义展示描述；NULL 表示跟随包解析描述，空串表示清空',
+  `display_version`     INT           NOT NULL DEFAULT 0 COMMENT '展示信息乐观版本',
   `source_type`  VARCHAR(32)     NOT NULL DEFAULT 'INSTALL_SPEC' COMMENT 'INSTALL_SPEC/OSS_ZIP',
   `package_oss_ref`   VARCHAR(512) DEFAULT NULL COMMENT '目录上传 skill zip 的 OSS 引用',
   `package_file_name` VARCHAR(255) DEFAULT NULL COMMENT '上传 zip 文件名',
@@ -1546,6 +1597,7 @@ CREATE TABLE IF NOT EXISTS `dingtalk_robot_binding` (
   `last_success_at` DATETIME NULL,
   `last_error` VARCHAR(1024) NULL,
   `status` VARCHAR(16) NOT NULL DEFAULT 'ENABLED',
+  `needs_rebind` TINYINT NOT NULL DEFAULT 0 COMMENT '共享绑定需在空间侧重新确认',
   `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `creator_id` BIGINT NULL,
@@ -1581,6 +1633,7 @@ CREATE TABLE IF NOT EXISTS `feishu_robot_binding` (
     CASE WHEN `binding_mode` = 'LEGACY' THEN `app_id` ELSE NULL END
   ) STORED,
   `status` VARCHAR(16) NOT NULL DEFAULT 'ENABLED',
+  `needs_rebind` TINYINT NOT NULL DEFAULT 0 COMMENT '共享绑定需在空间侧重新确认',
   `last_success_at` DATETIME NULL,
   `last_error` VARCHAR(1024) NULL,
   `creator_id` BIGINT NULL,
@@ -1623,6 +1676,69 @@ CREATE TABLE IF NOT EXISTS `feishu_message_inbox` (
   KEY `idx_feishu_inbox_poll` (`status`, `available_at`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='飞书回调持久化收件箱';
 
+-- 企业微信智能机器人（V136__wecom_im_channel）：群绑定 + 持久收件箱。
+-- Bot ID 与 Secret 复用 platform_im_channel_config 的 WECOM/NOTIFY 行，绑定不保存凭据。
+CREATE TABLE IF NOT EXISTS `wecom_robot_binding` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id` BIGINT NOT NULL,
+  `platform_config_id` BIGINT UNSIGNED NOT NULL COMMENT 'platform_im_channel_config.id（WECOM/NOTIFY）',
+  `group_id` VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '企微群 chatid，去空白后精确匹配',
+  `agent_id` BIGINT NOT NULL,
+  `route_version` BIGINT NOT NULL DEFAULT 0 COMMENT '群/数字人/启停等路由变化时递增',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'ENABLED',
+  `last_success_at` DATETIME NULL,
+  `last_error` VARCHAR(1024) NULL,
+  `creator_id` BIGINT NULL,
+  `modifier_id` BIGINT NULL,
+  `version` INT NOT NULL DEFAULT 0,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_wecom_group` (`platform_config_id`, `group_id`),
+  KEY `idx_wecom_tenant_agent` (`tenant_id`, `agent_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='企业微信群聊绑定';
+
+CREATE TABLE IF NOT EXISTS `wecom_message_inbox` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `binding_id` BIGINT NOT NULL,
+  `tenant_id` BIGINT NOT NULL,
+  `agent_id` BIGINT NOT NULL COMMENT '接收时的数字人；绑定变更后不再改路由',
+  `platform_config_id` BIGINT UNSIGNED NOT NULL,
+  `group_id` VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `message_id` VARCHAR(128) NOT NULL COMMENT '企微回调 msgid，用于重复投递去重',
+  `payload` MEDIUMTEXT NOT NULL COMMENT '消息正文与发送人 userid',
+  `receipt_context` MEDIUMTEXT NULL COMMENT '接收时路由快照 JSON',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  `attempts` INT NOT NULL DEFAULT 0,
+  `available_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `last_error` VARCHAR(1024) NULL,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_wecom_inbound` (`platform_config_id`, `group_id`, `message_id`),
+  KEY `idx_wecom_inbox_poll` (`status`, `available_at`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='企业微信持久化收件箱';
+
+-- 企业微信跨节点持久出站队列（V139__wecom_outbound_queue）：非持有长连接实例的发送落库，
+-- 由当前持有者领取并经唯一 Socket 发出；换 Bot ID 后旧 route_version 行不再发送。
+CREATE TABLE IF NOT EXISTS `wecom_outbound_message` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `platform_config_id` BIGINT UNSIGNED NOT NULL COMMENT 'platform_im_channel_config.id（WECOM/NOTIFY）',
+  `logical_key` VARCHAR(160) NOT NULL COMMENT '稳定逻辑消息键，重试复用同一行',
+  `chat_id` VARCHAR(256) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT '群 chatid 或用户 userid，区分大小写',
+  `chat_type` INT NOT NULL COMMENT '1=单聊 2=群聊',
+  `content` MEDIUMTEXT NOT NULL,
+  `route_version` BIGINT NOT NULL DEFAULT 0 COMMENT '入队时的机器人路由版本，换 Bot ID 后旧行不再发送',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+  `attempts` INT NOT NULL DEFAULT 0,
+  `request_id` VARCHAR(64) NULL COMMENT '企微回执请求 ID',
+  `error_code` VARCHAR(64) NULL COMMENT '分类错误码：CATEGORY:code',
+  `available_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_wecom_outbound_logical` (`platform_config_id`, `logical_key`),
+  KEY `idx_wecom_outbound_poll` (`platform_config_id`, `status`, `available_at`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='企业微信跨节点持久出站队列';
+
 CREATE TABLE IF NOT EXISTS `agent_conversation` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
   `tenant_id` BIGINT NOT NULL,
@@ -1644,6 +1760,9 @@ CREATE TABLE IF NOT EXISTS `agent_conversation` (
   `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `version` INT NOT NULL DEFAULT 0,
+  `session_ref` JSON NULL,
+  `session_ref_version` INT NULL,
+  `session_config_revision` BIGINT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_conv` (`tenant_id`, `channel`, `channel_conversation_id`, `agent_id`),
   KEY `idx_conversation_agent_version` (`tenant_id`, `agent_version_id`),
@@ -1671,6 +1790,13 @@ CREATE TABLE IF NOT EXISTS `agent_conversation_turn` (
   `last_dispatch_at` DATETIME DEFAULT NULL COMMENT '最近一次向 runtime 投递该 turn 的时间',
   `dispatch_attempt` INT NOT NULL DEFAULT 0 COMMENT '向 runtime 投递该 turn 的次数',
   `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `owner_executor_id` BIGINT NULL,
+  `execution_epoch` BIGINT NULL,
+  `owner_worker_generation` BIGINT NULL,
+  `lease_expires_at` DATETIME(3) NULL,
+  `provider_config_snapshot` JSON NULL,
+  `execution_authority` JSON NULL,
+  `managed_receipt` JSON NULL COMMENT 'managed terminal receipt origin and digest',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_external_msg` (`tenant_id`, `external_msg_id`),
   UNIQUE KEY `uk_turn_source_inbound` (`tenant_id`, `source_inbound_turn_id`),
@@ -1678,7 +1804,8 @@ CREATE TABLE IF NOT EXISTS `agent_conversation_turn` (
   KEY `idx_conv_status_direction` (`tenant_id`, `conversation_id`, `direction`, `status`, `id`),
   KEY `idx_turn_recovery_cursor` (`status`, `direction`, `id`),
   KEY `idx_turn_processing_dispatch` (`status`, `direction`, `last_dispatch_at`, `gmt_create`, `id`),
-  KEY `idx_turn_delivery_claim` (`delivery_status`, `delivery_available_at`, `id`)
+  KEY `idx_turn_delivery_claim` (`delivery_status`, `delivery_available_at`, `id`),
+  KEY `idx_turn_managed_active` (`tenant_id`, `owner_executor_id`, `status`, `lease_expires_at`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='会话 turn(入站/出站)';
 
 CREATE TABLE IF NOT EXISTS `agent_conversation_turn_event` (
@@ -1693,6 +1820,7 @@ CREATE TABLE IF NOT EXISTS `agent_conversation_turn_event` (
   `event_type` VARCHAR(32) NOT NULL,
   `payload_fragment` MEDIUMTEXT NOT NULL,
   `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `managed_origin_sha256` CHAR(64) NULL COMMENT 'original managed admission capsule digest',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_turn_event_chunk` (`tenant_id`, `turn_id`, `dispatch_attempt`, `event_seq`, `chunk_index`),
   KEY `idx_replay` (`tenant_id`, `conversation_id`, `id`),
@@ -1725,6 +1853,7 @@ CREATE TABLE IF NOT EXISTS `agent_conversation_elicitation` (
   `next_delivery_at` DATETIME NULL,
   `gmt_create` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `gmt_modified` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `managed_origin_sha256` CHAR(64) NULL COMMENT 'original managed admission capsule digest',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_conv_request` (`tenant_id`, `conversation_id`, `request_id`),
   KEY `idx_turn` (`tenant_id`, `turn_id`),
@@ -1794,6 +1923,30 @@ CREATE TABLE IF NOT EXISTS `project_backup` (
   PRIMARY KEY (`id`),
   KEY `idx_project_backup_tenant_created` (`tenant_id`, `gmt_create`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目配置备份历史';
+
+CREATE TABLE IF NOT EXISTS `workitem_quick_decision` (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  workitem_id BIGINT NOT NULL,
+  subject_key VARCHAR(100) NOT NULL,
+  revision INT NOT NULL DEFAULT 1,
+  generation_id CHAR(36) NOT NULL,
+  agent_id BIGINT,
+  prompt MEDIUMTEXT NOT NULL,
+  actor_id BIGINT,
+  chosen_action VARCHAR(16),
+  chosen_option INT,
+  instruction TEXT,
+  applied_at DATETIME(3),
+  question TEXT,
+  options_json TEXT,
+  state VARCHAR(16) NOT NULL,
+  next_poll DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_quick_decision_subject (tenant_id,workitem_id,subject_key),
+  KEY idx_quick_decision_jobs (state,next_poll)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+
 -- Apply before deploying lifecycle recovery. Additive; supports both execution-source schemas.
 CREATE TABLE IF NOT EXISTS workitem_execution_control (
  tenant_id BIGINT NOT NULL, workitem_id BIGINT NOT NULL,
@@ -2038,6 +2191,7 @@ CREATE TABLE IF NOT EXISTS `memory_store` (
   `version` INT UNSIGNED NOT NULL DEFAULT 0,
   `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `maintenance_managed_owner` JSON NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_memory_store_owner` (`tenant_id`, `scope`, `owner_ref`),
   KEY `idx_memory_store_status` (`tenant_id`, `status`, `id`),
@@ -2142,10 +2296,13 @@ CREATE TABLE IF NOT EXISTS `memory_import_snapshot` (
   `curation_lease_until` DATETIME(3) NULL,
   `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `managed_claim_owner` JSON NULL,
+  `managed_claim_dispatch_id` BIGINT UNSIGNED GENERATED ALWAYS AS (CAST(JSON_UNQUOTE(JSON_EXTRACT(`managed_claim_owner`, _utf8mb4'$.identity.fence.dispatchId')) AS UNSIGNED)) VIRTUAL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_memory_import_snapshot_hash` (`tenant_id`, `source_id`, `sanitized_content_sha256`),
   KEY `idx_memory_import_snapshot_recent` (`tenant_id`, `source_id`, `id`),
-  KEY `idx_memory_import_snapshot_lease` (`tenant_id`, `curation_lease_until`)
+  KEY `idx_memory_import_snapshot_lease` (`tenant_id`, `curation_lease_until`),
+  KEY `idx_memory_import_managed_claim` (`tenant_id`, `managed_claim_dispatch_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='Bounded sanitized legacy memory snapshots';
 
 CREATE TABLE IF NOT EXISTS `memory_import_receipt` (
@@ -2222,6 +2379,7 @@ CREATE TABLE IF NOT EXISTS dispatch_result_decision (
   ack_json JSON NOT NULL,
   handoff_json JSON DEFAULT NULL,
   decided_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  managed_origin JSON DEFAULT NULL,
   PRIMARY KEY (tenant_id, dispatch_id, result_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Durable runtime result decisions; retained independently of checkpoint objects';
 
@@ -2252,6 +2410,11 @@ CREATE TABLE IF NOT EXISTS `federation_idp` (
 
 -- 协议连接（providerId）：IdP 实例与一种协议的组合，是登录页入口、回调地址与绑定归属的最小配置单元
 CREATE TABLE IF NOT EXISTS `federation_connection` (
+  `authentication_version` BIGINT NOT NULL DEFAULT 0,
+  `tested_version` BIGINT DEFAULT 0,
+  `verification_required` TINYINT NOT NULL DEFAULT 0,
+  `version` BIGINT NOT NULL DEFAULT 0,
+  `protocol_config` TEXT NULL,
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `idp_id` BIGINT NOT NULL COMMENT '所属 IdP 实例（federation_idp.id）',
   `name` VARCHAR(64) NOT NULL COMMENT '登录方式名（登录页入口文案）',
@@ -2264,7 +2427,7 @@ CREATE TABLE IF NOT EXISTS `federation_connection` (
   `oidc_token_url` VARCHAR(512) DEFAULT NULL,
   `oidc_jwks_url` VARCHAR(512) DEFAULT NULL,
   `client_id` VARCHAR(255) DEFAULT NULL,
-  `client_secret` VARCHAR(1024) DEFAULT NULL COMMENT '客户端密钥密文（SecretCrypto 加密后落库）',
+  `client_secret` MEDIUMTEXT DEFAULT NULL COMMENT '客户端密钥密文（SecretCrypto 加密后落库）',
   `scopes` VARCHAR(255) DEFAULT NULL COMMENT 'OIDC scope，空则默认 openid profile email',
   `subject_claim` VARCHAR(128) DEFAULT NULL COMMENT '稳定主体声明映射（如 Entra 的 tid:oid；SAML 为属性名，nameid 表示 NameID）',
   `name_claim` VARCHAR(128) DEFAULT NULL,
@@ -2290,6 +2453,7 @@ CREATE TABLE IF NOT EXISTS `federated_identity` (
   `subject` VARCHAR(255) NOT NULL COMMENT '稳定主体标识（如 Entra tid:oid、SAML NameID/属性）',
   `user_id` BIGINT NOT NULL COMMENT '绑定的 AW 账号（user.id）',
   `display_name` VARCHAR(128) DEFAULT NULL COMMENT '最近一次登录同步的展示名',
+  `external_username` VARCHAR(256) DEFAULT NULL COMMENT '最近一次登录同步的 IdP 用户名，仅展示，不参与认证匹配',
   `email` VARCHAR(128) DEFAULT NULL COMMENT '最近一次登录同步的邮箱（仅展示，不参与匹配）',
   `last_login_at` DATETIME(3) DEFAULT NULL,
   `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
@@ -2300,15 +2464,19 @@ CREATE TABLE IF NOT EXISTS `federated_identity` (
   KEY `idx_federated_identity_provider` (`provider_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='企业 SSO 外部身份绑定';
 
--- 平台认证配置（迁移 V112__sso_login_extensions.sql）：单行记录，id 固定 1
+-- 平台认证配置（迁移 V112__sso_login_extensions.sql、V142__enterprise_sso_login_policy_and_directory.sql）：单行记录，id 固定 1
 CREATE TABLE IF NOT EXISTS `platform_auth_config` (
+  `version` BIGINT NOT NULL DEFAULT 0,
+  `password_reset_generation` BIGINT NOT NULL DEFAULT 0,
   `id` TINYINT NOT NULL COMMENT '固定为 1：平台单行配置',
   `registration_enabled` TINYINT NOT NULL DEFAULT 1 COMMENT '1 允许公开注册 / 0 关闭注册入口与接口',
   `default_provider_id` BIGINT DEFAULT NULL COMMENT '全平台唯一默认 SSO 连接（federation_connection.id）',
+  `allow_password_login` TINYINT NOT NULL DEFAULT 1 COMMENT '1 允许普通用户密码登录 / 0 关闭本地密码入口',
+  `auto_redirect_enabled` TINYINT NOT NULL DEFAULT 0 COMMENT '1 访问登录页自动跳转默认连接 / 0 停留在登录页',
   `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台认证配置（注册开关与默认登录连接）';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台认证配置（注册开关、密码登录、自动跳转与默认登录连接）';
 
 INSERT IGNORE INTO `platform_auth_config` (`id`, `registration_enabled`, `default_provider_id`)
 VALUES (1, 1, NULL);
@@ -2632,6 +2800,7 @@ CREATE TABLE IF NOT EXISTS delivery_external_operation (
   version INT NOT NULL DEFAULT 0,
   gmt_create DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   gmt_modified DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  managed_owner JSON NULL,
   PRIMARY KEY (tenant_id,workitem_id,operation_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -2806,6 +2975,70 @@ CREATE TABLE IF NOT EXISTS `prd_delivery_binding` (
   UNIQUE KEY `uk_prd_binding_dispatch` (`workspace_id`, `dispatch_id`),
   KEY `idx_prd_binding_workitem` (`workspace_id`, `workitem_id`, `id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='PRD 交付冻结绑定';
+
+-- Managed runtime foundation (V134/V135); no legacy backfill.
+CREATE TABLE IF NOT EXISTS `qca_binding_provision` (
+  `tenant_id` BIGINT NOT NULL,
+  `runtime_instance_id` BIGINT NOT NULL,
+  `request_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `request_sha256` VARCHAR(64) NOT NULL,
+  `authority_ref` VARCHAR(128) NOT NULL,
+  `credential_ref` TEXT NOT NULL,
+  `stage` VARCHAR(32) NOT NULL,
+  `claim_owner` VARCHAR(36) NULL,
+  `claim_until` BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (`tenant_id`, `runtime_instance_id`, `request_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `runtime_instance` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `workspace_id` BIGINT UNSIGNED NOT NULL,
+  `installation_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `display_name` VARCHAR(128) NULL,
+  `credential_ref` TEXT NULL,
+  `bootstrap_manifest` JSON NULL,
+  `workspace_authorization` JSON NULL,
+  `desired_release` VARCHAR(256) NULL,
+  `observed_release` VARCHAR(256) NULL,
+  `manager_epoch` BIGINT NOT NULL DEFAULT 0,
+  `desired_revision` BIGINT NOT NULL DEFAULT 0,
+  `observed_revision` BIGINT NOT NULL DEFAULT 0,
+  `commit_revision` BIGINT NOT NULL DEFAULT 0,
+  `admission_state` VARCHAR(32) NOT NULL DEFAULT 'CLOSED',
+  `lifecycle_state` VARCHAR(32) NOT NULL DEFAULT 'REGISTERED',
+  `active_operation_id` BIGINT UNSIGNED NULL,
+  `last_seen` DATETIME(3) NULL,
+  `capabilities` JSON NULL,
+  `resource_summary` JSON NULL,
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_runtime_installation` (`workspace_id`, `installation_id`),
+  KEY `idx_runtime_workspace` (`workspace_id`, `id`),
+  KEY `idx_runtime_status` (`workspace_id`, `lifecycle_state`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `runtime_instance_operation` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `workspace_id` BIGINT UNSIGNED NOT NULL,
+  `runtime_instance_id` BIGINT UNSIGNED NOT NULL,
+  `request_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  `operation_type` VARCHAR(32) NOT NULL,
+  `target_release` VARCHAR(256) NULL,
+  `target_digest` VARCHAR(256) NOT NULL,
+  `phase` VARCHAR(32) NOT NULL,
+  `op_version` BIGINT NOT NULL DEFAULT 0,
+  `receipt` JSON NULL,
+  `frozen_inventory` JSON NOT NULL,
+  `finished_at` DATETIME(3) NULL,
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_runtime_request` (`workspace_id`, `runtime_instance_id`, `request_id`),
+  KEY `idx_runtime_operation` (`workspace_id`, `runtime_instance_id`, `id`),
+  KEY `idx_runtime_retention` (`workspace_id`, `finished_at`, `id`),
+  KEY `idx_runtime_repair_release` (`workspace_id`, `runtime_instance_id`, `operation_type`, `phase`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
 
 -- =============================================================================
 -- 平台邮箱验证与邮箱后缀约束（V083）
@@ -3026,3 +3259,712 @@ CREATE TABLE IF NOT EXISTS prd_review_comment (
   UNIQUE KEY uk_review_comment_replay(workspace_id,conversation_id,source_key,creator_id,client_id),
   KEY idx_review_comments(workspace_id,workitem_id,conversation_id,is_deleted,id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='PRD 设计评审评论';
+
+-- PRD 发布与工单活动启动（V144、V147、V170）
+CREATE TABLE IF NOT EXISTS prd_design_publication (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  workspace_id BIGINT UNSIGNED NOT NULL,
+  workitem_id BIGINT UNSIGNED NOT NULL,
+  agent_id BIGINT UNSIGNED NOT NULL,
+  creator_id BIGINT UNSIGNED NOT NULL,
+  request_id VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  mode VARCHAR(16) NOT NULL,
+  expected_artifact_id BIGINT UNSIGNED NULL,
+  publication_id BIGINT UNSIGNED NULL,
+  version_no INT UNSIGNED NOT NULL,
+  version_id BIGINT UNSIGNED NOT NULL,
+  design_digest CHAR(64) NOT NULL,
+  markdown MEDIUMTEXT NOT NULL,
+  conversation_id BIGINT UNSIGNED NOT NULL,
+  executor_id BIGINT UNSIGNED NOT NULL,
+  source_key VARCHAR(64) NOT NULL,
+  repo_id BIGINT UNSIGNED NOT NULL,
+  repo_url VARCHAR(1024) NOT NULL,
+  route VARCHAR(2048) NOT NULL,
+  runtime_revision BIGINT NULL,
+  upload_ref VARCHAR(512) NOT NULL,
+  oss_ref VARCHAR(512) NULL,
+  commit_sha VARCHAR(64) NULL,
+  sha256 CHAR(64) NULL,
+  archive_size BIGINT NULL,
+  status VARCHAR(16) NOT NULL,
+  error_key VARCHAR(48) NULL,
+  locked TINYINT(1) NOT NULL DEFAULT 0,
+  published_at DATETIME(3) NULL,
+  deadline DATETIME(3) NOT NULL,
+  next_check DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uk_prd_publication_request (workspace_id, workitem_id, creator_id, request_id),
+  KEY idx_prd_publication_agent (workspace_id, workitem_id, agent_id, id),
+  KEY idx_prd_publication_source (workspace_id, conversation_id, source_key, id),
+  KEY idx_prd_publication_pending (status, next_check)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS prd_design_handoff_publication (
+  review_id BIGINT UNSIGNED NOT NULL,
+  artifact_id BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (review_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS prd_publication_source_check (
+  artifact_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  checked_turn BIGINT NOT NULL,
+  checked_attempt INT NOT NULL,
+  clean TINYINT NOT NULL,
+  request_turn BIGINT NULL,
+  request_attempt INT NULL,
+  check_id CHAR(32) NULL,
+  retry_at DATETIME(3) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS prd_review_comment_publication (
+  comment_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  publication_id BIGINT UNSIGNED NOT NULL,
+  artifact_id BIGINT UNSIGNED NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS workitem_activity_launch (
+    workspace_id BIGINT NOT NULL,
+    workitem_id BIGINT NOT NULL,
+    conversation_id BIGINT NOT NULL,
+    activity VARCHAR(16) NOT NULL,
+    squad_id BIGINT NOT NULL,
+    agent_id BIGINT NOT NULL,
+    repo_id BIGINT,
+    creator_id BIGINT NOT NULL,
+    phase VARCHAR(24) NOT NULL,
+    attempt INT NOT NULL DEFAULT 1,
+    next_check DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    started_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (workspace_id, conversation_id),
+    KEY idx_launch_workitem (workspace_id, workitem_id, activity),
+    KEY idx_launch_due (phase, next_check)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `workitem_execution_alert_state` (
+  `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`          BIGINT UNSIGNED NOT NULL,
+  `workitem_id`        BIGINT UNSIGNED NOT NULL,
+  `dispatch_id`        BIGINT UNSIGNED DEFAULT NULL COMMENT '最近一次被观测的工单派发（单调不回退）',
+  `alert_condition`   VARCHAR(16)     NOT NULL DEFAULT 'OK' COMMENT 'OK/STUCK',
+  `episode_open`       TINYINT         NOT NULL DEFAULT 0 COMMENT '当前是否处于异常区间',
+  `episode_key`        VARCHAR(128)    DEFAULT NULL COMMENT '异常区间锚点（派发+状态或派发+停滞起点）',
+  `notified`           TINYINT         NOT NULL DEFAULT 0 COMMENT '当前区间是否已生成通知（含基线抑制）',
+  `episode_started_at` DATETIME(3)     DEFAULT NULL,
+  `idle_anchor`        DATETIME(3)     DEFAULT NULL COMMENT '最近一次可确认的进展时间',
+  `last_observed_at`   DATETIME(3)     DEFAULT NULL,
+  `version`            INT             NOT NULL DEFAULT 0,
+  `gmt_create`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified`       DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_alert_state_subject` (`tenant_id`, `workitem_id`),
+  KEY `idx_alert_state_open` (`episode_open`, `workitem_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='工单执行异常观测账本';
+
+CREATE TABLE IF NOT EXISTS `workitem_execution_alert_fact` (
+  `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`         BIGINT UNSIGNED NOT NULL,
+  `workitem_id`       BIGINT UNSIGNED NOT NULL,
+  `dispatch_id`       BIGINT UNSIGNED DEFAULT NULL,
+  `source`            VARCHAR(32)     NOT NULL COMMENT 'DISPATCH_TERMINAL/STATUS_CATEGORY/WORKITEM_CATEGORY',
+  `source_revision`   VARCHAR(160)    NOT NULL COMMENT '来源修订号，保证同一事实只落一行',
+  `condition_status`  VARCHAR(32)     DEFAULT NULL COMMENT '失败终态或目标分类',
+  `source_time`       DATETIME(3)     NOT NULL COMMENT '事实发生时间（提交时间）',
+  `processed`         TINYINT         NOT NULL DEFAULT 0,
+  `notified`          TINYINT         NOT NULL DEFAULT 0,
+  `gmt_create`        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_alert_fact_revision` (`tenant_id`, `source`, `source_revision`),
+  KEY `idx_alert_fact_pending` (`processed`, `id`),
+  KEY `idx_alert_fact_subject` (`tenant_id`, `workitem_id`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='工单执行异常持久事实';
+
+CREATE TABLE IF NOT EXISTS `workitem_execution_alert_watermark` (
+  `id`              TINYINT UNSIGNED NOT NULL,
+  `activation_time` DATETIME(3)      NOT NULL COMMENT '共享上线水位（与 gmt_modified 同一数据库时钟），仅首次启用时写入',
+  `gmt_modified`    DATETIME(3)      NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='工单执行异常上线水位';
+
+-- 企业目录来源（迁移 V142__enterprise_sso_login_policy_and_directory.sql）
+CREATE TABLE IF NOT EXISTS `directory_source` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(128) NOT NULL COMMENT '管理员可见的来源显示名',
+  `source_type` VARCHAR(32) NOT NULL COMMENT 'DINGTALK/FEISHU/WECOM/SCIM/LDAP/AD',
+  `connection_id` BIGINT DEFAULT NULL COMMENT '混合用途时关联的登录连接（federation_connection.id）',
+  `tenant_scope` VARCHAR(255) DEFAULT NULL COMMENT '企业/租户作用域（脱敏标识）',
+  `credential_hash` VARCHAR(128) DEFAULT NULL COMMENT 'SCIM 入站等推送来源的 Bearer 凭据摘要',
+  `credential_hint` VARCHAR(64) DEFAULT NULL COMMENT '凭据末四位提示',
+  `enabled` TINYINT NOT NULL DEFAULT 1 COMMENT '1 启用 / 0 暂停',
+  `last_successful_sync_at` DATETIME(3) DEFAULT NULL COMMENT '最近一次完整成功同步完成时间',
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_directory_source_connection` (`connection_id`),
+  UNIQUE KEY `uk_directory_source_connection` (`connection_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='企业目录来源（每个连接实例一条）';
+
+CREATE TABLE IF NOT EXISTS `directory_object` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_id` BIGINT NOT NULL COMMENT 'directory_source.id',
+  `object_type` VARCHAR(16) NOT NULL COMMENT 'USER/ORG/GROUP',
+  `external_id` VARCHAR(255) COLLATE utf8mb4_bin NOT NULL COMMENT '来源内稳定标识',
+  `display_name` VARCHAR(255) DEFAULT NULL,
+  `parent_external_id` VARCHAR(255) COLLATE utf8mb4_bin DEFAULT NULL COMMENT '组织/组父节点稳定标识',
+  `attributes_json` MEDIUMTEXT DEFAULT NULL COMMENT '来源授权字段投影（脱敏）',
+  `active` TINYINT NOT NULL DEFAULT 1 COMMENT '1 在职/有效 / 0 已停用或移出',
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_directory_object` (`source_id`, `object_type`, `external_id`),
+  KEY `idx_directory_object_parent` (`source_id`, `parent_external_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='来源目录对象（人员、组织、组）';
+
+CREATE TABLE IF NOT EXISTS `directory_relation` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_id` BIGINT NOT NULL,
+  `owner_type` VARCHAR(16) NOT NULL COMMENT 'USER/GROUP',
+  `owner_external_id` VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+  `relation_type` VARCHAR(16) NOT NULL COMMENT 'MEMBER_OF',
+  `target_external_id` VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+  `is_primary` TINYINT NOT NULL DEFAULT 0 COMMENT '1 来源明示的主部门',
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_directory_relation` (`source_id`, `owner_type`, `owner_external_id`, `relation_type`, `target_external_id`),
+  KEY `idx_directory_relation_target` (`source_id`, `target_external_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='来源目录成员关系边';
+
+CREATE TABLE IF NOT EXISTS `directory_user_link` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_id` BIGINT NOT NULL,
+  `external_id` VARCHAR(255) COLLATE utf8mb4_bin NOT NULL COMMENT '来源人员稳定标识',
+  `user_id` BIGINT NOT NULL COMMENT 'AW 内部用户 ID',
+  `status` VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE/RELEASED',
+  `linked_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `released_at` DATETIME(3) DEFAULT NULL,
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_directory_user_link` (`source_id`, `external_id`),
+  KEY `idx_directory_user_link_user` (`user_id`, `status`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='来源人员与内部账号映射（脱管保留历史）';
+
+CREATE TABLE IF NOT EXISTS `directory_run` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `source_id` BIGINT NOT NULL,
+  `mode` VARCHAR(16) NOT NULL COMMENT 'PREVIEW/FULL/INCREMENTAL/RECONCILE/PUSH',
+  `status` VARCHAR(16) NOT NULL COMMENT 'RUNNING/SUCCEEDED/FAILED/SKIPPED',
+  `started_at` DATETIME(3) NOT NULL,
+  `finished_at` DATETIME(3) DEFAULT NULL,
+  `stats_json` TEXT DEFAULT NULL COMMENT '结果计数与脱敏原因',
+  `created_by` BIGINT DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_directory_run_source` (`source_id`, `started_at`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='目录同步运行批次';
+
+-- 空间级自动调度（迁移 V156__workspace_autopilot.sql）
+CREATE TABLE IF NOT EXISTS `workspace_autopilot_config` (
+  `tenant_id` BIGINT NOT NULL COMMENT '工作空间 ID',
+  `enabled` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否启用后台自动调度',
+  `mode` VARCHAR(16) NOT NULL DEFAULT 'DRY_RUN' COMMENT 'DRY_RUN / LIVE',
+  `poll_interval_seconds` INT NOT NULL DEFAULT 20 COMMENT '调度周期（秒）',
+  `max_dispatches_per_tick` INT NOT NULL DEFAULT 3 COMMENT '单轮最大自动派发数',
+  `cooldown_seconds` INT NOT NULL DEFAULT 180 COMMENT '同工单连续自动派发冷却时间（秒）',
+  `circuit_breaker_limit` INT NOT NULL DEFAULT 3 COMMENT '同工单连续自动推进熔断阈值',
+  `auto_prepare_idle_cards` TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否受控预热待生成决策卡',
+  `max_prepares_per_tick` INT NOT NULL DEFAULT 3 COMMENT '单轮最大决策卡预热数',
+  `monitored_executor_ids_json` TEXT DEFAULT NULL COMMENT '纳管执行器 ID 列表 JSON',
+  `auto_start_new_executor_ids_json` TEXT DEFAULT NULL COMMENT '允许接新单（NEW）的执行器 ID 列表 JSON',
+  `scope_json` MEDIUMTEXT DEFAULT NULL COMMENT '工单调度范围配置 JSON',
+  `operator_user_id` BIGINT DEFAULT NULL COMMENT '最近开启/授权自动调度的空间成员 ID',
+  `updated_by` BIGINT DEFAULT NULL COMMENT '最近修改配置的用户 ID',
+  `last_tick_at` DATETIME(3) DEFAULT NULL COMMENT '最近一次调度执行时间',
+  `last_tick_summary_json` TEXT DEFAULT NULL COMMENT '最近一次调度摘要 JSON',
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`tenant_id`),
+  KEY `idx_autopilot_config_enabled` (`enabled`, `last_tick_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='空间级执行器槽位自动调度配置';
+
+CREATE TABLE IF NOT EXISTS `workspace_autopilot_guard` (
+  `tenant_id` BIGINT NOT NULL COMMENT '工作空间 ID',
+  `workitem_id` BIGINT NOT NULL COMMENT '工单 ID',
+  `muted` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否静音（移出待人类处理队列且不自动推进）',
+  `mute_reason` VARCHAR(512) DEFAULT NULL COMMENT '静音原因',
+  `muted_by` BIGINT DEFAULT NULL COMMENT '静音操作人 ID',
+  `last_auto_dispatch_at` DATETIME(3) DEFAULT NULL COMMENT '最近一次自动派发时间',
+  `last_auto_version` INT DEFAULT NULL COMMENT '最近一次自动派发时的工单版本',
+  `last_decision_id` BIGINT DEFAULT NULL COMMENT '最近一次自动派发对应的决策卡 ID',
+  `consecutive_auto_count` INT NOT NULL DEFAULT 0 COMMENT '连续自动派发计数',
+  `circuit_broken` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '是否已触发防空跑熔断',
+  `failed_retry_count` INT NOT NULL DEFAULT 0 COMMENT '连续异常重试计数',
+  `gmt_create` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`tenant_id`, `workitem_id`),
+  KEY `idx_autopilot_guard_muted` (`tenant_id`, `muted`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自动调度工单级防空跑保护与静音状态';
+
+CREATE TABLE IF NOT EXISTS `workspace_autopilot_audit` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `tenant_id` BIGINT NOT NULL COMMENT '工作空间 ID',
+  `workitem_id` BIGINT DEFAULT NULL COMMENT '工单 ID',
+  `workitem_title` VARCHAR(512) DEFAULT NULL COMMENT '工单标题快照',
+  `executor_id` BIGINT DEFAULT NULL COMMENT '执行器 ID',
+  `executor_name` VARCHAR(255) DEFAULT NULL COMMENT '执行器名称快照',
+  `agent_id` BIGINT DEFAULT NULL COMMENT '数字员工 ID',
+  `agent_name` VARCHAR(255) DEFAULT NULL COMMENT '数字员工名称快照',
+  `actor_user_id` BIGINT DEFAULT NULL COMMENT '操作人/授权人用户 ID',
+  `event_type` VARCHAR(64) NOT NULL COMMENT '事件类型',
+  `summary` VARCHAR(1000) NOT NULL COMMENT '人类可读摘要',
+  `details_json` TEXT DEFAULT NULL COMMENT '结构化扩展详情 JSON',
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_autopilot_audit_tenant_time` (`tenant_id`, `created_at` DESC),
+  KEY `idx_autopilot_audit_workitem` (`tenant_id`, `workitem_id`, `id` DESC)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='自动调度与人工拍板审计流水';
+
+CREATE TABLE IF NOT EXISTS `user_creation_evidence` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT,
+  `user_id` BIGINT NOT NULL,
+  `creation_origin` VARCHAR(32) NOT NULL COMMENT 'SELF_REGISTRATION/ADMIN_CREATED/SSO_JIT/DIRECTORY_SYNC/UNKNOWN',
+  `source_id` BIGINT DEFAULT NULL COMMENT '目录同步创建时的来源',
+  `connection_id` BIGINT DEFAULT NULL COMMENT 'JIT 创建时的登录连接',
+  `evidence_ref` VARCHAR(128) DEFAULT NULL COMMENT '可追溯事务/事件 ID',
+  `operator_id` BIGINT DEFAULT NULL,
+  `created_at` DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_user_creation_evidence_user` (`user_id`),
+  KEY `idx_user_creation_evidence_origin` (`creation_origin`, `user_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='账号创建来源证据（每账号一条，不可变）';
+
+CREATE TABLE IF NOT EXISTS `sdlc_version` (
+  `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`          BIGINT UNSIGNED NOT NULL COMMENT '工作空间 ID，与 sdlc.tenant_id 一致',
+  `sdlc_id`            BIGINT UNSIGNED NOT NULL COMMENT '所属 SDLC 流程 ID',
+  `version_no`         INT NOT NULL COMMENT '流程内递增的内容版本号，从 1 开始',
+  `status_at_capture`  VARCHAR(16) NOT NULL COMMENT '快照生成时的流程状态：DRAFT/ENABLED/DISABLED',
+  `change_type`        VARCHAR(32) NOT NULL COMMENT 'CREATE/BASELINE/UPDATE_INFO/ADD_STEP/UPDATE_STEP/DELETE_STEP/REORDER_STEPS/ROLLBACK/ENABLE/DISABLE',
+  `change_source`      VARCHAR(16) NOT NULL DEFAULT 'MANUAL' COMMENT '变更来源：MANUAL/AI_GEN',
+  `parent_sdlc_id`     BIGINT UNSIGNED DEFAULT NULL COMMENT 'AI 优化来源流程 ID，人工编辑为 NULL',
+  `parent_version_no`  INT DEFAULT NULL COMMENT 'AI 优化基于的来源流程版本号，无父版本为 NULL',
+  `change_summary`     VARCHAR(512) DEFAULT NULL COMMENT '服务端自动生成的变更摘要',
+  `content_hash`       CHAR(64) NOT NULL COMMENT 'configuration_json 的 SHA-256，用于无变化去重',
+  `configuration_json` MEDIUMTEXT NOT NULL COMMENT '基础信息 + 全量步骤快照（不含数据库主键）',
+  `creator_id`         BIGINT UNSIGNED DEFAULT NULL COMMENT '触发本次变更的用户 ID',
+  `gmt_create`         DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified`       DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  `is_deleted`         TINYINT(1) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_sdlc_version` (`tenant_id`, `sdlc_id`, `version_no`),
+  KEY `idx_sdlc_version_list` (`tenant_id`, `sdlc_id`, `version_no`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='SDLC 流程配置版本快照';
+
+-- 空间工单执行审批与协同讨论（#71782）
+-- 规则版本采用发布即不可变；讨论按 (tenant_id, workitem_id) 唯一；批准凭据与派发绑定可回查。
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_policy` (
+  `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`   BIGINT UNSIGNED NOT NULL,
+  `version_no`  INT             NOT NULL,
+  `status`      VARCHAR(16)     NOT NULL COMMENT 'PUBLISHED/DISABLED',
+  `reason`      VARCHAR(1000)   DEFAULT NULL,
+  `created_by`  BIGINT UNSIGNED NOT NULL,
+  `published_at` DATETIME(3)    NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_create`  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_policy_version` (`tenant_id`, `version_no`),
+  KEY `idx_approval_policy_published` (`tenant_id`, `status`, `version_no`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='工单执行审批规则版本';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_module` (
+  `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `policy_id`         BIGINT UNSIGNED NOT NULL,
+  `module_key`        VARCHAR(64)     NOT NULL,
+  `name`              VARCHAR(128)    NOT NULL,
+  `scope_text`        TEXT            NOT NULL,
+  `include_examples`  TEXT            DEFAULT NULL,
+  `exclude_examples`  TEXT            DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_module_key` (`policy_id`, `module_key`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审批规则模块';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_group` (
+  `id`               BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `policy_id`        BIGINT UNSIGNED NOT NULL,
+  `group_key`        VARCHAR(64)     NOT NULL COMMENT 'MODULE:<moduleKey>/FALLBACK/PROTECTED:<key>',
+  `rule_type`        VARCHAR(16)     NOT NULL COMMENT 'ANY/N_OF_M/ALL',
+  `threshold`        INT             NOT NULL DEFAULT 1,
+  `required_user_id` BIGINT UNSIGNED DEFAULT NULL,
+  `fallback_group`   TINYINT         NOT NULL DEFAULT 0,
+  `protected_group`  TINYINT         NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_group_key` (`policy_id`, `group_key`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审批组与通过规则';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_group_member` (
+  `id`        BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `group_id`  BIGINT UNSIGNED NOT NULL,
+  `user_id`   BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_group_member` (`group_id`, `user_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审批组成员';
+
+CREATE TABLE IF NOT EXISTS `workitem_module_classification` (
+  `id`                 BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`          BIGINT UNSIGNED NOT NULL,
+  `workitem_id`        BIGINT UNSIGNED NOT NULL,
+  `policy_version`     INT             NOT NULL,
+  `input_digest`       VARCHAR(64)     NOT NULL,
+  `chief_agent_id`     BIGINT UNSIGNED NOT NULL,
+  `chief_agent_version_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '发起判定时的 Chief 在线版本；旧来源不明记录不可复用',
+  `capability_version` VARCHAR(128)    NOT NULL,
+  `status`             VARCHAR(16)     NOT NULL COMMENT 'SUCCESS/UNKNOWN/FAILED',
+  `result_json`        TEXT            DEFAULT NULL,
+  `evidence_json`      TEXT            DEFAULT NULL,
+  `created_by`         BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  `gmt_create`         DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  KEY `idx_classification_lookup` (`tenant_id`, `workitem_id`, `policy_version`, `status`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='Chief 模块分类记录（原始结果不可覆盖）';
+
+CREATE TABLE IF NOT EXISTS `workitem_execution_spec` (
+  `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`      BIGINT UNSIGNED NOT NULL,
+  `workitem_id`    BIGINT UNSIGNED NOT NULL,
+  `spec_no`        INT             NOT NULL,
+  `content_digest` VARCHAR(64)     NOT NULL,
+  `payload_json`   MEDIUMTEXT      NOT NULL,
+  `status`         VARCHAR(16)     NOT NULL DEFAULT 'FROZEN',
+  `created_by`     BIGINT UNSIGNED NOT NULL,
+  `gmt_create`     DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_execution_spec_no` (`tenant_id`, `workitem_id`, `spec_no`),
+  KEY `idx_execution_spec_digest` (`tenant_id`, `workitem_id`, `content_digest`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='不可变执行版本 ExecutionSpec';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_round` (
+  `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`     BIGINT UNSIGNED NOT NULL,
+  `workitem_id`   BIGINT UNSIGNED NOT NULL,
+  `spec_id`       BIGINT UNSIGNED NOT NULL,
+  `policy_version` INT            NOT NULL,
+  `round_no`      INT             NOT NULL,
+  `selected_group_keys_json` TEXT DEFAULT NULL COMMENT '本轮命中审核组快照；旧 NULL 轮次不可批准',
+  `status`        VARCHAR(32)     NOT NULL COMMENT 'PENDING/APPROVED/REJECTED/CHANGES_REQUESTED/CANCELED',
+  `created_by`    BIGINT UNSIGNED NOT NULL,
+  `gmt_create`    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_round_no` (`tenant_id`, `workitem_id`, `round_no`),
+  KEY `idx_approval_round_status` (`tenant_id`, `workitem_id`, `status`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审批轮次';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_vote` (
+  `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `round_id`   BIGINT UNSIGNED NOT NULL,
+  `group_key`  VARCHAR(64)     NOT NULL,
+  `voter_id`   BIGINT UNSIGNED NOT NULL,
+  `decision`   VARCHAR(24)     NOT NULL COMMENT 'APPROVE/REJECT/CHANGES_REQUESTED',
+  `reason`     VARCHAR(2000)   DEFAULT NULL,
+  `lifecycle_version` BIGINT NOT NULL DEFAULT 0,
+  `gmt_create` DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_vote` (`round_id`, `group_key`, `voter_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='审批票（按组留票，不跨组套用）';
+
+CREATE TABLE IF NOT EXISTS `workitem_approval_grant` (
+  `id`             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`      BIGINT UNSIGNED NOT NULL,
+  `workitem_id`    BIGINT UNSIGNED NOT NULL,
+  `round_id`       BIGINT UNSIGNED NOT NULL,
+  `spec_id`        BIGINT UNSIGNED NOT NULL,
+  `policy_version` INT             NOT NULL,
+  `spec_digest`    VARCHAR(64)     NOT NULL,
+  `expires_at`     DATETIME(3)     NOT NULL,
+  `status`         VARCHAR(16)     NOT NULL COMMENT 'ACTIVE/REVOKED/EXPIRED/STALE',
+  `revoked_reason` VARCHAR(1000)   DEFAULT NULL,
+  `gmt_create`     DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_approval_grant_round` (`round_id`),
+  KEY `idx_approval_grant_active` (`tenant_id`, `workitem_id`, `status`, `expires_at`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='业务批准凭据 WorkitemApprovalGrant';
+
+CREATE TABLE IF NOT EXISTS `dispatch_approval_binding` (
+  `id`          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`   BIGINT UNSIGNED NOT NULL,
+  `dispatch_id` BIGINT UNSIGNED NOT NULL,
+  `grant_id`    BIGINT UNSIGNED NOT NULL,
+  `spec_digest` VARCHAR(64)     NOT NULL,
+  `gmt_create`  DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_dispatch_approval_binding` (`dispatch_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='派发与批准凭据绑定（审计链）';
+
+CREATE TABLE IF NOT EXISTS `workitem_discussion` (
+  `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`         BIGINT UNSIGNED NOT NULL,
+  `workitem_id`       BIGINT UNSIGNED NOT NULL,
+  `discussion_key`    VARCHAR(64)     NOT NULL COMMENT '不可猜测的公开定位 ID，不是授权凭据',
+  `lifecycle`         VARCHAR(16)     NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN/READ_ONLY',
+  `lifecycle_version` BIGINT          NOT NULL DEFAULT 1,
+  `closed_reason`     VARCHAR(64)     DEFAULT NULL,
+  `closed_at`         DATETIME(3)     DEFAULT NULL,
+  `created_by`        BIGINT UNSIGNED NOT NULL,
+  `gmt_create`        DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  `gmt_modified`      DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_discussion_workitem` (`tenant_id`, `workitem_id`),
+  UNIQUE KEY `uk_discussion_key` (`discussion_key`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='每工单唯一讨论';
+
+CREATE TABLE IF NOT EXISTS `workitem_discussion_participant` (
+  `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `discussion_id` BIGINT UNSIGNED NOT NULL,
+  `user_id`       BIGINT UNSIGNED NOT NULL,
+  `role`          VARCHAR(24)     NOT NULL DEFAULT 'MEMBER' COMMENT 'CREATOR/MEMBER/APPROVER',
+  `last_read_message_id` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  `gmt_create`    DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_discussion_participant` (`discussion_id`, `user_id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='讨论参与资格';
+
+CREATE TABLE IF NOT EXISTS `workitem_discussion_message` (
+  `id`              BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `tenant_id`       BIGINT UNSIGNED NOT NULL,
+  `discussion_id`   BIGINT UNSIGNED NOT NULL,
+  `sender_type`     VARCHAR(16)     NOT NULL COMMENT 'HUMAN/CHIEF/SYSTEM',
+  `sender_id`       BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  `kind`            VARCHAR(16)     NOT NULL DEFAULT 'TEXT',
+  `content`         MEDIUMTEXT      DEFAULT NULL,
+  `reply_to_id`     BIGINT UNSIGNED DEFAULT NULL,
+  `attachment_refs` TEXT            DEFAULT NULL,
+  `mentions`        TEXT            DEFAULT NULL COMMENT '结构化提及 JSON，由服务端验证',
+  `chief_action`    VARCHAR(16)     DEFAULT NULL COMMENT '结构化提及默认 REPLY，可选 SUMMARY/SCOPE/PROPOSE',
+  `chief_request_id` VARCHAR(128)   DEFAULT NULL COMMENT '服务端生成的 Chief 请求来源 ID',
+  `source_content_hash` CHAR(64)    DEFAULT NULL COMMENT 'Chief 发起时的工单内容摘要',
+  `client_msg_id`   VARCHAR(64)     NOT NULL,
+  `lifecycle_version` BIGINT NOT NULL DEFAULT 0,
+  `revoked_at`      DATETIME(3)     DEFAULT NULL,
+  `gmt_create`      DATETIME(3)     NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_discussion_message_idem` (`discussion_id`, `client_msg_id`),
+  KEY `idx_discussion_message_page` (`discussion_id`, `id`),
+  KEY `idx_discussion_message_sender` (`discussion_id`, `sender_id`, `id`)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4 COMMENT='讨论消息（发送后不可原位编辑）';
+-- 企业目录生产写入：配置版本与历史、独立生命周期、完整快照缺失确认。
+-- 仅新增独立结构，不改现存身份、用户状态、邮箱验证或登录连接。
+CREATE TABLE IF NOT EXISTS `directory_configuration` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ version BIGINT NOT NULL DEFAULT 1,
+ checked_version BIGINT DEFAULT NULL,
+ config_json MEDIUMTEXT NOT NULL,
+ mappings_json MEDIUMTEXT NOT NULL,
+ credential_ref MEDIUMTEXT DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_configuration_history` (
+ source_id BIGINT NOT NULL,
+ version BIGINT NOT NULL,
+ config_json MEDIUMTEXT NOT NULL,
+ mappings_json MEDIUMTEXT NOT NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ PRIMARY KEY(source_id,version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_lifecycle_authority` (
+ id TINYINT NOT NULL PRIMARY KEY,
+ source_id BIGINT DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+INSERT IGNORE INTO directory_lifecycle_authority(id,source_id) VALUES(1,NULL);
+CREATE TABLE IF NOT EXISTS `directory_user_suspension` (
+ source_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ active TINYINT NOT NULL DEFAULT 0,
+ revoked_at DATETIME(3) NOT NULL,
+ PRIMARY KEY(source_id,user_id),
+ KEY idx_directory_suspension_user(user_id,active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_missing_object` (
+ source_id BIGINT NOT NULL,
+ object_type VARCHAR(16) NOT NULL,
+ external_id VARCHAR(255) NOT NULL,
+ misses INT NOT NULL DEFAULT 0,
+ PRIMARY KEY(source_id,object_type,external_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_role_rule` (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ source_id BIGINT NOT NULL,
+ node_type VARCHAR(16) NOT NULL,
+ node_external_id VARCHAR(255) NOT NULL,
+ include_descendants TINYINT NOT NULL DEFAULT 0,
+ workspace_id BIGINT NOT NULL,
+ role_id BIGINT NOT NULL,
+ priority INT NOT NULL DEFAULT 0,
+ operator_id BIGINT NOT NULL,
+ KEY idx_directory_role_rule_source(source_id)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_role_contribution` (
+ source_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ workspace_id BIGINT NOT NULL,
+ role_id BIGINT NOT NULL,
+ priority INT NOT NULL,
+ PRIMARY KEY(source_id,user_id,workspace_id,role_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_role_projection` (
+ source_id BIGINT NOT NULL,
+ workspace_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ role_id BIGINT NOT NULL,
+ member_modified_at DATETIME(3) NOT NULL,
+ PRIMARY KEY(workspace_id,user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_publish_proposal` (
+ id VARCHAR(36) NOT NULL PRIMARY KEY,
+ source_id BIGINT NOT NULL,
+ version BIGINT NOT NULL,
+ status VARCHAR(32) NOT NULL,
+ payload_json MEDIUMTEXT NOT NULL,
+ fingerprint VARCHAR(64) NOT NULL,
+ stats_json TEXT NOT NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ reviewed_by BIGINT DEFAULT NULL,
+ reviewed_at DATETIME(3) DEFAULT NULL,
+ KEY idx_directory_proposal_source(source_id,created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_sync_lease` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ owner VARCHAR(36) DEFAULT NULL,
+ expires_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_attribute_value` (
+ source_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ target VARCHAR(32) NOT NULL,
+ value TEXT NOT NULL,
+ priority INT NOT NULL DEFAULT 0,
+ PRIMARY KEY(source_id,user_id,target)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_attribute_projection` (
+ source_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ target VARCHAR(32) NOT NULL,
+ value TEXT NOT NULL,
+ priority INT NOT NULL DEFAULT 0,
+ PRIMARY KEY(user_id,target)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_conflict` (
+ source_id BIGINT NOT NULL,
+ user_id BIGINT NOT NULL,
+ target VARCHAR(32) NOT NULL,
+ category VARCHAR(32) NOT NULL,
+ status VARCHAR(16) NOT NULL,
+ gmt_modified DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ PRIMARY KEY(source_id,user_id,target)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_audit` (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ source_id BIGINT NOT NULL,
+ user_id BIGINT DEFAULT NULL,
+ run_id BIGINT DEFAULT NULL,
+ config_version BIGINT DEFAULT NULL,
+ event_type VARCHAR(64) NOT NULL,
+ target VARCHAR(64) DEFAULT NULL,
+ old_value VARCHAR(512) DEFAULT NULL,
+ new_value VARCHAR(512) DEFAULT NULL,
+ category VARCHAR(64) DEFAULT NULL,
+ operator_id BIGINT DEFAULT NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ KEY idx_directory_audit_source(source_id,id)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_schema` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ config_version BIGINT NOT NULL,
+ schema_json MEDIUMTEXT NOT NULL,
+ checked_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_event_credential` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ version BIGINT NOT NULL,
+ token_ref MEDIUMTEXT NOT NULL,
+ encrypt_key_ref MEDIUMTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_event` (
+ id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ source_id BIGINT NOT NULL,
+ credential_version BIGINT NOT NULL,
+ event_id VARCHAR(255) NOT NULL,
+ event_type VARCHAR(64) NOT NULL,
+ external_id VARCHAR(255) DEFAULT NULL,
+ status VARCHAR(32) NOT NULL,
+ attempts INT NOT NULL DEFAULT 0,
+ next_attempt_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ UNIQUE KEY uk_directory_event(source_id,event_id),
+ KEY idx_directory_event_pending(status,next_attempt_at)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_stage_session` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ config_version BIGINT NOT NULL,
+ generation VARCHAR(36) NOT NULL,
+ status VARCHAR(16) NOT NULL,
+ bytes_staged BIGINT NOT NULL DEFAULT 0,
+ expires_at DATETIME(3) NOT NULL,
+ UNIQUE KEY uk_directory_stage_generation(generation)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_stage_page` (
+ generation VARCHAR(36) NOT NULL,
+ request_key VARCHAR(64) NOT NULL,
+ response_json MEDIUMTEXT NOT NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ PRIMARY KEY(generation,request_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_sync_cursor` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ config_version BIGINT NOT NULL,
+ cursor_json TEXT NOT NULL,
+ last_full_at DATETIME(3) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `federation_connection_audit` (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+ connection_id BIGINT NOT NULL,
+ actor_id BIGINT DEFAULT NULL,
+ action VARCHAR(64) NOT NULL,
+ authentication_version BIGINT NOT NULL,
+ gmt_create DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ KEY idx_federation_audit_connection(connection_id,gmt_create)
+) ENGINE=InnoDB AUTO_INCREMENT=10000 DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_scim_username` (
+ source_id BIGINT NOT NULL,
+ normalized_name VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+ resource_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+ PRIMARY KEY(source_id,normalized_name),
+ UNIQUE KEY uk_directory_scim_resource(source_id,resource_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_reference_conflict` (
+ source_id BIGINT NOT NULL,
+ owner_external_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+ target_external_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+ relation_type VARCHAR(32) NOT NULL,
+ config_version BIGINT NOT NULL,
+ status VARCHAR(16) NOT NULL,
+ PRIMARY KEY(source_id,owner_external_id,target_external_id,relation_type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_login_subject` (
+ source_id BIGINT NOT NULL,
+ connection_id BIGINT NOT NULL,
+ issuer TEXT NOT NULL,
+ issuer_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ subject TEXT NOT NULL,
+ subject_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ user_external_id VARCHAR(255) COLLATE utf8mb4_bin NOT NULL,
+ config_version BIGINT NOT NULL,
+ PRIMARY KEY(connection_id,issuer_hash,subject_hash),
+ UNIQUE KEY uk_directory_login_object(source_id,user_external_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE TABLE IF NOT EXISTS `directory_schedule_state` (
+ source_id BIGINT NOT NULL PRIMARY KEY,
+ last_attempt_at DATETIME(3) NOT NULL,
+ next_attempt_at DATETIME(3) DEFAULT NULL,
+ consecutive_failures INT NOT NULL DEFAULT 0,
+ last_status VARCHAR(32) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

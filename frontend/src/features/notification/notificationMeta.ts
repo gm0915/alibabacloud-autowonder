@@ -8,6 +8,7 @@ export const TYPE_TAG_COLOR: Record<string, StatusColorKey> = {
   SCHEDULED_TASK_RUN_FAILED: 'red',
   SCHEDULED_TASK_RUN_TIMED_OUT: 'red',
   DELIVERY_BLOCKED: 'red',
+  WORKITEM_EXECUTION_ABNORMAL: 'red',
   REVIEW_REQUIRED: 'amber',
   SCHEDULED_TASK_RUN_WAITING_HUMAN: 'amber',
   SCHEDULED_TASK_RESUME_DEGRADED: 'amber',
@@ -20,6 +21,7 @@ export const TYPE_TAG_COLOR: Record<string, StatusColorKey> = {
   AI_SESSION_DONE: 'violet',
   WORKITEM_ASSIGNED: 'blue',
   COMMENT_MENTION: 'blue',
+  DISCUSSION_MENTION: 'blue',
   WATCHED_COMMENT: 'blue',
   WATCHED_ASSIGNED: 'blue',
   EXTERNAL_COMMENT: 'blue',
@@ -37,6 +39,7 @@ export const TYPE_TAG_COLOR: Record<string, StatusColorKey> = {
 export const typeKeys = {
   WORKITEM_ASSIGNED: 'types.WORKITEM_ASSIGNED',
   COMMENT_MENTION: 'types.COMMENT_MENTION',
+  DISCUSSION_MENTION: 'types.DISCUSSION_MENTION',
   WORKSPACE_ACCESS_REQUEST: 'types.WORKSPACE_ACCESS_REQUEST',
   WORKSPACE_ACCESS_REVIEWED: 'types.WORKSPACE_ACCESS_REVIEWED',
   WATCHED_COMMENT: 'types.WATCHED_COMMENT',
@@ -62,6 +65,7 @@ export const typeKeys = {
   SCHEDULED_TASK_RUN_SKIPPED: 'types.SCHEDULED_TASK_RUN_SKIPPED',
   PASSWORD_RESET_BY_ADMIN: 'types.PASSWORD_RESET_BY_ADMIN',
   DUPLICATE_INTENT: 'types.DUPLICATE_INTENT',
+  WORKITEM_EXECUTION_ABNORMAL: 'types.WORKITEM_EXECUTION_ABNORMAL',
 } as const;
 
 export function typeLabel(type: string, t: TFunction<'notification'>): string {

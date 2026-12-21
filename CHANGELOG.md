@@ -5,6 +5,51 @@ versions released in the standalone GitHub repository link to their GitHub
 releases. Earlier entries link to historical version-note snapshots and use
 their recorded dates.
 
+## [1.5.1](releases/release_v1.5.1_20261221.md) (December 21, 2026)
+
+### Features
+
+- Create Qoder Cloud Agents (QCA) directly from an online Managed Runtime
+  instance. Run tasks in isolated cloud environments that scale with demand
+  up to the configured concurrency limit. Managed Runtime has supported QCA
+  through the API since 1.5.0. Use HTTPS or localhost with Web Crypto support
+  when entering a QCA token in the web interface.
+
+### Bug fixes
+
+- Show confirmation and close the dialog after saving runtime binding changes.
+
+### Upgrade notes
+
+- This update adds no database migrations or login requirements. Set
+  `AUTOWONDER_VERSION=1.5.1` if your deployment overrides the version.
+
+## [1.5.0](releases/release_v1.5.0_20261220.md) (December 20, 2026)
+
+### Features
+
+- Manage runtime instances alongside Legacy executors. Review SDLC versions,
+  execution approvals and quick decisions without leaving the work item flow.
+- Set up enterprise sign-in and directory synchronization, connect WeCom bots
+  and configure Feishu event delivery.
+
+### Enhancements
+
+- Review design documents, publish revisions and track work through the scoped
+  MCP endpoint. Configure plain or encrypted environment variables explicitly.
+
+### Bug fixes
+
+- Improve board navigation and recovery of interrupted execution. Align the
+  default theme for new installations and untouched brand settings.
+
+### Upgrade notes
+
+- Back up configuration and data, retain encryption keys and apply V131–V170
+  in order before restart. Check bot subscriptions, outstanding approvals and
+  Legacy and Managed runtime recommendations. See the linked release note
+  for data changes and rollback instructions.
+
 ## [1.4.1](releases/release_v1.4.1_20261126.md) (November 26, 2026)
 
 ### Bug fixes

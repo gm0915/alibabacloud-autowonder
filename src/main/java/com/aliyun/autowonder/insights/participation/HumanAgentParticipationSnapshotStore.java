@@ -20,7 +20,7 @@ public class HumanAgentParticipationSnapshotStore {
     static final String KEY_PREFIX = "autowonder:insights:human-agent:v2:";
     static final String TAIL_KEY_PREFIX = "autowonder:insights:human-agent:tail:v1:";
     static final String CALIBER = "COMPLETION_FIRST_DONE";
-    private static final int SCHEMA_VERSION = 3;
+    static final int SCHEMA_VERSION = 4;
 
     private final RedisManager redisManager;
     private final HumanAgentParticipationProperties properties;
@@ -66,6 +66,10 @@ public class HumanAgentParticipationSnapshotStore {
                 tenantId, dataThrough, facts.size(), json.length());
     }
 
+    public void delete(long tenantId) {
+        redisManager.del(KEY_PREFIX + tenantId);
+    }
+
     public void deleteTail(long tenantId) {
         redisManager.del(TAIL_KEY_PREFIX + tenantId);
     }
@@ -86,6 +90,7 @@ public class HumanAgentParticipationSnapshotStore {
             item.put("totalDurationSeconds", f.totalDurationSeconds());
             item.put("humanDurationSeconds", f.humanDurationSeconds());
             item.put("agentDurationSeconds", f.agentDurationSeconds());
+            item.put("excludedSeconds", f.excludedSeconds());
             item.put("createdAt", f.createdAt().toString());
             item.put("agentParticipated", f.agentParticipated());
             item.put("inferredAssignment", f.inferredAssignment());
@@ -102,8 +107,8 @@ public class HumanAgentParticipationSnapshotStore {
             JSONObject root = JSON.parseObject(json);
             if (root == null) return Optional.empty();
             int version = root.getIntValue("schemaVersion");
-            // v2 快照缺 chainQuality/caliber，按默认值兼容读取；v1 结构不兼容，直接重建。
-            if (version != 2 && version != SCHEMA_VERSION) {
+            // 仅接受当前版本：旧版口径不同，返回 empty 触发按需全量重建。
+            if (version != SCHEMA_VERSION) {
                 log.warn("Participation snapshot schema mismatch version={}", version);
                 return Optional.empty();
             }
@@ -115,13 +120,18 @@ public class HumanAgentParticipationSnapshotStore {
             if (itemsArray != null) {
                 for (int i = 0; i < itemsArray.size(); i++) {
                     JSONObject item = itemsArray.getJSONObject(i);
+                    if (!item.containsKey("excludedSeconds")) {
+                        log.warn("Participation snapshot item missing excludedSeconds");
+                        return Optional.empty();
+                    }
                     HumanAgentParticipationFact fact = new HumanAgentParticipationFact(
                             item.getLongValue("workitemId"),
                             item.getString("title"),
                             Instant.parse(item.getString("completedAt")),
                             item.getLongValue("totalDurationSeconds"),
                             item.getLongValue("humanDurationSeconds"),
-                            item.getLongValue("agentDurationSeconds"));
+                            item.getLongValue("agentDurationSeconds"),
+                            item.getLongValue("excludedSeconds"));
                     fact.setCreatedAt(Instant.parse(item.getString("createdAt")));
                     // 旧快照没有 workType，保持 null 以便按“匹配所有类型”处理。
                     fact.setWorkType(item.getString("workType"));

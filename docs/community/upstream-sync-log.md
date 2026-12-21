@@ -6,7 +6,34 @@ This file records the exact verified upstream baseline and sync history for the
 long-lived `community` branch. Follow the constraints and procedure in the
 [upstream sync guide](upstream-sync-guide.md) for every sync.
 
-## Current Baseline
+## 2026-12-20 · 1.5.0 candidate
+
+- Previous verified upstream from the 1.4.0 acceptance chain: `40f5879c5c0bebf2762859ff3b287a86a7121603`.
+- Community before merge, including the 1.4.1 fixes: `6a1577433f0fc72ab843853a9c90d7e2329ef5b2`.
+- Candidate upstream: `ed86296ffdce0b913c3e4a57560ed50419644569`.
+- Merge: `0cd1232711bdec20ad335def42247f9cbb8c1890`. The source stayed frozen for this round.
+- Integrated runtime management, SDLC history, approval and delivery controls,
+  identity and directory support, bots, document workflows and mobile updates.
+  Both sides changed the branding service, storage and settings, integrations,
+  test fixtures and frontend. Retained public storage, inline encryption,
+  Community version defaults, optional legacy Aone integration and Qoder CLI
+  creation restrictions. Kept the license, both READMEs and image assets.
+- The merge retains the exact pre-sync `e2e-tests/` Git tree
+  `d940b1e1183e912907e5f31d208efc1bf857542c`. No upstream E2E imports.
+- Preserved published migrations. See the [release notes](../../releases/release_v1.5.0_20261220.md)
+  for V131–V170, credential capacity, data changes and recovery.
+- Reviewed configuration consumers, the protected environment template and
+  deployment scripts. Legacy version resolution remains source driven.
+  Managed settings, alerts, polling, long connections and optional STS use
+  YAML placeholders discovered by the upgrade planner. The production storage
+  requirements are unchanged. Internal profiles and Aone-specific settings
+  stay outside the public template. No new mandatory deployment input.
+- At candidate freeze, build, boundary checks, upgrade rehearsal, real runtime
+  acceptance, cleanup and independent review are PENDING. See the quality
+  manifest and native reports tied to the tested tree for the actual results.
+  This entry does not advance the verified baseline.
+
+## Historical baseline record
 
 - Synchronized `origin/master`: `25371cb104ac019fb26674f0c495c410c01e5041`
 - Community merge commit: `6db0fad6906e6892258f9ebf4ba8cc0760617f10`

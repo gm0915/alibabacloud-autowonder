@@ -21,7 +21,7 @@
   padding: 10px 12px;
   background: var(--aw-panel);
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   cursor: pointer;
 }
@@ -44,7 +44,7 @@
 }
 
 .sdlc-squad-group-header strong {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   min-width: 0;
   overflow: hidden;
@@ -62,7 +62,7 @@
 
 .sdlc-squad-group-count {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 400;
 }
 
@@ -88,7 +88,7 @@
 /* ID 列：mono 等宽 + 弱化（tabular-nums），与总览页 id 列同族。 */
 .sdlc-id-cell {
   font-family: var(--aw-font-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-variant-numeric: tabular-nums;
   color: var(--aw-text-3);
 }
@@ -116,3 +116,13 @@
   white-space: nowrap;
   vertical-align: bottom;
 }
+
+html[data-ui-layout='mobile'] .sdlc-squad-group { border: 0; border-radius: 0; margin: 0; overflow: visible; }
+html[data-ui-layout='mobile'] .sdlc-squad-group + .sdlc-squad-group { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .sdlc-squad-group-header { flex-wrap: nowrap; min-width: 0; padding: 4px 8px 4px 0; background: var(--aw-gray-bg); }
+html[data-ui-layout='mobile'] .sdlc-squad-group-header strong { flex: 1; white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .sdlc-squad-group-header strong a {
+  display: flex; align-items: center; min-height: 44px;
+}
+html[data-ui-layout='mobile'] .sdlc-squad-group-count { max-width: 35%; }
+html[data-ui-layout='mobile'] .sdlc-squad-group-body { padding: 0; }

@@ -91,7 +91,7 @@ class LogArchiveUploadTest {
         org.mockito.Mockito.when(cloud.maxPutFileBytes()).thenReturn(1L << 30);
         for (var backend : List.of(storage, cloud)) {
             long maximum = LogArchiveUpload.maxDecodedBytes(backend);
-            assertEquals(backend == storage ? 64L << 20 : 1L << 30, maximum);
+            assertEquals(backend == storage ? (128L << 20) : (1L << 30), maximum);
             manifest.put("sizeBytes", maximum + 1);
             var error = assertThrows(LogArchiveUpload.SizeLimitException.class, () -> LogArchiveUpload.store(
                     backend, bucket, prefix, path, JSON.toJSONString(manifest).getBytes(StandardCharsets.UTF_8)));

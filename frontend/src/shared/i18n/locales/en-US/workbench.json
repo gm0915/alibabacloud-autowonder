@@ -3,6 +3,17 @@
   "description": "What needs you today, and how your digital workers are doing.",
   "newWorkitem": "New work item",
   "totalRows": "{{total}} total",
+  "mobile": {
+    "assignee": "Anyone",
+    "openAction": "{{title}} · {{action}}",
+    "create": "New",
+    "queue": "Queue",
+    "running": "Running",
+    "activity": "Activity",
+    "decision": "Decide",
+    "assigned": "Mine",
+    "review": "Review"
+  },
   "overview": {
     "decision": "Awaiting my decision",
     "assigned": "Assigned to me",
@@ -64,6 +75,7 @@
       "commented": "Commented"
     },
     "searchPlaceholder": "Search title, external or platform ID",
+    "mobileSearch": "Title, ID or external ID",
     "status": {
       "all": "All statuses",
       "unfinished": "Unfinished",
@@ -78,6 +90,7 @@
       "unassigned": "Unassigned"
     },
     "columns": {
+      "id": "ID",
       "workitem": "Work item",
       "status": "Status",
       "assignee": "Assignee",
@@ -91,6 +104,7 @@
       "target": "Target",
       "targetPlaceholder": "Select a target status",
       "recommended": "Recommended",
+      "recommendedBadge": "Recommended",
       "others": "Other statuses",
       "transitionEdge": "Transition “{{name}}”",
       "outOfTemplateHint": "Not in template recommendations",
@@ -151,7 +165,16 @@
     "submitStart": "Create and start",
     "submitSchedule": "Create and schedule",
     "success": "Work item created",
-    "successStarted": "Work item created and started"
+    "successStarted": "Work item created; delivery start requested.",
+    "submitReview": "Create and prepare for approval",
+    "approvalHint": "This workspace requires execution approval. Create the work item and save its execution configuration, then complete discussion approval. Confirm immediate or scheduled execution afterward. This action neither starts delivery nor registers a schedule.",
+    "prepared": "Work item #{{id}} was created and its execution configuration saved. Complete discussion approval before confirming execution. {{reason}}",
+    "preparedReady": "Work item #{{id}} was created and its execution configuration saved. Confirm execution on its detail page.",
+    "preparedSchedule": "Work item #{{id}} was created and its execution configuration saved. No schedule was registered. Complete approval and confirm the start time again. {{reason}}",
+    "attachmentsPartialUploadFailed": "Work item #{{id}} was created. Uploaded {{uploaded}} successfully. Batch {{batch}}/{{total}} failed: {{reason}}. Upload the remaining attachments from the detail page.",
+    "partialFailure": "Work item #{{id}} was created, but further preparation failed: {{reason}}. Continue on its detail page.",
+    "preparationFailed": "Work item preparation failed. Try again.",
+    "successScheduled": "Work item created and scheduled. Approval will be checked again when execution starts."
   },
   "fields": {
     "externalSource": "{{provider}} {{id}}",

@@ -1,0 +1,74 @@
+[
+  {
+    "name": "original",
+    "frame": {
+      "type": "CONVERSATION_TURN_ACK",
+      "conversationId": 9223372036854775806,
+      "turnId": 9007199254740993,
+      "dispatchAttempt": 1,
+      "eventSeq": 0,
+      "chunkIndex": 0,
+      "conversationDeliveryProtocolVersion": 1,
+      "status": "SUCCESS",
+      "payload": {
+        "success": true,
+        "resultSummary": "done <node> & 中文",
+        "retryable": false,
+        "checkpointSeq": 1791530186795428001,
+        "workflowPlan": {
+          "z": [
+            3,
+            {
+              "b": "x&y",
+              "a": false
+            }
+          ],
+          "a": null
+        }
+      },
+      "resultOriginCapsule": "excluded-original-origin",
+      "storageHandoffReceipt": "worker:excluded-fixture",
+      "executionGrant": {
+        "fixture": "excluded-non-authority"
+      }
+    },
+    "transportPayloadDigest": "cf179cf40e425a4334e81e8f29d3b2e42c49c4ec2337f596b3da61ec56b9b3fe"
+  },
+  {
+    "name": "unicode-and-numbers",
+    "frame": {
+      "type": "CONVERSATION_TURN_EVENT",
+      "conversationId": 9223372036854775806,
+      "turnId": 9007199254740993,
+      "dispatchAttempt": 1,
+      "eventSeq": 1791530186795428001,
+      "chunkIndex": 0,
+      "conversationDeliveryProtocolVersion": 1,
+      "status": "SUCCESS",
+      "payload": {
+        "success": false,
+        "error": null,
+        "checkpointSeq": 9223372036854775807,
+        "workflowPlan": {
+          "": 1.0,
+          "😀": 1e+21,
+          "line": "a b",
+          "numbers": [
+            5e-324,
+            -0.0,
+            0,
+            0.001,
+            10000000.0,
+            9007199254740993
+          ]
+        }
+      },
+      "resultOriginCapsule": "excluded-original-origin",
+      "storageHandoffReceipt": "worker:excluded-fixture",
+      "executionGrant": {
+        "fixture": "excluded-non-authority"
+      }
+    },
+    "transportPayloadDigest": "e5cbd50e4a76faee9b9ca56c63d7136c9e000a2f5dee730d826427e21b93a79c"
+  }
+]

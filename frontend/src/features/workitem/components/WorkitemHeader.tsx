@@ -27,7 +27,7 @@ export function WorkitemHeader({ title, workitemId, origin, scheduledStartAt, sc
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <Tooltip title={title}>
               {/* 原型 05 page-head 标题 16px/600；level=5 保住 heading role 供测试定位 */}
-              <Title level={5} ellipsis style={{ margin: 0, fontSize: 16, lineHeight: '24px', minWidth: 0, maxWidth: '100%' }}>{title}</Title>
+              <Title level={5} ellipsis style={{ margin: 0, fontSize: 'var(--aw-fs-page)', lineHeight: 'var(--aw-lh-page)', minWidth: 0, maxWidth: '100%' }}>{title}</Title>
             </Tooltip>
             <ScheduledExecutionBadge
               scheduledStartAt={scheduledStartAt}

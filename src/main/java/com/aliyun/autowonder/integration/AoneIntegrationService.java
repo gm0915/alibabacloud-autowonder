@@ -18,6 +18,7 @@ import com.aliyun.autowonder.integration.provider.PageResult;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 @Service
@@ -60,7 +61,12 @@ public class AoneIntegrationService {
         binding.setExternalProjectName(req.getExternalProjectName());
         binding.setBaseUrl(req.getBaseUrl().trim());
         binding.setClientKey(defaultIfBlank(req.getClientKey(), "auto-wonder"));
-        binding.setCredentialRef(req.getAccessSecret().trim());
+        String credential = secretCrypto.encrypt(req.getAccessSecret().trim());
+        // MySQL TEXT stores up to 65,535 bytes including the encrypted envelope.
+        if (credential.getBytes(StandardCharsets.UTF_8).length > 65_535) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+        binding.setCredentialRef(credential);
         binding.setRegionId(defaultIfBlank(req.getRegionId(), "1"));
         binding.setWritebackStaffId(req.getWritebackStaffId().trim());
         binding.setPollIntervalSeconds(req.getPollIntervalSeconds() == null ? 3 : req.getPollIntervalSeconds());

@@ -3,12 +3,15 @@ import type { MutableRefObject, PointerEvent as ReactPointerEvent } from 'react'
 import { Button, Empty, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { useAppearance } from '@/shared/theme/AppearanceProvider';
+import { getFontScaleMetrics, normalizeFontScale } from '@/shared/theme/fontScale';
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode } from './api';
 import {
   CARD_WIDTH,
   CARD_HEIGHT,
   layoutWorkflow,
   routeWorkflowEdges,
+  type WorkflowCardSize,
   type WorkflowPosition,
   type WorkflowRoute,
 } from './workflowLayout';
@@ -85,11 +88,11 @@ interface ContentGeometry {
   height: number;
 }
 
-function portPoint(port: string, position: WorkflowPosition, offset = 0): [number, number] {
-  if (port === 'top') return [position.x + offset, position.y - CARD_HEIGHT / 2];
-  if (port === 'bottom') return [position.x + offset, position.y + CARD_HEIGHT / 2];
-  if (port === 'left') return [position.x - CARD_WIDTH / 2, position.y + offset];
-  return [position.x + CARD_WIDTH / 2, position.y + offset];
+function portPoint(port: string, position: WorkflowPosition, size: WorkflowCardSize, offset = 0): [number, number] {
+  if (port === 'top') return [position.x + offset, position.y - size.height / 2];
+  if (port === 'bottom') return [position.x + offset, position.y + size.height / 2];
+  if (port === 'left') return [position.x - size.width / 2, position.y + offset];
+  return [position.x + size.width / 2, position.y + offset];
 }
 
 /** The last leg is shortened so the arrow tip stops at the card border instead of covering it. */
@@ -97,11 +100,12 @@ function edgePoints(
   route: WorkflowRoute,
   source: WorkflowPosition,
   target: WorkflowPosition,
+  size: WorkflowCardSize,
 ): Array<[number, number]> {
   const points: Array<[number, number]> = [
-    portPoint(route.sourcePort, source, route.sourceOffset),
+    portPoint(route.sourcePort, source, size, route.sourceOffset),
     ...route.controlPoints,
-    portPoint(route.targetPort, target, route.targetOffset),
+    portPoint(route.targetPort, target, size, route.targetOffset),
   ];
   const last = points[points.length - 1];
   const previous = points[points.length - 2];
@@ -190,6 +194,15 @@ export interface WorkflowGraphCanvasProps {
 
 export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controlsRef }: WorkflowGraphCanvasProps) {
   const { t } = useTranslation('sdlc');
+  const { scale } = useAppearance();
+  // Node cards grow with the text box so larger fonts never clip the three text rows.
+  const { fontBoost, heightBoost } = getFontScaleMetrics(normalizeFontScale(scale));
+  const cardSize = useMemo<WorkflowCardSize>(
+    () => ({ width: CARD_WIDTH + fontBoost * 4, height: CARD_HEIGHT + heightBoost * 2 }),
+    [fontBoost, heightBoost],
+  );
+  const nodeWidth = cardSize.width;
+  const nodeHeight = cardSize.height;
   const markerPrefix = useId().replace(/:/g, '');
   const containerRef = useRef<HTMLDivElement>(null);
   const [camera, setCamera] = useState<CameraView | null>(null);
@@ -198,20 +211,20 @@ export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controls
   const dragRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
 
   const elements = useMemo(() => selectWorkflowElements(graph, mode), [graph, mode]);
-  const positions = useMemo(() => layoutWorkflow(graph?.workflow.nodes ?? [], graph?.workflow.edges ?? []), [graph]);
-  const routes = useMemo(() => routeWorkflowEdges(graph?.workflow.edges ?? [], positions), [graph, positions]);
+  const positions = useMemo(() => layoutWorkflow(graph?.workflow.nodes ?? [], graph?.workflow.edges ?? [], cardSize), [graph, cardSize]);
+  const routes = useMemo(() => routeWorkflowEdges(graph?.workflow.edges ?? [], positions, cardSize), [graph, positions, cardSize]);
   const edgeLabels = useMemo(() => {
     const paths = (graph?.workflow.edges ?? []).flatMap((edge) => {
       const route = routes[edge.id];
       const source = positions[edge.source];
       const target = positions[edge.target];
-      return route && source && target ? [{ edge, points: edgePoints(route, source, target) }] : [];
+      return route && source && target ? [{ edge, points: edgePoints(route, source, target, cardSize) }] : [];
     });
     const cards: LabelObstacle[] = Object.values(positions).map((position) => ({
-      left: position.x - CARD_WIDTH / 2,
-      right: position.x + CARD_WIDTH / 2,
-      top: position.y - CARD_HEIGHT / 2,
-      bottom: position.y + CARD_HEIGHT / 2,
+      left: position.x - cardSize.width / 2,
+      right: position.x + cardSize.width / 2,
+      top: position.y - cardSize.height / 2,
+      bottom: position.y + cardSize.height / 2,
     }));
     const segments = paths.flatMap(({ edge, points }) => points.slice(1).map(([x, y], index) => ({
       edgeId: edge.id,
@@ -230,7 +243,7 @@ export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controls
       reserved.push({ left: label.x - label.width / 2, right: label.x + label.width / 2, top: label.y - 9, bottom: label.y + 9 });
     }
     return labels;
-  }, [graph, positions, routes]);
+  }, [graph, positions, routes, cardSize]);
 
   // Bounds always come from the whole graph so switching view modes never rescales the canvas.
   const geometry = useMemo<ContentGeometry | null>(() => {
@@ -249,14 +262,14 @@ export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controls
     nodes.forEach((node) => {
       const position = positions[node.id];
       if (!position) return;
-      include(position.x - CARD_WIDTH / 2, position.y - CARD_HEIGHT / 2);
-      include(position.x + CARD_WIDTH / 2, position.y + CARD_HEIGHT / 2);
+      include(position.x - cardSize.width / 2, position.y - cardSize.height / 2);
+      include(position.x + cardSize.width / 2, position.y + cardSize.height / 2);
     });
     Object.values(routes).forEach((route) => {
       route.controlPoints.forEach(([x, y]) => include(x, y));
     });
     return { offsetX: minX - 6, offsetY: minY - 24, width: maxX - minX + 12, height: maxY - minY + 30 };
-  }, [graph, positions, routes]);
+  }, [graph, positions, routes, cardSize]);
 
   const fit = useCallback(() => {
     const container = containerRef.current;
@@ -417,7 +430,7 @@ export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controls
               const target = positions[edge.target];
               const route = routes[edge.id];
               if (!source || !target || !route) return null;
-              const path = toPath(edgePoints(route, source, target), geometry);
+              const path = toPath(edgePoints(route, source, target, cardSize), geometry);
               const selected = selectedEdgeId === edge.id;
               return (
                 <g key={edge.id}>
@@ -484,10 +497,10 @@ export function WorkflowGraphCanvas({ graph, mode, onSelect, selection, controls
                 aria-label={node.label || node.id}
                 aria-pressed={selection?.type === 'node' && selection.id === node.id}
                 style={{
-                  left: position.x - CARD_WIDTH / 2 - geometry.offsetX,
-                  top: position.y - CARD_HEIGHT / 2 - geometry.offsetY,
-                  width: CARD_WIDTH,
-                  height: CARD_HEIGHT,
+                  left: position.x - nodeWidth / 2 - geometry.offsetX,
+                  top: position.y - nodeHeight / 2 - geometry.offsetY,
+                  width: nodeWidth,
+                  height: nodeHeight,
                 }}
                 onClick={() => onSelect({ type: 'node', id: node.id })}
               >

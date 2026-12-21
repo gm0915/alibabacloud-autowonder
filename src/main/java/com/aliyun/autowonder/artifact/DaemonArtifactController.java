@@ -60,6 +60,8 @@ public class DaemonArtifactController {
     @Autowired
     private com.aliyun.autowonder.dispatch.DispatchResultStore resultStore;
 
+    @Autowired private com.aliyun.autowonder.dispatch.ExecutionFenceVerifier executionFences;
+
     @Autowired
     public DaemonArtifactController(DaemonUploadAuthenticator authenticator,
                                     ObjectStorage storage,
@@ -114,7 +116,8 @@ public class DaemonArtifactController {
             @RequestParam(value = "filesMetadata", required = false) String filesMetadata,
             @RequestParam("files") MultipartFile[] files) throws Exception {
 
-        return uploadInternal(dispatchId, token, idempotencyKey, filesMetadata, files, false);
+        try {return uploadInternal(dispatchId, token, idempotencyKey, filesMetadata, files, false);}
+        catch(SecurityException denied) {return ResponseEntity.status(403).build();}
     }
 
     /** Diagnostics remain readable after failure/cancellation; this endpoint cannot publish business outputs. */
@@ -140,6 +143,32 @@ public class DaemonArtifactController {
         EvolutionMode evolutionMode = diagnosticsOnly ? EvolutionMode.MANUAL
                 : evolutionModeResolver.resolve(auth.getTenantId(), auth.getAgentId());
 
+        javax.servlet.http.HttpServletRequest request=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes() instanceof org.springframework.web.context.request.ServletRequestAttributes attributes ? attributes.getRequest() : null;
+        String purpose=request==null?null:request.getParameter("purpose");
+        boolean completion="COMPLETION".equals(purpose);
+        String capsule=request==null?null:request.getParameter("resultOriginCapsule");
+        String resultId=request==null?null:request.getParameter("resultId");
+        String transition=request==null?null:request.getHeader("X-Autowonder-Worker-Transition");
+        boolean ordinaryCompletedUpload = !diagnosticsOnly && !completion && auth.completedManagedDispatch();
+        if ((purpose != null && !completion && !ordinaryCompletedUpload)
+                || (ordinaryCompletedUpload && (capsule != null || resultId != null || transition != null))
+                || (completion && (diagnosticsOnly || auth.getManagedPrincipal() == null || executionFences == null
+                    || !com.aliyun.autowonder.dispatch.DispatchResultCoordinator.validResultId(resultId))))
+            throw new SecurityException("invalid completion publication");
+
+        if (ordinaryCompletedUpload) {
+            try (var owner = authenticator.completedArtifactScope(dispatchId, auth)) {
+                return uploadFiles(dispatchId, token, idempotencyKey, filesMetadata, files, false, auth,
+                        evolutionMode, false, null, null, null);
+            }
+        }
+        return uploadFiles(dispatchId, token, idempotencyKey, filesMetadata, files, diagnosticsOnly, auth,
+                evolutionMode, completion, capsule, resultId, transition);
+    }
+
+    private ResponseEntity<?> uploadFiles(long dispatchId, String token, String idempotencyKey, String filesMetadata,
+            MultipartFile[] files, boolean diagnosticsOnly, DaemonUploadAuthenticator.AuthResult auth,
+            EvolutionMode evolutionMode, boolean completion, String capsule, String resultId, String transition) throws Exception {
         JSONArray metadata = null;
         if (filesMetadata != null && !filesMetadata.isBlank()) {
             try {
@@ -151,6 +180,19 @@ public class DaemonArtifactController {
 
         if (files.length > MAX_FILES_PER_UPLOAD) {
             return ResponseEntity.badRequest().body(Map.of("error", "too many files"));
+        }
+
+        var publications=new ArrayList<com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingCompletionPublication>();
+        if(completion) {
+            if(metadata==null || metadata.size()!=files.length)throw new SecurityException("completion metadata required");
+            // Validate the entire actual batch before any object, sidecar, or relay side effect.
+            for(int index=0;index<files.length;index++) {
+                String path=sanitizePath(resolveFilePath(metadata,index,files[index].getOriginalFilename()));
+                if(path==null || files[index].getSize()>MAX_SINGLE_FILE_BYTES || isDebugLog(logicalPath(path)))throw new SecurityException("unsupported completion file");
+                var publication=completionPublication(capsule,resultId,path,idempotencyKey,metadataEntry(metadata,index),files[index].getBytes());
+                executionFences.preflightPublicationReceipt(auth.getManagedPrincipal(),capsule,dispatchId,transition,publication);
+                publications.add(publication);
+            }
         }
 
         String ownerSegment = auth.getSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN
@@ -179,6 +221,7 @@ public class DaemonArtifactController {
                 continue;
             }
             byte[] bytes = files[i].getBytes();
+            if(completion && !publications.get(i).equals(completionPublication(capsule,resultId,path,idempotencyKey,metadataEntry(metadata,i),bytes)))throw new SecurityException("completion file changed");
             if (diagnosticsOnly) {
                 String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
                 if (!diagnosticPath.endsWith("/" + digest + ".json")) {
@@ -224,8 +267,16 @@ public class DaemonArtifactController {
                 storageKey = relayTarget.objectKey();
             }
             StoredObject so;
+            LogArchiveUpload.VerifiedArchive verifiedArchive = null;
             try {
-                so = logArchive ? LogArchiveUpload.store(storage, artifactBucket, prefix, path, bytes)
+                if(debugLogFile && debugLogService.managedUpload()) {
+                    String ref=debugLogService.prepareManagedRelay(auth.getTenantId(),bytes);
+                    so=new StoredObject(ref,HexFormat.of().formatHex(MessageDigest.getInstance("MD5").digest(bytes)),bytes.length);
+                } else if (completion && logArchive) {
+                    verifiedArchive = LogArchiveUpload.storeCompletion(storage, artifactBucket, auth.getTenantId(), dispatchId,
+                            new ArtifactOwnerRef(auth.getSourceType(), auth.getWorkitemId()), path, bytes);
+                    so = verifiedArchive.object();
+                } else so = logArchive ? LogArchiveUpload.store(storage, artifactBucket, prefix, path, bytes)
                         : storage.put(artifactBucket, storageKey, bytes);
             } catch (LogArchiveUpload.SizeLimitException oversizedArchive) {
                 fileReceipts.add(rejectedFile(i, path, files[i].getSize(), "LOG_ARCHIVE_TOO_LARGE", oversizedArchive.maximum));
@@ -254,37 +305,76 @@ public class DaemonArtifactController {
             req.setType(artifactType);
             req.setOssRef(so.getOssRef());
             req.setSize(so.getSize());
-            if (traceArchive) {
+            if (traceArchive && !completion) {
                 req.setMetaJson(new JSONObject().fluentPut("runtimeArchiveIdentity", auth.getRuntimeArchiveIdentity()).toJSONString());
             }
-            Long artifactId;
-            if (traceArchive) {
-                artifactId = resultStore.transaction(() -> {
-                    resultStore.lockDispatch(auth.getTenantId(), dispatchId);
-                    var current = authenticator.authenticate(dispatchId, token);
-                    if (!current.isSuccess() || authenticator.isMutationFenced(dispatchId)
-                            || !java.util.Objects.equals(auth.getRuntimeArchiveIdentity(), current.getRuntimeArchiveIdentity())) {
-                        return null;
-                    }
-                    return artifactService.record(req, auth.getTenantId(),
-                            new ArtifactOwnerRef(auth.getSourceType(), auth.getWorkitemId()));
+            if(completion) {
+                final String acceptedPath=path;
+                final LogArchiveUpload.VerifiedArchive decoded = verifiedArchive;
+                executionFences.executePublicationReceipt(auth.getManagedPrincipal(),capsule,dispatchId,transition,publications.get(i),so.getOssRef(),artifactType,wirePermit->{
+                    var permit = decoded == null ? wirePermit : wirePermit.decodedArchive(decoded);
+                    var owner = new ArtifactOwnerRef(auth.getSourceType(),auth.getWorkitemId());
+                    Long artifactId;
+                    if (traceArchive) {
+                        // executePublicationReceipt already holds this exact dispatch's lock through commit.
+                        var current = authenticator.authenticate(dispatchId, token);
+                        if (!current.isSuccess() || authenticator.isMutationFenced(dispatchId)
+                                || !java.util.Objects.equals(auth.getRuntimeArchiveIdentity(), current.getRuntimeArchiveIdentity()))
+                            throw new SecurityException("stale completion trace executor");
+                        artifactId = artifactService.recordCompletionTraceReceipt(req,auth.getTenantId(),owner,permit,current);
+                    } else artifactId = artifactService.recordCompletionReceipt(req,auth.getTenantId(),owner,permit);
+                    if(auth.getSourceType()==ExecutionSourceType.SCHEDULED_TASK_RUN && scheduledTaskNotificationService!=null)scheduledTaskNotificationService.artifact(auth.getTenantId(),auth.getWorkitemId());
+                    byte[] usageBytes = decoded == null ? bytes : decoded.usageBytes();
+                    usageService.ingestCompletionArtifact(auth.getTenantId(),auth.getWorkitemId(),dispatchId,artifactId,acceptedPath,so.getOssRef(),usageBytes,auth.getAgentId(),permit);
+                    if(!isTelemetry(logical))recordArtifactAudit(auth,dispatchId,acceptedPath,classify(logical),so.getSize());
+                    if(evolutionMode.acceptsRuntimeDelta() && "learning_delta/memory_delta.json".equals(logical))memorySedimentation.ingestCompletionReceipt(auth.getTenantId(),auth.getAgentId(),dispatchId,acceptedPath,bytes,permit);
                 });
-                if (artifactId == null) {
-                    fileReceipts.add(rejectedFile(i, path, files[i].getSize(), "STALE_EXECUTOR", null));
-                    continue;
+                if(evolutionMode.acceptsRuntimeDelta() && "learning_delta/evolution_delta.json".equals(logical)) {
+                    // Preserve original per-leaf commits and best-effort candidate iteration, without
+                    // allowing an optional parser/domain failure to roll back the published artifact.
+                    try(var receipt=executionFences.evolutionReceipt(auth.getManagedPrincipal(),capsule,dispatchId,transition,publications.get(i),so.getOssRef(),artifactType)) {
+                        try {evolutionDeltaIngestion.ingestCompletionReceipt(auth.getTenantId(),auth.getAgentId(),dispatchId,bytes,evolutionMode,acceptedPath,receipt);}
+                        catch(SecurityException denied) {throw denied;}
+                        catch(RuntimeException ingestFailure) {
+                            log.warn("artifact evolution_delta ingestion skipped dispatchId={} agentId={}",dispatchId,auth.getAgentId(),ingestFailure);
+                        }
+                    }
                 }
             } else {
-                artifactId = auth.getSourceType() == ExecutionSourceType.WORKITEM
-                        ? artifactService.record(req, auth.getTenantId())
-                        : artifactService.record(req, auth.getTenantId(),
-                        new ArtifactOwnerRef(auth.getSourceType(), auth.getWorkitemId()));
-            }
-            if (!diagnosticsOnly && auth.getSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN && scheduledTaskNotificationService != null) {
-                scheduledTaskNotificationService.artifact(auth.getTenantId(), auth.getWorkitemId());
-            }
-            if (!diagnosticsOnly) usageService.ingestArtifact(auth.getTenantId(), auth.getWorkitemId(), dispatchId, artifactId, path, so.getOssRef(), logArchive ? null : bytes);
-            if (!isTelemetry(logical) && !debugLogFile) {
-                recordArtifactAudit(auth, dispatchId, path, classify(logical), so.getSize());
+                Long artifactId;
+                if (traceArchive) {
+                    artifactId = resultStore.transaction(() -> {
+                        if (auth.getManagedPrincipal() != null) {
+                            // Acquire the canonical Managed prefix before dispatch and the trace identity recheck.
+                            authenticator.lockManagedArtifactOwner(auth);
+                        }
+                        resultStore.lockDispatch(auth.getTenantId(), dispatchId);
+                        var current = authenticator.authenticate(dispatchId, token);
+                        if (!current.isSuccess() || authenticator.isMutationFenced(dispatchId)
+                                || !java.util.Objects.equals(auth.getRuntimeArchiveIdentity(), current.getRuntimeArchiveIdentity())) {
+                            return null;
+                        }
+                        return artifactService.record(req, auth.getTenantId(),
+                                new ArtifactOwnerRef(auth.getSourceType(), auth.getWorkitemId()));
+                    });
+                    if (artifactId == null) {
+                        fileReceipts.add(rejectedFile(i, path, files[i].getSize(), "STALE_EXECUTOR", null));
+                        continue;
+                    }
+
+                } else {
+                    artifactId = auth.getSourceType() == ExecutionSourceType.WORKITEM
+                            ? artifactService.record(req, auth.getTenantId())
+                            : artifactService.record(req, auth.getTenantId(),
+                            new ArtifactOwnerRef(auth.getSourceType(), auth.getWorkitemId()));
+                }
+                if (!diagnosticsOnly && auth.getSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN && scheduledTaskNotificationService != null) {
+                    scheduledTaskNotificationService.artifact(auth.getTenantId(), auth.getWorkitemId());
+                }
+                if (!diagnosticsOnly) usageService.ingestArtifact(auth.getTenantId(), auth.getWorkitemId(), dispatchId, artifactId, path, so.getOssRef(), logArchive ? null : bytes);
+                if (!isTelemetry(logical) && !debugLogFile) {
+                    recordArtifactAudit(auth, dispatchId, path, classify(logical), so.getSize());
+                }
             }
             Map<String, Object> accepted = new LinkedHashMap<>();
             accepted.put("index", i);
@@ -296,7 +386,8 @@ public class DaemonArtifactController {
             fileReceipts.add(accepted);
             if (debugLogFile) {
                 try {
-                    debugLogService.recordRelayUpload(auth.getTenantId(), dispatchId,
+                    if(debugLogService.managedUpload()) debugLogService.recordManagedRelayUpload(auth.getTenantId(),dispatchId,relayTarget.objectKey(),relayTarget.runNo(),so.getSize(),metadataEntry(metadata,i),so.getOssRef());
+                    else debugLogService.recordRelayUpload(auth.getTenantId(), dispatchId,
                             relayTarget.objectKey(), relayTarget.runNo(), so.getSize(),
                             metadataEntry(metadata, i));
                 } catch (RuntimeException relayRecordFailure) {
@@ -306,11 +397,11 @@ public class DaemonArtifactController {
                 }
             }
 
-            if (evolutionMode.acceptsRuntimeDelta() && "learning_delta/memory_delta.json".equals(logical)) {
+            if (!completion && evolutionMode.acceptsRuntimeDelta() && "learning_delta/memory_delta.json".equals(logical)) {
                 log.info("artifact memory_delta ingested dispatchId={} agentId={}", dispatchId, auth.getAgentId());
                 memorySedimentation.ingest(auth.getTenantId(), auth.getAgentId(), dispatchId, bytes);
             }
-            if (evolutionMode.acceptsRuntimeDelta() && "learning_delta/evolution_delta.json".equals(logical)) {
+            if (!completion && evolutionMode.acceptsRuntimeDelta() && "learning_delta/evolution_delta.json".equals(logical)) {
                 try {
                     evolutionDeltaIngestion.ingest(auth.getTenantId(), auth.getAgentId(), dispatchId, bytes, evolutionMode);
                     log.info("artifact evolution_delta ingested dispatchId={} agentId={}", dispatchId, auth.getAgentId());
@@ -325,6 +416,16 @@ public class DaemonArtifactController {
         log.info("artifact upload receipt prepared dispatchId={} receiptCount={} acceptedCount={} rejectedCount={} bodyType=Map",
                 dispatchId, fileReceipts.size(), acceptedCount, fileReceipts.size() - acceptedCount);
         return ResponseEntity.ok(Map.of("remoteRef", prefix, "files", fileReceipts));
+    }
+
+    private com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingCompletionPublication completionPublication(String capsule,String resultId,String path,String key,JSONObject metadata,byte[] bytes) throws Exception {
+        String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        if(metadata==null || !path.equals(metadata.getString("path")) || !(sha.equals(metadata.getString("sha256")) || ("sha256:"+sha).equals(metadata.getString("sha256")))
+                || metadata.getLong("sizeBytes")==null || metadata.getLong("sizeBytes")!=bytes.length)throw new SecurityException("completion file metadata mismatch");
+        return new com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingCompletionPublication(
+                capsule==null?null:com.aliyun.autowonder.dispatch.ManagedGenerationReceiptVerifier.sha(capsule),resultId,path,sha,
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(bytes.length),key,
+                com.aliyun.autowonder.dispatch.WorkerPendingPayloadDigest.publicationMetadataDigest(metadata));
     }
 
     private Map<String, Object> rejectedFile(int index, String path, long size, String code, Long maxBytes) {

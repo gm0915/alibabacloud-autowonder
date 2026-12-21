@@ -8,6 +8,17 @@ import { useAuthStore } from '@/shared/auth/store';
 import { DispatchRequests } from './DispatchRequests';
 import type { Artifact } from '@/shared/types/workitem';
 
+const makeArtifact = (overrides: Partial<Artifact> & { id: number; name: string }): Artifact => ({
+  workitemId: 1, dispatchId: 10, type: 'DELIVERABLE', size: 100, gmtCreate: '2026-12-14T10:00:00Z', ...overrides,
+});
+
+const unmatchedEvidenceSection = (): HTMLElement => {
+  const row = screen.getByText('未匹配证据').closest('.ctx-row');
+  const section = row?.querySelector('.ctx-v');
+  if (!section) throw new Error('unmatched evidence section missing');
+  return section as HTMLElement;
+};
+
 beforeEach(() => {
   useAuthStore.getState().clear();
   useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
@@ -54,6 +65,18 @@ it('shows the full step name and disables approval controls for other readers', 
   expect(screen.getByRole('button', { name: '批准继续' })).toBeDisabled();
   expect(screen.getByRole('button', { name: '要求修改' })).toBeDisabled();
   expect(screen.getByLabelText('确认意见')).toBeDisabled();
+  view.unmount(); queryClient.clear();
+});
+
+it('separates the delivery artifact fold from the approval note input', async () => {
+  server.use(http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data: [{
+    id: '60', dispatchId: 10, kind: 'APPROVAL', status: 'PENDING', canReply: true, body: { stepName: '间隔步骤' },
+  }] })));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" /></QueryClientProvider>);
+  const note = await screen.findByLabelText('确认意见');
+  expect(note).toHaveClass('approval-note');
+  expect(note.previousElementSibling).toHaveClass('artifact-fold');
   view.unmount(); queryClient.clear();
 });
 
@@ -200,9 +223,56 @@ it('sizes the scroll viewport to the first two complete cards', async () => {
   const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" /></QueryClientProvider>);
   fireEvent.click(await screen.findByText(historyTitle));
   const region = screen.getByRole('region', { name: historyTitle });
-  await waitFor(() => expect(region).toHaveStyle({ maxHeight: '416px', overflowY: 'auto' }));
+  // 隐式 auto 列会被不换行的向导标题撑宽，把「下一题/提交」挤出可视区；真实几何由
+  // e2e-tests/scenarios/cases/dispatch-requests-viewport-frontend-panel 在浏览器里验收。
+  await waitFor(() => expect(region).toHaveStyle({ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', maxHeight: '418px', overflowY: 'auto' }));
+  expect(region.style.gap).toBe('0');
+  expect(region).toHaveClass('aw-cl-embedded');
+  expect((document.querySelector('.ant-collapse') as HTMLElement).style.marginBottom).toBe('');
   expect(within(region).getAllByTestId(/^dispatch-request-/)).toHaveLength(3);
   view.unmount(); queryClient.clear(); bounds.mockRestore();
+});
+
+it('renders history requests as card-less items with headings and keeps approval scope', async () => {
+  const data = [
+    { id: '70', dispatchId: 10, kind: 'APPROVAL', status: 'PENDING', canReply: true, body: { stepName: '需求方案生成', stepAttempt: 1, context: { fingerprint: 'version-70' } } },
+    { id: '71', dispatchId: 10, kind: 'APPROVAL', status: 'RESOLVED', actorId: '10000', actorName: '审批人甲', body: { stepName: '需求澄清', stepAttempt: 1 }, answer: { action: 'approve', content: { note: '同意进入下一步' } } },
+    { id: '72', dispatchId: 10, kind: 'INPUT', status: 'PENDING', canReply: true, body: { stepName: '环境确认', stepAttempt: 1, message: '请确认环境', schema: {
+      type: 'object', properties: { target: { type: 'string', enum: ['dev', 'test'] } }, required: ['target'],
+    } } },
+    { id: '73', dispatchId: 10, kind: 'INPUT', status: 'RESOLVED', canReply: false, body: { stepName: '范围确认', stepAttempt: 1, message: '确认范围', schema: {
+      type: 'object', properties: { scope: { type: 'string', title: '范围' } },
+    } }, answer: { action: 'accept', content: { scope: '仅前端' } } },
+  ];
+  server.use(http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data })));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" /></QueryClientProvider>);
+  const history = await screen.findByRole('region', { name: historyTitle });
+  expect(history.querySelectorAll('.ant-card')).toHaveLength(0);
+  expect(history.querySelectorAll('.ant-card-body')).toHaveLength(0);
+  const approval = screen.getByTestId('dispatch-request-70');
+  expect(approval.tagName).toBe('ARTICLE');
+  expect(approval).toHaveClass('dispatch-request-item', 'approval-card');
+  expect(within(approval).getByRole('heading', { level: 3, name: '需求方案生成 · 等待人工审批' })).toHaveClass('dispatch-request-head');
+  expect(within(approval).getByLabelText('确认意见')).toBeVisible();
+  expect(within(approval).getByRole('button', { name: '批准继续' })).toBeVisible();
+  const resolvedApproval = screen.getByTestId('dispatch-request-71');
+  expect(resolvedApproval).toHaveClass('dispatch-request-item', 'approval-card');
+  expect(within(resolvedApproval).getByRole('heading', { level: 3, name: '需求澄清 · 人工审批' })).toHaveClass('dispatch-request-head');
+  expect(within(resolvedApproval).getByText('同意进入下一步')).toBeVisible();
+  const pendingInput = screen.getByTestId('dispatch-request-72');
+  expect(pendingInput).toHaveClass('dispatch-request-item');
+  expect(pendingInput).not.toHaveClass('approval-card');
+  expect(within(pendingInput).getByText('dev')).toBeVisible();
+  expect(within(pendingInput).getByTestId('elicitation-submit-72')).toBeVisible();
+  const resolvedInput = screen.getByTestId('dispatch-request-73');
+  expect(resolvedInput).toHaveClass('dispatch-request-item');
+  expect(resolvedInput).not.toHaveClass('approval-card');
+  expect(within(resolvedInput).getByText('仅前端')).toBeVisible();
+  expect(Array.from(history.children).map(item => item.getAttribute('data-testid'))).toEqual([
+    'dispatch-request-70', 'dispatch-request-71', 'dispatch-request-72', 'dispatch-request-73',
+  ]);
+  view.unmount(); queryClient.clear();
 });
 
 it('opens approval evidence from its own execution in the authenticated preview and retains the version', async () => {
@@ -217,10 +287,23 @@ it('opens approval evidence from its own execution in the authenticated preview 
   vi.stubGlobal('fetch', vi.fn(async () => new Response('# 本次审批摘要\n版本一原文 {0}', { status: 200 })));
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={[artifact, { ...artifact, id: 99, dispatchId: 11 }]} /></QueryClientProvider>);
-  fireEvent.click(await screen.findByText('查看本次确认的产物与版本'));
+  expect(await screen.findByText('本次交付产物')).toBeVisible();
+  expect(screen.getByText('1 个文件')).toBeVisible();
+  expect(document.querySelector('.artifact-fold')).toHaveAttribute('open');
   expect(screen.getByText('version-1')).toBeVisible();
-  expect(screen.getByText('missing.md').closest('button, a')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'output/approval-summary.md' }));
+  const nameButton = screen.getByRole('button', { name: '打开产物 artifacts/output/approval-summary.md' });
+  expect(nameButton.closest('.delivery-artifact-row')).toHaveAttribute('title', 'artifacts/output/approval-summary.md');
+  expect(screen.getByText('证据').closest('.delivery-artifact-row')).toContainElement(nameButton);
+  expect(document.querySelectorAll('.step-artifacts-list .delivery-artifact-row')).toHaveLength(1);
+  const missing = screen.getByText('missing.md');
+  expect(missing.closest('button, a')).toBeNull();
+  expect(missing).toHaveClass('delivery-artifact-name', 'is-static');
+  expect(screen.getByText('平台未登记')).toBeVisible();
+  expect(screen.getByText('平台未登记该文件，无法预览或下载')).toBeVisible();
+  expect(screen.getByRole('button', { name: '预览产物 missing.md' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '下载产物 missing.md' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '下载产物 artifacts/output/approval-summary.md' })).not.toBeDisabled();
+  fireEvent.click(nameButton);
   await waitFor(() => expect(screen.getByRole('heading', { name: '本次审批摘要' })).toBeVisible());
   expect(screen.getByText('版本一原文 {0}')).toBeVisible();
   const [url, init] = vi.mocked(fetch).mock.calls[0];
@@ -229,6 +312,8 @@ it('opens approval evidence from its own execution in the authenticated preview 
   expect(await screen.findByRole('link', { name: /下载/ })).toHaveAttribute('href', 'https://oss.example/approval-summary.md');
   expect(screen.getByRole('button', { name: '批准继续' })).toBeDisabled();
   await act(async () => { await i18n.changeLanguage('en-US'); });
+  expect(screen.getByText('Delivery artifacts')).toBeInTheDocument();
+  expect(screen.getByText('1 file')).toBeInTheDocument();
   expect(screen.getByText('Artifact version')).toBeInTheDocument();
   expect(screen.getByText('version-1')).toBeInTheDocument();
   expect(screen.getByText('版本一原文 {0}')).toBeVisible();
@@ -245,10 +330,192 @@ it('does not link missing, ambiguous or unsafe evidence to unrelated artifacts',
   const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={[
     artifact, { ...artifact, id: 8, name: 'output/b/report.md' }, { ...artifact, id: 9, dispatchId: 11, name: 'other-run.md' },
   ]} /></QueryClientProvider>);
-  fireEvent.click(await screen.findByText('查看本次确认的产物与版本'));
+  expect(await screen.findByText('未匹配证据')).toBeVisible();
+  const unmatchedSection = unmatchedEvidenceSection();
   for (const name of ['report.md', 'other-run.md', 'javascript:alert(1)']) {
-    expect(screen.getByText(name)).toBeVisible();
-    expect(screen.getByText(name).closest('button, a')).toBeNull();
+    const item = within(unmatchedSection).getByText(name);
+    expect(item).toBeVisible();
+    expect(item.closest('button, a')).toBeNull();
+    expect(item).toHaveClass('delivery-artifact-name', 'is-static');
   }
+  const mainRows = Array.from(document.querySelectorAll('.step-artifacts-list .delivery-artifact-row'));
+  expect(mainRows).toHaveLength(2);
+  expect(mainRows.map(row => row.getAttribute('title'))).toEqual(['output/a/report.md', 'output/b/report.md']);
+  expect(mainRows.every(row => !row.querySelector('.artifact-evidence-tag'))).toBe(true);
+  expect(within(unmatchedSection).getByRole('button', { name: '预览产物 report.md' })).toBeDisabled();
+  expect(within(unmatchedSection).getByRole('button', { name: '下载产物 other-run.md' })).toBeDisabled();
+  view.unmount(); queryClient.clear();
+});
+
+it('lists this dispatch review artifacts without evidenceRefs in reading order and supports preview and download', async () => {
+  const artifacts: Artifact[] = [
+    makeArtifact({ id: 1, name: 'artifacts/output/other/notes.txt', type: 'CUSTOM', size: 10 }),
+    makeArtifact({ id: 2, name: 'artifacts/output/learning/retro.md', type: 'LEARNING', size: 2048 }),
+    makeArtifact({ id: 3, name: 'artifacts/output/evidence/report.md', type: 'EVIDENCE', size: 1024 }),
+    makeArtifact({ id: 4, name: 'artifacts/output/handoff/summary.md', type: 'HANDOFF', size: 300 }),
+    makeArtifact({ id: 5, name: 'artifacts/output/patch/fix.diff', type: 'PATCH', size: 512 }),
+    makeArtifact({ id: 6, name: 'artifacts/output/deliverables/a.md', type: 'DELIVERABLE', size: 4096 }),
+    makeArtifact({ id: 7, name: 'artifacts/output/deliverables/summary.md', type: 'DELIVERABLE', size: 2048 }),
+    makeArtifact({ id: 8, name: 'artifacts/output/runtime/trace.jsonl', type: 'RUNTIME' }),
+    makeArtifact({ id: 9, name: 'observability/events.jsonl', type: 'TELEMETRY' }),
+    makeArtifact({ id: 10, name: 'artifacts/output/deliverables/runtime-source-revision.json', type: 'DELIVERABLE' }),
+    makeArtifact({ id: 11, name: 'artifacts/output/handoff/metadata.json', type: 'HANDOFF' }),
+    makeArtifact({ id: 12, dispatchId: 11, name: 'artifacts/output/deliverables/history.md' }),
+    makeArtifact({ id: 13, dispatchId: null, name: 'artifacts/output/deliverables/unassigned.md' }),
+  ];
+  const requests = [{ id: '30', dispatchId: 10, kind: 'APPROVAL', status: 'PENDING', canReply: true,
+    body: { stepName: '需求方案生成', context: { fingerprint: 'a'.repeat(64) } } }];
+  server.use(
+    http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data: requests })),
+    http.get('/api/artifacts/7/download', () => HttpResponse.json({ success: true, data: 'https://oss.example/summary.md' })),
+  );
+  useAuthStore.getState().setTokens('preview-token', 'refresh-token');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('# 需求方案摘要', { status: 200 })));
+  const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={artifacts} /></QueryClientProvider>);
+  expect(await screen.findByText('本次交付产物')).toBeVisible();
+  expect(screen.getByText('7 个文件')).toBeVisible();
+  expect(screen.getByText('a'.repeat(64))).toBeVisible();
+  expect(screen.queryByText('未匹配证据')).not.toBeInTheDocument();
+  const rows = Array.from(document.querySelectorAll('.step-artifacts-list .delivery-artifact-row'));
+  expect(rows.map(row => row.getAttribute('title'))).toEqual([
+    'artifacts/output/deliverables/summary.md',
+    'artifacts/output/deliverables/a.md',
+    'artifacts/output/patch/fix.diff',
+    'artifacts/output/handoff/summary.md',
+    'artifacts/output/evidence/report.md',
+    'artifacts/output/learning/retro.md',
+    'artifacts/output/other/notes.txt',
+  ]);
+  for (const hidden of ['trace.jsonl', 'events.jsonl', 'runtime-source-revision.json', 'metadata.json', 'history.md', 'unassigned.md']) {
+    expect(screen.queryByText(hidden)).not.toBeInTheDocument();
+  }
+  fireEvent.click(screen.getByRole('button', { name: '预览产物 artifacts/output/deliverables/summary.md' }));
+  await waitFor(() => expect(screen.getByRole('heading', { name: '需求方案摘要' })).toBeVisible());
+  expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/artifacts/7/preview');
+  fireEvent.click(screen.getByRole('button', { name: '下载产物 artifacts/output/deliverables/summary.md' }));
+  await waitFor(() => expect(anchorClickSpy).toHaveBeenCalled());
+  await act(async () => { await i18n.changeLanguage('en-US'); });
+  expect(screen.getByText('Delivery artifacts')).toBeInTheDocument();
+  expect(screen.getByText('7 files')).toBeInTheDocument();
+  anchorClickSpy.mockRestore();
+  view.unmount(); queryClient.clear();
+});
+
+it('marks matched main artifacts as evidence and lists only unmatched evidence at the fold bottom', async () => {
+  const artifacts: Artifact[] = [
+    makeArtifact({ id: 21, dispatchId: 10, name: 'artifacts/output/deliverables/需求方案.md', type: 'DELIVERABLE', size: 20 * 1024 }),
+    makeArtifact({ id: 22, dispatchId: 10, name: 'artifacts/output/evidence/兼容性检查.log', type: 'RUNTIME', size: 12 * 1024 }),
+    makeArtifact({ id: 23, dispatchId: 11, name: 'artifacts/output/deliverables/历史轮次.md', type: 'DELIVERABLE', size: 1024 }),
+  ];
+  const requests = [{ id: '40', dispatchId: 10, kind: 'APPROVAL', status: 'PENDING', canReply: true,
+    body: { stepName: '方案设计', context: { fingerprint: 'fingerprint-40', evidenceRefs: [
+      'deliverables/需求方案.md',
+      'artifacts/output/evidence/兼容性检查.log',
+      'artifacts/output/evidence/兼容性检查.log',
+      'evidence/未登记报告.pdf',
+      'evidence/未登记报告.pdf',
+      '',
+      { note: '复杂证据' },
+      123,
+      true,
+    ] } } }];
+  server.use(
+    http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data: requests })),
+    http.get('/api/artifacts/21/download', () => HttpResponse.json({ success: true, data: 'https://oss.example/需求方案.md' })),
+    http.get('/api/artifacts/22/download', () => HttpResponse.json({ success: true, data: 'https://oss.example/compat.log' })),
+  );
+  useAuthStore.getState().setTokens('preview-token', 'refresh-token');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('log line', { status: 200 })));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={artifacts} /></QueryClientProvider>);
+  expect(await screen.findByText('本次交付产物')).toBeVisible();
+  expect(screen.getByText('1 个文件')).toBeVisible();
+  const mainRow = screen.getByRole('button', { name: '打开产物 artifacts/output/deliverables/需求方案.md' }).closest('.delivery-artifact-row') as HTMLElement;
+  expect(within(mainRow).getByText('证据')).toBeVisible();
+  const unmatched = unmatchedEvidenceSection();
+  expect(within(unmatched).queryByText('需求方案.md')).not.toBeInTheDocument();
+  expect(within(unmatched).queryByText('历史轮次.md')).not.toBeInTheDocument();
+  const runtimeRow = within(unmatched).getByRole('button', { name: '打开产物 artifacts/output/evidence/兼容性检查.log' }).closest('.delivery-artifact-row') as HTMLElement;
+  expect(runtimeRow).toHaveTextContent('执行记录');
+  expect(runtimeRow).toHaveTextContent('12.0 KB');
+  expect(within(runtimeRow).queryByText('证据')).not.toBeInTheDocument();
+  const unregistered = within(unmatched).getByText('未登记报告.pdf');
+  expect(unregistered.closest('button, a')).toBeNull();
+  expect(unregistered).toHaveClass('delivery-artifact-name', 'is-static');
+  expect(within(unmatched).getByText('平台未登记')).toBeVisible();
+  expect(within(unmatched).getByText('平台未登记该文件，无法预览或下载')).toBeVisible();
+  expect(within(unmatched).getByRole('button', { name: '预览产物 evidence/未登记报告.pdf' })).toBeDisabled();
+  expect(within(unmatched).getByRole('button', { name: '下载产物 evidence/未登记报告.pdf' })).toBeDisabled();
+  expect(within(unmatched).getByText('{"note":"复杂证据"}')).toBeVisible();
+  expect(within(unmatched).getByText('123')).toBeVisible();
+  expect(within(unmatched).getByText('是')).toBeVisible();
+  fireEvent.click(within(mainRow).getByRole('button', { name: '预览产物 artifacts/output/deliverables/需求方案.md' }));
+  await waitFor(() => expect(vi.mocked(fetch)).toHaveBeenCalled());
+  expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/artifacts/21/preview');
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  fireEvent.click(within(runtimeRow).getByRole('button', { name: '预览产物 artifacts/output/evidence/兼容性检查.log' }));
+  await waitFor(() => expect(screen.getByRole('dialog')).toHaveTextContent('兼容性检查.log'));
+  expect(vi.mocked(fetch).mock.calls[1][0]).toBe('/api/artifacts/22/preview');
+  fireEvent.click(document.querySelector('.ant-modal-close') as HTMLElement);
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  view.unmount(); queryClient.clear();
+});
+
+it('shows the empty state for dispatch artifacts while keeping approval actions usable', async () => {
+  const artifacts = [makeArtifact({ id: 31, dispatchId: 10, name: 'artifacts/output/runtime/trace.jsonl', type: 'RUNTIME', size: 1024 })];
+  const requests = [{ id: '41', dispatchId: 10, kind: 'APPROVAL', status: 'PENDING', canReply: true,
+    body: { stepName: '方案设计', context: { fingerprint: 'version-41', evidenceRefs: 'runtime/trace.jsonl' } } }];
+  server.use(http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data: requests })));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={artifacts} /></QueryClientProvider>);
+  expect(await screen.findByText('本次交付未上传产物')).toBeVisible();
+  expect(screen.getByText('0 个文件')).toBeVisible();
+  expect(screen.getByRole('button', { name: '批准继续' })).not.toBeDisabled();
+  expect(screen.getByRole('button', { name: '要求修改' })).not.toBeDisabled();
+  const unmatched = unmatchedEvidenceSection();
+  expect(within(unmatched).getByRole('button', { name: '打开产物 artifacts/output/runtime/trace.jsonl' })).toBeVisible();
+  await act(async () => { await i18n.changeLanguage('en-US'); });
+  expect(screen.getByText('0 files')).toBeInTheDocument();
+  expect(screen.getByText('No artifacts uploaded for this delivery')).toBeInTheDocument();
+  expect(screen.getByText('Unmatched evidence')).toBeInTheDocument();
+  view.unmount(); queryClient.clear();
+});
+
+it('scrolls the artifact list beyond five rows and keeps the resolved approval fold read-only', async () => {
+  const artifacts: Artifact[] = Array.from({ length: 6 }, (_, index) => makeArtifact({
+    id: 50 + index, dispatchId: 10,
+    name: `artifacts/output/deliverables/2026-12-14-需求方案-含技术方案与接口清单-评审意见汇总-第${index + 1}轮修订.md`,
+    type: 'DELIVERABLE', size: 1024,
+  }));
+  const longName = artifacts[0].name;
+  const requests = [
+    { id: '50', dispatchId: 10, kind: 'APPROVAL', status: 'RESOLVED', canReply: false, actorId: '10000', actorName: '审批人甲',
+      answeredAt: new Date(2026, 11, 14, 10, 42).getTime(),
+      body: { stepName: '方案设计', stepAttempt: 1, context: { fingerprint: 'version-50' } }, answer: { action: 'approve', content: { note: '同意进入下一步' } } },
+    { id: '51', dispatchId: 10, kind: 'INPUT', status: 'RESOLVED', canReply: false,
+      body: { stepName: '澄清', message: '确认范围', schema: { type: 'object', properties: { scope: { type: 'string', title: '范围' } } } },
+      answer: { action: 'accept', content: { scope: '仅前端' } } },
+  ];
+  server.use(http.get('/api/workitems/1/dispatch-requests', () => HttpResponse.json({ success: true, data: requests })));
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(<QueryClientProvider client={queryClient}><DispatchRequests workitemId="1" artifacts={artifacts} /></QueryClientProvider>);
+  fireEvent.click(await screen.findByText(historyTitle));
+  expect(await screen.findByText('6 个文件')).toBeVisible();
+  const resolvedCard = screen.getByTestId('dispatch-request-50');
+  expect(within(resolvedCard).getByText('同意进入下一步')).toBeVisible();
+  expect(within(resolvedCard).getByText('本次交付产物')).toBeVisible();
+  expect(document.querySelector('.step-artifacts-list.is-scroll')).not.toBeNull();
+  const nameButton = within(resolvedCard).getByRole('button', { name: `打开产物 ${longName}` });
+  expect(nameButton).toHaveTextContent('2026-12-14-需求方案-含技术方案与接口清单-评审意见汇总-第1轮修订.md');
+  expect(nameButton).toHaveAttribute('title', longName);
+  expect(within(resolvedCard).getByText('version-50')).toBeVisible();
+  expect(within(resolvedCard).queryByLabelText('确认意见')).not.toBeInTheDocument();
+  expect(within(resolvedCard).queryByRole('button', { name: '批准继续' })).not.toBeInTheDocument();
+  const inputCard = screen.getByTestId('dispatch-request-51');
+  expect(within(inputCard).getByText('仅前端')).toBeVisible();
+  expect(within(inputCard).getByText('范围')).toBeVisible();
+  expect(within(inputCard).queryByText('本次交付产物')).not.toBeInTheDocument();
   view.unmount(); queryClient.clear();
 });

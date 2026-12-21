@@ -7,6 +7,7 @@ export const UNKNOWN_AGENT_GROUP_KEY = 'unknown-agent';
 export interface ExecutorGroupStatusSummary {
   online: number;
   busy: number;
+  waiting: number;
   offline: number;
 }
 
@@ -24,9 +25,23 @@ const STATUS_SUMMARY_FIELD: Record<string, keyof ExecutorGroupStatusSummary> = {
   OFFLINE: 'offline',
 };
 
+/**
+ * Managed worker 在 manager 下线或准入关闭后仍会上报 WS 心跳，但服务端已判定不可派单；
+ * 此时不能按绿色「在线」展示，应展示等待运行时恢复的黄色中间态。
+ */
+export function isManagedWaitingForRuntime(
+  executor: Pick<ExecutorVO, 'managementMode' | 'status' | 'dispatchable'>,
+): boolean {
+  return executor.managementMode === 'managed' && executor.status === 'ONLINE' && executor.dispatchable === false;
+}
+
 export function summarizeExecutorStatus(executors: readonly ExecutorVO[]): ExecutorGroupStatusSummary {
-  const summary: ExecutorGroupStatusSummary = { online: 0, busy: 0, offline: 0 };
+  const summary: ExecutorGroupStatusSummary = { online: 0, busy: 0, waiting: 0, offline: 0 };
   for (const executor of executors) {
+    if (isManagedWaitingForRuntime(executor)) {
+      summary.waiting += 1;
+      continue;
+    }
     const field = Object.prototype.hasOwnProperty.call(STATUS_SUMMARY_FIELD, executor.status)
       ? STATUS_SUMMARY_FIELD[executor.status]
       : undefined;
@@ -56,7 +71,7 @@ export function buildExecutorAgentGroups(
         agentId: named ? executor.agentId : null,
         label: named ? label : unknownAgentLabel(),
         executors: [],
-        statusSummary: { online: 0, busy: 0, offline: 0 },
+        statusSummary: { online: 0, busy: 0, waiting: 0, offline: 0 },
       };
       groups.set(key, group);
     }

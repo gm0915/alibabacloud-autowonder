@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Button, DatePicker, Form, Modal, Radio, Typography, message } from 'antd';
+import { Alert, Button, DatePicker, Form, Modal, Radio, Typography, message } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { useCreateWorkitem, useAssignWorkitem } from '@/features/workitem/hooks';
-import { uploadRequirementDocuments, type CreateWorkitemParams } from '@/features/workitem/api';
+import { configureWorkitemDelivery, uploadRequirementDocuments, type CreateWorkitemParams } from '@/features/workitem/api';
+import { PartialDocumentUploadError, documentUploadFailureReason, uploadDocumentsInBatches } from '@/shared/lib/documentUpload';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { useWorkitemDuplicateCheck } from '@/features/workitem/useWorkitemDuplicateCheck';
@@ -17,6 +18,8 @@ import {
   WorkitemCreateFields,
 } from '@/features/workitem/components/WorkitemCreateFields';
 import { i18n } from '@/shared/i18n';
+import { useAuthStore } from '@/shared/auth/store';
+import { executionApprovalPath, executionApprovalReason, readExecutionApproval, readWorkspaceApprovalPolicy } from '@/features/workitem/executionApproval';
 import './NewWorkitemModal.css';
 
 type StartMode = 'later' | 'now' | 'scheduled';
@@ -24,9 +27,10 @@ type StartMode = 'later' | 'now' | 'scheduled';
 interface NewWorkitemModalProps {
   open: boolean;
   onClose: () => void;
+  onReviewApproval?: (path: string) => void;
 }
 
-export function NewWorkitemModal({ open, onClose }: NewWorkitemModalProps) {
+export function NewWorkitemModal({ open, onClose, onReviewApproval }: NewWorkitemModalProps) {
   const { t } = useTranslation('workbench');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -38,6 +42,16 @@ export function NewWorkitemModal({ open, onClose }: NewWorkitemModalProps) {
   const titleValue = Form.useWatch<string>('title', form) ?? '';
   const duplicateCheck = useWorkitemDuplicateCheck({ title: titleValue });
   const agentId = Form.useWatch<number | undefined>('agentId', form);
+  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id);
+  const approvalPolicy = useQuery({
+    queryKey: ['execution-approval-policy', workspaceId],
+    queryFn: readWorkspaceApprovalPolicy,
+    enabled: open && agentId != null,
+    retry: false,
+    refetchInterval: open && agentId != null ? 5000 : false,
+    refetchOnWindowFocus: 'always',
+  });
+  const approvalEnabled = approvalPolicy.data != null;
   const [startMode, setStartMode] = useState<StartMode>('now');
   const [attachments, setAttachments] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -53,17 +67,22 @@ export function NewWorkitemModal({ open, onClose }: NewWorkitemModalProps) {
 
   const submitLabel = !agentId
     ? t('create.submitCreate')
-    : startMode === 'scheduled'
+    : approvalEnabled
+      ? t('create.submitReview')
+      : startMode === 'scheduled'
       ? t('create.submitSchedule')
       : startMode === 'now'
         ? t('create.submitStart')
         : t('create.submitCreate');
 
-  const showScheduledStart = agentId != null && startMode === 'scheduled';
+  const showScheduledStart = agentId != null && !approvalEnabled && startMode === 'scheduled';
 
   const handleSubmit = async () => {
     const values = await form.validateFields().catch(() => null);
     if (!values) return;
+    // A preparation click cannot become execution if the policy is disabled
+    // between rendering this button and the fresh read below.
+    const preparationIntent = approvalEnabled;
     duplicateCheck.markSubmitted();
     accessCommand('READ_WRITE', i18n.t('workitem:actions.create'), async () => {
       if (submitLock.current) return;
@@ -73,62 +92,88 @@ export function NewWorkitemModal({ open, onClose }: NewWorkitemModalProps) {
       const scheduledStartAt = startMode === 'scheduled' && values.scheduledStartAt
         ? (values.scheduledStartAt as Dayjs).toISOString()
         : undefined;
+      let created: { id: number } | undefined;
+      const leaveCreated = (path?: string, review = false) => {
+        form.resetFields();
+        setStartMode('now');
+        setAttachments([]);
+        submitLock.current = false;
+        setSubmitting(false);
+        queryClient.invalidateQueries({ queryKey: ['workbench'] });
+        onClose();
+        if (path && review && onReviewApproval) onReviewApproval(path);
+        else navigate(path ?? `/workitems/${created!.id}`);
+      };
       try {
+        let prepareOnly = false;
+        if (values.agentId != null) {
+          const policy = await readWorkspaceApprovalPolicy();
+          queryClient.setQueryData(['execution-approval-policy', workspaceId], policy);
+          prepareOnly = preparationIntent || policy !== null;
+        }
         const params: CreateWorkitemParams = {
           workType: values.workType,
           title: values.title,
           contentMd: values.contentMd,
           priority: values.priority,
         };
-        // 带附件时先创建未分配工单，上传附件后再分配：首次派发的任务包必须已包含图片。
-        if (values.agentId != null && !hasAttachments) {
+        // Controlled creation stays assigned to the creator. Upload every file
+        // before saving the configuration that the discussion will approve.
+        if (values.agentId != null && !prepareOnly && !hasAttachments) {
           params.assigneeType = 'AGENT';
           params.assigneeRef = values.agentId;
-          if (values.squadId != null) {
-            params.squadId = values.squadId;
-          }
-          if (scheduledStartAt) {
-            params.scheduledStartAt = scheduledStartAt;
-          }
+          if (values.squadId != null) params.squadId = values.squadId;
+          if (scheduledStartAt) params.scheduledStartAt = scheduledStartAt;
         }
-        const created = await createMut.mutateAsync(params);
-        const leaveCreated = () => {
-          form.resetFields();
-          setStartMode('now');
-          setAttachments([]);
-          submitLock.current = false;
-          setSubmitting(false);
-          onClose();
-          navigate(`/workitems/${created.id}`);
-        };
+        created = await createMut.mutateAsync(params);
         if (hasAttachments) {
-          try {
-            await uploadRequirementDocuments(created.id, attachments);
-          } catch {
-            message.error(i18n.t('workitem:create.attachmentsUploadFailed'));
-            leaveCreated();
-            return;
-          }
-          if (values.agentId != null) {
-            try {
-              await assignMut.mutateAsync({
-                id: created.id,
-                assigneeType: 'AGENT',
-                assigneeRef: values.agentId,
-                squadId: values.squadId ?? undefined,
-                scheduledStartAt,
-              });
-            } catch {
-              message.error(i18n.t('workitem:create.assignmentFailed'));
-              leaveCreated();
-              return;
-            }
-          }
+          const workitemId = created.id;
+          await uploadDocumentsInBatches(attachments, (batch) => uploadRequirementDocuments(workitemId, batch));
         }
-        message.success(values.agentId ? t('create.successStarted') : t('create.success'));
-        queryClient.invalidateQueries({ queryKey: ['workbench'] });
+        if (prepareOnly) {
+          await configureWorkitemDelivery(created.id, {
+            agentId: values.agentId,
+            ...(values.squadId != null ? { squadId: values.squadId } : {}),
+          });
+          const overview = await readExecutionApproval(created.id);
+          const needsReview = overview.executionPreflight!.enabled && !overview.executionPreflight!.allowed;
+          const reason = needsReview ? executionApprovalReason(overview.executionPreflight!.reason) : '';
+          const notice = scheduledStartAt ? t('create.preparedSchedule', { id: created.id, reason })
+            : needsReview ? t('create.prepared', { id: created.id, reason }) : t('create.preparedReady', { id: created.id });
+          if (needsReview) {
+            message.info(notice);
+            const path = await executionApprovalPath(created.id, overview.executionPreflight!.discussionKey);
+            leaveCreated(path, true);
+          } else {
+            message.info(notice);
+            leaveCreated();
+          }
+          return;
+        }
+        if (hasAttachments && values.agentId != null) {
+          await assignMut.mutateAsync({
+            id: created.id, assigneeType: 'AGENT', assigneeRef: values.agentId,
+            squadId: values.squadId ?? undefined, scheduledStartAt,
+          });
+        }
+        message.success(values.agentId ? t(scheduledStartAt ? 'create.successScheduled' : 'create.successStarted') : t('create.success'));
         leaveCreated();
-      } catch {
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : t('create.preparationFailed');
+        if (created) {
+          message.error(error instanceof PartialDocumentUploadError
+            ? t('create.attachmentsPartialUploadFailed', {
+                id: created.id,
+                uploaded: error.uploaded.length,
+                batch: error.failedBatchIndex,
+                total: error.totalBatches,
+                reason: documentUploadFailureReason(error.cause),
+              })
+            : t('create.partialFailure', { id: created.id, reason }));
+          leaveCreated();
+          return;
+        }
+        message.error(reason);
         submitLock.current = false;
         setSubmitting(false);
         duplicateCheck.resetSubmission();
@@ -146,7 +191,10 @@ export function NewWorkitemModal({ open, onClose }: NewWorkitemModalProps) {
       />
       <div className="aw-create-divider" />
       <DeliveryTargetFields form={form} required={false} />
-      {agentId != null ? (
+      {agentId != null && approvalPolicy.isPending ? <Alert type="info" showIcon message={i18n.t('workitem:executionApproval.loading')} /> : null}
+      {agentId != null && approvalPolicy.isError ? <Alert type="error" showIcon message={i18n.t('workitem:executionApproval.unavailable')} /> : null}
+      {agentId != null && approvalEnabled ? <Alert type="info" showIcon message={t('create.approvalHint')} /> : null}
+      {agentId != null && !approvalEnabled ? (
         <Form.Item label={t('create.delivery.mode')}>
           <Radio.Group value={startMode} onChange={(event) => setStartMode(event.target.value as StartMode)}>
             <Radio.Button value="now">{t('create.delivery.now')}</Radio.Button>

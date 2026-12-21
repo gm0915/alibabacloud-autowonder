@@ -2,12 +2,16 @@ package com.aliyun.autowonder.skill;
 
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.agent.AgentSkillDao;
+import com.aliyun.autowonder.agent.AgentSkillRefDO;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
 import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.skill.dto.CreateSkillRequest;
+import com.aliyun.autowonder.skill.dto.SkillReferencesVO;
 import com.aliyun.autowonder.skill.dto.SkillVO;
+import com.aliyun.autowonder.skill.dto.SkillWebVO;
+import com.aliyun.autowonder.skill.dto.UpdateSkillDisplayRequest;
 import com.aliyun.autowonder.skill.dto.UpdateSkillRequest;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
@@ -35,6 +39,24 @@ class SkillServiceTest {
         agentSkillDao = mock(AgentSkillDao.class);
         userDao = mock(UserDao.class);
         service = new SkillService(skillDao, agentSkillDao, userDao);
+    }
+
+    @Test
+    void getInTenantEnforcesOwnershipAndMissingRecords() {
+        SkillDO skill = new SkillDO();
+        skill.setId(3L);
+        skill.setTenantId(2L);
+        skill.setType("SKILL");
+        skill.setName("demo");
+        when(skillDao.findById(3L)).thenReturn(skill);
+
+        assertEquals("demo", service.getInTenant(3L, 2L).getName());
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> service.getInTenant(3L, 9L)).getCode());
+
+        when(skillDao.findById(4L)).thenReturn(null);
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.getInTenant(4L, 2L)).getCode());
     }
 
     @Test
@@ -148,6 +170,8 @@ class SkillServiceTest {
         assertEquals("MCP", vo.getType());
         assertEquals("my-server", vo.getName());
         verify(skillDao).insert(any());
+        verify(skillDao).countSoftDeletedName(1L, "MCP", "my-server");
+        verify(skillDao, never()).releaseSoftDeletedName(anyLong(), anyString(), anyString());
     }
 
     @Test
@@ -224,6 +248,7 @@ class SkillServiceTest {
     @Test
     void createReleasesSoftDeletedNameBeforeInsertUsingTrimmedName() {
         when(skillDao.findByTypeAndName(1L, "MCP", "revived")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "MCP", "revived")).thenReturn(1);
 
         CreateSkillRequest req = new CreateSkillRequest();
         req.setType("MCP");
@@ -240,6 +265,7 @@ class SkillServiceTest {
     @Test
     void createFromPackageReferenceReleasesSoftDeletedNameBeforeInsert() {
         when(skillDao.findByTypeAndName(1L, "SKILL", "packaged")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "packaged")).thenReturn(1);
 
         CreateSkillRequest req = new CreateSkillRequest();
         req.setType("SKILL");
@@ -277,6 +303,7 @@ class SkillServiceTest {
     @Test
     void createPropagatesInsertFailureAfterReleaseAndRetrySucceeds() {
         when(skillDao.findByTypeAndName(1L, "MCP", "flaky")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "MCP", "flaky")).thenReturn(1);
         // 首次释放命中遗留软删除行返回 1，重试时该行已墓碑化返回 0
         when(skillDao.releaseSoftDeletedName(1L, "MCP", "flaky")).thenReturn(1).thenReturn(0);
         doThrow(new RuntimeException("insert failed")).doNothing().when(skillDao).insert(any());
@@ -629,4 +656,377 @@ class SkillServiceTest {
         assertEquals(JSON.toJSONString(raw),captured.getValue().getInstallSpec());assertEquals(raw,req.getInstallSpec());
     }
 
+
+    private static AgentSkillRefDO refRow(Long agentId, String name, long versionId, Integer versionNo,
+                                          String source, String editingStatus) {
+        AgentSkillRefDO row = new AgentSkillRefDO();
+        row.setAgentId(agentId);
+        row.setAgentName(name);
+        row.setAgentVersionId(versionId);
+        row.setVersionNo(versionNo);
+        row.setRefSource(source);
+        row.setEditingStatus(editingStatus);
+        return row;
+    }
+
+    @Test
+    void listReferencesGroupsByAgentDeduplicatesVersionAndOrdersOnlineFirst() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(3);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of(
+                refRow(1024L, "需求分析师", 900L, 3, AgentSkillRefDO.SOURCE_ONLINE, "DRAFT"),
+                refRow(1024L, "需求分析师", 900L, 3, AgentSkillRefDO.SOURCE_ONLINE, "DRAFT"),
+                refRow(1024L, "需求分析师", 901L, 4, AgentSkillRefDO.SOURCE_DRAFT, "DRAFT"),
+                refRow(2048L, null, 902L, 7, AgentSkillRefDO.SOURCE_PENDING_REVIEW, "PENDING_REVIEW")));
+
+        SkillReferencesVO result = service.listReferences(1L, 1L);
+
+        assertEquals("1", result.getSkillId());
+        assertEquals(2, result.getAgentCount());
+        assertEquals(2, result.getAgents().size());
+        SkillReferencesVO.AgentReference first = result.getAgents().get(0);
+        assertEquals("1024", first.getAgentId());
+        assertEquals("需求分析师", first.getAgentName());
+        assertEquals("DRAFT", first.getEditingStatus());
+        assertEquals(2, first.getReferences().size());
+        assertEquals("ONLINE", first.getReferences().get(0).getSource());
+        assertEquals(3, first.getReferences().get(0).getVersionNo().intValue());
+        assertEquals("DRAFT", first.getReferences().get(1).getSource());
+        assertEquals(4, first.getReferences().get(1).getVersionNo().intValue());
+        SkillReferencesVO.AgentReference second = result.getAgents().get(1);
+        assertEquals("2048", second.getAgentId());
+        assertNull(second.getAgentName());
+        assertEquals("PENDING_REVIEW", second.getEditingStatus());
+        assertEquals(1, second.getReferences().size());
+    }
+
+    @Test
+    void listReferencesAdoptsEditingStatusFromLaterRowWhenFirstRowHadNone() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(2);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of(
+                refRow(1024L, "需求分析师", 900L, 3, AgentSkillRefDO.SOURCE_ONLINE, null),
+                refRow(1024L, "需求分析师", 901L, 4, AgentSkillRefDO.SOURCE_DRAFT, "DRAFT")));
+
+        SkillReferencesVO result = service.listReferences(1L, 1L);
+
+        assertEquals("DRAFT", result.getAgents().get(0).getEditingStatus());
+        assertEquals(2, result.getAgents().get(0).getReferences().size());
+    }
+
+    @Test
+    void listReferencesReturnsEmptyCollectionWithoutBlockingRows() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(0);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(null);
+
+        SkillReferencesVO result = service.listReferences(1L, 1L);
+
+        assertEquals("1", result.getSkillId());
+        assertEquals(0, result.getAgentCount());
+        assertTrue(result.getAgents().isEmpty());
+    }
+
+    @Test
+    void listReferencesRejectsMissingOrOtherWorkspaceSkill() {
+        when(skillDao.findById(1L)).thenReturn(null);
+        BizException missing = assertThrows(BizException.class, () -> service.listReferences(1L, 1L));
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), missing.getCode());
+
+        SkillDO other = new SkillDO();
+        other.setId(2L);
+        other.setTenantId(99L);
+        when(skillDao.findById(2L)).thenReturn(other);
+        BizException crossTenant = assertThrows(BizException.class, () -> service.listReferences(2L, 1L));
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), crossTenant.getCode());
+        verify(agentSkillDao, never()).listActiveRefsBySkillId(anyLong(), anyLong());
+    }
+
+    @Test
+    void listReferencesFailsInsteadOfReportingEmptyWhenDirtyReferencesStillBlockDelete() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(2);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of(
+                refRow(1024L, "需求分析师", 900L, 3, AgentSkillRefDO.SOURCE_ONLINE, null)));
+
+        BizException conflict = assertThrows(BizException.class, () -> service.listReferences(1L, 1L));
+        assertEquals(ErrorCode.CONFLICT.getCode(), conflict.getCode());
+    }
+
+    @Test
+    void listReferencesRejectsMalformedRowsAsConflict() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(0);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of(
+                refRow(null, "无主", 900L, 3, AgentSkillRefDO.SOURCE_ONLINE, null)));
+        assertEquals(ErrorCode.CONFLICT.getCode(),
+                assertThrows(BizException.class, () -> service.listReferences(1L, 1L)).getCode());
+
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(1);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of(
+                refRow(1024L, "需求分析师", 900L, 3, "UNKNOWN", null)));
+        assertEquals(ErrorCode.CONFLICT.getCode(),
+                assertThrows(BizException.class, () -> service.listReferences(1L, 1L)).getCode());
+    }
+
+    @Test
+    void listReferencesDoesNotMutateOrDeleteAnything() {
+        SkillDO skill = new SkillDO();
+        skill.setId(1L);
+        skill.setTenantId(1L);
+        when(skillDao.findById(1L)).thenReturn(skill);
+        when(agentSkillDao.countBySkillId(1L, 1L)).thenReturn(0);
+        when(agentSkillDao.listActiveRefsBySkillId(1L, 1L)).thenReturn(List.of());
+
+        service.listReferences(1L, 1L);
+
+        verify(skillDao, never()).softDelete(anyLong(), anyLong(), anyInt(), anyLong());
+        verify(skillDao, never()).findByIdForUpdate(anyLong());
+        verifyNoInteractions(userDao);
+    }
+
+    private SkillDO ossSkill(long id, long tenantId, String name, String description, int version, int displayVersion) {
+        SkillDO s = new SkillDO();
+        s.setId(id);
+        s.setTenantId(tenantId);
+        s.setType("SKILL");
+        s.setSourceType("OSS_ZIP");
+        s.setName(name);
+        s.setDescription(description);
+        s.setVersion(version);
+        s.setDisplayVersion(displayVersion);
+        s.setPackageOssRef("oss/ref");
+        s.setPackageMd5("md5");
+        s.setPackageFileName(name + ".zip");
+        return s;
+    }
+
+    private UpdateSkillDisplayRequest displayRequest(int version, int displayVersion, String name, String description) {
+        UpdateSkillDisplayRequest req = new UpdateSkillDisplayRequest();
+        req.setVersion(version);
+        req.setDisplayVersion(displayVersion);
+        req.setDisplayName(name);
+        req.setDisplayDescription(description);
+        return req;
+    }
+
+    @Test
+    void displayUpdateLeavesExecutionFieldsIntact() {
+        SkillDO before = ossSkill(1L, 1L, "real-name", "pkg desc", 4, 1);
+        SkillDO after = ossSkill(1L, 1L, "real-name", "pkg desc", 4, 2);
+        after.setDisplayName("中文展示名");
+        after.setDisplayDescription("");
+        when(skillDao.findByIdForUpdate(1L)).thenReturn(before);
+        when(skillDao.findById(1L)).thenReturn(after);
+        when(skillDao.updateDisplay(1L, 1L, "中文展示名", "", 4, 1)).thenReturn(1);
+
+        SkillWebVO vo = service.updateDisplay(1L, displayRequest(4, 1, " 中文展示名 ", ""), 1L, 7L);
+
+        verify(skillDao).updateDisplay(1L, 1L, "中文展示名", "", 4, 1);
+        verify(skillDao, never()).update(anyLong(), anyLong(), any(), any(), any(), any(), any(), any());
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(skillDao, never()).updatePackageWithDisplay(anyLong(), anyLong(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+        verify(skillDao, never()).softDelete(anyLong(), anyLong(), any(), any());
+        assertEquals("中文展示名", vo.getDisplayName());
+        assertEquals("", vo.getDisplayDescription());
+        assertEquals(2, vo.getDisplayVersion());
+        // 技术字段与包字段保持原意
+        assertEquals("real-name", vo.getName());
+        assertEquals("pkg desc", vo.getDescription());
+        assertEquals(4, vo.getVersion());
+        assertEquals("oss/ref", vo.getPackageOssRef());
+    }
+
+    @Test
+    void displayUpdateEqualToDefaultsSkipsWriteAndFallsBack() {
+        SkillDO current = ossSkill(2L, 1L, "real-name", "pkg desc", 3, 0);
+        when(skillDao.findByIdForUpdate(2L)).thenReturn(current);
+        when(skillDao.findById(2L)).thenReturn(current);
+
+        SkillWebVO vo = service.updateDisplay(2L, displayRequest(3, 0, " real-name ", "pkg desc"), 1L, 7L);
+
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+        assertEquals("real-name", vo.getDisplayName());
+        assertEquals("pkg desc", vo.getDisplayDescription());
+        assertEquals(0, vo.getDisplayVersion());
+    }
+
+    @Test
+    void displayUpdateRejectsInvalidInputVersionsTypeAndOwnership() {
+        SkillDO current = ossSkill(3L, 1L, "real-name", "pkg desc", 3, 1);
+        when(skillDao.findByIdForUpdate(3L)).thenReturn(current);
+
+        assertEquals("skill.display_fields_required", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, null, "x"), 1L, 7L)).getMessageKey());
+        assertEquals("skill.display_fields_required", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, null, 1L, 7L)).getMessageKey());
+        assertEquals("skill.display_name_invalid", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "   ", "x"), 1L, 7L)).getMessageKey());
+        assertEquals("skill.display_name_invalid", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "名".repeat(129), "x"), 1L, 7L)).getMessageKey());
+        assertEquals("skill.display_description_too_long", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "ok", "字".repeat(2049)), 1L, 7L)).getMessageKey());
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(2, 1, "ok", "x"), 1L, 7L)).getCode());
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 0, "ok", "x"), 1L, 7L)).getCode());
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "ok", "x"), 9L, 7L)).getCode());
+
+        SkillDO mcp = current;
+        mcp.setType("MCP");
+        assertEquals("skill.display_unsupported", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "ok", "x"), 1L, 7L)).getMessageKey());
+        mcp.setType("SKILL");
+        mcp.setSourceType("INSTALL_SPEC");
+        assertEquals("skill.display_unsupported", assertThrows(BizException.class,
+                () -> service.updateDisplay(3L, displayRequest(3, 1, "ok", "x"), 1L, 7L)).getMessageKey());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void listPageWebAndGetWebExposeDisplayFallbacksWithoutChangingPlainSkillVO() {
+        SkillDO custom = ossSkill(4L, 1L, "custom-real", "pkg desc", 1, 2);
+        custom.setDisplayName("自定义名称");
+        custom.setDisplayDescription("自定义描述");
+        SkillDO legacy = ossSkill(5L, 1L, "legacy-real", null, 0, 0);
+        when(skillDao.list(1L, "SKILL", null, false, 0, 20)).thenReturn(List.of(custom, legacy));
+        when(skillDao.count(1L, "SKILL", null, false)).thenReturn(2L);
+        when(skillDao.findById(4L)).thenReturn(custom);
+        when(skillDao.findById(5L)).thenReturn(legacy);
+
+        PageResult<SkillWebVO> page = service.listPageWeb(1L, "SKILL", null, false, false, 1, 20);
+
+        assertEquals(2L, page.getTotal());
+        assertEquals("自定义名称", page.getList().get(0).getDisplayName());
+        assertEquals("自定义描述", page.getList().get(0).getDisplayDescription());
+        assertEquals(2, page.getList().get(0).getDisplayVersion());
+        assertEquals("custom-real", page.getList().get(0).getName());
+        assertEquals("legacy-real", page.getList().get(1).getDisplayName());
+        assertEquals("", page.getList().get(1).getDisplayDescription());
+        assertEquals(0, page.getList().get(1).getDisplayVersion());
+
+        SkillWebVO detail = service.getWeb(5L);
+        assertEquals("legacy-real", detail.getDisplayName());
+        assertEquals("", detail.getDisplayDescription());
+        assertEquals(0, detail.getDisplayVersion());
+        // 通用 get 仍返回普通 SkillVO，展示字段不泄入 MCP/自进化快照契约
+        SkillVO plain = service.get(4L);
+        assertFalse(plain instanceof SkillWebVO);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var plainTree = mapper.valueToTree(plain);
+        assertFalse(plainTree.has("displayName"));
+        assertFalse(plainTree.has("displayDescription"));
+        assertFalse(plainTree.has("displayVersion"));
+        var webTree = mapper.valueToTree(service.getWeb(4L));
+        assertEquals("自定义名称", webTree.path("displayName").asText());
+        assertEquals("自定义描述", webTree.path("displayDescription").asText());
+        assertEquals(2, webTree.path("displayVersion").asInt());
+    }
+
+    @Test
+    void displayUpdateCoversConflictMissingFieldsVersionNullAndSecondFieldComparison() {
+        // displayDescription 缺失
+        SkillDO current = ossSkill(6L, 1L, "real-name", "pkg desc", 3, 1);
+        current.setDisplayName("别名");
+        current.setDisplayDescription(null);
+        when(skillDao.findByIdForUpdate(6L)).thenReturn(current);
+        assertEquals("skill.display_fields_required", assertThrows(BizException.class,
+                () -> service.updateDisplay(6L, displayRequest(3, 1, "合法名称", null), 1L, 7L)).getMessageKey());
+
+        // 内容版本为 null 时按冲突拒绝
+        SkillDO nullVersion = ossSkill(7L, 1L, "real-name", "pkg desc", 3, 1);
+        nullVersion.setVersion(null);
+        when(skillDao.findByIdForUpdate(7L)).thenReturn(nullVersion);
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(7L, displayRequest(3, 1, "合法名称", "x"), 1L, 7L)).getCode());
+
+        // 行不存在与租户为空都归为不存在
+        when(skillDao.findByIdForUpdate(8L)).thenReturn(null);
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(8L, displayRequest(3, 1, "合法名称", "x"), 1L, 7L)).getCode());
+        SkillDO nullTenant = ossSkill(9L, 1L, "real-name", "pkg desc", 3, 1);
+        nullTenant.setTenantId(null);
+        when(skillDao.findByIdForUpdate(9L)).thenReturn(nullTenant);
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(9L, displayRequest(3, 1, "合法名称", "x"), 1L, 7L)).getCode());
+
+        // 展示名称与现有值相同、描述变化：第二字段比较必须被求值
+        SkillDO after = ossSkill(6L, 1L, "real-name", "pkg desc", 3, 2);
+        after.setDisplayName("别名");
+        after.setDisplayDescription("新描述");
+        when(skillDao.updateDisplay(6L, 1L, "别名", "新描述", 3, 1)).thenReturn(1);
+        when(skillDao.findById(6L)).thenReturn(after);
+        SkillWebVO updated = service.updateDisplay(6L, displayRequest(3, 1, "别名", "新描述"), 1L, 7L);
+        assertEquals("新描述", updated.getDisplayDescription());
+        verify(skillDao).updateDisplay(6L, 1L, "别名", "新描述", 3, 1);
+
+        // 并发写入返回 0 行按冲突处理
+        when(skillDao.updateDisplay(6L, 1L, "别名", "另一描述", 3, 1)).thenReturn(0);
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updateDisplay(6L, displayRequest(3, 1, "别名", "另一描述"), 1L, 7L)).getCode());
+    }
+
+    @Test
+    void displayUpdateUsesManagedWriteGuardWhenConfigured() {
+        SkillDO current = ossSkill(10L, 1L, "real-name", "pkg desc", 3, 1);
+        when(skillDao.findByIdForUpdate(10L)).thenReturn(current);
+        var guard = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        try {
+            var field = SkillService.class.getDeclaredField("managedWrites");
+            field.setAccessible(true);
+            field.set(service, guard);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        SkillDO after = ossSkill(10L, 1L, "real-name", "pkg desc", 3, 2);
+        after.setDisplayName("新名称");
+        when(skillDao.updateDisplay(10L, 1L, "新名称", null, 3, 1)).thenReturn(1);
+        when(skillDao.findById(10L)).thenReturn(after);
+
+        SkillWebVO updated = service.updateDisplay(10L, displayRequest(3, 1, "新名称", "pkg desc"), 1L, 7L);
+
+        assertEquals("新名称", updated.getDisplayName());
+        verify(skillDao).updateDisplay(10L, 1L, "新名称", null, 3, 1);
+    }
+
+    @Test
+    void getWebValidatesExistenceEnrichesCategoryAndFallsBackNullDisplayVersion() {
+        var categories = mock(com.aliyun.autowonder.category.CategoryService.class);
+        service = new SkillService(skillDao, agentSkillDao, userDao, null, categories);
+        when(skillDao.findById(404L)).thenReturn(null);
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.getWeb(404L)).getCode());
+
+        SkillDO skill = ossSkill(11L, 1L, "real-name", "pkg desc", 2, 0);
+        skill.setDisplayVersion(null);
+        when(skillDao.findById(11L)).thenReturn(skill);
+        when(categories.mapCategoryIdsByAssets(1L, List.of(11L))).thenReturn(java.util.Map.of(11L, 21L));
+        when(categories.mapCategoryPaths(1L)).thenReturn(java.util.Map.of(21L, "编码 / 技能"));
+
+        SkillWebVO vo = service.getWeb(11L);
+
+        assertEquals(21L, vo.getCategoryId());
+        assertEquals("编码 / 技能", vo.getCategoryPath());
+        assertEquals("real-name", vo.getDisplayName());
+        assertEquals("pkg desc", vo.getDisplayDescription());
+        assertEquals(0, vo.getDisplayVersion());
+    }
 }

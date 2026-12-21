@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.workitem;
 
+import com.aliyun.autowonder.configuration.RedisConfig.PollingRedis;
 import com.aliyun.autowonder.dispatch.WorkitemAssignedEvent;
 import com.aliyun.autowonder.redis.RedisManager;
 import org.slf4j.Logger;
@@ -10,6 +11,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+
+import redis.clients.jedis.exceptions.JedisConnectionException;
 
 import javax.annotation.PostConstruct;
 import javax.annotation.PreDestroy;
@@ -39,16 +42,18 @@ public class WorkitemScheduledStartScanner {
 
     @Autowired(required = false)
     private DeliveryRestartStore restartStore;
+    @Autowired(required = false)
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
 
     void bindRestartStore(DeliveryRestartStore store) {
         this.restartStore = store;
     }
 
     @Autowired
-    public WorkitemScheduledStartScanner(WorkitemDao workitemDao, RedisManager redis,
+    public WorkitemScheduledStartScanner(WorkitemDao workitemDao, PollingRedis pollingRedis,
             ApplicationEventPublisher eventPublisher, WorkitemScheduledStartConfig config,
             PlatformTransactionManager transactionManager) {
-        this(workitemDao, redis, eventPublisher, config, new TransactionTemplate(transactionManager),
+        this(workitemDao, pollingRedis.manager(), eventPublisher, config, new TransactionTemplate(transactionManager),
                 Clock.systemDefaultZone());
     }
 
@@ -85,7 +90,14 @@ public class WorkitemScheduledStartScanner {
 
     void scan() {
         String owner = UUID.randomUUID().toString();
-        if (!redis.tryAcquireLock(LOCK_KEY, owner, config.getLockTtlSeconds() * 1000L)) {
+        try {
+            if (!redis.tryAcquireLock(LOCK_KEY, owner, config.getLockTtlSeconds() * 1000L)) {
+                return;
+            }
+        } catch (JedisConnectionException unavailable) {
+            // SET NX may have succeeded. Leave the lease to expire and retry
+            // with a new owner on the next scheduled scan.
+            log.error("Scheduled-start lock unavailable, deferring scan until next tick", unavailable);
             return;
         }
         try {
@@ -93,7 +105,11 @@ public class WorkitemScheduledStartScanner {
         } catch (RuntimeException e) {
             log.warn("Workitem scheduled-start scan failed", e);
         } finally {
-            redis.releaseLock(LOCK_KEY, owner);
+            try {
+                redis.releaseLock(LOCK_KEY, owner);
+            } catch (JedisConnectionException unavailable) {
+                log.error("Scheduled-start unlock not confirmed, relying on lease expiry", unavailable);
+            }
         }
     }
 
@@ -118,6 +134,14 @@ public class WorkitemScheduledStartScanner {
         // outside a transaction, which would lose the delivery after the schedule is
         // already cleared.
         transactionTemplate.executeWithoutResult(status -> {
+            if (executionApprovalGuard != null) {
+                var preflight = executionApprovalGuard.preflight(workitem.getTenantId(), workitem.getId());
+                if (!preflight.allowed()) {
+                    log.info("scheduled workitem start awaits execution approval workitemId={} reason={}",
+                            workitem.getId(), preflight.reason());
+                    return;
+                }
+            }
             int rows = workitemDao.fireScheduledStartAt(workitem.getId(), workitem.getTenantId(),
                     workitem.getVersion());
             if (rows != 1) {

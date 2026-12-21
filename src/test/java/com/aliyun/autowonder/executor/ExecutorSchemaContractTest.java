@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExecutorSchemaContractTest {
@@ -24,6 +25,23 @@ class ExecutorSchemaContractTest {
                 "executor table must contain launch_config JSON NULL");
         assertTrue(schema.contains("`config_version` INT             NOT NULL DEFAULT 1"),
                 "executor table must contain config_version INT NOT NULL DEFAULT 1");
+    }
+
+    @Test
+    void qcaEncryptedCredentialColumnIsNullableAdditiveAndNotAMappedUserField() throws Exception {
+        String schema=Files.readString(CANONICAL_SCHEMA);
+        String migration=Files.readString(Path.of("docs/migration/V134__qca_binding_credentials.sql"));
+        assertTrue(schema.contains("`provider_credential_ref` TEXT NULL"));
+        assertTrue(schema.contains("CREATE TABLE IF NOT EXISTS `qca_binding_provision`"));
+        assertTrue(migration.contains("ADD COLUMN provider_credential_ref TEXT NULL"));
+        assertTrue(migration.contains("information_schema.COLUMNS"));
+        assertTrue(migration.contains("PRIMARY KEY (tenant_id, runtime_instance_id, request_id)"));
+        String guard=Files.readString(Path.of("src/main/java/com/aliyun/autowonder/runtimeinstance/QcaSchemaCapability.java"));
+        assertTrue(guard.contains("provider_credential_ref"));
+        String sharedGuard=Files.readString(Path.of("src/main/java/com/aliyun/autowonder/runtimeinstance/ManagedSchemaCapability.java"));
+        assertFalse(sharedGuard.contains("provider_credential_ref"), "Local managed runtimes must not require QCA migration");
+        org.junit.jupiter.api.Assertions.assertFalse(java.util.Arrays.stream(ExecutorDO.class.getDeclaredFields()).anyMatch(f->f.getName().equals("providerCredentialRef")));
+        org.junit.jupiter.api.Assertions.assertFalse(java.util.Arrays.stream(com.aliyun.autowonder.executor.dto.ExecutorVO.class.getDeclaredFields()).anyMatch(f->f.getName().equals("providerCredentials")));
     }
 
     @Test

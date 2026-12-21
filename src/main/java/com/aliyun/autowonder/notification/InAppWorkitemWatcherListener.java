@@ -188,7 +188,7 @@ public class InAppWorkitemWatcherListener {
         notifyEvent.setContentKey(contentKey);
         notifyEvent.setContentArgs(contentArgs);
         notifyEvent.setContentArgsResolver(contentArgsResolver);
-        notifyEvent.setLink("/workitems/" + workitemId);
+        notifyEvent.setLink("/workitems/" + workitemId + "?workspaceId=" + tenantId);
         notifyEvent.setRefType("WORKITEM");
         notifyEvent.setRefId(workitemId);
         notifyEvent.setRecipientIds(recipients);

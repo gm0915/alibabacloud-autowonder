@@ -10,11 +10,91 @@ import com.aliyun.autowonder.guidance.InteractionWorkflowService;
 import com.aliyun.autowonder.skill.RuntimeMcpConnectionTestService;
 import javax.websocket.Session;
 import java.util.List;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
 
 class InboundFrameRouterConversationTest {
+
+    private static final String USAGE_FRAME = "{\"type\":\"CONVERSATION_TURN_USAGE\",\"conversationId\":77,\"turnId\":55,"
+            + "\"dispatchAttempt\":2,\"conversationDeliveryProtocolVersion\":1,\"eventSeq\":9,\"chunkIndex\":0,"
+            + "\"usage\":{\"provider\":\"qoder\",\"model\":\"native\",\"credits\":0.75}}";
+
+    private static ExecutorSession openExecutorSession() {
+        ExecutorSession es = mock(ExecutorSession.class);
+        Session socket = mock(Session.class);
+        when(socket.isOpen()).thenReturn(true);
+        when(es.getSession()).thenReturn(socket);
+        when(es.getTenantId()).thenReturn(1L);
+        when(es.getExecutorId()).thenReturn(9L);
+        return es;
+    }
+
+    @Test
+    void reliableUsageReceiptPreservesUsageIdentityWithoutTerminalEffects() throws Exception {
+        ExecutorSession es = openExecutorSession();
+        router.route(es, USAGE_FRAME);
+        var sent = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(es).sendText(sent.capture());
+        var ack = com.aliyun.autowonder.json.JSON.parseObject(sent.getValue());
+        assertEquals("CONVERSATION_TURN_USAGE", ack.getString("frameType"));
+        assertEquals(9L, ack.getLongValue("eventSeq"));
+        assertEquals(0, ack.getIntValue("chunkIndex"));
+        assertEquals(2, ack.getIntValue("dispatchAttempt"));
+        verify(convSvc).recordTurnUsage(eq(1L), eq(9L), eq(77L), eq(55L), any(), eq(2));
+        verify(convSvc, never()).acknowledgeTurn(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void usageReceiptWaitsForCommitAndDoesNotConfirmRejectedOrFailedWrites() throws Exception {
+        ExecutorSession es = openExecutorSession();
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            router.route(es, USAGE_FRAME);
+            verify(es, never()).sendText(anyString());
+            TransactionSynchronizationUtils.triggerAfterCommit();
+            verify(es).sendText(contains("CONVERSATION_TURN_USAGE"));
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
+        clearInvocations(es);
+        for (RuntimeException failure : List.of(new SecurityException("wrong owner"), new IllegalStateException("db unavailable"))) {
+            doThrow(failure).when(convSvc).recordTurnUsage(any(), any(), any(), any(), any(), any());
+            org.junit.jupiter.api.Assertions.assertThrows(failure.getClass(), () -> router.route(es, USAGE_FRAME));
+        }
+        verify(es, never()).sendText(anyString());
+    }
+
+    @Test
+    void usageRequiresReliableIdentityAndPayload() throws Exception {
+        ExecutorSession es = mock(ExecutorSession.class);
+        for (String invalid : List.of(
+                USAGE_FRAME.replace("\"conversationDeliveryProtocolVersion\":1", "\"conversationDeliveryProtocolVersion\":0"),
+                USAGE_FRAME.replace("\"dispatchAttempt\":2", "\"dispatchAttempt\":0"),
+                USAGE_FRAME.replace("\"eventSeq\":9", "\"eventSeq\":0"),
+                USAGE_FRAME.replace("\"chunkIndex\":0", "\"chunkIndex\":1"),
+                USAGE_FRAME.replace("\"usage\":", "\"ignored\":"))) {
+            org.junit.jupiter.api.Assertions.assertThrows(SecurityException.class, () -> router.route(es, invalid));
+        }
+        verifyNoInteractions(convSvc);
+        verify(es, never()).sendText(anyString());
+    }
+
+    @Test
+    void usageDoesNotBypassManagedProofGate() {
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(1L, 9L)).thenReturn(true);
+        router.setManagedExecution(ownership, null);
+        var es = new ExecutorSession(9L, 3L, 1L, mock(Session.class));
+        org.junit.jupiter.api.Assertions.assertThrows(SecurityException.class, () -> router.route(es, USAGE_FRAME));
+        es.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                1L, 9L, 90L, 2L, "test"));
+        org.junit.jupiter.api.Assertions.assertThrows(SecurityException.class, () -> router.route(es, USAGE_FRAME));
+        verifyNoInteractions(convSvc);
+    }
 
     private static String heartbeat(String conversationIds) {
         return "{\"type\":\"HEARTBEAT\",\"maxConcurrentDispatches\":1,"
@@ -53,9 +133,24 @@ class InboundFrameRouterConversationTest {
     }
 
     @Test
+    void sendsReceiptInTheCommittingTransactionCallbackExactlyOnce() throws Exception {
+        ExecutorSession es = openExecutorSession();
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            router.route(es, "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,"
+                    + "\"dispatchAttempt\":2,\"conversationDeliveryProtocolVersion\":1,\"status\":\"SUCCESS\"}");
+            verify(es, never()).sendText(anyString());
+            TransactionSynchronizationUtils.triggerAfterCommit();
+            verify(es).sendText(contains("CONVERSATION_DELIVERY_ACK"));
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
+    }
+
+    @Test
     void confirmsNegotiatedTerminalDeliveryWithExactIdentity() throws Exception {
-        ExecutorSession es = mock(ExecutorSession.class);
-        when(es.getTenantId()).thenReturn(1L); when(es.getExecutorId()).thenReturn(9L);
+        ExecutorSession es = openExecutorSession();
         String terminal = "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,"
                 + "\"dispatchAttempt\":2,\"conversationDeliveryProtocolVersion\":1,\"status\":\"SUCCESS\"}";
         router.route(es, terminal);
@@ -144,7 +239,7 @@ class InboundFrameRouterConversationTest {
         router.route(es, "{\"type\":\"HEARTBEAT\"}");
 
         verify(convSvc, never()).recoverStaleTurnsForExecutor(anyLong(), anyLong(), any());
-        verify(presenceManager).publishHeartbeat(eq(9L), eq(3L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(9L), eq(3L), eq(es.getSessionId()), any(),
                 isNull(), isNull(), isNull());
         verify(es.getSession(), never()).close();
     }

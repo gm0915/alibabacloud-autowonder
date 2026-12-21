@@ -7,8 +7,8 @@ import { useAuthStore } from '@/shared/auth/store';
 import type { Artifact } from '@/shared/types/workitem';
 import { ArtifactPreviewModal } from './ArtifactPreviewModal';
 
-const artifact = (name: string): Artifact => ({
-  id: 7,
+const artifact = (name: string, id = 7): Artifact => ({
+  id,
   workitemId: 1,
   dispatchId: 2,
   name,
@@ -296,5 +296,71 @@ describe('ArtifactPreviewModal', () => {
 
     expect(await screen.findByText('无法确认产物大小，请下载后查看')).toBeInTheDocument();
     await waitFor(() => expect(fetch).not.toHaveBeenCalled());
+  });
+
+  it('pages grouped images with the header counter, buttons and arrow keys', async () => {
+    const images = [
+      artifact('evidence/screenshots/shot-1.png', 11),
+      artifact('evidence/screenshots/shot-2.png', 12),
+      artifact('evidence/screenshots/shot-10.png', 13),
+    ];
+    server.use(http.get('/api/artifacts/:id/download', ({ params }) => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: `https://oss.example/${params.id}.png`,
+    })));
+
+    render(<ArtifactPreviewModal open artifact={images[0]} artifacts={images} onClose={() => undefined} />);
+
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-1.png' })).toHaveAttribute('src', 'blob:artifact-preview');
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 1 / 共 3 张');
+    expect(screen.getByRole('button', { name: '上一张' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '下一张' })).toBeEnabled();
+    expect(screen.getByRole('link', { name: /下载/ })).toHaveAttribute('href', 'https://oss.example/11.png');
+
+    await userEvent.click(screen.getByRole('button', { name: '下一张' }));
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-2.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 2 / 共 3 张');
+    await waitFor(() => expect(screen.getByRole('link', { name: /下载/ })).toHaveAttribute('href', 'https://oss.example/12.png'));
+
+    await userEvent.click(screen.getByRole('button', { name: '上一张' }));
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-1.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 1 / 共 3 张');
+    expect(screen.getByRole('button', { name: '上一张' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('link', { name: /下载/ })).toHaveAttribute('href', 'https://oss.example/11.png'));
+
+    await userEvent.click(screen.getByRole('button', { name: '下一张' }));
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-2.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 2 / 共 3 张');
+
+    await userEvent.keyboard('{ArrowRight}');
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-10.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 3 / 共 3 张');
+    expect(screen.getByRole('button', { name: '下一张' })).toBeDisabled();
+    await userEvent.keyboard('{ArrowRight}');
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 3 / 共 3 张');
+
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-2.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 2 / 共 3 张');
+    await userEvent.keyboard('{ArrowLeft}');
+    await userEvent.keyboard('{ArrowLeft}');
+    expect(await screen.findByRole('img', { name: 'evidence/screenshots/shot-1.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 1 / 共 3 张');
+  });
+
+  it('starts at the clicked image and keeps non-image artifacts single', async () => {
+    const images = [artifact('evidence/a.png', 21), artifact('evidence/b.png', 22)];
+    server.use(http.get('/api/artifacts/:id/download', ({ params }) => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: `https://oss.example/${params.id}`,
+    })));
+    const { rerender } = render(<ArtifactPreviewModal open artifact={images[1]} artifacts={images} onClose={() => undefined} />);
+
+    expect(await screen.findByRole('img', { name: 'evidence/b.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 2 / 共 2 张');
+
+    rerender(<ArtifactPreviewModal open artifact={artifact('evidence/review.pdf', 23)} onClose={() => undefined} />);
+    expect(await screen.findByTestId('artifact-pdf-preview')).toBeInTheDocument();
+    expect(screen.queryByTestId('artifact-preview-position')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上一张' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '下一张' })).not.toBeInTheDocument();
   });
 });

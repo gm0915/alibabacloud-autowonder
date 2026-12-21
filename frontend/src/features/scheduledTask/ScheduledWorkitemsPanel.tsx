@@ -7,11 +7,13 @@ import { TableCard, TableFooter } from '@/shared/ui/TableCard';
 import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { TimeCell } from '@/shared/ui/TimeCell';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { useState, type ReactNode } from 'react';
 import { Button, DatePicker, Input, Modal, Segmented, Space, Tooltip, message } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { CloseCircleFilled } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import dayjs, { type Dayjs } from 'dayjs';
 import type { ColumnsType } from 'antd/es/table';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
@@ -41,7 +43,7 @@ function ScheduledWorkitemActions({ workitem }: { workitem: Workitem }) {
       try {
         await call();
       } catch {
-        // ApiError already surfaced by interceptor
+        // The mutation displays approval refusals and request errors once.
       }
     });
 
@@ -107,6 +109,7 @@ function ScheduledWorkitemActions({ workitem }: { workitem: Workitem }) {
 
 /** 定时任务页 Tab2：聚合展示设置了定时启动的工单，操作全部复用 /api/workitems/{id}/scheduled-start。 */
 export function ScheduledWorkitemsPanel() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('scheduledTask');
   const systemLabel = useSystemLabel();
   const SCOPE_OPTIONS: { value: Scope; label: string }[] = [
@@ -138,18 +141,21 @@ export function ScheduledWorkitemsPanel() {
       title: t('columns.workitem'), align: 'left',
       dataIndex: 'title',
       width: 240,
-      render: (title: string, record) => <a onClick={() => navigate(`/workitems/${record.id}`)}>{title}</a>,
+      render: (title: string, record) => isMobile
+        ? <Link to={`/workitems/${record.id}`}>{title}</Link>
+        : <EllipsisText tooltip={title}><a onClick={() => navigate(`/workitems/${record.id}`)}>{title}</a></EllipsisText>,
     },
     {
-      title: t('columns.phase'),
+      title: t('columns.phase'), className: 'aw-mobile-meta',
+      align: 'center',
       dataIndex: 'scheduledPhase',
       width: 120,
       render: (value: WorkitemScheduledPhase | null | undefined) =>
         value && Object.prototype.hasOwnProperty.call(PHASE_META, value) ? <StatusTag dot label={PHASE_META[value].label} colorKey={PHASE_META[value].colorKey} /> : value || '-',
     },
-    { title: t('columns.workitemStatus'), dataIndex: 'statusName', width: 120, render: (value: string | null, record: Workitem) => (value ? systemLabel(record.statusLabelKey, value) : '-') },
-    { title: t('columns.plannedAt'), width: 130, render: (_, record) => <TimeCell value={record.scheduledStartAt ?? record.scheduledStartTriggeredAt} /> },
-    { title: t('columns.actions'), width: 140, render: (_, record) => <ScheduledWorkitemActions workitem={record} /> },
+    { title: t('columns.workitemStatus'), align: 'center', dataIndex: 'statusName', width: 120, render: (value: string | null, record: Workitem) => (value ? systemLabel(record.statusLabelKey, value) : '-') },
+    { title: t('columns.plannedAt'), className: 'aw-mobile-meta', align: 'center', width: 130, render: (_, record) => <TimeCell value={record.scheduledStartAt ?? record.scheduledStartTriggeredAt} /> },
+    { title: t('columns.actions'), className: 'aw-mobile-actions', align: 'center', width: 140, render: (_, record) => <ScheduledWorkitemActions workitem={record} /> },
   ];
 
   const totalCount = data?.total ?? items.length;
@@ -166,6 +172,7 @@ export function ScheduledWorkitemsPanel() {
           />
           <Input
             aria-label={t('workitems.keywordAria')}
+            enterKeyHint="search"
             placeholder={t('workitems.searchPlaceholder')}
             prefix={<AwStrokeIcon name="search" />}
             allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('actions.clearWorkitemSearch')} /> }}
@@ -194,7 +201,9 @@ export function ScheduledWorkitemsPanel() {
       >
         <Table
           scroll={{ x: 800 }}
+          tableLayout="fixed"
           rowKey="id"
+          mobileOpen={record => navigate(`/workitems/${record.id}`)}
           columns={columns}
           dataSource={items}
           loading={isLoading}

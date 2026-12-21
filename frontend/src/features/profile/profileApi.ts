@@ -1,12 +1,14 @@
 import { apiClient } from '@/shared/api/client';
 
 export interface UserImIdentity {
-  provider: 'DINGTALK' | string;
+  provider: 'DINGTALK' | 'FEISHU' | 'WECOM' | string;
   externalUserId: string;
   configured: boolean;
   platformReady: boolean;
   testAvailable: boolean;
 }
+
+export const WECOM_PROVIDER = 'WECOM';
 
 export interface UpdateDingTalkIdentityParams {
   externalUserId: string;
@@ -37,6 +39,15 @@ export async function sendMyFeishuIdentityTest(): Promise<void> {
   await apiClient.post<void>('/api/users/me/im-identities/feishu/test');
 }
 
+export async function updateMyWecomIdentity(params: UpdateDingTalkIdentityParams): Promise<UserImIdentity> {
+  const resp = await apiClient.put<UserImIdentity>('/api/users/me/im-identities/wecom', params);
+  return resp.data;
+}
+
+export async function sendMyWecomIdentityTest(): Promise<void> {
+  await apiClient.post<void>('/api/users/me/im-identities/wecom/test');
+}
+
 export interface ChangePasswordParams {
   oldPassword: string;
   newPassword: string;
@@ -51,11 +62,15 @@ export interface MyProfile {
   /** 当前邮箱是否已完成归属验证。 */
   emailVerified?: boolean;
   emailVerifiedAt?: string | null;
+  /** 企业会话的邮箱由 IdP 维护，只读。 */
+  emailManagedByEnterprise?: boolean;
+  /** IdP 维护的企业邮箱投影；未提供时为 null。 */
+  enterpriseEmail?: string | null;
 }
 
 export interface UpdateMyProfileParams {
   nickname: string;
-  email: string;
+  email?: string;
   phone: string;
   /** 修改邮箱且验证开启时必填：绑定本人与目标邮箱的一次性 proof。 */
   emailVerificationProof?: string;

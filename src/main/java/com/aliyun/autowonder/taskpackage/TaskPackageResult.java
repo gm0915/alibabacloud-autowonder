@@ -26,6 +26,8 @@ public class TaskPackageResult {
     /** Opaque secret references required by this task; cleartext is delivered separately. */
     @Setter
     private Map<String, String> mcpSecretRefs = Map.of();
+    @Setter
+    private Map<String, String> repoUrls = Map.of();
 
     public TaskPackageResult(String ossRef, String md5, long size, String downloadUrl, String sha256) {
         this(ossRef, md5, size, downloadUrl, sha256, sha256);

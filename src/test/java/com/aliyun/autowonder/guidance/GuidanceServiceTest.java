@@ -35,7 +35,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
@@ -125,6 +128,64 @@ class GuidanceServiceTest {
         verify(guidanceDao, never()).insert(any());
         verify(dispatchService, never()).enqueueCommentInteraction(anyLong(), anyLong(), anyLong(),
                 any(), anyBoolean(), any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void approvalBlockedMentionKeepsTheCommentAndExplicitlyReportsThatNothingStarted() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        when(guard.preflight(100L, 50L)).thenReturn(new com.aliyun.autowonder.approval.ApprovalService.ExecutionPreflight(
+                true, false, "SPEC_CHANGED", "discussion-key"));
+        var saved = new CommentVO(); saved.setId(600L); saved.setContentMd("@AW全栈开发 新的执行要求");
+        when(workitemService.addComment(50L, saved.getContentMd(), List.of(), 100L, 7L)).thenReturn(saved);
+
+        var result = service.addCommentWithInteraction(100, 50, saved.getContentMd(), List.of(), List.of(40013L), 7);
+
+        assertEquals(600L, result.getId());
+        assertEquals("SPEC_CHANGED", result.getInteractionWarnings().get(0).reason());
+        assertEquals("discussion-key", result.getInteractionWarnings().get(0).discussionKey());
+        assertTrue(result.getInteractionWarnings().get(0).message().contains("评论已保存"));
+        assertFalse(result.getInteractionWarnings().get(0).message().contains("SPEC_CHANGED"));
+        var order = inOrder(workitemService, guard);
+        order.verify(guard).lockWorkitemForAdmission(100, 50);
+        order.verify(workitemService).addComment(50L, saved.getContentMd(), List.of(), 100L, 7L);
+        order.verify(guard).preflight(100, 50);
+        verify(guidanceDao, never()).insert(any());
+        verifyNoInteractions(dispatchService, eventPublisher);
+    }
+
+    @Test
+    void directCommentEntryLocksWorkitemBeforeDeliveryAndApprovalChecks() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        when(guard.preflight(100L, 50L)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalService.ExecutionPreflight(
+                        true, false, "SPEC_CHANGED", "discussion-key"));
+
+        service.createForComment(100L, 50L, 600L, "@AW全栈开发 new input", List.of(40013L), 7L);
+
+        var order = inOrder(guard, recoveryService);
+        order.verify(guard).lockWorkitemForAdmission(100L, 50L);
+        order.verify(recoveryService).requireOpen(argThat(subject ->
+                Long.valueOf(100L).equals(subject.getTenantId())
+                        && Long.valueOf(50L).equals(subject.getWorkitemId())
+                        && subject.executionSourceType() == ExecutionSourceType.WORKITEM));
+        order.verify(guard).preflight(100L, 50L);
+        verify(guidanceDao, never()).insert(any());
+        verifyNoInteractions(dispatchService, eventPublisher);
+    }
+
+    @Test
+    void unrelatedDomainErrorsAreNotConvertedIntoSavedCommentWarnings() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        var saved = new CommentVO(); saved.setId(600L);
+        when(workitemService.addComment(50L, "new input", List.of(), 100L, 7L)).thenReturn(saved);
+        var failure = BizException.keyed(ErrorCode.CONFLICT, "unrelated.domain.failure", new Object[0], "raw cause");
+        when(guard.preflight(100L, 50L)).thenThrow(failure);
+        org.junit.jupiter.api.Assertions.assertSame(failure, assertThrows(BizException.class,
+                () -> service.addCommentWithInteraction(100, 50, "new input", List.of(), List.of(40013L), 7)));
+        verify(guidanceDao, never()).insert(any());
     }
 
     @Test
@@ -1098,6 +1159,55 @@ class GuidanceServiceTest {
     }
 
     @Test
+    void timelineAssemblyKeepsNestedRepliesAndExposesEmptyInteractionsOnUnansweredRows() {
+        GuidanceDO guidance = new GuidanceDO();
+        guidance.setId(701L);
+        guidance.setCommentId(600L);
+        guidance.setTargetAgentId(40013L);
+        guidance.setStatus(GuidanceStatus.APPLIED);
+        guidance.setReplyCommentId(900L);
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of(guidance));
+        TimelineItemVO event = new TimelineItemVO(); event.setId(500L); event.setType("system");
+        TimelineItemVO question = new TimelineItemVO(); question.setId(600L); question.setType("comment");
+        TimelineItemVO plain = new TimelineItemVO(); plain.setId(601L); plain.setType("comment");
+        TimelineItemVO nested = new TimelineItemVO(); nested.setId(900L); nested.setType("comment");
+        nested.setContent("reply body");
+        List<TimelineItemVO> timeline = new java.util.ArrayList<>(List.of(event, question, plain, nested));
+
+        service.attachInteractionStatuses(100L, 50L, timeline);
+
+        assertEquals(3, timeline.size());
+        assertNotNull(event.getInteractions());
+        assertTrue(event.getInteractions().isEmpty());
+        assertNotNull(plain.getInteractions());
+        assertTrue(plain.getInteractions().isEmpty());
+        assertNotSame(event.getInteractions(), plain.getInteractions());
+        assertEquals(1, question.getInteractions().size());
+        assertEquals(701L, question.getInteractions().get(0).getGuidanceId());
+        assertEquals(900L, question.getInteractions().get(0).getReplyCommentId());
+        assertEquals("reply body", question.getInteractions().get(0).getReplyContent());
+        assertEquals(List.of(500L, 600L, 601L),
+                timeline.stream().map(TimelineItemVO::getId).toList());
+    }
+
+    @Test
+    void timelineAssemblyWithoutInteractionsExposesEmptyInteractionLists() {
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of());
+        TimelineItemVO create = new TimelineItemVO(); create.setId(1L); create.setType("system");
+        TimelineItemVO comment = new TimelineItemVO(); comment.setId(2L); comment.setType("comment");
+        List<TimelineItemVO> timeline = new java.util.ArrayList<>(List.of(create, comment));
+
+        service.attachInteractionStatuses(100L, 50L, timeline);
+
+        assertEquals(2, timeline.size());
+        assertNotNull(create.getInteractions());
+        assertTrue(create.getInteractions().isEmpty());
+        assertNotNull(comment.getInteractions());
+        assertTrue(comment.getInteractions().isEmpty());
+        assertNotSame(create.getInteractions(), comment.getInteractions());
+    }
+
+    @Test
     void appliedReplyIsAttachedBelowItsQuestionInsteadOfRenderedAsAStandaloneReport() {
         GuidanceDO guidance = new GuidanceDO();
         guidance.setId(701L);
@@ -1215,6 +1325,142 @@ class GuidanceServiceTest {
             assertEquals("Scheduled run snapshot is invalid for guidance", handler.handleIllegalArg(failure).getMessage());
             assertEquals("scheduled run snapshot is invalid for guidance", failure.getLocalizedMessage());
         } finally { org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext(); }
+    }
+
+    @Test
+    void attachedInteractionAppendsToDefaultMutableListAndPreservesAllFourteenFields() {
+        GuidanceDO guidance = guidance(701L, 600L, 91L, GuidanceStatus.DELIVERED);
+        guidance.setError("worker stopped");
+        guidance.setReplyCommentId(900L);
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of(guidance));
+        when(dispatchDao.findById(91L)).thenReturn(interactionDispatch(91L, "RUNNING", "SIDE_INTERACTION"));
+        when(recoveryService.controlStates(eq(100L), anyCollection())).thenReturn(Map.of(91L,
+                new DispatchRecoveryService.ControlState(true, true, false, 5L, "REQUESTED", "CANCEL_REQUESTED")));
+        TimelineItemVO question = new TimelineItemVO();
+        question.setId(600L);
+        question.setType("comment");
+        List<CommentInteractionVO> defaults = question.getInteractions();
+        assertNotNull(defaults);
+        assertTrue(defaults.isEmpty());
+        TimelineItemVO reply = new TimelineItemVO();
+        reply.setId(900L);
+        reply.setType("comment");
+        reply.setContent("reply content");
+        reply.setGmtCreate(new java.util.Date(1234L));
+        TimelineItemVO system = new TimelineItemVO();
+        system.setId(1L);
+        system.setType("system");
+        assertNotNull(system.getInteractions());
+        assertNotSame(defaults, system.getInteractions());
+        List<TimelineItemVO> timeline = new java.util.ArrayList<>(List.of(question, reply, system));
+
+        service.attachInteractionStatuses(100L, 50L, timeline);
+
+        assertEquals(2, timeline.size());
+        assertEquals(600L, timeline.get(0).getId());
+        assertSame(defaults, question.getInteractions());
+        assertEquals(1, question.getInteractions().size());
+        CommentInteractionVO interaction = question.getInteractions().get(0);
+        assertEquals(701L, interaction.getGuidanceId());
+        assertEquals(91L, interaction.getDispatchId());
+        assertEquals("RUNNING", interaction.getExecutionStatus());
+        assertEquals(40013L, interaction.getTargetAgentId());
+        assertEquals("AW全栈开发", interaction.getTargetAgentName());
+        assertEquals(GuidanceStatus.DELIVERED, interaction.getStatus());
+        assertEquals("worker stopped", interaction.getError());
+        assertEquals(900L, interaction.getReplyCommentId());
+        assertEquals("reply content", interaction.getReplyContent());
+        assertEquals(new java.util.Date(1234L), interaction.getRepliedAt());
+        assertTrue(interaction.isControlEligible());
+        assertTrue(interaction.isCancelRequested());
+        assertTrue(interaction.isStopPending());
+        assertNotNull(interaction.getControl());
+        assertFalse(interaction.getControl().getEnd().isAllowed());
+        assertTrue(interaction.getControl().getForceEnd().isAllowed());
+        assertNotNull(system.getInteractions());
+        assertTrue(system.getInteractions().isEmpty());
+    }
+
+    @Test
+    void defaultInteractionListsStayEmptyWithoutVisibleGuidance() {
+        TimelineItemVO system = new TimelineItemVO();
+        system.setId(1L);
+        system.setType("system");
+        TimelineItemVO comment = comment(600L);
+        List<TimelineItemVO> timeline = List.of(system, comment);
+
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(null);
+        service.attachInteractionStatuses(100L, 50L, timeline);
+        assertNotNull(system.getInteractions());
+        assertNotNull(comment.getInteractions());
+        assertTrue(system.getInteractions().isEmpty());
+        assertTrue(comment.getInteractions().isEmpty());
+
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of());
+        service.attachInteractionStatuses(100L, 50L, timeline);
+        assertTrue(system.getInteractions().isEmpty());
+        assertTrue(comment.getInteractions().isEmpty());
+
+        GuidanceDO appliedWithoutReply = guidance(701L, 600L, 91L, GuidanceStatus.APPLIED);
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of(appliedWithoutReply));
+        service.attachInteractionStatuses(100L, 50L, timeline);
+        assertNotNull(system.getInteractions());
+        assertNotNull(comment.getInteractions());
+        assertTrue(system.getInteractions().isEmpty());
+        assertTrue(comment.getInteractions().isEmpty());
+        assertNotSame(system.getInteractions(), comment.getInteractions());
+        verifyNoInteractions(dispatchDao);
+    }
+
+    @Test
+    void independentTimelineReadsKeepOneInteractionPerCommentWithoutCrossRowLeak() {
+        when(guidanceDao.listByWorkitem(100L, 50L))
+                .thenReturn(List.of(guidance(701L, 600L, 91L, GuidanceStatus.DELIVERED)));
+        when(dispatchDao.findById(91L)).thenReturn(interactionDispatch(91L, "RUNNING", "SIDE_INTERACTION"));
+        when(recoveryService.controlStates(eq(100L), anyCollection())).thenReturn(Map.of());
+        TimelineItemVO firstReadQuestion = comment(600L);
+        TimelineItemVO firstReadOther = comment(601L);
+        TimelineItemVO secondReadQuestion = comment(600L);
+        TimelineItemVO secondReadSystem = new TimelineItemVO();
+        secondReadSystem.setId(2L);
+        secondReadSystem.setType("system");
+
+        service.attachInteractionStatuses(100L, 50L, List.of(firstReadQuestion, firstReadOther));
+        service.attachInteractionStatuses(100L, 50L, List.of(secondReadQuestion, secondReadSystem));
+
+        assertEquals(1, firstReadQuestion.getInteractions().size());
+        assertTrue(firstReadOther.getInteractions().isEmpty());
+        assertEquals(1, secondReadQuestion.getInteractions().size());
+        assertTrue(secondReadSystem.getInteractions().isEmpty());
+        assertNotSame(firstReadQuestion.getInteractions(), secondReadQuestion.getInteractions());
+        assertNotSame(firstReadQuestion.getInteractions(), firstReadOther.getInteractions());
+        assertNotSame(secondReadQuestion.getInteractions(), secondReadSystem.getInteractions());
+    }
+
+    @Test
+    void failedExecutionOverridesQueuedInteractionStatusAndError() {
+        GuidanceDO guidance = guidance(701L, 600L, 91L, GuidanceStatus.QUEUED);
+        guidance.setError("queued locally");
+        DispatchDO failed = interactionDispatch(91L, "FAILED", "SIDE_INTERACTION");
+        failed.setError("executor died");
+        when(guidanceDao.listByWorkitem(100L, 50L)).thenReturn(List.of(guidance));
+        when(dispatchDao.findById(91L)).thenReturn(failed);
+        when(recoveryService.controlStates(eq(100L), anyCollection())).thenReturn(Map.of(91L,
+                new DispatchRecoveryService.ControlState(false, true, false, 5L, "UNCONFIRMED", "FAILED_STOP_UNCONFIRMED")));
+        TimelineItemVO question = comment(600L);
+
+        service.attachInteractionStatuses(100L, 50L, List.of(question));
+
+        CommentInteractionVO interaction = question.getInteractions().get(0);
+        assertEquals(GuidanceStatus.FAILED, interaction.getStatus());
+        assertEquals("executor died", interaction.getError());
+        assertEquals("FAILED", interaction.getExecutionStatus());
+        assertTrue(interaction.isControlEligible());
+        assertTrue(interaction.isStopPending());
+        assertFalse(interaction.isCancelRequested());
+        assertNotNull(interaction.getControl());
+        assertFalse(interaction.getControl().getEnd().isAllowed());
+        assertFalse(interaction.getControl().getForceEnd().isAllowed());
     }
 
 }

@@ -22,6 +22,31 @@ async function openBreakdown() {
   return screen.findByTestId('workitem-credits-breakdown');
 }
 
+function runsContainer(breakdown: HTMLElement) {
+  const container = breakdown.querySelector<HTMLElement>('[data-testid="workitem-credits-runs"]');
+  if (!container) throw new Error('credits runs container not found');
+  return container;
+}
+
+function totalRow(breakdown: HTMLElement) {
+  const total = breakdown.querySelector<HTMLElement>('[data-testid="workitem-credits-total"]');
+  if (!total) throw new Error('credits total row not found');
+  return total;
+}
+
+function longUsage(count: number): WorkitemUsageSummary {
+  return {
+    credits: count,
+    runs: Array.from({ length: count }, (_, index) => ({
+      agentId: 40,
+      agentName: 'DEV',
+      runIndex: index + 1,
+      label: `DEV run-${index + 1}`,
+      credits: 1,
+    })),
+  };
+}
+
 describe('WorkitemCreditsBadge', () => {
   it('renders the accumulated credits with two decimals next to a bolt icon', () => {
     render(<WorkitemCreditsBadge usage={usage} />);
@@ -47,6 +72,69 @@ describe('WorkitemCreditsBadge', () => {
     expect(breakdown.textContent).toContain('总计: 70.00 Credits');
   });
 
+  it('bounds a long run list in an internally scrollable region', async () => {
+    render(<WorkitemCreditsBadge usage={longUsage(30)} />);
+
+    const breakdown = await openBreakdown();
+    const list = runsContainer(breakdown);
+
+    expect(list.children).toHaveLength(30);
+    expect(list.style.overflowY).toBe('auto');
+    expect(list.style.overflowX).toBe('hidden');
+    expect(list.style.flexGrow).toBe('1');
+    expect(list.style.minHeight).toBe('0');
+    expect(list.style.overflowWrap).toBe('anywhere');
+    expect(breakdown.style.display).toBe('flex');
+    expect(breakdown.style.flexDirection).toBe('column');
+    expect(breakdown.style.maxHeight).toBe('396px');
+    expect(breakdown.style.height).toBe('');
+  });
+
+  it('keeps the total row outside the scroll area so it stays visible', async () => {
+    render(<WorkitemCreditsBadge usage={longUsage(30)} />);
+
+    const breakdown = await openBreakdown();
+    const list = runsContainer(breakdown);
+    const total = totalRow(breakdown);
+
+    expect(total.parentElement).toBe(breakdown);
+    expect(list.contains(total)).toBe(false);
+    expect(breakdown.lastElementChild).toBe(total);
+    expect(total.style.flexShrink).toBe('0');
+    expect(total.style.marginTop).toBe('6px');
+    expect(total.style.paddingTop).toBe('6px');
+    expect(total.textContent).toBe('总计: 30.00 Credits');
+  });
+
+  it('constrains the popover width and wraps long labels without horizontal overflow', async () => {
+    const longName = 'VeryLongAgentName'.repeat(20);
+    render(
+      <WorkitemCreditsBadge
+        usage={{ credits: 1, runs: [{ agentId: 40, agentName: longName, runIndex: 1, credits: 1 }] }}
+      />,
+    );
+
+    const breakdown = await openBreakdown();
+    const list = runsContainer(breakdown);
+
+    expect(breakdown.style.minWidth).toBe('200px');
+    expect(breakdown.style.maxWidth).toBe('100%');
+    expect(document.querySelector<HTMLElement>('.ant-popover')).toHaveStyle({ maxWidth: '360px' });
+    expect(list.style.overflowX).toBe('hidden');
+    expect(list.style.overflowWrap).toBe('anywhere');
+    expect(list.textContent).toContain(`${longName} 第 1 次执行: 1 credits`);
+  });
+
+  it('lets a short list shrink to its content without a fixed height', async () => {
+    render(<WorkitemCreditsBadge usage={longUsage(2)} />);
+
+    const breakdown = await openBreakdown();
+
+    expect(runsContainer(breakdown).children).toHaveLength(2);
+    expect(breakdown.style.height).toBe('');
+    expect(breakdown.style.maxHeight).toBe('396px');
+  });
+
   it('orders runs numerically across agents and keeps ties and unnumbered runs stable', async () => {
     const runs = [
       { agentId: 40, runIndex: 13, label: 'DEV run-13', credits: 1 },
@@ -60,7 +148,7 @@ describe('WorkitemCreditsBadge', () => {
     const original = [...runs];
     render(<WorkitemCreditsBadge usage={{ credits: 6, runs }} />);
     const breakdown = await openBreakdown();
-    expect(Array.from(breakdown.children).slice(0, -1).map(row => row.textContent)).toEqual([
+    expect(Array.from(runsContainer(breakdown).children).map(row => row.textContent)).toEqual([
       'QA run-1: 1 credits',
       'QA run-2: 1 credits',
       'DEV run-2: 1 credits',
@@ -161,11 +249,12 @@ describe('WorkitemCreditsBadge', () => {
     );
 
     const breakdown = await openBreakdown();
-    const rows = Array.from(breakdown.children).map(row => row.textContent);
+    const rows = Array.from(runsContainer(breakdown).children).map(row => row.textContent);
 
+    expect(rows).toHaveLength(2);
     expect(rows[0]).toBe('DEV 第 1 次执行: 10 credits');
     expect(rows[1]).toBe('CR · 需求澄清: 20 credits');
-    expect(rows[2]).toBe('总计: 30.00 Credits');
+    expect(totalRow(breakdown).textContent).toBe('总计: 30.00 Credits');
   });
 
   it('shows a clarification-only workitem badge whose total equals the clarification credits', async () => {
@@ -240,12 +329,12 @@ it('uses the actual cached delivery hook through zh-en-zh with no query, popup o
  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
  function CachedCredits() { const { data } = useDeliveryProgress('100'); return <WorkitemCreditsBadge usage={data?.totalUsage} />; }
  render(<QueryClientProvider client={client}><CachedCredits /></QueryClientProvider>);
- await screen.findByTestId('workitem-credits-badge'); const popup = await openBreakdown(); const row = popup.firstElementChild;
+ await screen.findByTestId('workitem-credits-badge'); const popup = await openBreakdown(); const list = runsContainer(popup); const row = list.firstElementChild;
  expect(popup).toHaveTextContent('第 1 次执行:'); expect(popup).toHaveTextContent('unknown run-1:');
  const keys = client.getQueryCache().getAll().map(q => q.queryKey);
  for (const locale of ['en-US', 'zh-CN']) {
   await act(async () => { await i18n.changeLanguage(locale); });
-  expect(screen.getByTestId('workitem-credits-breakdown')).toBe(popup); expect(popup.firstElementChild).toBe(row);
+  expect(screen.getByTestId('workitem-credits-breakdown')).toBe(popup); expect(runsContainer(popup).firstElementChild).toBe(row);
   expect(popup).toHaveTextContent(locale === 'en-US' ? 'run-1:' : '第 1 次执行:');
   expect(popup).not.toHaveTextContent('agent-40'); expect(popup).toHaveTextContent('unknown run-1:');
  }

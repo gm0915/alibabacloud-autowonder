@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
+import * as displayMode from '@/shared/layout/DisplayModeProvider';
 import type { PageResult, RecycleBinItem } from '@/shared/types/common';
 import { WorkspaceRecycleBinPage } from './WorkspaceRecycleBinPage';
 
@@ -97,6 +98,7 @@ describe('WorkspaceRecycleBinPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAuthStore.getState().clear();
+    localStorage.setItem('autowonder.mcpSkillEntry.hintSeen', '1');
   });
 
   it('shows a loading state until the first page arrives', async () => {
@@ -484,5 +486,41 @@ describe('WorkspaceRecycleBinPage', () => {
     );
     expect(subtitle).toBeInTheDocument();
     expect(within(document.body).queryByText(/已删除的智能体|已删除的小队/)).not.toBeInTheDocument();
+  });
+
+  it('returns to the workspace list from the mobile back control', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(displayMode, 'useDisplayMode').mockReturnValue({
+      mode: 'mobile', isMobile: true, isMobileBrowser: true, setMode: vi.fn(),
+    });
+    mockRecycleBin(() => listOf([RESTORABLE_ITEM]));
+
+    renderPage();
+
+    expect(await screen.findByRole('heading', { name: '工作空间回收站' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: buttonName('返回工作空间列表') })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: '返回' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-path')).toHaveTextContent(/^\/workspaces$/);
+    });
+  });
+
+  it('shows the MCP+SKILL entry in the header for signed-in users but not anonymous visitors', async () => {
+    mockRecycleBin(() => listOf([RESTORABLE_ITEM]));
+    const anonymous = renderPage();
+    expect(await screen.findByText('星云工坊')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'MCP+SKILL 配置入口' })).not.toBeInTheDocument();
+    anonymous.unmount();
+
+    useAuthStore.getState().setUser({ id: 7, username: 'alice', nickname: '爱丽丝', email: '' });
+    renderPage();
+    expect(await screen.findByText('星云工坊')).toBeInTheDocument();
+    const header = document.querySelector<HTMLElement>('.aw-page-header-actions')!;
+    const entry = within(header).getByRole('button', { name: 'MCP+SKILL 配置入口' });
+    expect(within(header).getByRole('link', { name: '帮助中心' })).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: '用户菜单' })).toBeInTheDocument();
+    expect(entry).toHaveTextContent('MCP+SKILL');
   });
 });

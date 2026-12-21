@@ -40,4 +40,15 @@ class AgentRoleResolverTest {
         when(agentDao.findOnlineByRoleCode(1L, "BE")).thenReturn(List.of(a1, a2));
         assertEquals(11L, resolver.resolveOnlineAgentId(1L, "BE"));
     }
+
+    @Test
+    void exposesEveryOnlineCandidateSoRejectionsCanReportAmbiguity() {
+        AgentDO a1 = new AgentDO(); a1.setId(11L);
+        AgentDO a2 = new AgentDO(); a2.setId(22L);
+        when(agentDao.findOnlineByRoleCode(1L, "BE")).thenReturn(List.of(a1, a2));
+        assertEquals(List.of(a1, a2), resolver.resolveOnlineAgents(1L, "BE"));
+        assertTrue(resolver.resolveOnlineAgents(1L, " ").isEmpty());
+        assertEquals(List.of(), resolver.resolveOnlineAgents(1L, null));
+        assertTrue(resolver.resolveOnlineAgents(1L, "BE").size() == 2);
+    }
 }

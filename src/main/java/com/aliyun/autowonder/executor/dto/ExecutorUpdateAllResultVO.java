@@ -11,6 +11,7 @@ import java.util.List;
 @Setter
 public class ExecutorUpdateAllResultVO {
     private String targetVersion;
+    private String managedTargetVersion;
     private int total;
     private int scheduled;
     private int alreadyUpToDate;

@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.dispatch;
 
 import com.aliyun.autowonder.agent.*;
+import com.aliyun.autowonder.approval.ApprovalService;
 import com.aliyun.autowonder.artifact.ArtifactDO;
 import com.aliyun.autowonder.artifact.ArtifactDao;
 import com.aliyun.autowonder.artifact.RequirementDocumentService;
@@ -33,12 +34,23 @@ import com.aliyun.autowonder.workitem.WorkitemDO;
 import com.aliyun.autowonder.workitem.WorkitemDao;
 import com.aliyun.autowonder.workitem.WorkitemCommentDao;
 import com.aliyun.autowonder.workitem.WorkitemCommentDO;
+import org.apache.logging.log4j.Level;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
+import org.apache.logging.log4j.core.layout.PatternLayout;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -547,6 +559,113 @@ class PackageContextAssemblerTest {
     }
 
     @Test
+    void frozenApprovalSnapshotOverridesEveryLatestInput() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(200L);
+        w.setTenantId(TENANT);
+        w.setTitle("latest title");
+        w.setContentMd("latest body");
+        when(workitemDao.findById(200L)).thenReturn(w);
+        when(stepDao.findById(300L)).thenReturn(null);
+        when(repoPermDao.listByVersion(401L)).thenReturn(List.of());
+        when(skillDao.listByVersion(401L)).thenReturn(List.of());
+        when(memoryRefDao.listByVersion(401L)).thenReturn(List.of());
+        ClarificationDO latestClarification = new ClarificationDO();
+        latestClarification.setTenantId(TENANT);
+        latestClarification.setContentMd("latest clarification");
+        when(clarificationDao.findByWorkitem(200L)).thenReturn(latestClarification);
+        WorkitemCommentDO latestComment = new WorkitemCommentDO();
+        latestComment.setId(10L);
+        latestComment.setTenantId(TENANT);
+        latestComment.setAuthorType("HUMAN");
+        latestComment.setAuthorRef(7L);
+        latestComment.setContentMd("latest comment");
+        when(commentDao.listByWorkitem(TENANT, 200L)).thenReturn(List.of(latestComment));
+
+        ApprovalService approvals = mock(ApprovalService.class);
+        when(approvals.withApprovedPackagingInputs(any(), any())).thenAnswer(call ->
+                ((java.util.function.Supplier<?>) call.getArgument(1)).get());
+        when(approvals.approvedFrozenSnapshot(TENANT, 200L)).thenReturn(Optional.of(
+                new ApprovalService.FrozenSnapshot("frozen title", "frozen body", "frozen clarification",
+                        "[{\"id\":10,\"authorType\":\"HUMAN\",\"authorRef\":7,\"contentMd\":\"frozen comment\"}]",
+                        "# Workitem Comments\n\nfrozen comment\n\n",
+                        "[{\"id\":1,\"name\":\"frozen.md\",\"ossRef\":\"oss://frozen\"}]", "[]", "digest", "cd")));
+        assembler.setApprovalService(approvals);
+
+        PackageContext ctx = assembler.assemble(dispatch(), version());
+
+        assertEquals("frozen title", ctx.getWorkitemTitle());
+        assertEquals("frozen body", ctx.getWorkitemContentMd());
+        assertEquals("frozen clarification", ctx.getClarificationMd());
+        assertEquals("cd", ctx.getApprovalSpecDigest());
+        assertTrue(ctx.getCommentsMd().contains("frozen comment"));
+        assertFalse(ctx.getCommentsMd().contains("latest comment"));
+        assertEquals("frozen.md", ctx.getRequirementDocuments().get(0).getName());
+        assertEquals("oss://frozen", ctx.getRequirementDocuments().get(0).getOssRef());
+    }
+
+    @Test
+    void frozenSnapshotWithNullFieldsClearsLatestValuesAndSkipsMalformedDocuments() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(200L);
+        w.setTenantId(TENANT);
+        w.setTitle("latest title");
+        w.setContentMd("latest body");
+        when(workitemDao.findById(200L)).thenReturn(w);
+        when(stepDao.findById(300L)).thenReturn(null);
+        when(repoPermDao.listByVersion(401L)).thenReturn(List.of());
+        when(skillDao.listByVersion(401L)).thenReturn(List.of());
+        when(memoryRefDao.listByVersion(401L)).thenReturn(List.of());
+        ClarificationDO latestClarification = new ClarificationDO();
+        latestClarification.setTenantId(TENANT);
+        latestClarification.setContentMd("latest clarification");
+        when(clarificationDao.findByWorkitem(200L)).thenReturn(latestClarification);
+
+        ApprovalService approvals = mock(ApprovalService.class);
+        when(approvals.withApprovedPackagingInputs(any(), any())).thenAnswer(call ->
+                ((java.util.function.Supplier<?>) call.getArgument(1)).get());
+        when(approvals.approvedFrozenSnapshot(TENANT, 200L)).thenReturn(Optional.of(
+                new ApprovalService.FrozenSnapshot(null, null, null, null, "frozen comments markdown",
+                        "[{\"id\":1,\"name\":\"frozen.md\",\"ossRef\":\"oss://frozen\"},\"skip\"]",
+                        "[]", "digest", "cd")));
+        assembler.setApprovalService(approvals);
+
+        PackageContext ctx = assembler.assemble(dispatch(), version());
+
+        assertNull(ctx.getWorkitemTitle());
+        assertNull(ctx.getWorkitemContentMd());
+        assertNull(ctx.getClarificationMd());
+        assertEquals("frozen comments markdown", ctx.getCommentsMd());
+        assertEquals(1, ctx.getRequirementDocuments().size());
+        assertEquals("frozen.md", ctx.getRequirementDocuments().get(0).getName());
+    }
+
+    @Test
+    void frozenSnapshotRebuildsCommentsMarkdownWhenMissing() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(200L);
+        w.setTenantId(TENANT);
+        when(workitemDao.findById(200L)).thenReturn(w);
+        when(stepDao.findById(300L)).thenReturn(null);
+        when(repoPermDao.listByVersion(401L)).thenReturn(List.of());
+        when(skillDao.listByVersion(401L)).thenReturn(List.of());
+        when(memoryRefDao.listByVersion(401L)).thenReturn(List.of());
+
+        ApprovalService approvals = mock(ApprovalService.class);
+        when(approvals.withApprovedPackagingInputs(any(), any())).thenAnswer(call ->
+                ((java.util.function.Supplier<?>) call.getArgument(1)).get());
+        when(approvals.approvedFrozenSnapshot(TENANT, 200L)).thenReturn(Optional.of(
+                new ApprovalService.FrozenSnapshot(null, null, null,
+                        "[{\"id\":10,\"authorType\":\"HUMAN\",\"authorRef\":7,\"contentMd\":\"frozen comment\"}]",
+                        null, null, "[]", "digest", "cd")));
+        assembler.setApprovalService(approvals);
+
+        PackageContext ctx = assembler.assemble(dispatch(), version());
+
+        assertTrue(ctx.getCommentsMd().contains("frozen comment"));
+    }
+
+    @Test
     void writableReposDoNotReceiveServerGeneratedWorktreeBranch() {
         WorkitemDO workitem = new WorkitemDO();
         workitem.setId(200L);
@@ -888,6 +1007,148 @@ class PackageContextAssemblerTest {
     }
 
     @Test
+    void recoveredHandoffIncludesAcceptedOutputsFromReusedSteps() {
+        var fixture = recoveryHandoffFixture();
+        when(artifactDao.listByDispatch(TENANT, 550L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/development-analysis.md", "oss://b/analysis"),
+                artifact("artifacts/output/deliverables/logs/baseline.log", "oss://b/baseline"),
+                artifact("artifacts/output/result/runtime-result.json", "oss://b/internal")));
+
+        var ctx = assembler.assemble(fixture.receiver(), version());
+
+        assertEquals(1, ctx.getTeammates().size(), "a recovery is still one worker delivery");
+        assertEquals("600", ctx.getTeammates().get(0).getDispatchId());
+        assertEquals(List.of("oss://b/final", "oss://b/analysis", "oss://b/baseline"),
+                ctx.getTeammates().get(0).getArtifacts().stream().map(TaskArtifactRef::getOssRef).toList());
+        verify(dispatchDao, never()).listSucceededByWorkitem(anyLong(), anyLong());
+    }
+
+    @Test
+    void recoveredHandoffKeepsLatestBytesForTheSameLogicalArtifactPath() {
+        var fixture = recoveryHandoffFixture();
+        when(artifactDao.listByDispatch(TENANT, 600L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/report.md", "oss://b/latest")));
+        when(artifactDao.listByDispatch(TENANT, 550L)).thenReturn(List.of(
+                artifact("/deliverables/report.md", "oss://b/obsolete"),
+                artifact("artifacts/output/deliverables/report.md", "oss://b/also-obsolete"),
+                artifact("artifacts/output/evidence/baseline.log", "oss://b/baseline")));
+
+        var refs = assembler.assemble(fixture.receiver(), version()).getTeammates().get(0).getArtifacts();
+
+        assertEquals(List.of("oss://b/latest", "oss://b/baseline"),
+                refs.stream().map(TaskArtifactRef::getOssRef).toList());
+        assertEquals("artifacts/output/deliverables/report.md", refs.get(0).getName());
+    }
+
+    @Test
+    void recoveredHandoffFollowsOnlyTheSameWorkerRecoveryChain() {
+        var fixture = recoveryHandoffFixture();
+        fixture.parent().setResumeMode("RECOVERY");
+        fixture.parent().setResumeFromDispatchId(500L);
+        DispatchDO oldest = recoveryPeer(500L);
+        oldest.setDeliverySourceDispatchId(450L); // Another worker, not this recovery's accepted output.
+        when(dispatchDao.findById(500L)).thenReturn(oldest);
+        when(fixture.snapshots().find(TENANT, 500L)).thenReturn(recoverySnapshot(500L, "frozen", null));
+        when(artifactDao.listByDispatch(TENANT, 500L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/first.md", "oss://b/first")));
+
+        var refs = assembler.assemble(fixture.receiver(), version()).getTeammates().get(0).getArtifacts();
+
+        assertEquals(List.of("oss://b/final", "oss://b/analysis", "oss://b/first"),
+                refs.stream().map(TaskArtifactRef::getOssRef).toList());
+        verify(artifactDao, never()).listByDispatch(TENANT, 450L);
+    }
+
+    @Test
+    void recoveredHandoffRejectsForeignOrUnverifiedRecoveryAncestors() {
+        for (String scenario : List.of("tenant", "workitem", "sourceType", "agent", "version",
+                "interaction", "running", "missingParent", "missingChildSnapshot", "missingParentSnapshot",
+                "round", "workflow", "sdlc", "step", "snapshotVersion", "fencedChild", "fencedParent",
+                "ordinaryDelivery", "restart", "forwardPointer", "selfPointer", "missingAgent",
+                "missingVersion", "wrongParentId", "legacyWithoutSnapshots")) {
+            var fixture = recoveryHandoffFixture();
+            DispatchDO child = fixture.resumed();
+            DispatchDO parent = fixture.parent();
+            var snapshots = fixture.snapshots();
+            switch (scenario) {
+                case "tenant" -> parent.setTenantId(TENANT + 1);
+                case "workitem" -> parent.setWorkitemId(201L);
+                case "sourceType" -> parent.setSourceType("SCHEDULED_TASK_RUN");
+                case "agent" -> parent.setAgentId(701L);
+                case "version" -> parent.setAgentVersionId(702L);
+                case "interaction" -> parent.setResumeMode("SIDE_INTERACTION");
+                case "running" -> parent.setStatus("RUNNING");
+                case "missingParent" -> when(dispatchDao.findById(550L)).thenReturn(null);
+                case "missingChildSnapshot" -> when(snapshots.find(TENANT, 600L)).thenReturn(null);
+                case "missingParentSnapshot" -> when(snapshots.find(TENANT, 550L)).thenReturn(null);
+                case "round" -> when(snapshots.find(TENANT, 550L)).thenReturn(recoverySnapshot(400L, "frozen", null));
+                case "workflow" -> when(snapshots.find(TENANT, 550L)).thenReturn(recoverySnapshot(500L, "different", null));
+                case "sdlc" -> when(snapshots.find(TENANT, 550L)).thenReturn(
+                        new DispatchWorkflowSnapshotStore.Snapshot(500L, null, 31L, 300L, 701L, "{}", "frozen", null));
+                case "step" -> when(snapshots.find(TENANT, 550L)).thenReturn(
+                        new DispatchWorkflowSnapshotStore.Snapshot(500L, null, 30L, 301L, 701L, "{}", "frozen", null));
+                case "snapshotVersion" -> when(snapshots.find(TENANT, 550L)).thenReturn(
+                        new DispatchWorkflowSnapshotStore.Snapshot(500L, null, 30L, 300L, 702L, "{}", "frozen", null));
+                case "fencedChild" -> when(snapshots.find(TENANT, 600L)).thenReturn(recoverySnapshot(500L, "frozen", "restart"));
+                case "fencedParent" -> when(snapshots.find(TENANT, 550L)).thenReturn(recoverySnapshot(500L, "frozen", "restart"));
+                case "ordinaryDelivery" -> child.setResumeMode(null);
+                case "restart" -> child.setResumeMode("COMMENT_REWORK");
+                case "forwardPointer" -> child.setResumeFromDispatchId(650L);
+                case "selfPointer" -> child.setResumeFromDispatchId(600L);
+                case "missingAgent" -> child.setAgentId(null);
+                case "missingVersion" -> child.setAgentVersionId(null);
+                case "wrongParentId" -> parent.setId(551L);
+                case "legacyWithoutSnapshots" -> org.springframework.test.util.ReflectionTestUtils.setField(assembler, "workflowSnapshots", null);
+                default -> fail(scenario);
+            }
+
+            var refs = assembler.assemble(fixture.receiver(), version()).getTeammates().get(0).getArtifacts();
+
+            assertEquals(List.of("oss://b/final"),
+                    refs.stream().map(TaskArtifactRef::getOssRef).toList(), scenario);
+        }
+    }
+
+    private record RecoveryHandoffFixture(DispatchDO receiver, DispatchDO resumed, DispatchDO parent,
+            DispatchWorkflowSnapshotStore snapshots) {}
+
+    private RecoveryHandoffFixture recoveryHandoffFixture() {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(200L); workitem.setTenantId(TENANT); workitem.setTitle("t");
+        when(workitemDao.findById(200L)).thenReturn(workitem);
+        DispatchDO receiver = dispatch();
+        receiver.setId(900L);
+        receiver.setDeliverySourceDispatchId(600L);
+        DispatchDO resumed = recoveryPeer(600L);
+        resumed.setStatus("SUCCEEDED");
+        resumed.setResumeMode("RECOVERY");
+        resumed.setResumeFromDispatchId(550L);
+        DispatchDO parent = recoveryPeer(550L);
+        when(dispatchDao.findById(600L)).thenReturn(resumed);
+        when(dispatchDao.findById(550L)).thenReturn(parent);
+        when(artifactDao.listByDispatch(TENANT, 600L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/final.md", "oss://b/final")));
+        when(artifactDao.listByDispatch(TENANT, 550L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/analysis.md", "oss://b/analysis")));
+        var snapshots = mock(DispatchWorkflowSnapshotStore.class);
+        when(snapshots.find(TENANT, 600L)).thenReturn(recoverySnapshot(500L, "frozen", null));
+        when(snapshots.find(TENANT, 550L)).thenReturn(recoverySnapshot(500L, "frozen", null));
+        org.springframework.test.util.ReflectionTestUtils.setField(assembler, "workflowSnapshots", snapshots);
+        return new RecoveryHandoffFixture(receiver, resumed, parent, snapshots);
+    }
+
+    private DispatchDO recoveryPeer(long id) {
+        DispatchDO peer = new DispatchDO();
+        peer.setId(id); peer.setTenantId(TENANT); peer.setWorkitemId(200L);
+        peer.setAgentId(700L); peer.setAgentVersionId(701L); peer.setStatus("CANCELED");
+        return peer;
+    }
+
+    private DispatchWorkflowSnapshotStore.Snapshot recoverySnapshot(long round, String sha, String fence) {
+        return new DispatchWorkflowSnapshotStore.Snapshot(round, null, 30L, 300L, 701L, "{}", sha, fence);
+    }
+
+    @Test
     void deliverySourceIsIndependentFromNewWorkerSessionResumeSource() {
         WorkitemDO w = new WorkitemDO();
         w.setId(200L); w.setTenantId(TENANT); w.setTitle("t"); w.setContentMd("c");
@@ -930,6 +1191,22 @@ class PackageContextAssemblerTest {
         assertEquals("previous worker handoff", ctx.getTeammates().get(0).getConclusionMd());
         assertEquals("oss://b/handoff.md", ctx.getTeammates().get(0).getArtifacts().get(0).getOssRef());
         verify(dispatchDao, never()).findById(650L);
+
+        // A retry's frozen snapshot names its immediate checkpoint predecessor,
+        // while delivery artifacts still belong to the accepted original worker.
+        current.setResumeMode("RECOVERY");
+        current.setIdempotencyKey("continue:650");
+        var snapshots = mock(DispatchWorkflowSnapshotStore.class);
+        when(snapshots.require(current)).thenReturn(new DispatchWorkflowSnapshotStore.Snapshot(
+                650L, 650L, 30L, 300L, 401L, "{}", "frozen-sha", null));
+        org.springframework.test.util.ReflectionTestUtils.setField(assembler, "workflowSnapshots", snapshots);
+
+        PackageContext recovered = assembler.assemble(current, version());
+
+        assertEquals(600L, recovered.getSourceDispatchId(), "manifest must identify the actual artifact predecessor");
+        assertEquals("previous worker handoff", recovered.getTeammates().get(0).getConclusionMd());
+        assertEquals("oss://b/handoff.md", recovered.getTeammates().get(0).getArtifacts().get(0).getOssRef());
+        assertEquals(650L, current.getResumeFromDispatchId(), "artifact selection must not rebind session ownership");
     }
 
     @Test
@@ -1060,6 +1337,137 @@ class PackageContextAssemblerTest {
                 "checkpoint baseline must win before the local-only runtime HEAD");
         assertEquals(localRevision.getOssRef(),
                 ctx.getSourceRevisionArtifacts().get(1).getOssRef());
+
+        current.setDeliverySourceDispatchId(450L);
+        pausedSource.setDeliverySourceDispatchId(450L);
+        when(dispatchDao.findById(450L)).thenReturn(sourceDispatch(450L, "SUCCEEDED", null));
+        ArtifactDO originalDelivery = artifact("artifacts/output/deliverables/runtime-source-revision.json",
+                "oss://delivery/older-head.json");
+        when(artifactDao.listByDispatch(TENANT, 450L)).thenReturn(List.of(originalDelivery));
+        TaskArtifactRef olderCheckpoint = new TaskArtifactRef();
+        olderCheckpoint.setName("checkpoint/3/deliverables/runtime-source-revision.json");
+        olderCheckpoint.setOssRef("oss://checkpoint/older-base.json");
+        when(checkpointService.findRepoRevisionArtifact(TENANT, 450L)).thenReturn(olderCheckpoint);
+
+        PackageContext withDeliveryPredecessor = assembler.assemble(current, version());
+
+        assertEquals(450L, withDeliveryPredecessor.getSourceDispatchId());
+        assertEquals("450", withDeliveryPredecessor.getTeammates().get(0).getDispatchId());
+        assertEquals(checkpointBaseline.getOssRef(),
+                withDeliveryPredecessor.getSourceRevisionArtifacts().get(0).getOssRef(),
+                "delivery lineage must not replace the latest checkpoint materialization baseline");
+        assertTrue(withDeliveryPredecessor.getSourceRevisionArtifacts().stream()
+                .anyMatch(ref -> localRevision.getOssRef().equals(ref.getOssRef())));
+    }
+
+    @Test
+    void authoritativeDeliverySourceDoesNotParseUnusedOpaqueRestoreKey() {
+        DispatchDO current = recoveryWithDeliverySource("continue:600:restore:550", 450L);
+
+        List<String> warnings = captureWarns(() -> {
+            PackageContext ctx = assembler.assemble(current, version());
+
+            assertEquals(450L, ctx.getSourceDispatchId());
+            assertEquals("450", ctx.getTeammates().get(0).getDispatchId());
+            assertEquals("accepted delivery", ctx.getTeammates().get(0).getConclusionMd());
+            assertEquals(List.of("oss://delivery/accepted.txt"), ctx.getTeammates().get(0)
+                    .getArtifacts().stream().map(TaskArtifactRef::getOssRef).toList());
+            assertEquals(List.of("oss://checkpoint/materialization-base.json", "oss://result/local-head.json"),
+                    ctx.getSourceRevisionArtifacts().stream().map(TaskArtifactRef::getOssRef).toList(),
+                    "recovery still materializes the resume source before the delivery lineage");
+        });
+
+        assertTrue(warnings.isEmpty(), "authoritative delivery source must not parse an unused legacy key: " + warnings);
+    }
+
+    @Test
+    void missingDeliverySourceStillUsesNormalLegacyContinueKey() {
+        DispatchDO current = recoveryWithDeliverySource("continue:600", null);
+
+        List<String> warnings = captureWarns(() -> {
+            PackageContext ctx = assembler.assemble(current, version());
+
+            assertEquals(600L, ctx.getSourceDispatchId());
+            assertEquals("600", ctx.getTeammates().get(0).getDispatchId());
+            assertEquals(List.of("oss://checkpoint/materialization-base.json", "oss://result/local-head.json"),
+                    ctx.getSourceRevisionArtifacts().stream().map(TaskArtifactRef::getOssRef).toList());
+        });
+
+        assertTrue(warnings.isEmpty());
+    }
+
+    @Test
+    void malformedLegacySourceStillWarnsWithoutAuthoritativeDeliverySource() {
+        DispatchDO current = recoveryWithDeliverySource("continue:600:restore:550", null);
+
+        List<String> warnings = captureWarns(() -> {
+            PackageContext ctx = assembler.assemble(current, version());
+
+            assertNull(ctx.getSourceDispatchId());
+            assertTrue(ctx.getTeammates().isEmpty());
+            assertEquals(List.of("oss://checkpoint/materialization-base.json", "oss://result/local-head.json"),
+                    ctx.getSourceRevisionArtifacts().stream().map(TaskArtifactRef::getOssRef).toList());
+        });
+
+        assertEquals(List.of("invalid source dispatch idempotency key ignored key=continue:600:restore:550"), warnings);
+    }
+
+    private DispatchDO recoveryWithDeliverySource(String key, Long deliverySource) {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(200L);
+        workitem.setTenantId(TENANT);
+        when(workitemDao.findById(200L)).thenReturn(workitem);
+        DispatchDO current = dispatch();
+        current.setResumeMode("RECOVERY");
+        current.setResumeFromDispatchId(600L);
+        current.setDeliverySourceDispatchId(deliverySource);
+        current.setIdempotencyKey(key);
+        DispatchDO pausedSource = sourceDispatch(600L, "PAUSED", null);
+        when(dispatchDao.findById(600L)).thenReturn(pausedSource);
+        DispatchDO delivery = sourceDispatch(450L, "SUCCEEDED", null);
+        delivery.setResultSummary("accepted delivery");
+        when(dispatchDao.findById(450L)).thenReturn(delivery);
+        when(artifactDao.listByDispatch(TENANT, 450L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/accepted.txt", "oss://delivery/accepted.txt")));
+        when(artifactDao.listByDispatch(TENANT, 600L)).thenReturn(List.of(
+                artifact("artifacts/output/deliverables/runtime-source-revision.json", "oss://result/local-head.json")));
+        TaskArtifactRef checkpoint = new TaskArtifactRef();
+        checkpoint.setName("checkpoint/7/deliverables/runtime-source-revision.json");
+        checkpoint.setOssRef("oss://checkpoint/materialization-base.json");
+        when(checkpointService.findRepoRevisionArtifact(TENANT, 600L)).thenReturn(checkpoint);
+        return current;
+    }
+
+    private static List<String> captureWarns(Runnable action) {
+        Logger logger = (Logger) LogManager.getLogger(PackageContextAssembler.class);
+        Level previousLevel = logger.getLevel();
+        CapturingAppender appender = new CapturingAppender();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.WARN);
+        try {
+            action.run();
+        } finally {
+            logger.removeAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+        return appender.events.stream().filter(event -> event.getLevel() == Level.WARN)
+                .map(event -> event.getMessage().getFormattedMessage()).toList();
+    }
+
+    private static final class CapturingAppender extends AbstractAppender {
+        private final List<LogEvent> events = new ArrayList<>();
+
+        private CapturingAppender() {
+            super("package-context-source-test", null, PatternLayout.createDefaultLayout(), true,
+                    Property.EMPTY_ARRAY);
+        }
+
+        @Override
+        public void append(LogEvent event) {
+            events.add(event.toImmutable());
+        }
     }
 
     @Test

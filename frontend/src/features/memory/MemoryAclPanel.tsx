@@ -1,6 +1,7 @@
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Form, Input, List, Modal, Popconfirm, Select, Tag, Typography } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Form, Input, List, Modal, Popconfirm, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import type { MemoryAcl } from './api';
 import { useMemoryAclMutation, useMemoryAcls } from './hooks';

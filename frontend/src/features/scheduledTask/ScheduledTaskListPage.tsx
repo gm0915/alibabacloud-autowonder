@@ -7,11 +7,14 @@ import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { TimeCell } from '@/shared/ui/TimeCell';
 import { AiIdentity } from '@/shared/ui/AiIdentity';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { useState } from 'react';
-import { Button, Input, Popconfirm, Segmented, Select, Space, Tabs } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Input, Popconfirm, Segmented, Space, Tabs } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { CloseCircleFilled } from '@ant-design/icons';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { ColumnsType } from 'antd/es/table';
 import { useAuthStore } from '@/shared/auth/store';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
@@ -40,6 +43,7 @@ function createRequestId() {
 type TaskFilters = { status?: ScheduledTaskStatus; squadId?: number; keyword: string };
 
 function ScheduledTasksPanel({ filters, onFiltersChange }: { filters: TaskFilters; onFiltersChange: (patch: Partial<TaskFilters>) => void }) {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('scheduledTask');
   const { status, squadId, keyword } = filters;
   const STATUS_META: Record<ScheduledTaskStatus, { label: string; colorKey: StatusColorKey }> = {
@@ -62,21 +66,26 @@ function ScheduledTasksPanel({ filters, onFiltersChange }: { filters: TaskFilter
   const latestRunByTaskId = new Map(tasks.map((task, index) => [task.id, runQueries[index]?.data?.[0]]));
   const agentName = (id: number) => agents.find((agent) => agent.id === id)?.name || t('labels.agentId', { id });
   const columns: ColumnsType<ScheduledTask> = [
-    { title: t('columns.name'), align: 'left', dataIndex: 'name', width: 260, render: (name: string, record) => (
-      <div style={{ minWidth: 0 }}>
-        <a onClick={() => navigate(`/scheduled-tasks/${record.id}`)}>{name}</a>
-        {record.instructionMd?.trim() ? (
-          <div title={record.instructionMd} style={{ fontSize: 11, color: 'var(--aw-text-3)', maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
-            {record.instructionMd.trim()}
+    { title: t('columns.name'), align: 'left', dataIndex: 'name', width: 260, render: (name: string, record) => isMobile
+      ? <Link to={`/scheduled-tasks/${record.id}`}>{name}</Link>
+      : (
+          <div style={{ minWidth: 0 }}>
+            <EllipsisText tooltip={name}><a onClick={() => navigate(`/scheduled-tasks/${record.id}`)}>{name}</a></EllipsisText>
+            {record.instructionMd?.trim() ? (
+              <div title={record.instructionMd} style={{ fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)', maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
+                {record.instructionMd.trim()}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-      </div>
-    ) },
-    { title: t('columns.status'), dataIndex: 'status', width: 110, render: (value: ScheduledTaskStatus) => <StatusTag dot label={Object.prototype.hasOwnProperty.call(STATUS_META, value) ? STATUS_META[value].label : value} colorKey={Object.prototype.hasOwnProperty.call(STATUS_META, value) ? STATUS_META[value].colorKey : 'gray'} /> },
-    { title: t('labels.agent'), width: 170, dataIndex: 'initialAgentId', render: (id: number) => <AiIdentity name={agentName(id)} avatar icon size="sm" /> },
-    { title: t('columns.nextExecution'), dataIndex: 'nextFireAt', width: 130, render: (value: string | null) => <TimeCell value={value} /> },
-    { title: t('columns.latestResult'), width: 170, render: (_, record) => { const run = latestRunByTaskId.get(record.id); return run ? <span style={{ display: 'inline-flex', alignItems: 'center' }}><RunStatusTag status={run.status} /><TimeCell value={run.finishedAt ?? run.startedAt ?? run.scheduledAt} inline /></span> : record.lastFireAt ? t('list.awaitingResult') : '-'; } },
-    { title: t('columns.actions'), width: 100, render: (_, record) => <Space size={6}><Popconfirm title={t('confirm.runNow')} okText={t('actions.runNow')} cancelText={t('actions.cancel')} disabled={record.status !== 'ACTIVE'} onConfirm={() => accessCommand('READ_WRITE', t('commands.runNow'), () => runNow.mutate({ id: record.id, version: record.version, requestId: createRequestId() }))}><Button aria-label={t('actions.runNow')} size="small" type="text" className="aw-op-btn" icon={<AwStrokeIcon name="play" />} disabled={record.status !== 'ACTIVE'} loading={runNow.isPending} /></Popconfirm><Popconfirm title={t('confirm.deleteTask')} okText={t('actions.confirmDelete')} okButtonProps={{ danger: true }} cancelText={t('actions.cancel')} onConfirm={() => accessCommand('READ_WRITE', t('commands.deleteTask'), () => removeTask.mutate({ id: record.id, version: record.version }))}><Button aria-label={t('actions.delete')} size="small" type="text" className="aw-op-btn aw-op-btn--del" icon={<AwStrokeIcon name="trash" />} loading={removeTask.isPending} /></Popconfirm></Space> },
+        ) },
+    { title: t('columns.status'), align: 'center', dataIndex: 'status', width: 110, render: (value: ScheduledTaskStatus) => <StatusTag dot label={Object.prototype.hasOwnProperty.call(STATUS_META, value) ? STATUS_META[value].label : value} colorKey={Object.prototype.hasOwnProperty.call(STATUS_META, value) ? STATUS_META[value].colorKey : 'gray'} /> },
+    { title: t('labels.agent'), className: 'aw-mobile-meta', width: 170, dataIndex: 'initialAgentId', render: (id: number) => <AiIdentity name={agentName(id)} avatar icon size="sm" /> },
+    { title: t('columns.nextExecution'), className: 'aw-mobile-meta', align: 'center', dataIndex: 'nextFireAt', width: 130, render: (value: string | null) => <TimeCell value={value} /> },
+    { title: t('columns.latestResult'), hidden: isMobile, align: 'center', width: 170, render: (_, record) => {
+      const run = latestRunByTaskId.get(record.id);
+      return run ? <RunStatusTag status={run.status} /> : record.lastFireAt ? t('list.awaitingResult') : '-';
+    } },
+    { title: t('columns.actions'), className: 'aw-mobile-actions', align: 'center', width: 100, render: (_, record) => <Space size={6}><Popconfirm title={t('confirm.runNow')} okText={t('actions.runNow')} cancelText={t('actions.cancel')} disabled={record.status !== 'ACTIVE'} onConfirm={() => accessCommand('READ_WRITE', t('commands.runNow'), () => runNow.mutate({ id: record.id, version: record.version, requestId: createRequestId() }))}><Button aria-label={t('actions.runNow')} size="small" type="text" className="aw-op-btn" icon={<AwStrokeIcon name="play" />} disabled={record.status !== 'ACTIVE'} loading={runNow.isPending} /></Popconfirm><Popconfirm title={t('confirm.deleteTask')} okText={t('actions.confirmDelete')} okButtonProps={{ danger: true }} cancelText={t('actions.cancel')} onConfirm={() => accessCommand('READ_WRITE', t('commands.deleteTask'), () => removeTask.mutate({ id: record.id, version: record.version }))}><Button aria-label={t('actions.delete')} size="small" type="text" className="aw-op-btn aw-op-btn--del" icon={<AwStrokeIcon name="trash" />} loading={removeTask.isPending} /></Popconfirm></Space> },
   ];
   const totalCount = data?.total ?? tasks.length;
   return (
@@ -84,7 +93,7 @@ function ScheduledTasksPanel({ filters, onFiltersChange }: { filters: TaskFilter
       <Toolbar
         left={<>
           <Segmented aria-label={t('list.scopeAria')} options={[{ value: 'ALL', label: t('scope.all') }, { value: 'CREATED', label: t('scope.created'), disabled: currentUserId == null }]} value={scope} onChange={(value) => { setScope(value); setOffset(0); }} />
-          <Input aria-label={t('list.keywordAria')} placeholder={t('list.searchPlaceholder')} prefix={<AwStrokeIcon name="search" />} onPressEnter={(event) => { onFiltersChange({ keyword: (event.target as HTMLInputElement).value }); setOffset(0); }} onChange={(event) => { if (!event.target.value) { onFiltersChange({ keyword: '' }); setOffset(0); } }} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('actions.clearTaskSearch')} /> }} style={{ width: 220 }} />
+          <Input enterKeyHint="search" aria-label={t('list.keywordAria')} placeholder={t('list.searchPlaceholder')} prefix={<AwStrokeIcon name="search" />} onPressEnter={(event) => { onFiltersChange({ keyword: (event.target as HTMLInputElement).value }); setOffset(0); }} onChange={(event) => { if (!event.target.value) { onFiltersChange({ keyword: '' }); setOffset(0); } }} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('actions.clearTaskSearch')} /> }} style={{ width: 220 }} />
           <Select aria-label={t('list.squadFilter')} allowClear placeholder={t('list.squadFilter')} style={{ width: 150 }} value={squadId} onChange={(value) => { onFiltersChange({ squadId: value }); setOffset(0); }} options={(squads?.list ?? []).map((squad) => ({ value: squad.id, label: squad.name }))} />
           <Select aria-label={t('list.statusFilter')} allowClear placeholder={t('list.statusFilter')} style={{ width: 130 }} value={status} onChange={(value) => { onFiltersChange({ status: value }); setOffset(0); }} options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label }))} />
         </>}
@@ -104,7 +113,7 @@ function ScheduledTasksPanel({ filters, onFiltersChange }: { filters: TaskFilter
           />
         }
       >
-        <Table rowKey="id" columns={columns} dataSource={tasks} loading={isLoading} pagination={false} />
+        <Table mobileOpen={record => navigate(`/scheduled-tasks/${record.id}`)} rowKey="id" columns={columns} dataSource={tasks} loading={isLoading} pagination={false} tableLayout="fixed" scroll={{ x: 940 }} />
       </TableCard>
     </>
   );

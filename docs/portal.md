@@ -24,15 +24,18 @@ GitHub 可能延迟调度。公开仓库连续 60 天无活动时，[GitHub 会�
 
 ## 视频
 
-视频卡片位于 `id="video-library"` 的区域，显示“点击观看”。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
+六张视频卡片位于 `id="video-library"` 区域。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
 
 | 入口 | 播放地址 |
 | --- | --- |
 | 首屏“观看演示”及“产品介绍” | https://cloud.video.taobao.com/vod/fFRE0a0FdIN3AuaujCwPrxqRwYi9r5o5h8QA07CVG24.mp4 |
 | 研发解读 | https://cloud.video.taobao.com/vod/qgydaqVwIdfJmUYDDAfsi3bp8BE1VLZgYqiOWW6MKN8.mp4 |
 | 客户对谈 | https://cloud.video.taobao.com/vod/j1CM_zv4-YuDY4rZQjNDdlNbEdbXUx9j_ZdIlC2aTbg.mp4 |
+| 云栖大会 · 工程实践 | https://cloud.video.taobao.com/vod/4_NbhReuVL29xYT2knbX4QBSlhn94QKHSQvCT65zneQ.mp4 |
+| 云栖大会 · 构建与测评 | https://cloud.video.taobao.com/vod/9q5-YF8rcjPldw8A5zxg2hOSaMa-0vNBNKDo9u8s1Xg.mp4 |
+| 云栖大会 · 流程重构 | https://cloud.video.taobao.com/vod/UWIe3oTLr2ya4NZ_XCBmhW3Ayl_cvpFBvOc9xd_yCKU.mp4 |
 
-更换视频时，更新对应 `<a class="media-card">` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要直接在 HTML 中维护。
+更换视频时，更新对应视频卡片 `a.media-card` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要直接在 HTML 中维护。
 
 播放器使用浏览器原生视频控件，支持暂停、音量、进度和全屏；点击关闭、遮罩或按 Esc 会停止播放并释放视频资源，焦点返回原入口。视频在点击后才加载。弹窗提供“在新窗口打开”链接；保留入口的 `target="_blank" rel="noopener noreferrer"`，以支持修饰键打开和不支持弹窗的浏览器。
 

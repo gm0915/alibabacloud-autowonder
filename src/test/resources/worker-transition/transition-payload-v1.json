@@ -1,0 +1,44 @@
+[
+  {
+    "name": "original",
+    "frame": {
+      "success": true,
+      "resultSummary": "done <node> & 中文",
+      "retryable": false,
+      "checkpointSeq": 1791530186795428001,
+      "workflowPlan": {
+        "z": [
+          3,
+          {
+            "b": "x&y",
+            "a": false
+          }
+        ],
+        "a": null
+      }
+    },
+    "transportPayloadDigest": "2bbde8227106b94611d2cca3afd2d8001842a9da1b94698cd9de7a4005980fd2"
+  },
+  {
+    "name": "unicode-and-numbers",
+    "frame": {
+      "success": false,
+      "error": null,
+      "checkpointSeq": 9223372036854775807,
+      "workflowPlan": {
+        "": 1.0,
+        "😀": 1e+21,
+        "line": "a b",
+        "numbers": [
+          5e-324,
+          -0.0,
+          0,
+          0.001,
+          10000000.0,
+          9007199254740993
+        ]
+      }
+    },
+    "transportPayloadDigest": "ed1a4659852b25043e9893a69315aaf71d4d4709a701001e27bd8595a0f45036"
+  }
+]

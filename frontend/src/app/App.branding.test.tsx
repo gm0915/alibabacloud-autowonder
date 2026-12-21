@@ -1,19 +1,25 @@
 import { createElement } from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { QueryClient } from '@tanstack/react-query';
 import { server } from '@/test/mocks/server';
 import { DEFAULT_BRANDING, type PlatformBranding } from '@/features/platform/brandingApi';
-import '@/shared/i18n';
+import { i18n } from '@/shared/i18n';
 import { App } from './App';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeSwitch } from './mobile/MobileNavigation';
 
-const runtime = vi.hoisted(() => ({ queryClient: null as QueryClient | null }));
+const runtime = vi.hoisted(() => ({ queryClient: null as QueryClient | null, shell: false }));
 
 vi.mock('./router', () => ({ router: {} }));
 vi.mock('./favicon', () => ({ compactFavicon: vi.fn(async (url: string) => url) }));
 vi.mock('react-router-dom', () => ({
-  RouterProvider: () => createElement('div', { 'data-testid': 'app-router' }),
+  RouterProvider: () => {
+    const { isMobile } = useDisplayMode();
+    return createElement('div', { 'data-testid': 'app-router', className: runtime.shell ? 'aw-shell' : undefined }, runtime.shell && isMobile ? createElement(DisplayModeSwitch) : null);
+  },
 }));
 vi.mock('@/shared/theme/AppearanceProvider', () => ({
   AppearanceProvider: ({ accent, children }: { accent: string; children?: React.ReactNode }) =>
@@ -51,10 +57,66 @@ function brandingEnvelope(data: PlatformBranding) {
 let releaseBranding: (() => void) | null = null;
 
 describe('App branding gate', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
   beforeEach(() => {
     runtime.queryClient?.clear();
     document.title = '';
     releaseBranding = null;
+    runtime.shell = false;
+    useAuthStore.getState().clear();
+    localStorage.clear();
+  });
+
+  it.each([[320, 'zh-CN'], [390, 'zh-CN'], [844, 'zh-CN'], [320, 'en-US'], [390, 'en-US'], [844, 'en-US']] as const)('keeps an independent recovery control reversible at %ipx in %s inside the clipped shell', async (width, locale) => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    const originalMedia = window.matchMedia;
+    const media = originalMedia('(max-width: 767px)');
+    const stub = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media, matches: query === '(max-width: 767px)' && width <= 767 }));
+    await i18n.changeLanguage(locale);
+    runtime.shell = true;
+    localStorage.setItem('autowonder.ui.layout.user.anonymous', 'desktop');
+    try {
+      render(createElement(App));
+      await screen.findByTestId('app-router');
+      const recovery = document.querySelector('.aw-standalone-display-mode') as HTMLElement;
+      expect(recovery).toBeVisible();
+      expect(recovery).toHaveAttribute('data-compact-recovery', 'true');
+      await userEvent.click(within(recovery).getByRole('button', { name: i18n.t('mobile:mode.switchMobile') }));
+      expect(document.documentElement).toHaveAttribute('data-ui-layout', 'mobile');
+      expect(recovery).not.toHaveAttribute('data-compact-recovery');
+      await userEvent.click(within(screen.getByTestId('app-router')).getByRole('button', { name: i18n.t('mobile:mode.switchDesktop') }));
+      expect(document.documentElement).toHaveAttribute('data-ui-layout', 'desktop');
+      expect(recovery).toHaveAttribute('data-compact-recovery', 'true');
+      expect(within(screen.getByTestId('app-router')).queryByRole('button', { name: i18n.t('mobile:mode.switchMobile') })).not.toBeInTheDocument();
+      await userEvent.click(within(recovery).getByRole('button', { name: i18n.t('mobile:mode.switchMobile') }));
+      expect(document.documentElement).toHaveAttribute('data-ui-layout', 'mobile');
+    } finally {
+      stub.mockRestore();
+      await i18n.changeLanguage('zh-CN');
+      localStorage.removeItem('autowonder.ui.layout.user.anonymous');
+    }
+  });
+
+  it('keeps a single icon switch reversible outside the app shell on a mobile browser', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    render(createElement(App));
+    await screen.findByTestId('app-router');
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '切换为电脑版' }).textContent).toBe('');
+    await userEvent.click(screen.getByRole('button', { name: '切换为电脑版' }));
+    expect(document.documentElement).toHaveAttribute('data-ui-layout', 'desktop');
+    await userEvent.click(screen.getByRole('button', { name: '切换为手机版' }));
+    expect(document.documentElement).toHaveAttribute('data-ui-layout', 'mobile');
+  });
+
+  it.each([true, false])('omits the switch for desktop browsers with shell=%s', async shell => {
+    runtime.shell = shell;
+    localStorage.setItem('autowonder.ui.layout.user.anonymous', 'mobile');
+    render(createElement(App));
+    await screen.findByTestId('app-router');
+    expect(document.documentElement).toHaveAttribute('data-ui-layout', 'desktop');
+    expect(screen.queryByRole('button', { name: /切换为/ })).not.toBeInTheDocument();
+    expect(document.querySelector('.aw-standalone-display-mode')).toBeNull();
   });
 
   it('holds a neutral bootstrap screen until the branding request resolves', async () => {

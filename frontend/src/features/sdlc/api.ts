@@ -14,6 +14,8 @@ export interface SdlcTemplate {
   isDefault: number;
   entryStepId: SdlcId | null;
   version: number;
+  /** Latest recorded content version number; null until the flow has any version row. */
+  contentVersionNo?: number | null;
   gmtCreate: string;
   steps: SdlcStep[];
   /** Non-deleted step count; the list endpoint returns this instead of steps. */
@@ -181,6 +183,158 @@ export async function deleteStep(sdlcId: SdlcId, stepId: SdlcId): Promise<void> 
 
 export async function reorderSteps(sdlcId: SdlcId, stepIds: SdlcId[]): Promise<void> {
   await apiClient.put(`/api/sdlcs/${sdlcId}/steps/reorder`, { stepIds });
+}
+
+// --- Content version history ---
+
+export type SdlcVersionChangeType =
+  | 'CREATE' | 'BASELINE' | 'UPDATE_INFO' | 'ADD_STEP'
+  | 'UPDATE_STEP' | 'DELETE_STEP' | 'REORDER_STEPS' | 'ROLLBACK'
+  | 'ENABLE' | 'DISABLE';
+
+export type SdlcVersionChangeSource = 'MANUAL' | 'AI_GEN';
+
+export interface SdlcVersionSummary {
+  id: number;
+  versionNo: number;
+  changeType: SdlcVersionChangeType;
+  changeSource?: SdlcVersionChangeSource | null;
+  parentSdlcId?: number | null;
+  parentVersionNo?: number | null;
+  changeSummary: string | null;
+  statusAtCapture: 'DRAFT' | 'ENABLED' | 'DISABLED';
+  creatorId: number | null;
+  creatorName: string | null;
+  gmtCreate: string;
+  current: boolean;
+}
+
+export interface SdlcStepSnapshot {
+  stepOrder: number;
+  name: string;
+  kind: string | null;
+  instructionMd: string | null;
+  checklistJson: string | null;
+  gatePolicyJson: string | null;
+  required: boolean | null;
+  timeoutSeconds: number | null;
+  retryBudget: number | null;
+  code: string | null;
+  handlerType: string | null;
+  handlerRoleRef: string | null;
+  statusOnEnterCode: string | null;
+  onSuccess: string | null;
+  onFail: string | null;
+}
+
+export interface SdlcVersionConfiguration {
+  name: string;
+  description: string | null;
+  workType: string | null;
+  stageTimingEnabled: boolean;
+  status: string;
+  steps: SdlcStepSnapshot[];
+}
+
+export interface SdlcVersionDetail extends SdlcVersionSummary {
+  configuration: SdlcVersionConfiguration;
+}
+
+export async function listSdlcVersions(
+  id: SdlcId,
+  params: { page: number; size: number },
+): Promise<PageResult<SdlcVersionSummary>> {
+  const resp = await apiClient.get<PageResult<SdlcVersionSummary>>(`/api/sdlcs/${id}/versions`, { params });
+  return resp.data;
+}
+
+/**
+ * Walks every version page so the diff picker can offer any two versions; the server caps a
+ * page at 50 rows.
+ */
+export async function listAllSdlcVersions(id: SdlcId): Promise<SdlcVersionSummary[]> {
+  const byNo = new Map<number, SdlcVersionSummary>();
+  let page = 1;
+  for (;;) {
+    const result = await listSdlcVersions(id, { page, size: 50 });
+    const sizeBefore = byNo.size;
+    for (const row of result.list) byNo.set(row.versionNo, row);
+    if (result.list.length === 0 || byNo.size === sizeBefore || byNo.size >= result.total) {
+      break;
+    }
+    page += 1;
+  }
+  return Array.from(byNo.values()).sort((a, b) => b.versionNo - a.versionNo);
+}
+
+export async function getSdlcVersion(id: SdlcId, versionNo: number): Promise<SdlcVersionDetail> {
+  const resp = await apiClient.get<SdlcVersionDetail>(`/api/sdlcs/${id}/versions/${versionNo}`);
+  return resp.data;
+}
+
+export async function rollbackSdlc(id: SdlcId, versionNo: number): Promise<SdlcTemplate> {
+  const resp = await apiClient.post<SdlcTemplate>(`/api/sdlcs/${id}/rollback`, { versionNo });
+  return resp.data;
+}
+
+// --- Version diff / export / import ---
+
+export type SdlcStepDiffStatus = 'ADDED' | 'REMOVED' | 'CHANGED' | 'UNCHANGED';
+
+export interface SdlcDiffFieldChange {
+  field: string;
+  baseValue: string | null;
+  targetValue: string | null;
+}
+
+export interface SdlcStepDiff {
+  status: SdlcStepDiffStatus;
+  name: string | null;
+  baseStepOrder: number | null;
+  targetStepOrder: number | null;
+  orderChanged: boolean;
+  changes: SdlcDiffFieldChange[];
+}
+
+export interface SdlcVersionDiff {
+  baseVersionNo: number;
+  targetVersionNo: number;
+  metaChanges: SdlcDiffFieldChange[];
+  steps: SdlcStepDiff[];
+  addedCount: number;
+  removedCount: number;
+  changedCount: number;
+  unchangedCount: number;
+  identical: boolean;
+}
+
+export async function diffSdlcVersions(
+  id: SdlcId,
+  base: number,
+  target: number,
+): Promise<SdlcVersionDiff> {
+  const resp = await apiClient.get<SdlcVersionDiff>(`/api/sdlcs/${id}/versions/diff`, {
+    params: { base, target },
+  });
+  return resp.data;
+}
+
+export const SDLC_EXPORT_FORMAT = 'autowonder.sdlc.export';
+
+export interface SdlcExportPayload {
+  format: string;
+  formatVersion: number;
+  configuration: SdlcVersionConfiguration;
+}
+
+export async function exportSdlc(id: SdlcId): Promise<SdlcExportPayload> {
+  const resp = await apiClient.get<SdlcExportPayload>(`/api/sdlcs/${id}/export`);
+  return resp.data;
+}
+
+export async function importSdlc(payload: SdlcExportPayload): Promise<SdlcTemplate> {
+  const resp = await apiClient.post<SdlcTemplate>('/api/sdlcs/import', payload);
+  return resp.data;
 }
 
 // --- Squad Template Gallery ---

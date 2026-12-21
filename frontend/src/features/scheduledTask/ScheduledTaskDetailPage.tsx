@@ -1,11 +1,14 @@
 import { formatDateTime, formatNumber } from '@/shared/i18n/format';
 import { Trans, useTranslation } from 'react-i18next';
+import { DetailDock, DetailTopAction } from '@/shared/ui/MobileDetail';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
 import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { AiIdentity } from '@/shared/ui/AiIdentity';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { Button, Dropdown, Modal, Popconfirm, Spin, Typography } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -37,6 +40,7 @@ function requestId() { return typeof crypto !== 'undefined' && crypto.randomUUID
 function pick(map: Record<string, string>, code: string | null | undefined) { return code && Object.prototype.hasOwnProperty.call(map, code) ? map[code] : code ?? '-'; }
 
 export function ScheduledTaskDetailPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('scheduledTask');
   const misfires: Record<string, string> = { SKIP_ALL: t('misfire.skipAll'), FIRE_LATEST: t('misfire.fireLatest'), FIRE_ALL: t('misfire.fireAll') };
   const overlaps: Record<string, string> = { SKIP: t('overlap.skip'), QUEUE: t('overlap.queue'), ALLOW: t('overlap.allow') };
@@ -96,14 +100,14 @@ export function ScheduledTaskDetailPage() {
     const summary = run.resultSummary?.split('\n').find((line) => line.trim())?.trim();
     return summary ? <span className="aw-sched-reason" title={summary}>{summary}</span> : '-';
   };
-  const columns = [
-    { title: t('columns.run'), render: (_: unknown, run: ScheduledTaskRun) => <Link className="aw-sched-run" to={runLink(run)} onClick={(event) => event.stopPropagation()}>{t('labels.runId', { id: run.id })}</Link> },
-    { title: t('columns.status'), dataIndex: 'status', render: (status: string) => <RunStatusTag status={status} /> },
-    { title: t('columns.trigger'), dataIndex: 'triggerType', render: (code: string) => pick(triggers, code) },
-    { title: t('columns.scheduledAt'), dataIndex: 'scheduledAt', render: (value: string | null) => <span className="aw-sched-tnum">{formatTime(value)}</span> },
-    { title: t('columns.startedAt'), dataIndex: 'startedAt', render: (value: string | null) => <span className="aw-sched-tnum">{formatTime(value)}</span> },
-    { title: t('columns.duration'), render: (_: unknown, run: ScheduledTaskRun) => <span className="aw-sched-tnum">{runDuration(run) ?? EMPTY}</span> },
-    { title: t('columns.result'), render: (_: unknown, run: ScheduledTaskRun) => runResult(run) },
+  const columns: ColumnsType<ScheduledTaskRun> = [
+    { title: t('columns.run'), align: 'center', render: (_: unknown, run: ScheduledTaskRun) => <Link className="aw-sched-run" to={runLink(run)} onClick={(event) => event.stopPropagation()}>{t('labels.runId', { id: run.id })}</Link> },
+    { title: t('columns.status'), align: 'center', dataIndex: 'status', render: (status: string) => <RunStatusTag status={status} /> },
+    { title: t('columns.trigger'), align: 'center', dataIndex: 'triggerType', render: (code: string) => pick(triggers, code) },
+    { title: t('columns.scheduledAt'), className: 'aw-mobile-meta', align: 'center', dataIndex: 'scheduledAt', render: (value: string | null) => <span className="aw-sched-tnum">{formatTime(value)}</span> },
+    { title: t('columns.startedAt'), hidden: isMobile, align: 'center', dataIndex: 'startedAt', render: (value: string | null) => <span className="aw-sched-tnum">{formatTime(value)}</span> },
+    { title: t('columns.duration'), hidden: isMobile, align: 'center', render: (_: unknown, run: ScheduledTaskRun) => <span className="aw-sched-tnum">{runDuration(run) ?? EMPTY}</span> },
+    { title: t('columns.result'), hidden: isMobile, render: (_: unknown, run: ScheduledTaskRun) => runResult(run) },
   ];
   const completed = healthRuns.data?.completed30d ?? 0;
   const rate = completed ? Math.round((healthRuns.data!.success30d * 100) / completed) : null;
@@ -123,18 +127,22 @@ export function ScheduledTaskDetailPage() {
       <StatusTag dot label={pick(statuses, data.status)} colorKey={Object.prototype.hasOwnProperty.call(STATUS_COLOR, data.status) ? STATUS_COLOR[data.status] : 'gray'} />
       <span className="aw-sched-tid">{t('detail.taskId', { id: data.id })}</span>
       <span className="aw-sched-ops">
-        <Button icon={<AwStrokeIcon name="edit" />} onClick={() => navigate(`/scheduled-tasks/${id}/edit`)}>{t('actions.edit')}</Button>
-        {data.status === 'ACTIVE'
-          ? <Button icon={<AwStrokeIcon name="pause" />} onClick={() => accessCommand('READ_WRITE', t('actions.pauseFuture'), () => taskTransition.mutate('pause'))}>{t('actions.pauseFuture')}</Button>
-          : <Button icon={<AwStrokeIcon name="play" />} onClick={() => accessCommand('READ_WRITE', t('commands.enableFuture'), () => taskTransition.mutate('enable'))}>{t('actions.enable')}</Button>}
-        <Button type="primary" icon={<AwStrokeIcon name="play" />} disabled={data.status !== 'ACTIVE'} onClick={() => accessCommand('READ_WRITE', t('commands.runNow'), () => setConfirmRun(true))}>{t('actions.runNow')}</Button>
-        <Popconfirm open={deleteOpen} onOpenChange={(open) => { if (!open) setDeleteOpen(false); }} title={t('confirm.deleteTask')} okText={t('actions.confirmDelete')} okButtonProps={{ danger: true }} cancelText={t('actions.cancel')} onCancel={() => setDeleteOpen(false)} onConfirm={() => { setDeleteOpen(false); accessCommand('READ_WRITE', t('commands.deleteTask'), () => removeTask.mutate({ id, version: data.version }, { onSuccess: () => navigate('/scheduled-tasks') })); }}>
-          <span>
-            <Dropdown trigger={['click']} menu={{ items: [{ key: 'delete', danger: true, icon: <AwStrokeIcon name="trash" />, label: t('actions.deleteTask'), onClick: () => setDeleteOpen(true) }] }}>
-              <Button className="aw-sched-more" aria-label={t('actions.more')} aria-haspopup="menu" icon={<AwStrokeIcon name="more" />} loading={removeTask.isPending} />
-            </Dropdown>
-          </span>
-        </Popconfirm>
+        <DetailDock>
+          <Button icon={<AwStrokeIcon name="edit" />} onClick={() => navigate(`/scheduled-tasks/${id}/edit`)}>{t('actions.edit')}</Button>
+          {data.status === 'ACTIVE'
+            ? <Button loading={taskTransition.isPending} aria-label={t('actions.pauseFuture')} icon={<AwStrokeIcon name="pause" />} onClick={() => accessCommand('READ_WRITE', t('actions.pauseFuture'), () => taskTransition.mutate('pause'))}>{t(isMobile ? 'actions.pause' : 'actions.pauseFuture')}</Button>
+            : <Button loading={taskTransition.isPending} icon={<AwStrokeIcon name="play" />} onClick={() => accessCommand('READ_WRITE', t('commands.enableFuture'), () => taskTransition.mutate('enable'))}>{t('actions.enable')}</Button>}
+          <Button type="primary" icon={!isMobile && <AwStrokeIcon name="play" />} disabled={data.status !== 'ACTIVE'} onClick={() => accessCommand('READ_WRITE', t('commands.runNow'), () => setConfirmRun(true))}>{t('actions.runNow')}</Button>
+        </DetailDock>
+        <DetailTopAction>
+          <Popconfirm open={deleteOpen} onOpenChange={(open) => { if (!open) setDeleteOpen(false); }} title={t('confirm.deleteTask')} okText={t('actions.confirmDelete')} okButtonProps={{ danger: true }} cancelText={t('actions.cancel')} onCancel={() => setDeleteOpen(false)} onConfirm={() => { setDeleteOpen(false); accessCommand('READ_WRITE', t('commands.deleteTask'), () => removeTask.mutate({ id, version: data.version }, { onSuccess: () => navigate('/scheduled-tasks') })); }}>
+            <span>
+              <Dropdown trigger={['click']} menu={{ items: [{ key: 'delete', danger: true, icon: <AwStrokeIcon name="trash" />, label: t('actions.deleteTask'), onClick: () => setDeleteOpen(true) }] }}>
+                <Button type={isMobile ? 'text' : 'default'} className="aw-sched-more" aria-label={t('actions.more')} aria-haspopup="menu" icon={<AwStrokeIcon name="more" />} loading={removeTask.isPending} />
+              </Dropdown>
+            </span>
+          </Popconfirm>
+        </DetailTopAction>
       </span>
     </div>
     <div className="aw-sched-meta">

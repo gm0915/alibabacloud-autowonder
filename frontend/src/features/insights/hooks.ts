@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { getInsightMetrics, getInsightAudit, getInsightWorkers, getHumanAgentParticipation, getHumanAgentSlowTail, forceRefreshParticipation } from './api';
+import { getInsightMetrics, getInsightAudit, getInsightWorkers, getHumanAgentParticipation, getHumanAgentSlowTail, forceRefreshParticipation, getInsightsWorkHours } from './api';
+import { updateSettings } from '@/features/settings/api';
 import type { TimeRange } from './types';
 
 export function useInsightMetrics(workerId: number | undefined, timeRange: TimeRange, enabled = true) {
@@ -50,6 +51,36 @@ export function useHumanAgentSlowTail(startDate: string, endDate: string, workTy
     queryKey: ['human-agent-slow-tail', startDate, endDate, workType],
     queryFn: () => getHumanAgentSlowTail({ startDate, endDate, workType }),
     staleTime: 10 * 60 * 1000,
+  });
+}
+
+export function useInsightsWorkHours() {
+  return useQuery({
+    queryKey: ['insights', 'work-hours'],
+    queryFn: getInsightsWorkHours,
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+export function useUpdateWorkHours() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (values: { workStart: string; workEnd: string; timezone?: string }) => {
+      const items = [
+        { key: 'work_start', valueJson: values.workStart, secret: false },
+        { key: 'work_end', valueJson: values.workEnd, secret: false },
+      ];
+      if (values.timezone) {
+        items.push({ key: 'work_timezone', valueJson: values.timezone, secret: false });
+      }
+      return updateSettings('INSIGHTS_WORK_HOURS', items);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['insights', 'work-hours'] });
+      queryClient.invalidateQueries({ queryKey: ['human-agent-participation'] });
+      queryClient.invalidateQueries({ queryKey: ['human-agent-slow-tail'] });
+      queryClient.invalidateQueries({ queryKey: ['dashboard-pipeline-health'] });
+    },
   });
 }
 

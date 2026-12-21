@@ -59,22 +59,32 @@ describe('platform and about language boundaries', () => {
     await userEvent.clear(name); await userEvent.type(name, rawName);
     const domain = screen.getByLabelText('部署域名'); await userEvent.clear(domain); await userEvent.type(domain, 'https://raw.example/+?a=1');
     await waitFor(() => expect(screen.getByRole('radio', { name: '海洋蓝' })).toBeEnabled()); await userEvent.click(screen.getByText('海洋蓝'));
-    const color = screen.getByLabelText('选择主色'); expect(color).toHaveValue('#2563eb');
+    const color = screen.getByRole('button', { name: '自定义颜色' });
+    expect(screen.getByRole('status', { name: 'RGB' })).toHaveTextContent(/^37, 99, 235$/);
     await userEvent.click(screen.getByRole('tab', { name: '消息渠道' }));
     const secret = screen.getByLabelText('通知 AppSecret'); await userEvent.type(secret, ' raw/+秘密 ');
     const show = screen.getByRole('button', { name: '显示密钥' }); show.focus(); await userEvent.keyboard('{Enter}'); expect(secret).toHaveAttribute('type', 'text');
     await language('en-US');
-    expect(screen.getByRole('heading', { name: 'Platform configuration' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to Workspaces' })).toHaveTextContent(/^Back$/);
     expect(screen.getByRole('tab', { name: 'Message channels' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: 'Switch' })).toBeInTheDocument();
     expect(screen.getByLabelText('Notification AppSecret')).toBe(secret); expect(secret).toHaveValue(' raw/+秘密 ');
     screen.getByRole('button', { name: 'Hide secret' }).focus(); await userEvent.keyboard(' '); expect(secret).toHaveAttribute('type', 'password');
     await userEvent.click(screen.getByRole('tab', { name: 'Brand and theme' }));
     expect(screen.getByLabelText('Platform name')).toBe(name); expect(name).toHaveValue(rawName); expect(domain).toHaveValue('https://raw.example/+?a=1');
-    expect(screen.getByRole('radio', { name: 'Ocean blue' })).toBeChecked(); expect(color).toHaveValue('#2563eb');
+    expect(screen.getByRole('radio', { name: 'Ocean blue' })).toBeChecked();
+    expect(screen.getByRole('button', { name: 'Custom color' })).toBe(color);
+    expect(screen.getByRole('status', { name: 'RGB' })).toHaveTextContent(/^37, 99, 235$/);
     expect(THEME_PRESETS.map(p => [p.key, p.primaryColor])).toEqual([
       ['alicloud-blue', '#0064C8'], ['aliyun-orange', '#f97316'], ['ocean-blue', '#2563eb'], ['jade-green', '#059669'], ['indigo', '#4f46e5'], ['rose', '#e11d48'], ['cyan', '#0891b2'], ['amber', '#d97706'], ['violet', '#7c3aed'], ['graphite', '#374151'], ['teal', '#0f766e'],
+      ['terracotta', '#ae5741'], ['burgundy', '#a45469'], ['plum', '#876389'],
+      ['slate-blue', '#5a728c'], ['pine-green', '#478167'], ['olive', '#727a41'],
+      ['cocoa', '#876952'], ['midnight-blue', '#47709b'], ['antique-gold', '#927020'],
     ]);
-    for (const label of ['Default', 'Aliyun orange', 'Ocean blue', 'Jade green', 'Indigo', 'Rose', 'Cyan', 'Amber', 'Violet', 'Graphite', 'Teal']) expect(screen.getByRole('radio', { name: label })).toBeInTheDocument();
+    for (const label of [
+      'Default', 'Orange', 'Ocean blue', 'Jade green', 'Indigo', 'Rose', 'Cyan', 'Amber', 'Violet', 'Graphite', 'Teal',
+      'Terracotta', 'Burgundy', 'Plum', 'Slate blue', 'Pine green', 'Olive', 'Cocoa', 'Ink blue', 'Antique gold',
+    ]) expect(screen.getByRole('radio', { name: label })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('tab', { name: 'Platform administrators' }));
     expect(await screen.findByRole('columnheader', { name: 'Administrator' })).toBeInTheDocument();
     await language('zh-CN'); expect(screen.getByRole('columnheader', { name: '管理员' })).toBeInTheDocument();
@@ -179,7 +189,7 @@ describe('platform and about language boundaries', () => {
     await userEvent.clear(name); await userEvent.type(name, rawName); await userEvent.click(screen.getByRole('button', { name: /保存配置/ })); await waitFor(() => expect(release).toBeDefined());
     await language('en-US'); expect(screen.getByRole('button', { name: 'Save configuration' })).toBeInTheDocument(); await act(async () => { release(); });
     await waitFor(() => expect(success).toHaveBeenCalledWith('Platform configuration saved'));
-    expect(payload).toMatchObject({ platformName: rawName, themeKey: 'aliyun-orange', primaryColor: '#f97316' });
+    expect(payload).toMatchObject({ platformName: rawName, themeKey: 'alicloud-blue', primaryColor: '#0064C8' });
     expect(payload).not.toHaveProperty('appSecret');
   });
   it('updates every about step while retaining nodes, raw version, and decorative accessibility', async () => {
@@ -187,7 +197,7 @@ describe('platform and about language boundaries', () => {
     await language('en-US'); expect(screen.getByRole('region', { name: 'About the platform' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Automated software product delivery platform' })).toBeInTheDocument();
     expect(screen.getAllByRole('listitem')).toEqual(nodes);
-    expect(nodes.map(item => item.textContent)).toEqual(['Requirement clarification', 'Start', 'Development', 'Verification', 'Review', 'Deployment', 'Testing', 'Delivery']);
+    expect(nodes.map(item => item.textContent)).toEqual(['Requirement clarification', 'Start', 'Development', 'Verification', 'Review', 'Testing', 'Deployment', 'Delivery']);
     expect(screen.getByText('Continuous iteration')).toBeInTheDocument(); expect(screen.getByText('raw+version')).toBeInTheDocument(); expect(screen.queryByRole('img')).not.toBeInTheDocument();
     await language('zh-CN'); expect(screen.getAllByRole('listitem')).toEqual(nodes); expect(nodes[0]).toHaveTextContent('需求澄清');
   });
@@ -195,15 +205,15 @@ describe('platform and about language boundaries', () => {
 
 // Regression: AntD's default informational/error/confirmation icons expose English role names.
 describe('platform decorative alert and confirmation icons', () => {
-  it('keeps branding and administrator information icons decorative in both languages', async () => {
+  it('omits the introductory notices on the branding and administrator tabs in both languages', async () => {
     mount(<BrandingConfigPage />);
     await waitFor(() => expect(screen.getByLabelText('平台名称')).toHaveValue('AutoWonder'));
     for (const locale of ['zh-CN', 'en-US']) {
       await language(locale);
-      expect.soft(within(screen.getByRole('alert')).queryByRole('img')).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole('tab', { name: locale === 'zh-CN' ? '平台管理员' : 'Platform administrators' }));
       await screen.findByText('raw other');
-      expect.soft(within(screen.getByRole('alert')).queryByRole('img')).not.toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
       await userEvent.click(screen.getByRole('tab', { name: locale === 'zh-CN' ? '品牌与主题' : 'Brand and theme' }));
     }
   });

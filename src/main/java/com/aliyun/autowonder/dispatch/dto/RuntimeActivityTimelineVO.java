@@ -10,6 +10,8 @@ import java.util.List;
 @Setter
 public class RuntimeActivityTimelineVO {
     private Long dispatchId;
+    private Long nextBeforeId;
+    private List<Long> omittedPayloadEventIds = new ArrayList<>();
     private List<Activity> activities = new ArrayList<>();
 
     @Getter

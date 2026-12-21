@@ -76,7 +76,7 @@ public class WorkitemCliDownloadTokenService {
     public WorkitemCliDownloadTokenVO mint(McpAccessTokenService.Principal principal, long workitemId) {
         if (principal.executionScope() == null) return mint(principal.credentialType(), principal.userId(), workitemId);
         if (conversationTokens == null) throw new BizException(ErrorCode.UNAUTHORIZED);
-        var verified = conversationTokens.validateExecution(principal.userId(), principal.workspaceId(), principal.executionScope());
+        var verified = conversationTokens.validateExecution(principal);
         if (!verified.accessLevel().allows(WorkspaceAccessLevel.READ_ONLY)) throw new BizException(ErrorCode.NO_PERMISSION);
         return mintInternal(principal.credentialType(), principal.userId(), workitemId, verified);
     }

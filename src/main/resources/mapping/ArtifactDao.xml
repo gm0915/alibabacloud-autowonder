@@ -85,6 +85,14 @@
           AND workitem_id = #{sourceId} AND id = #{id}
         LIMIT 1
     </select>
+    <select id="listDocumentsForUpdate" databaseId="autowonder-legacy" resultMap="artifactMap">
+        SELECT <include refid="cols"/> FROM artifact WHERE tenant_id=#{tenantId} AND #{sourceType}='WORKITEM'
+        AND workitem_id=#{sourceId} AND type=#{type} ORDER BY id FOR UPDATE
+    </select>
+    <select id="listDocumentsForUpdate" resultMap="artifactMap">
+        SELECT <include refid="cols"/> FROM artifact WHERE tenant_id=#{tenantId} AND source_type=#{sourceType}
+        AND workitem_id=#{sourceId} AND type=#{type} ORDER BY id FOR UPDATE
+    </select>
     <select id="listBySource" databaseId="autowonder-source-aware" resultMap="artifactMap">
         SELECT <include refid="cols"/> FROM artifact
         WHERE tenant_id = #{tenantId} AND source_type = #{sourceType}
@@ -145,7 +153,7 @@
         LIMIT #{limit} OFFSET #{offset}
     </select>
 
-    <update id="markExternalExposed">
+    <update id="markExternalExposedChecked">
         UPDATE artifact SET external_exposed = 1, external_share_ref = #{externalShareRef}
         WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId} AND id = #{id}
           AND external_share_ref IS NULL

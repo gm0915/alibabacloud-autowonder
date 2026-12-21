@@ -1,6 +1,7 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useTranslation } from 'react-i18next';
 import { formatMinutes } from '@/shared/lib/duration';
-import { Alert, Button, Empty, Modal, Spin } from 'antd';
+import { Alert, Button, Drawer, Empty, Modal, Spin } from 'antd';
 import type { KpiKey } from './KpiRow';
 import type { CompletedWorkitem, RunningWorkitem, TodayCreatedWorkitem } from './api';
 import { useRunningWorkitems, useTodayCompleted, useTodayCreatedWorkitems, useWeekCompleted } from './hooks';
@@ -26,6 +27,7 @@ const SCOPES = {
 
 export default function KpiDetailModal({ kpiKey, onClose }: Props) {
   const { t } = useTranslation('insights');
+  const {isMobile}=useDisplayMode();
   const open = kpiKey != null;
   const showCreatedToday = kpiKey === 'todayCreatedWorkitems';
   const createdToday = useTodayCreatedWorkitems(showCreatedToday);
@@ -65,18 +67,7 @@ export default function KpiDetailModal({ kpiKey, onClose }: Props) {
     </a>
   );
 
-  return (
-    <Modal
-      className="insight-kpi-modal"
-      title={kpiKey ? t(TITLES[kpiKey]) : ''}
-      open={open}
-      onCancel={onClose}
-      footer={null}
-      width={600}
-      centered
-      destroyOnHidden
-      focusTriggerAfterClose={false}
-    >
+  const content = <>
       <div className="insight-kpi-modal-summary">
         {!isLoading && !query.isError && (
           <span className="insight-kpi-modal-total">{t('kpi.total', { count: showRunning ? runningList.length : workitemList.length })}</span>
@@ -120,6 +111,10 @@ export default function KpiDetailModal({ kpiKey, onClose }: Props) {
       ) : (
         <div className="insight-kpi-modal-list">{workitemList.map(renderWorkitemRow)}</div>
       )}
-    </Modal>
-  );
+  </>;
+  const title = kpiKey ? t(TITLES[kpiKey]) : '';
+  if (isMobile) return <Drawer rootClassName="insight-kpi-modal mi-sheet" placement="bottom" height="auto"
+    title={title} open={open} onClose={onClose} destroyOnHidden>{content}</Drawer>;
+  return <Modal className="insight-kpi-modal" title={title} open={open} onCancel={onClose} footer={null}
+    width={600} centered destroyOnHidden focusTriggerAfterClose={false}>{content}</Modal>;
 }

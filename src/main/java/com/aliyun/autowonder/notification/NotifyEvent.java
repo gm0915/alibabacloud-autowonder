@@ -26,6 +26,8 @@ public class NotifyEvent {
     private List<NotificationLink> relatedLinks;
     /** In-process only: supplies finite nested labels without queries or event mutation. */
     private Function<Locale, Object[]> contentArgsResolver;
+    /** In-process only: per-recipient title arguments for localized fallbacks. */
+    private Function<Locale, Object[]> titleArgsResolver;
 
     /** Defensive copy: a producer must not be able to mutate a snapshot after it is handed off. */
     public void setRelatedLinks(List<NotificationLink> links) { relatedLinks = links == null ? null : List.copyOf(links); }

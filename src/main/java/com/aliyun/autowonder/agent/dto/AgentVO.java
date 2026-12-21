@@ -19,6 +19,8 @@ public class AgentVO {
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private java.util.Map<String, Object> officialConfiguration;
     private Long onlineVersionId;
+    /** Version number of the currently online version; null when offline or the pointer is stale. */
+    private Integer onlineVersionNo;
     private Long editingVersionId;
     private Integer latestVersionNo;
     private Integer version;
@@ -47,4 +49,10 @@ public class AgentVO {
     private List<String> systemTags = List.of();
     /** Custom tag names in creation order; empty when the worker has no custom tag. */
     private List<String> customTags = List.of();
+    /** list_agents(includeDetails=true) expansion: effective version configuration and bindings. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private AgentVersionVO effectiveVersion;
+    /** list_agents(includeDetails=true) expansion: version history summaries. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private List<AgentVersionSummaryVO> versions;
 }

@@ -34,6 +34,64 @@ class ExecutorRestartServiceTest {
         doAnswer(a -> { values.put(a.getArgument(0), a.getArgument(1)); return null; }).when(redis).setWithExpire(anyString(), anyString(), anyLong());
         doAnswer(a -> { values.remove(a.getArgument(0)); return null; }).when(redis).del(anyString());
     }
+
+    @Test void managedRestartDelegatesToTargetJournalAndNeverPublishesLegacyRestart() {
+        var binding=dao.findById(7L);binding.setManagementMode("managed");binding.setRuntimeInstanceId(10L);binding.setWorkerGeneration(4L);binding.setConfigVersion(3);
+        var lifecycle=mock(com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.class);
+        var operations=mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService.class);
+        service.setWorkerLifecycle(lifecycle,operations);
+        var manifest=new com.aliyun.autowonder.runtimeinstance.RuntimeReleaseController.SignedManifest(1,"r1","linux","arm64","https://example/a","a".repeat(64),"runtime",1,"key",List.of(new com.aliyun.autowonder.runtimeinstance.RuntimeReleaseController.ComponentDigest("runtime","b".repeat(64))),"signature");
+        when(lifecycle.current(binding)).thenReturn(manifest);when(lifecycle.selected(binding,false,null)).thenReturn(manifest);
+        var op=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO();op.setId(100L);op.setRequestId("restart-fixed");op.setPhase("REQUESTED");op.setOperationType("RESTART");op.setTargetRelease("r1");
+        when(lifecycle.restart(eq(binding),isNull(),eq(""),anyString())).thenReturn(op);
+        var result=assertDoesNotThrow(()->service.request(7,1,1,false));
+        assertEquals("restart-fixed",result.getString("requestId"));assertEquals("BINDING",result.getString("scope"));assertEquals("10",result.getString("runtimeInstanceId"));
+        verify(lifecycle).restart(eq(binding),isNull(),eq(""),anyString());verify(sessions,never()).findByExecutorId(anyLong());verify(redis,never()).publish(anyString(),anyString());
+    }
+
+    @Test void managedBindingRestartWaitsForVerifiedAdmissionAfterTheOperationCommits() {
+        values.put(ExecutorRestartService.key(7),"{\"managedTenantId\":1,\"runtimeInstanceId\":\"10\",\"requestId\":\"r-check\",\"status\":\"REQUESTED\",\"issuedAt\":\""+Instant.now()+"\"}");
+        var lifecycle=mock(com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.class);
+        service.setWorkerLifecycle(lifecycle,mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService.class));
+        var op=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO();op.setPhase("COMMITTED");op.setOperationType("RESTART");
+        when(lifecycle.find(1,10,"r-check",7)).thenReturn(op);
+        assertEquals("RESTARTING",service.status(7).getString("status"));
+        when(lifecycle.bindingRestartReady(op)).thenReturn(true);
+        when(redis.eval(anyString(),eq(List.of(ExecutorRestartService.key(7))),anyList())).thenAnswer(call -> {
+            List<String> args = call.getArgument(2);
+            var current = com.aliyun.autowonder.json.JSON.parseObject(values.get(ExecutorRestartService.key(7)));
+            if (!args.get(0).equals(current.getString("requestId"))) return 0L;
+            values.put(ExecutorRestartService.key(7),args.get(1)); return 1L;
+        });
+        assertEquals("COMPLETED",service.status(7).getString("status"));
+        when(lifecycle.bindingRestartReady(op)).thenReturn(false);
+        var historical = service.status(7);
+        assertEquals("COMPLETED",historical.getString("status"));
+        assertFalse(historical.containsKey("managedRestartReady"));
+    }
+
+    @Test void managedUpdateUsesActualInstanceUpgradeAndItsStatusRatherThanForcingSiblingRestart() {
+        var binding=dao.findById(7L);binding.setManagementMode("managed");binding.setRuntimeInstanceId(10L);binding.setWorkerGeneration(4L);binding.setConfigVersion(3);
+        var lifecycle=mock(com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.class);
+        var operations=mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService.class);service.setWorkerLifecycle(lifecycle,operations);
+        var current=new com.aliyun.autowonder.runtimeinstance.RuntimeReleaseController.SignedManifest(1,"1.0.0","linux","arm64","https://example/a","a".repeat(64),"runtime",1,"key",List.of(),"signature");
+        var target=new com.aliyun.autowonder.runtimeinstance.RuntimeReleaseController.SignedManifest(1,"2.0.0","linux","arm64","https://example/b","b".repeat(64),"runtime",1,"key",List.of(),"signature");
+        when(lifecycle.current(binding)).thenReturn(current);when(lifecycle.selected(binding,true,null)).thenReturn(target);
+        var upgrade=new com.aliyun.autowonder.executor.dto.ExecutorUpdateVO();upgrade.setRequestId("signed-upgrade");
+        when(operations.requestUpgradeForBinding(binding,"2.0.0")).thenReturn(upgrade);
+        var op=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO();op.setRequestId("signed-upgrade");op.setOperationType("UPGRADE");op.setPhase("WAITING_FOR_IDLE");op.setTargetRelease("2.0.0");
+        when(lifecycle.find(1,10,"signed-upgrade",7)).thenReturn(op);
+        var result=service.request(7,1,1,true);assertEquals("INSTANCE",result.getString("scope"));assertEquals("WAITING_IDLE",result.getString("status"));assertEquals("2.0.0",result.getString("targetRuntimeVersion"));
+        op.setPhase("COMMITTED");assertEquals("COMPLETED",service.status(7).getString("status"));
+        verify(lifecycle,never()).restart(any(),any(),anyString(),anyString());verify(redis,never()).publish(anyString(),anyString());
+    }
+
+    @Test
+    void managedMissingLifecycleFailsClosedWithoutLegacyFallback() {
+        dao.findById(7L).setManagementMode("managed");
+        assertThrows(IllegalStateException.class, () -> service.request(7, 1, 1, false));
+        verify(redis, never()).publish(anyString(),anyString());
+    }
     @Test void explicitPoliciesAreValidatedAndRequireTheNewCapability() {
         var config = new ExecutorLaunchConfigService.LaunchConfig(); config.memoryMode = "platform";
         when(launchConfigs.requireCompleteConfig(7L, 1L, 2)).thenReturn(config);
@@ -221,6 +279,25 @@ class ExecutorRestartServiceTest {
         var saveMethod = ExecutorController.class.getMethod("saveLaunchCommand", Long.class,
                 com.aliyun.autowonder.executor.dto.UpdateExecutorLaunchCommandRequest.class);
         assertEquals(WorkspaceAccessLevel.ADMIN, saveMethod.getAnnotation(RequireWorkspaceAccess.class).value());
+    }
+
+    @Test void launchCommandConcurrencyUsesTheCapabilityCeiling() {
+        var config = new ExecutorLaunchConfigService.LaunchConfig();
+        config.memoryMode = "platform";
+        config.maxConcurrentDispatches = 9999;
+        when(launchConfigs.requireCompleteConfig(7L, 1L, 9)).thenReturn(config);
+        var policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(presence);
+        when(presence.presenceState(7L)).thenReturn(new PresenceManager.ExecutorPresence(
+                true, java.util.Set.of("TASK_MODEL_SELECTION_V1"), "0.3.48", null));
+        service.setConcurrencyPolicy(policy);
+
+        service.applyLaunchCommand(7, 1, 3, 9);
+
+        var payload = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(redis).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL), payload.capture());
+        JSONObject launch = JSONObject.parseObject(payload.getValue()).getJSONObject("launch");
+        assertEquals(10, launch.getInteger("maxConcurrentDispatches"));
     }
 
     @Test void appliesOnlySavedConfigurationAndConfirmsTheExactVersionAfterRestart() {

@@ -38,10 +38,12 @@ function FeatureSwitchCard({ testId, title, status, toggle, children }: FeatureS
     <Card role="region" aria-labelledby={headingId} data-testid={testId} className="aw-platform-feature-card">
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         <div className="aw-platform-feature-head">
-          <Text id={headingId} strong>{title}</Text>
-          {status}
+          <div className="aw-platform-feature-label">
+            <Text id={headingId} strong>{title}</Text>
+            {status}
+          </div>
+          {toggle}
         </div>
-        <div className="aw-platform-feature-line">{toggle}</div>
         {children}
       </Space>
     </Card>

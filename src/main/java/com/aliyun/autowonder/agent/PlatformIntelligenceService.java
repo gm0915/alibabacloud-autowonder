@@ -63,6 +63,10 @@ public class PlatformIntelligenceService {
                 || !"PLATFORM".equals(agent.getKind()) || Integer.valueOf(1).equals(agent.getIsDeleted())) {
             return new CapabilityStatus(null, Availability.NOT_CONFIGURED);
         }
+        return runtimeStatus(workspaceId, agent);
+    }
+
+    private CapabilityStatus runtimeStatus(Long workspaceId, AgentDO agent) {
         if (!"ONLINE".equals(agent.getStatus())) {
             return new CapabilityStatus(agent.getId(), Availability.AGENT_OFFLINE);
         }
@@ -79,6 +83,12 @@ public class PlatformIntelligenceService {
     /** One isolated conversation per request UUID; retry the same UUID with the same prompt. */
     @Transactional
     public InvocationResult invoke(Long workspaceId, UUID requestId, String prompt) {
+        return invokeForWorker(workspaceId, requestId, prompt, null);
+    }
+
+    /** A decision explanation is an isolated read-only turn, separate from the paused workflow. */
+    @Transactional
+    public InvocationResult invokeForWorker(Long workspaceId, UUID requestId, String prompt, Long workerId) {
         requireWorkspace(workspaceId);
         requireRequest(requestId);
         if (prompt == null || prompt.isBlank()) {
@@ -93,7 +103,15 @@ public class PlatformIntelligenceService {
             }
             return getResult(workspaceId, requestId);
         }
-        CapabilityStatus status = getStatus(workspaceId);
+        CapabilityStatus status;
+        if (workerId == null) {
+            status = getStatus(workspaceId);
+        } else {
+            AgentDO worker = agentDao.findById(workerId);
+            status = worker == null || !workspaceId.equals(worker.getTenantId()) || Integer.valueOf(1).equals(worker.getIsDeleted())
+                    ? new CapabilityStatus(workerId, Availability.NOT_CONFIGURED) : runtimeStatus(workspaceId, worker);
+            if (!status.isAvailable()) status = getStatus(workspaceId);
+        }
         if (!status.isAvailable()) {
             throw new UnavailableException(status);
         }

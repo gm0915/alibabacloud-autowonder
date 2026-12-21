@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.email;
 
+import com.aliyun.autowonder.auth.federation.PlatformAuthConfigService;
 import com.aliyun.autowonder.auth.session.SessionIssuanceService;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
@@ -24,21 +25,30 @@ public class EmailVerificationService {
     private final EmailVerificationTokenService tokenService;
     private final UserDao userDao;
     private final SessionIssuanceService sessionIssuanceService;
+    private final PlatformAuthConfigService authConfigService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.auth.directory.DirectoryLifecycleService directoryLifecycleService;
 
     public EmailVerificationService(EmailVerificationPolicyService policyService,
                                     EmailCodeService codeService,
                                     EmailVerificationTokenService tokenService,
                                     UserDao userDao,
-                                    SessionIssuanceService sessionIssuanceService) {
+                                    SessionIssuanceService sessionIssuanceService,
+                                    PlatformAuthConfigService authConfigService) {
         this.policyService = policyService;
         this.codeService = codeService;
         this.tokenService = tokenService;
         this.userDao = userDao;
         this.sessionIssuanceService = sessionIssuanceService;
+        this.authConfigService = authConfigService;
     }
 
     public EmailCodeService.Challenge sendCode(EmailVerificationPurpose purpose, String email,
                                                Long userId, String ip) {
+        // 受限验证是密码登录的中间步骤：普通密码开关关闭后，连同发码一并拒绝，避免旧受限会话继续推进。
+        if (purpose == EmailVerificationPurpose.RESTRICTED) {
+            requirePasswordLoginAllowed();
+        }
         if (!policyService.verificationEnabled()) {
             throw new BizException(ErrorCode.EMAIL_VERIFICATION_DISABLED);
         }
@@ -75,6 +85,18 @@ public class EmailVerificationService {
      */
     @Transactional
     public LoginResponse completeRestricted(Long userId, String email, String challengeId, String code) {
+        return completeRestricted(userId, email, challengeId, code, new Date());
+    }
+
+    @Transactional
+    public LoginResponse completeRestricted(Long userId, String email, String challengeId, String code,
+                                           Date originalAuthenticationAt) {
+        authConfigService.lockPasswordResetGeneration();
+        if (directoryLifecycleService != null) {
+            directoryLifecycleService.lockForCredentialOperation(userId, originalAuthenticationAt);
+        }
+        // 存量受限凭证在关闭开关后必须失效：先于验证码消费、邮箱落库与会话签发拒绝。
+        requirePasswordLoginAllowed();
         UserDO user = userDao.findById(userId);
         if (user == null) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
@@ -99,11 +121,17 @@ public class EmailVerificationService {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
         // 重新核验停用/待审状态；通过后签发正常会话。
-        return sessionIssuanceService.issue(updated);
+        return sessionIssuanceService.issue(updated, com.aliyun.autowonder.auth.session.AuthMethod.PASSWORD, originalAuthenticationAt);
     }
 
     public void revokeRestricted(String token) {
         tokenService.revokeRestricted(token);
+    }
+
+    private void requirePasswordLoginAllowed() {
+        if (!authConfigService.allowPasswordLogin()) {
+            throw new BizException(ErrorCode.FEDERATION_PASSWORD_LOGIN_DISABLED);
+        }
     }
 
     private String normalizeEmail(String email) {

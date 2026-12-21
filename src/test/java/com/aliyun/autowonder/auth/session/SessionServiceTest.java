@@ -46,8 +46,8 @@ class SessionServiceTest {
 
         assertEquals(SessionService.RenewalOutcome.EXTENDED, outcome);
         verify(redis).eval(anyString(),
-                eq(List.of("auth:refresh:rt-1", "auth:refresh:renew:rt-1")),
-                eq(List.of("7200", "31536000")));
+                eq(List.of("auth:refresh:rt-1", "auth:refresh:renew:rt-1", "auth:refresh:method:rt-1", "auth:refresh:issued:rt-1", "auth:refresh:sid:rt-1", "auth:federated:binding:")),
+                eq(List.of("7200", "31536000", "31536000")));
     }
 
     @Test
@@ -85,4 +85,25 @@ class SessionServiceTest {
         verify(redis, times(1)).del("auth:refresh:rt-1");
         verify(redis, times(1)).del("auth:refresh:renew:rt-1");
     }
+    @Test
+    void federationLogoutOnlyRevokesTheBoundUserSession() {
+        RedisManager redis = mock(RedisManager.class);
+        SessionService service = new SessionService(redis);
+        when(redis.get("auth:federated:binding:sid")).thenReturn("42|refresh-one|3600");
+        service.revokeFederatedSession("sid", 42L);
+        verify(redis).set("auth:federated:revoked:sid", "1", 3600);
+        verify(redis).del("auth:refresh:refresh-one");
+        verify(redis, never()).del("auth:refresh:refresh-two");
+    }
+
+    @Test
+    void federationLogoutCannotRevokeAnotherUsersBinding() {
+        RedisManager redis = mock(RedisManager.class);
+        SessionService service = new SessionService(redis);
+        when(redis.get("auth:federated:binding:sid")).thenReturn("42|refresh-one|3600");
+        service.revokeFederatedSession("sid", 99L);
+        verify(redis, never()).del(anyString());
+        verify(redis, never()).set(anyString(), any(), anyInt());
+    }
+
 }

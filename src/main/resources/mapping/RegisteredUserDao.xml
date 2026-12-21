@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.user.origin.RegisteredUserDao">
+
+    <!-- 自助注册口径：证据表 creation_origin = SELF_REGISTRATION 且账号未逻辑删除。
+         已删除账号不在此列表（is_deleted = 0 恒生效）。 -->
+    <sql id="registeredUserFilter">
+        WHERE e.creation_origin = 'SELF_REGISTRATION'
+          AND u.is_deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND (u.username LIKE CONCAT('%', #{keyword}, '%')
+                 OR u.nickname LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <choose>
+            <when test="status != null and status == 0">
+                AND u.status &lt;&gt; 2
+                AND (u.status &lt;&gt; 1 OR (u.password_hash IS NOT NULL AND u.password_hash &lt;&gt; 'DEACTIVATED'))
+            </when>
+            <when test="status != null and status == 1">
+                AND u.status = 1 AND (u.password_hash IS NULL OR u.password_hash = 'DEACTIVATED')
+            </when>
+            <when test="status != null">
+                AND u.status = #{status}
+            </when>
+        </choose>
+        <if test="isAdmin != null">
+            AND u.is_admin = #{isAdmin}
+        </if>
+    </sql>
+
+    <select id="page" resultType="com.aliyun.autowonder.user.origin.RegisteredUserRow">
+        SELECT u.*
+        FROM `user` u
+        INNER JOIN user_creation_evidence e ON e.user_id = u.id
+        <include refid="registeredUserFilter"/>
+        ORDER BY u.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+
+    <!-- 与 page 同一谓词：分页器总数必须与列表长度口径一致。 -->
+    <select id="count" resultType="long">
+        SELECT COUNT(*)
+        FROM `user` u
+        INNER JOIN user_creation_evidence e ON e.user_id = u.id
+        <include refid="registeredUserFilter"/>
+    </select>
+
+
+    <sql id="creationPermissionFilter">
+        AND (CASE WHEN u.status &lt;&gt; 2
+          AND (u.status &lt;&gt; 1 OR (u.password_hash IS NOT NULL AND u.password_hash &lt;&gt; 'DEACTIVATED')) AND
+          (u.is_admin = 1 OR u.workspace_creation_granted = 1 OR #{defaultAllowed} = TRUE)
+          THEN TRUE ELSE FALSE END) = #{canCreateWorkspace}
+    </sql>
+    <select id="pageFiltered" resultType="com.aliyun.autowonder.user.origin.RegisteredUserRow">
+        SELECT u.* FROM `user` u INNER JOIN user_creation_evidence e ON e.user_id = u.id
+        <include refid="registeredUserFilter"/>
+        <include refid="creationPermissionFilter"/>
+        ORDER BY u.id DESC LIMIT #{limit} OFFSET #{offset}
+    </select>
+    <select id="countFiltered" resultType="long">
+        SELECT COUNT(*) FROM `user` u INNER JOIN user_creation_evidence e ON e.user_id = u.id
+        <include refid="registeredUserFilter"/>
+        <include refid="creationPermissionFilter"/>
+    </select>
+</mapper>

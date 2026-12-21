@@ -110,6 +110,140 @@ describe('UserDetailDrawer', () => {
     await i18n.changeLanguage('zh-CN');
   });
 
+  it('uses enterprise identity display fields in the read-only detail without changing the raw account', async () => {
+    const enterprise = { ...profile(), username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    renderDrawer();
+    const body = await drawerBody();
+    expect(await within(body).findByText('taofei')).toBeInTheDocument();
+    expect(within(body).getByText('taofei@example.test')).toBeInTheDocument();
+    expect(within(body).getByText('陶飞')).toBeInTheDocument();
+    expect(within(body).queryByText('dir_uuid')).not.toBeInTheDocument();
+  });
+
+  it.each([null, 'recovery@example.test'])('keeps enterprise identity display email read-only and submits only the raw local profile (email=%s)', async (email) => {
+    const enterprise = { ...profile(), username: 'dir_uuid', nickname: '陶飞', email,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    const update = vi.spyOn(userAdminApi, 'updateUserAdminProfile').mockResolvedValue(enterprise);
+    renderDrawer();
+    const body = await drawerBody();
+    await userEvent.click(await within(body).findByRole('button', { name: '编辑资料' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑用户资料' });
+    const enterpriseEmail = within(dialog).getByLabelText('企业身份邮箱');
+    expect(enterpriseEmail).toHaveValue('taofei@example.test');
+    expect(enterpriseEmail).toHaveAttribute('readonly');
+    expect(within(dialog).getByLabelText('本地账号邮箱')).toHaveValue(email ?? '');
+    await userEvent.clear(within(dialog).getByLabelText('昵称'));
+    await userEvent.type(within(dialog).getByLabelText('昵称'), '陶飞二');
+    await userEvent.click(within(dialog).getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith(8, {
+      nickname: '陶飞二', email: email ?? '', phone: '13800000000',
+    }));
+  });
+
+  it('keeps enterprise identity display values out of the raw username deletion confirmation', async () => {
+    const enterprise = { ...profile(), username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    const remove = vi.spyOn(userAdminApi, 'deleteUserAdmin').mockResolvedValue();
+    renderDrawer('delete');
+    const dialog = await screen.findByRole('dialog', { name: '删除用户' });
+    expect(within(dialog).getByText(/dir_uuid/)).toBeInTheDocument();
+    const confirm = within(dialog).getByRole('button', { name: '确认删除' });
+    const input = within(dialog).getByRole('textbox', { name: '平台账号用户名' });
+    await userEvent.type(input, 'taofei');
+    expect(confirm).toBeDisabled();
+    expect(remove).not.toHaveBeenCalled();
+    await userEvent.clear(input);
+    await userEvent.type(input, 'dir_uuid');
+    await userEvent.click(confirm);
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(8, 'dir_uuid'));
+  });
+
+  it('preserves password-reset behavior for an enterprise identity display account', async () => {
+    const enterprise = { ...profile(), username: 'dir_uuid', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    const reset = vi.spyOn(userAdminApi, 'resetUserAdminPassword').mockResolvedValue();
+    renderDrawer();
+    const body = await drawerBody();
+    await userEvent.click(await within(body).findByRole('button', { name: '重置密码' }));
+    const dialog = await screen.findByRole('dialog', { name: '重置用户密码' });
+    await userEvent.type(within(dialog).getByLabelText('新密码'), 'abcdef');
+    await userEvent.type(within(dialog).getByLabelText('确认新密码'), 'abcdef');
+    await userEvent.click(within(dialog).getByRole('button', { name: /保\s*存/ }));
+    await waitFor(() => expect(reset).toHaveBeenCalledWith(8, { newPassword: 'abcdef', confirmPassword: 'abcdef' }));
+  });
+
+  it('keeps an absent enterprise identity display email blank while preserving the separate local email', async () => {
+    const enterprise = { ...profile(), username: 'dir_uuid', email: 'recovery@example.test',
+      displayUsername: 'taofei', displayEmail: null, enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    renderDrawer();
+    const body = await drawerBody();
+    await within(body).findByText('taofei');
+    expect(within(body).queryByText('recovery@example.test')).not.toBeInTheDocument();
+    await userEvent.click(within(body).getByRole('button', { name: '编辑资料' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑用户资料' });
+    expect(within(dialog).getByLabelText('企业身份邮箱')).toHaveValue('');
+    expect(within(dialog).getByLabelText('本地账号邮箱')).toHaveValue('recovery@example.test');
+  });
+
+  it('does not infer enterprise identity display ownership from projection fields for a local user', async () => {
+    const local = { ...profile(), displayUsername: 'bob', displayEmail: 'bob@example.com', enterpriseIdentity: false };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(local);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    renderDrawer();
+    const body = await drawerBody();
+    await userEvent.click(await within(body).findByRole('button', { name: '编辑资料' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑用户资料' });
+    expect(within(dialog).queryByLabelText('企业身份邮箱')).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('邮箱')).toHaveValue('bob@example.com');
+  });
+
+  it('localizes enterprise identity display and local-email labels in English', async () => {
+    const enterprise = { ...profile(), username: 'dir_uuid', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(enterprise);
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    renderDrawer();
+    const body = await drawerBody();
+    await within(body).findByText('taofei');
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    await userEvent.click(within(body).getByRole('button', { name: i18n.t('userManagement:editProfile') }));
+    const dialog = await screen.findByRole('dialog', { name: i18n.t('userManagement:editTitle') });
+    expect(within(dialog).getByLabelText('Enterprise identity email')).toHaveAttribute('readonly');
+    expect(within(dialog).getByLabelText('Local account email')).toHaveValue('');
+    expect(within(dialog).getByText('Managed by the enterprise identity provider. Read-only.')).toBeInTheDocument();
+  });
+
+  it('uses enterprise identity display username for a restore prompt while restoring by platform id', async () => {
+    const target = { ...profile(), username: 'dir_uuid', nickname: '陶飞', status: 'DELETED' as const,
+      editable: false, restorable: true, displayUsername: 'taofei', displayEmail: null };
+    vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(target);
+    const restore = vi.spyOn(userAdminApi, 'restoreUserAdmin').mockResolvedValue();
+    renderDrawer('restore');
+    const dialog = await screen.findByRole('dialog', { name: '恢复用户' });
+    expect(within(dialog).getByText('确认恢复用户 taofei？')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/dir_uuid/)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: '确认恢复' }));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(8));
+  });
+
   it('updates the workspace creation permission from the detail switch', async () => {
     vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(profile({
       canCreateWorkspace: false,

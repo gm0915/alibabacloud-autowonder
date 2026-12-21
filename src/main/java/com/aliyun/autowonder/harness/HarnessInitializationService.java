@@ -308,7 +308,14 @@ public class HarnessInitializationService {
             return new ObjectStep(reusable.getObjectId(), null);
         }
         try {
-            return transactions.execute(status -> {
+            var objectTransaction = transactions;
+            if ("SDLC".equals(objectType)) {
+                // Keep flow/steps/progress atomic while avoiding cross-flow empty-range gap locks.
+                // Use a separate template: do not mutate the shared template used by other object types.
+                objectTransaction = new TransactionTemplate(transactions.getTransactionManager(), transactions);
+                objectTransaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+            }
+            return objectTransaction.execute(status -> {
                 Ensured ensured = action.get();
                 recordStep(run, stepNo, objectKey, objectType, STATUS_SUCCEEDED, ensured.id(), null);
                 return new ObjectStep(ensured.id(), ensured.reused());

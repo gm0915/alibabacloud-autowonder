@@ -1,0 +1,223 @@
+.aw-quick-decision { flex: 0 0 auto; min-width: 0; max-width: 100%; }
+.aw-decision-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.aw-decision-status-hint {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--aw-text-2, rgba(0, 0, 0, 0.58));
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.aw-decision-status-hint-ready {
+  color: var(--aw-success-text, #389e0d);
+  font-weight: 500;
+}
+.aw-decision-trigger {
+  min-height: 30px;
+  padding-inline: 10px;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.aw-decision-trigger.ant-btn-primary,
+.aw-decision-trigger-ready.ant-btn-primary {
+  min-height: 32px;
+  padding-inline: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(217, 119, 6, 0.25);
+}
+.aw-decision-ready-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #52c41a;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.72);
+  margin-inline-end: 2px;
+  flex-shrink: 0;
+}
+.aw-decision-trigger-preparing.ant-btn-default {
+  color: var(--aw-text-2, rgba(0, 0, 0, 0.55));
+  background: var(--aw-surface-2, rgba(0, 0, 0, 0.03));
+  border-style: dashed;
+  border-color: var(--aw-border, rgba(0, 0, 0, 0.18));
+}
+.aw-decision-trigger-idle.ant-btn-default {
+  color: var(--aw-brand, #c25e00);
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.04);
+}
+.aw-decision-trigger-unavailable.ant-btn-default {
+  color: var(--aw-text-2, rgba(0, 0, 0, 0.65));
+}
+.aw-decision-modal .ant-modal-body {
+  max-height: min(76dvh, 700px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.aw-decision-title { margin: 12px 0 10px; font-size: 15px; line-height: 1.5; }
+.aw-decision-content { display: grid; gap: 10px; }
+.aw-decision-question { margin: 0; white-space: pre-wrap; color: var(--aw-text-2); line-height: 1.6; font-size: 13px; }
+.aw-decision-summary {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--aw-surface-2, rgba(0, 0, 0, 0.025));
+  font-size: 13px;
+  line-height: 1.55;
+}
+.aw-decision-summary-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+}
+.aw-decision-summary-key {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.aw-decision-summary-key-progress { background: rgba(22, 119, 255, 0.1); color: #1677ff; }
+.aw-decision-summary-key-blocker { background: rgba(250, 140, 22, 0.14); color: #d46b08; }
+.aw-decision-summary-key-decision { background: rgba(114, 46, 209, 0.12); color: #722ed1; }
+.aw-decision-summary-val { color: var(--aw-text-1, rgba(0, 0, 0, 0.88)); }
+.aw-decision-content small, .aw-decision-content summary { color: var(--aw-text-2); }
+.aw-decision-content summary { cursor: pointer; font-size: 12px; }
+.aw-decision-content details[open] > summary { margin-bottom: 6px; }
+.aw-decision-generating {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--aw-surface-2, rgba(0, 0, 0, 0.03));
+  color: var(--aw-text-2);
+  font-size: 13px;
+}
+.aw-decision-option {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--aw-border);
+  border-radius: 8px;
+}
+.aw-decision-option-human {
+  border-color: rgba(250, 140, 22, 0.45);
+  border-left: 3px solid #fa8c16;
+  background: rgba(250, 140, 22, 0.03);
+}
+.aw-decision-option-standard {
+  border-style: dashed;
+}
+.aw-decision-option-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.aw-decision-option-head .ant-btn {
+  flex: 1 1 220px;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  justify-content: flex-start;
+  text-align: start;
+  font-weight: 500;
+}
+.aw-decision-actor { margin-inline-end: 0; font-size: 11px; }
+.aw-decision-tradeoff {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--aw-text-2);
+  white-space: pre-wrap;
+}
+.aw-decision-tradeoff-list {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--aw-text-2);
+}
+.aw-decision-tradeoff-row { display: block; }
+.aw-decision-tradeoff-key { color: var(--aw-text-1, rgba(0, 0, 0, 0.72)); font-weight: 600; margin-inline-end: 4px; }
+.aw-decision-tradeoff-key::after { content: '：'; }
+.aw-decision-detail-body {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--aw-text-2);
+  white-space: pre-wrap;
+}
+.aw-decision-instruction {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--aw-surface-2, rgba(0, 0, 0, 0.03));
+  white-space: pre-wrap;
+}
+.aw-decision-fallback {
+  border-top: 1px dashed var(--aw-border);
+  padding-top: 8px;
+}
+.aw-decision-fallback-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.aw-decision-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; border-top: 1px solid var(--aw-border); padding-top: 12px; }
+.aw-decision-input { display: grid; gap: 8px; }
+.aw-decision-input > .ant-btn { justify-self: start; }
+
+/* 移动端：44px 触控目标、窄屏防溢出与卡片/弹框可见性收敛（几何约束在 QuickDecisionCard.css.test.ts 校验）。 */
+.aw-decision-modal { max-width: calc(100vw - 24px); }
+.aw-decision-modal .ant-modal-body { overflow-x: hidden; }
+.aw-decision-trigger.ant-btn { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+.aw-decision-question,
+.aw-decision-summary,
+.aw-decision-option,
+.aw-decision-tradeoff,
+.aw-decision-tradeoff-list,
+.aw-decision-detail-body,
+.aw-decision-instruction { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.aw-decision-option-head .ant-btn { min-width: 0; max-width: 100%; }
+
+html[data-ui-layout='mobile'] .aw-decision-trigger.ant-btn,
+html[data-ui-layout='mobile'] .aw-decision-option-head .ant-btn,
+html[data-ui-layout='mobile'] .aw-decision-actions .ant-btn,
+html[data-ui-layout='mobile'] .aw-decision-content > .ant-btn,
+html[data-ui-layout='mobile'] .aw-decision-input > .ant-btn {
+  min-height: 44px;
+  height: auto;
+  padding-block: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout='mobile'] .aw-decision-trigger.ant-btn { padding-inline: 14px; }
+html[data-ui-layout='mobile'] .aw-decision-content summary { min-height: 44px; padding-block: 14px; line-height: 1.5; }
+html[data-ui-layout='mobile'] .aw-decision-option-head { gap: 6px 8px; }
+html[data-ui-layout='mobile'] .aw-decision-option-head .ant-btn {
+  flex: 1 1 100%;
+  justify-content: flex-start;
+  text-align: start;
+}
+html[data-ui-layout='mobile'] .aw-decision-actions .ant-btn { flex: 1 1 auto; }
+html[data-ui-layout='mobile'] .aw-decision-summary-row { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
+html[data-ui-layout='mobile'] .aw-decision-summary-key { white-space: normal; overflow-wrap: anywhere; }
+
+@media (max-width: 360px) {
+  .aw-decision-summary-row { grid-template-columns: minmax(0, 1fr); }
+  .aw-decision-option-head .ant-btn { flex-basis: 100%; }
+  .aw-decision-actions .ant-btn { flex: 1 1 100%; }
+}

@@ -1,25 +1,29 @@
 import { useEffect } from 'react';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ConfigProvider, Modal, Drawer, message, theme } from 'antd';
 import { LocaleProvider } from '@/shared/i18n/LocaleProvider';
 import { i18n } from '@/shared/i18n';
 import { AppearanceProvider, AppearanceSwitch, useAppearance } from './AppearanceProvider';
 import { APPEARANCE_KEY } from './appearance';
+import { FONT_SCALE_KEY } from './fontScale';
 function Probe() {
   const { mode, resolved, setMode } = useAppearance();
   return <><output>{mode}/{resolved}</output><button onClick={() => setMode('system')}>system</button><button onClick={() => setMode('light')}>light</button><button onClick={() => setMode('dark')}>dark</button></>;
+}
+function FontProbe() {
+  const { scale, setScale } = useAppearance();
+  return <><output>scale={scale}</output><button onClick={() => setScale('xlarge')}>set-xlarge</button><button onClick={() => setScale('standard')}>set-standard</button></>;
 }
 afterEach(async () => { act(() => { message.destroy(); Modal.destroyAll(); }); cleanup(); localStorage.clear(); vi.restoreAllMocks(); await i18n.changeLanguage('zh-CN'); });
 it('explains browser scope after selecting an appearance', async () => {
   const notify = vi.spyOn(message, 'info');
   render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /></AppearanceProvider>);
-  expect(screen.queryAllByRole('img')).toHaveLength(0);
+  expect(screen.getByRole('button', { name: '切换外观' })).toBeInTheDocument();
   expect(notify).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '切换外观' }));
-  fireEvent.click(await screen.findByText('浅色'));
-  expect(screen.queryAllByRole('img')).toHaveLength(0);
-  expect(localStorage.getItem(APPEARANCE_KEY)).toBe('light');
+  fireEvent.click(await screen.findByText('深色'));
+  expect(localStorage.getItem(APPEARANCE_KEY)).toBe('dark');
   expect(notify).toHaveBeenCalledWith({ key: 'appearance-scope', content: '外观仅在当前浏览器生效。' });
 });
 it('defaults light, persists browser choice, follows OS only when requested, and syncs tabs', () => {
@@ -127,4 +131,94 @@ it.each([false, true])('disables normal, nested and static motion for OS reduced
   expect(staticMotion()).toBe(false);
   expect(draft).toHaveValue('unsaved');
   expect(mounted).toHaveBeenCalledTimes(1);
+});
+
+it('offers three font sizes in the same menu, applies them immediately, persists and keeps the menu open', async () => {
+  const notify = vi.spyOn(message, 'info');
+  render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /><FontProbe /></AppearanceProvider>);
+  const trigger = screen.getByRole('button', { name: '切换外观' });
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByText('大'));
+  expect(screen.getByText('scale=large')).toBeInTheDocument();
+  expect(localStorage.getItem(FONT_SCALE_KEY)).toBe('large');
+  // Continuously switch without reopening the menu.
+  fireEvent.click(screen.getByText('特大'));
+  expect(screen.getByText('scale=xlarge')).toBeInTheDocument();
+  expect(localStorage.getItem(FONT_SCALE_KEY)).toBe('xlarge');
+  expect(trigger).toHaveAttribute('title', '外观：浅色，字号：特大');
+  expect(notify).toHaveBeenCalledWith({ key: 'appearance-scope', content: '外观仅在当前浏览器生效。' });
+});
+
+it('syncs font size across tabs, ignores unrelated keys and resets invalid values to standard', () => {
+  localStorage.setItem(FONT_SCALE_KEY, 'large');
+  render(<AppearanceProvider accent="#f97316"><FontProbe /></AppearanceProvider>);
+  expect(screen.getByText('scale=large')).toBeInTheDocument();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: FONT_SCALE_KEY, newValue: 'xlarge' })));
+  expect(screen.getByText('scale=xlarge')).toBeInTheDocument();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: FONT_SCALE_KEY, newValue: 'bogus' })));
+  expect(screen.getByText('scale=standard')).toBeInTheDocument();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: FONT_SCALE_KEY, newValue: 'large' })));
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: APPEARANCE_KEY, newValue: 'dark' })));
+  expect(screen.getByText('scale=large')).toBeInTheDocument();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: null, newValue: null })));
+  expect(screen.getByText('scale=standard')).toBeInTheDocument();
+});
+
+it('closes the appearance menu on Escape and returns focus to the trigger', async () => {
+  render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /></AppearanceProvider>);
+  const trigger = screen.getByRole('button', { name: '切换外观' });
+  trigger.focus();
+  fireEvent.click(trigger);
+  await screen.findByText('字体大小');
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(trigger).toHaveFocus();
+  await waitFor(() => expect(screen.queryByText('字体大小')).not.toBeInTheDocument());
+});
+
+it('moves focus into the appearance panel when it opens', async () => {
+  render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /></AppearanceProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '切换外观' }));
+  const label = await screen.findByText('字体大小');
+  const panel = label.closest('.appearance-menu');
+  await waitFor(() => expect(panel).toHaveFocus());
+});
+
+it('renders both appearance groups in one panel with every colour and size option', async () => {
+  render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /></AppearanceProvider>);
+  fireEvent.click(screen.getByRole('button', { name: '切换外观' }));
+  const label = await screen.findByText('字体大小');
+  const panel = label.closest('.appearance-menu') as HTMLElement;
+  expect(panel).not.toBeNull();
+  expect(within(panel).getByText('颜色')).toBeInTheDocument();
+  for (const text of ['浅色', '深色', '跟随系统', '标准', '大', '特大']) {
+    expect(within(panel).getByText(text)).toBeInTheDocument();
+  }
+  const groups = panel.querySelectorAll('.ant-segmented');
+  expect(groups).toHaveLength(2);
+  // 两行都按等分块布局渲染，宽度规则才能让每个选项以内容为基准且不被压缩。
+  for (const group of groups) expect(group).toHaveClass('ant-segmented-block');
+});
+
+it('closes the appearance menu on an outside click and on re-clicking the trigger', async () => {
+  render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /><button type="button">outside</button></AppearanceProvider>);
+  const trigger = screen.getByRole('button', { name: '切换外观' });
+  fireEvent.click(trigger);
+  await screen.findByText('字体大小');
+  fireEvent.mouseDown(screen.getByText('outside'));
+  await waitFor(() => expect(screen.queryByText('字体大小')).not.toBeInTheDocument());
+
+  fireEvent.click(trigger);
+  await screen.findByText('字体大小');
+  fireEvent.mouseDown(trigger);
+  fireEvent.click(trigger);
+  await waitFor(() => expect(screen.queryByText('字体大小')).not.toBeInTheDocument());
+});
+
+it('keeps switching font size when browser storage is unavailable', () => {
+  vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('blocked'); });
+  vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+  render(<AppearanceProvider accent="#f97316"><FontProbe /></AppearanceProvider>);
+  expect(screen.getByText('scale=standard')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('set-xlarge'));
+  expect(screen.getByText('scale=xlarge')).toBeInTheDocument();
 });

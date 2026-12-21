@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.integration;
 
 import com.aliyun.autowonder.common.error.BizException;
+import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.integration.aone.AoneOpenApiConfig;
 import com.aliyun.autowonder.integration.common.ExternalProjectBindingDO;
 import com.aliyun.autowonder.integration.common.ExternalProjectBindingDao;
@@ -11,11 +12,15 @@ import com.aliyun.autowonder.integration.provider.ExternalProjectProvider;
 import com.aliyun.autowonder.integration.provider.ExternalWorkitemProvider;
 import com.aliyun.autowonder.integration.provider.ExternalWorkitemSummary;
 import com.aliyun.autowonder.integration.provider.PageResult;
+import com.aliyun.autowonder.security.crypto.AesGcmSecretCrypto;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
+import com.aliyun.autowonder.security.crypto.SecretCryptoProperties;
+import org.mockito.ArgumentCaptor;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,7 +51,7 @@ class AoneIntegrationServiceTest {
         ExternalProjectBindingDao bindingDao = mock(ExternalProjectBindingDao.class);
         ExternalWorkitemProvider workitemProvider = mock(ExternalWorkitemProvider.class);
         AoneIntegrationService service = new AoneIntegrationService(bindingDao,
-                mock(SecretCrypto.class), mock(ExternalProjectProvider.class),
+                bindingCrypto(), mock(ExternalProjectProvider.class),
                 workitemProvider, mock(AoneInboundSyncService.class));
         AoneBindingRequest req = bindingRequest();
         req.setWritebackStaffId("WORKER_1782377321313");
@@ -57,6 +62,54 @@ class AoneIntegrationServiceTest {
 
         verify(bindingDao).insert(any(ExternalProjectBindingDO.class));
         assertTrue(Boolean.FALSE.equals(vo.getReusedExistingBinding()));
+    }
+
+    private static SecretCrypto bindingCrypto() {
+        var properties = new SecretCryptoProperties();
+        var key = new byte[32];
+        new java.security.SecureRandom().nextBytes(key);
+        properties.setMasterKey(java.util.Base64.getEncoder().encodeToString(key));
+        return new AesGcmSecretCrypto(properties);
+    }
+
+    @Test
+    void bindingChecksEncryptedUtf8SizeBeforeInsert() {
+        var crypto = bindingCrypto();
+        var dao = mock(ExternalProjectBindingDao.class);
+        var service = new AoneIntegrationService(dao, crypto, mock(ExternalProjectProvider.class),
+                mock(ExternalWorkitemProvider.class), mock(AoneInboundSyncService.class));
+        var request = bindingRequest();
+        request.setWritebackStaffId("test-staff");
+        String boundary = "密".repeat(16_372) + "ab";
+        request.setAccessSecret(boundary + "c");
+        var error = assertThrows(BizException.class, () -> service.createBinding(request, 100L, 9L));
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), error.getCode());
+        verify(dao, never()).insert(any());
+        request.setAccessSecret(boundary);
+        service.createBinding(request, 100L, 9L);
+        var captured = ArgumentCaptor.forClass(ExternalProjectBindingDO.class);
+        verify(dao).insert(captured.capture());
+        String envelope = captured.getValue().getCredentialRef();
+        assertEquals(65_535, envelope.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        assertEquals(boundary, crypto.decrypt(envelope));
+    }
+
+    @Test
+    void newBindingPersistsOnlyAnEnvelopeReadableByTheSyncClient() {
+        var crypto = bindingCrypto();
+        var dao = mock(ExternalProjectBindingDao.class);
+        var service = new AoneIntegrationService(dao, crypto, mock(ExternalProjectProvider.class),
+                mock(ExternalWorkitemProvider.class), mock(AoneInboundSyncService.class));
+        var request = bindingRequest();
+        request.setWritebackStaffId("test-staff");
+        request.setAccessSecret("  test-密钥  ");
+        var view = service.createBinding(request, 100L, 9L);
+        var captured = ArgumentCaptor.forClass(ExternalProjectBindingDO.class);
+        verify(dao).insert(captured.capture());
+        String stored = captured.getValue().getCredentialRef();
+        assertTrue(stored.startsWith("enc:v1:"));
+        assertEquals(crypto.mask(stored), view.getCredentialMasked());
+        assertEquals("test-密钥", crypto.decrypt(stored));
     }
 
     @Test

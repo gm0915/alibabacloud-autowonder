@@ -17,4 +17,7 @@ public class PlatformImChannelConfigVO {
     private String baseUrl;
     private boolean secretConfigured;
     private boolean ready;
+    private String subscriptionMode;
+    /** Persistent-connection state, only meaningful for WeCom. */
+    private String connectionStatus;
 }

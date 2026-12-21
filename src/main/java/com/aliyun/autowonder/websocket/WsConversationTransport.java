@@ -23,6 +23,11 @@ public class WsConversationTransport implements ConversationTransport {
 
     private static final ObjectMapper FRAME_MAPPER = new ObjectMapper();
 
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    @Autowired public void setExecutionOwnership(com.aliyun.autowonder.dispatch.ExecutionOwnershipService value) { executionOwnership=value; }
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedConversationReceiptService managedReceipts;
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy providerBindings;
+    @Autowired public void setProviderBindings(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy policy) { providerBindings=policy; }
     private final SessionRegistry sessionRegistry;
     private final RedisManager redisManager;
     private final ConversationCapabilityService capabilityService;
@@ -56,8 +61,18 @@ public class WsConversationTransport implements ConversationTransport {
         if (conv.getExecutorId() == null) {
             throw new IllegalArgumentException("conversation must have a bound executor");
         }
+        com.fasterxml.jackson.databind.JsonNode providerSnapshot=null;
+        if(providerBindings!=null && providerBindings.managed(conv.getTenantId(),conv.getExecutorId())) {
+            providerSnapshot=providerBindings.turnSnapshot(conv.getTenantId(),conv.getId(),turnId,conv.getExecutorId());
+            var frozen=new AgentConversationDO();
+            org.springframework.beans.BeanUtils.copyProperties(conv,frozen);
+            frozen.setCliSessionRef(providerSnapshot.path("cliSessionRef").isNull()?null:providerSnapshot.path("cliSessionRef").asText(""));
+            if(providerSnapshot.path("agentVersionId").canConvertToLong()) frozen.setAgentVersionId(providerSnapshot.path("agentVersionId").longValue());
+            conv=frozen;
+        }
         JSONObject frame = new JSONObject(true);
         frame.put("type", "CONVERSATION_TURN");
+        if(providerSnapshot!=null) frame.put("providerConfigSnapshot",JSON.parseObject(providerSnapshot.toString()));
         frame.put("executorId", conv.getExecutorId());
         frame.put("conversationId", conv.getId());
         frame.put("turnId", turnId);
@@ -68,6 +83,11 @@ public class WsConversationTransport implements ConversationTransport {
         if (presenceManager != null && presenceManager.supportsProtocolFeature(
                 conv.getExecutorId(), "CONVERSATION_DELIVERY_ACK_V1")) {
             frame.put("conversationDeliveryProtocolVersion", 1);
+            if (providerSnapshot == null || presenceManager.supportsProtocolFeature(
+                    conv.getExecutorId(), "QODER_NATIVE_USAGE_V1")
+                    && java.util.Set.of("qoder", "qodercn").contains(providerSnapshot.path("provider_id").asText())) {
+                frame.put("conversationUsageProtocolVersion", 1);
+            }
         }
         if (presenceManager != null && presenceManager.supportsProtocolFeature(
                 conv.getExecutorId(), "CONVERSATION_ANSWER_DELIVERY_V1")) {
@@ -96,6 +116,10 @@ public class WsConversationTransport implements ConversationTransport {
         frame.put("capabilitySha256", capability.sha256());
         frame.put("capabilityHash", capability.capabilityHash());
         frame.put("mcpToken", capability.mcpToken());
+        // Optional process-reuse boundary only. Every turn still needs its own credential.
+        if (capability.mcpPrincipalId() != null) {
+            frame.put("conversationMcpPrincipalId", capability.mcpPrincipalId());
+        }
         if (capability.conversationActorProtocolVersion() != null) {
             frame.put("conversationActorProtocolVersion", capability.conversationActorProtocolVersion());
         }
@@ -105,6 +129,14 @@ public class WsConversationTransport implements ConversationTransport {
                 : environmentVariableResolver.resolve(conv.getTenantId(), capability.agentVersionId());
         requireEnvironmentVariableProtocol(conv.getExecutorId(), environmentVariables);
         frame.put("environmentVariables", environmentVariables);
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(conv.getTenantId(),conv.getExecutorId())) {
+            var proof=executionOwnership.currentGrant(conv.getTenantId(),conv.getExecutorId(),null,turnId);
+            frame.put("mode","managed");
+            if(proof.resultOriginCapsule()==null)throw new IllegalStateException("conversation result origin unavailable");
+            frame.put("resultOriginCapsule",proof.resultOriginCapsule());
+            frame.put("executionGrant",JSON.parseObject(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.encode(
+                    com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionGrant/v1",proof.grant()))).getJSONObject("payload"));
+        }
         // The runtime expects plain JSON maps, not Fastjson references for shared empty maps.
         final String payload;
         try {
@@ -172,6 +204,10 @@ public class WsConversationTransport implements ConversationTransport {
         frame.put("dispatchAttempt",row.getDispatchAttempt());
         frame.put("remainingTtlMs",remainingTtlMs);
         frame.put("receiptOnly",row.isReceiptOnly());
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(row.getTenantId(),row.getExecutorId())) {
+            if(managedReceipts==null)throw new IllegalStateException("question receipt producer unavailable");
+            frame.put("resultOriginCapsule",managedReceipts.questionCapsule(row.getTenantId(),row.getExecutorId(),row.getConversationId(),row.getTurnId(),row.getDispatchAttempt(),row.getRequestId()));
+        }
         deliverToExecutor(row.getExecutorId(),frame.toJSONString());
     }
 

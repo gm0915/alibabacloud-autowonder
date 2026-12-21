@@ -19,6 +19,8 @@ import com.aliyun.autowonder.dispatch.DispatchRuntimeFailure;
 import com.aliyun.autowonder.dispatch.DispatchService;
 import com.aliyun.autowonder.dispatch.DispatchStatus;
 import com.aliyun.autowonder.dispatch.ExecutionAvailabilityService;
+import com.aliyun.autowonder.dispatch.HandoffFailureDetail;
+import com.aliyun.autowonder.dispatch.HandoffFailureMessages;
 import com.aliyun.autowonder.dispatch.WorkitemAssignedEvent;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
@@ -35,6 +37,7 @@ import com.aliyun.autowonder.integration.common.ExternalWorkitemLinkDO;
 import com.aliyun.autowonder.integration.event.WorkitemCommentCreatedEvent;
 import com.aliyun.autowonder.integration.event.WorkitemContentUpdatedEvent;
 import com.aliyun.autowonder.integration.event.WorkitemStatusChangedEvent;
+import com.aliyun.autowonder.office.OfficeActivitySignaler;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDO;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDao;
 import com.aliyun.autowonder.sdlc.SdlcDO;
@@ -58,6 +61,7 @@ import com.aliyun.autowonder.workitem.dto.CommentVO;
 import com.aliyun.autowonder.workitem.dto.AgentDeliveryProgressVO;
 import com.aliyun.autowonder.workitem.dto.CreateWorkitemRequest;
 import com.aliyun.autowonder.workitem.dto.DeliveryProgressVO;
+import com.aliyun.autowonder.workitem.dto.DeliveryProgressSummaryVO;
 import com.aliyun.autowonder.workitem.dto.DeliveryStepVO;
 import com.aliyun.autowonder.workitem.dto.ControlActionCapabilityVO;
 import com.aliyun.autowonder.workitem.dto.DeliveryControlVO;
@@ -66,6 +70,7 @@ import com.aliyun.autowonder.workitem.dto.DispatchControlCapabilitiesVO;
 import com.aliyun.autowonder.workitem.dto.EventVO;
 import com.aliyun.autowonder.workitem.dto.ExecutionControlVO;
 import com.aliyun.autowonder.workitem.dto.ExternalPrincipalVO;
+import com.aliyun.autowonder.workitem.dto.HandoffFailureVO;
 import com.aliyun.autowonder.workitem.dto.ParticipantVO;
 import com.aliyun.autowonder.workitem.dto.ProcessGraphEdgeVO;
 import com.aliyun.autowonder.workitem.dto.ProcessGraphNodeVO;
@@ -110,6 +115,9 @@ import java.util.stream.Collectors;
 
 @Service
 public class WorkitemService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     private static final Logger log = LoggerFactory.getLogger(WorkitemService.class);
     private static final int MAX_TAGS_PER_WORKITEM = 50;
@@ -176,10 +184,30 @@ public class WorkitemService {
     @Autowired(required = false)
     private WorkitemServiceRestartHandler restartHandler;
     private ExecutionAvailabilityService executionAvailabilityService;
+    private OfficeActivitySignaler officeActivitySignaler;
 
     @Autowired(required = false)
     public void setExecutionAvailabilityService(ExecutionAvailabilityService service) {
         this.executionAvailabilityService = service;
+    }
+
+    // 工单在节点间流转时可能重新进入 IN_PROGRESS：分类变化事实与状态写入同事务，提交后再唤醒消费（CR-02）。
+    private WorkitemExecutionAlertService executionAlerts;
+    private WorkitemExecutionAlertWakeJob executionAlertWake;
+
+    @Autowired(required = false)
+    public void setExecutionAlerts(WorkitemExecutionAlertService value) {
+        executionAlerts = value;
+    }
+
+    @Autowired(required = false)
+    public void setExecutionAlertWake(WorkitemExecutionAlertWakeJob value) {
+        executionAlertWake = value;
+    }
+
+    @Autowired(required = false)
+    public void setOfficeActivitySignaler(OfficeActivitySignaler signaler) {
+        this.officeActivitySignaler = signaler;
     }
 
     @Autowired(required = false)
@@ -278,6 +306,7 @@ public class WorkitemService {
 
     @Transactional
     public WorkitemVO create(CreateWorkitemRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         return createWithOrigin(req, tenantId, userId, null, null);
     }
 
@@ -285,6 +314,7 @@ public class WorkitemService {
     @Transactional
     public WorkitemVO createWithOrigin(CreateWorkitemRequest req, long workspaceId, long userId,
                                        String originType, Long originId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         if (req.getWorkType() == null || !WORK_TYPES.contains(req.getWorkType())) {
             throw new BizException(ErrorCode.WORK_TYPE_INVALID);
         }
@@ -365,6 +395,17 @@ public class WorkitemService {
                 creatorIds, tagConditions, squadIds, unassignedSquad, null, null, null, page, size);
     }
 
+    /** MCP only returns items, so it does not need the extra total-count query. */
+    public List<WorkitemVO> listItems(String workType, Long statusNodeId, String statusCategory,
+                                      String assigneeType, Long assigneeRef, boolean pendingDecisionOnly,
+                                      String mineScope, long tenantId, long currentUserId,
+                                      String keyword, String tag, String squadIds, boolean unassignedSquad,
+                                      int page, int size) {
+        return list(workType, statusNodeId, statusCategory, assigneeType, assigneeRef, pendingDecisionOnly,
+                mineScope, tenantId, currentUserId, keyword, tag, null, null, null, null, null,
+                squadIds, unassignedSquad, null, null, null, page, size, false).getList();
+    }
+
     /**
      * 工作台扩展查询：在既有列表条件之上增加多分类过滤、个人关系并集与最近更新排序，
      * 并在本页批量投影本轮计时字段。三个扩展参数缺省时与原查询完全等价（复用原 DAO 语句）。
@@ -378,6 +419,21 @@ public class WorkitemService {
                                       String squadIds, boolean unassignedSquad,
                                       String statusCategories, String mineScopes, String sortBy,
                                       int page, int size) {
+        return list(workType, statusNodeId, statusCategory, assigneeType, assigneeRef, pendingDecisionOnly,
+                mineScope, tenantId, currentUserId, keyword, tag, scheduledStart, createdFrom, createdTo,
+                creatorIds, tagConditions, squadIds, unassignedSquad, statusCategories, mineScopes, sortBy,
+                page, size, true);
+    }
+
+    private PageResult<WorkitemVO> list(String workType, Long statusNodeId, String statusCategory,
+                                      String assigneeType, Long assigneeRef, boolean pendingDecisionOnly,
+                                      String mineScope,
+                                      long tenantId, long currentUserId, String keyword, String tag,
+                                      String scheduledStart, String createdFrom, String createdTo,
+                                      List<Long> creatorIds, String tagConditions,
+                                      String squadIds, boolean unassignedSquad,
+                                      String statusCategories, String mineScopes, String sortBy,
+                                      int page, int size, boolean includeTotal) {
         int p = page < 1 ? 1 : page;
         int s = size < 1 ? 20 : Math.min(size, 200);
         int offset = (p - 1) * s;
@@ -407,7 +463,7 @@ public class WorkitemService {
             } catch (NumberFormatException ignored) {
             }
         }
-        long total = extendedQuery
+        long total = !includeTotal ? 0L : extendedQuery
                 ? workitemDao.countExtended(tenantId, workType, statusNodeId, effectiveStatusCategory,
                         effectiveStatusCategories, assigneeType, assigneeRef, pendingDecisionOnly, mineScope,
                         effectiveMineScopes, currentUserId, effectiveKeyword, keywordId, effectiveTag,
@@ -917,11 +973,26 @@ public class WorkitemService {
         String classification = WorkitemClassificationEvaluator.classify(
                 category, w.getAssigneeType(), w.getAssigneeRef(), dispatches, pendingHumanRequest);
         vo.setStatusCategory(classification);
+        vo.setProgressAvailable(WorkitemClassificationEvaluator.canOfferProgress(classification, dispatches));
         vo.setPendingDecision(WorkitemClassificationEvaluator.CATEGORY_PENDING_DECISION.equals(classification));
+    }
+
+    private com.aliyun.autowonder.approval.ApprovalLifecycleHook approvalLifecycleHook;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        this.executionApprovalGuard = value;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setApprovalLifecycleHook(com.aliyun.autowonder.approval.ApprovalLifecycleHook value) {
+        this.approvalLifecycleHook = value;
     }
 
     @Transactional
     public WorkitemVO transition(long id, long toNodeId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return transition(id, toNodeId, tenantId, userId, null, null);
     }
 
@@ -934,6 +1005,7 @@ public class WorkitemService {
     @Transactional
     public WorkitemVO transition(long id, long toNodeId, long tenantId, long userId,
                                  Long expectedFromNodeId, Integer expectedVersion, String reason) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findById(id);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -952,6 +1024,7 @@ public class WorkitemService {
 
     @Transactional
     public WorkitemVO agentTransition(long id, String toStatusCode, long tenantId, long agentId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findById(id);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -995,8 +1068,17 @@ public class WorkitemService {
                 fromNode == null ? null : fromNode.getCode(),
                 toNode == null ? null : toNode.getCode(), actorType, actorRef,
                 transitionDetailJson(source, reason, !inTemplate));
+        captureExecutionAlertCategoryChange(tenantId, id, fromNode, toNode);
         eventPublisher.publishEvent(new WorkitemStatusChangedEvent(actorType, tenantId, id, toNodeId,
                 actorRef == null ? SYSTEM_USER_ID : actorRef));
+        if (approvalLifecycleHook != null) {
+            if ("DONE".equals(toNode.getCategory()) || "CANCELED".equals(toNode.getCategory())) {
+                approvalLifecycleHook.onTerminal(tenantId, id, toNode.getCategory());
+            } else if (fromNode != null
+                    && ("DONE".equals(fromNode.getCategory()) || "CANCELED".equals(fromNode.getCategory()))) {
+                approvalLifecycleHook.onReopened(tenantId, id);
+            }
+        }
         WorkitemVO vo = toVO(workitemDao.findById(id));
         if (!inTemplate) {
             vo.setTransitionWarningCode("OUT_OF_TEMPLATE");
@@ -1014,6 +1096,7 @@ public class WorkitemService {
      */
     @Transactional
     public boolean autoAdvanceOnDeliveryStart(long tenantId, long workitemId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         WorkitemDO w = workitemDao.findById(workitemId);
         if (w == null || tenantId != w.getTenantId()
                 || w.getTemplateId() == null || w.getStatusNodeId() == null) {
@@ -1031,6 +1114,33 @@ public class WorkitemService {
         applyTransition(w, target.getId(), WorkitemStatusChangedEvent.ACTOR_SYSTEM, null,
                 TRANSITION_SOURCE_DELIVERY_START, "派发开始执行，自动推进到模板首个执行中节点");
         return true;
+    }
+
+    private void captureExecutionAlertCategoryChange(long tenantId, long workitemId,
+                                                     StatusNodeDO from, StatusNodeDO to) {
+        if (executionAlerts == null) {
+            return;
+        }
+        String fromCategory = from == null ? null : from.getCategory();
+        String toCategory = to == null ? null : to.getCategory();
+        if (Objects.equals(fromCategory, toCategory)) {
+            return;
+        }
+        executionAlerts.captureWorkitemCategoryChange(tenantId, workitemId, fromCategory, toCategory);
+        if (executionAlertWake == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            executionAlertWake.wake();
+                        }
+                    });
+        } else {
+            executionAlertWake.wake();
+        }
     }
 
     private StatusNodeDO firstNodeOfCategory(Long templateId, String category) {
@@ -1069,21 +1179,86 @@ public class WorkitemService {
         return detail.isEmpty() ? null : JSON.toJSONString(detail);
     }
 
+    /** Save the execution target without choosing an entry step or emitting a start event. */
+    @Transactional
+    public WorkitemVO configureDelivery(long id, long agentId, Long sdlcId, Long squadId,
+                                       long tenantId, long userId) {
+        if (managedWrites != null) managedWrites.verifyForCommit(tenantId,
+                com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
+        WorkitemDO current = workitemDao.findByIdForUpdate(id, tenantId);
+        if (current == null || !Long.valueOf(tenantId).equals(current.getTenantId())) {
+            throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
+        }
+        if (agentId <= 0 || (sdlcId != null && sdlcId <= 0) || (squadId != null && squadId <= 0)) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+        AgentDO agent = agentDao.findById(agentId);
+        if (agent == null || !Long.valueOf(tenantId).equals(agent.getTenantId())) {
+            throw new BizException(ErrorCode.AGENT_NOT_FOUND);
+        }
+        validateSquadMember("AGENT", agentId, squadId, tenantId);
+        Long resolvedSdlcId = sdlcId == null ? resolveAgentSdlcId(agentId, tenantId, current.getWorkType()) : sdlcId;
+        if (resolvedSdlcId == null || resolvedSdlcId <= 0) throw new BizException(ErrorCode.SDLC_NOT_FOUND);
+        long targetSdlcId = resolvedSdlcId;
+        SdlcDO sdlc = sdlcDao.findById(targetSdlcId);
+        if (sdlc == null || !Long.valueOf(tenantId).equals(sdlc.getTenantId())) {
+            throw new BizException(ErrorCode.SDLC_NOT_FOUND);
+        }
+        boolean sameTarget = "AGENT".equals(current.getAssigneeType())
+                && Objects.equals(current.getAssigneeRef(), agentId)
+                && Objects.equals(current.getSdlcId(), targetSdlcId);
+        if (sameTarget) return toVO(current);
+        List<DispatchDO> existing = dispatchDao.listByWorkitem(tenantId, id);
+        if ((existing != null && existing.stream().anyMatch(dispatch -> dispatch != null
+                && !DispatchStatus.isTerminal(dispatch.getStatus()) && !DispatchStatus.PAUSED.equals(dispatch.getStatus())))
+                || current.getScheduledStartAt() != null) {
+            throw BizException.keyed(ErrorCode.CONFLICT, "workitem.execution_configuration_busy", new Object[0],
+                    "stop the active execution or cancel its scheduled start before changing the execution configuration");
+        }
+        if (executionAvailabilityService != null) {
+            executionAvailabilityService.requireStartable(tenantId, agentId, targetSdlcId);
+        }
+        int version = current.getVersion();
+        if (!"AGENT".equals(current.getAssigneeType()) || !Objects.equals(current.getAssigneeRef(), agentId)) {
+            if (workitemDao.updateAssignee(id, tenantId, "AGENT", agentId, version++, userId) != 1) {
+                throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
+            }
+            writeEvent(tenantId, id, WorkitemEventType.ASSIGN.code(),
+                    current.getAssigneeRef() == null ? null : String.valueOf(current.getAssigneeRef()),
+                    String.valueOf(agentId), "HUMAN", userId, assignDetailJson(current.getAssigneeType(), "AGENT"));
+        }
+        if (!Objects.equals(current.getSdlcId(), targetSdlcId)) {
+            if (workitemDao.updateSdlcAndStep(id, tenantId, targetSdlcId, null, version++, userId) != 1) {
+                throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
+            }
+        }
+        if (!Objects.equals(current.getAssignOperatorId(), userId)) {
+            if (workitemDao.updateAssignOperator(id, tenantId, userId, version, userId) != 1) {
+                throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
+            }
+        }
+        if (executionApprovalGuard != null) executionApprovalGuard.executionConfigurationChanged(tenantId, id);
+        return toVO(workitemDao.findById(id));
+    }
+
     @Transactional
     public WorkitemVO assign(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                              long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return assign(id, assigneeType, assigneeRef, sdlcId, squadId, null, tenantId, userId);
     }
 
     @Transactional
     public WorkitemVO assign(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                              Date scheduledStartAt, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return assign(id, assigneeType, assigneeRef, sdlcId, squadId, scheduledStartAt, null, tenantId, userId);
     }
 
     @Transactional
     public WorkitemVO assign(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                              Date scheduledStartAt, String restartToken, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return assignAs(id, assigneeType, assigneeRef, sdlcId, squadId, scheduledStartAt, restartToken,
                 tenantId, userId, resolveHumanActor(userId));
     }
@@ -1091,12 +1266,14 @@ public class WorkitemService {
     @Transactional
     public WorkitemVO assignAs(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                                long tenantId, long modifierUserId, AssignmentActor actor) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return assignAs(id, assigneeType, assigneeRef, sdlcId, squadId, null, null, tenantId, modifierUserId, actor);
     }
 
     @Transactional
     public WorkitemVO assignAs(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                                Date scheduledStartAt, long tenantId, long modifierUserId, AssignmentActor actor) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return assignAs(id, assigneeType, assigneeRef, sdlcId, squadId, scheduledStartAt, null,
                 tenantId, modifierUserId, actor);
     }
@@ -1105,7 +1282,9 @@ public class WorkitemService {
     public WorkitemVO assignAs(long id, String assigneeType, Long assigneeRef, Long sdlcId, Long squadId,
                                Date scheduledStartAt, String restartToken,
                                long tenantId, long modifierUserId, AssignmentActor actor) {
-        WorkitemDO w = workitemDao.findById(id);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
+        WorkitemDO w = executionApprovalGuard == null ? workitemDao.findById(id)
+                : workitemDao.findByIdForUpdate(id, tenantId);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
         }
@@ -1124,19 +1303,23 @@ public class WorkitemService {
         // from the SDLC entry. First-time delivery (no SDLC bound) keeps the plain
         // assignment path — there is no old execution to stop.
         boolean restartDelivery = agentAssign && w.getSdlcId() != null && w.getCurrentStepId() != null;
-        boolean explicitBinding = agentAssign && sdlcId != null
-                && (!sdlcId.equals(w.getSdlcId()) || w.getCurrentStepId() == null);
+        boolean explicitBinding = agentAssign && ((w.getSdlcId() != null && w.getCurrentStepId() == null)
+                || (sdlcId != null && (!sdlcId.equals(w.getSdlcId()) || w.getCurrentStepId() == null)));
         if (sameAssignee && !restartDelivery && !explicitBinding && scheduledStartAt == null) {
             return toVO(w);
         }
         Long targetSdlcId = sdlcId != null ? sdlcId : w.getSdlcId();
-        if (agentAssign && sdlcId == null) {
+        if (agentAssign && sdlcId == null
+                && !(sameAssignee && w.getCurrentStepId() == null && w.getSdlcId() != null)) {
             targetSdlcId = resolveAgentSdlcId(assigneeRef, tenantId, w.getWorkType());
         }
         // Reject before any assignment write so an unavailable target never leaves a partial
         // assignee/binding behind. Applies to first delivery, restart and deferred starts.
         if (agentAssign && executionAvailabilityService != null) {
             executionAvailabilityService.requireStartable(tenantId, assigneeRef, targetSdlcId);
+        }
+        if (agentAssign && executionApprovalGuard != null) {
+            executionApprovalGuard.requireExecutionStart(tenantId, id, assigneeRef, targetSdlcId);
         }
         AssignmentActor effectiveActor = actor == null
                 ? AssignmentActor.systemFallback()
@@ -1162,6 +1345,9 @@ public class WorkitemService {
             assignEvent.setActorRef(effectiveActor.ref());
             assignEvent.setDetailJson(assignDetailJson(w.getAssigneeType(), assigneeType));
             eventDao.insert(assignEvent);
+            if (officeActivitySignaler != null) {
+                officeActivitySignaler.afterCommit(tenantId, "ASSIGNMENT_CHANGED", assignEvent.getId());
+            }
 
         }
 
@@ -1234,24 +1420,30 @@ public class WorkitemService {
                 } else {
                     eventPublisher.publishEvent(new WorkitemAssignedEvent(
                             tenantId, id, reloaded.getCurrentStepId(), assigneeRef,
-                            reloaded.getVersion(), modifierUserId, effectiveActor));
+                            reloaded.getVersion(), modifierUserId, effectiveActor,
+                            assignEvent == null ? null : assignEvent.getId()));
                 }
             }
         }
         if ("HUMAN".equals(assigneeType) && assigneeRef != null
-                && assignEvent != null && assignEvent.getId() != null
-                && !(effectiveActor.isHuman() && effectiveActor.ref() == assigneeRef)) {
-            eventPublisher.publishEvent(new WorkitemHumanAssignedEvent(
-                    tenantId,
-                    id,
-                    reloaded == null ? w.getTitle() : reloaded.getTitle(),
-                    assignEvent.getId(),
-                    assigneeRef,
-                    effectiveActor.type(),
-                    effectiveActor.ref(),
-                    effectiveActor.displayName(),
-                    currentRequestId(),
-                    effectiveActor.actorNameKind()));
+                && assignEvent != null && assignEvent.getId() != null) {
+            if (!(effectiveActor.isHuman() && effectiveActor.ref() == assigneeRef)) {
+                eventPublisher.publishEvent(new WorkitemHumanAssignedEvent(
+                        tenantId,
+                        id,
+                        reloaded == null ? w.getTitle() : reloaded.getTitle(),
+                        assignEvent.getId(),
+                        assigneeRef,
+                        effectiveActor.type(),
+                        effectiveActor.ref(),
+                        effectiveActor.displayName(),
+                        currentRequestId(),
+                        effectiveActor.actorNameKind()));
+            } else {
+                eventPublisher.publishEvent(
+                        new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                                tenantId, id, "SELF_HUMAN_ASSIGN"));
+            }
         }
         return toVO(reloaded);
     }
@@ -1265,11 +1457,16 @@ public class WorkitemService {
     @Transactional
     public WorkitemVO updateScheduledStart(long id, Date scheduledStartAt, boolean executeNow,
                                            long tenantId, long userId) {
-        WorkitemDO w = workitemDao.findById(id);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
+        WorkitemDO w = executionApprovalGuard == null ? workitemDao.findById(id)
+                : workitemDao.findByIdForUpdate(id, tenantId);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
         }
         if (executeNow || scheduledStartAt == null) {
+            if (executeNow && w.getScheduledStartAt() != null && executionApprovalGuard != null) {
+                executionApprovalGuard.requireExecutionStart(tenantId, id);
+            }
             // executeNow stamps scheduled_start_triggered_at (fireScheduledStartAt) so the UI
             // keeps the scheduled badge after triggering; plain cancellation must not stamp.
             int rows = executeNow
@@ -1302,6 +1499,7 @@ public class WorkitemService {
         if (!scheduledStartAt.after(new Date())) {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(tenantId, id);
         int rows = workitemDao.updateScheduledStartAt(id, tenantId, scheduledStartAt, w.getVersion(), userId);
         if (rows == 0) {
             throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
@@ -1311,6 +1509,7 @@ public class WorkitemService {
 
     @Transactional
     public WorkitemVO updateTags(long id, List<String> tags, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         return updateTags(id, "replace", tags, tenantId, userId, AssignmentActor.human(userId, null));
     }
 
@@ -1321,6 +1520,7 @@ public class WorkitemService {
     @Transactional
     public WorkitemVO updateTags(long id, String action, List<String> tags, long tenantId,
                                  long modifierUserId, AssignmentActor actor) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findById(id);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1367,6 +1567,11 @@ public class WorkitemService {
         writeEvent(tenantId, id, WorkitemEventType.TAG_CHANGE.code(),
                 summarizeTagEventValue(removed), summarizeTagEventValue(added),
                 eventActor.type(), eventActor.ref(), JSON.toJSONString(detail));
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(
+                    new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                            tenantId, id, "TAGS_UPDATED"));
+        }
         return toVO(workitemDao.findById(id));
     }
 
@@ -1471,6 +1676,45 @@ public class WorkitemService {
     @Transactional
     public void rebindForInteractionRework(long tenantId, long workitemId, long targetAgentId,
             long targetSdlcId, long targetStepId, long userId) {
+        rebindForInteractionRework(tenantId, workitemId, targetAgentId, targetSdlcId, targetStepId, userId, null);
+    }
+
+    /**
+     * Same rebind, recording the already-created comment-rework dispatch as the formal target of
+     * the assignment event. The caller owns that dispatch and passes its id in the same transaction.
+     */
+    @Transactional
+    public void rebindForInteractionRework(long tenantId, long workitemId, long targetAgentId,
+            long targetSdlcId, long targetStepId, long userId, Long targetDispatchId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
+        if (executionApprovalGuard != null) {
+            executionApprovalGuard.requireExecutionStart(tenantId, workitemId, targetAgentId, targetSdlcId);
+        }
+        rebindInteractionTarget(tenantId, workitemId, targetAgentId, targetSdlcId, targetStepId, userId, targetDispatchId);
+    }
+
+    /** Result processing must commit its old receipt even when its proposed new execution is denied. */
+    @Transactional
+    public boolean tryRebindForInteractionRework(long tenantId, long workitemId, long targetAgentId,
+            long targetSdlcId, long targetStepId, long userId) {
+        return tryRebindForInteractionRework(tenantId, workitemId, targetAgentId, targetSdlcId, targetStepId, userId, null);
+    }
+
+    @Transactional
+    public boolean tryRebindForInteractionRework(long tenantId, long workitemId, long targetAgentId,
+            long targetSdlcId, long targetStepId, long userId, Long targetDispatchId) {
+        if (managedWrites != null) managedWrites.verifyForCommit(tenantId,
+                com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
+        if (executionApprovalGuard != null && !executionApprovalGuard.preflight(
+                tenantId, workitemId, targetAgentId, targetSdlcId).allowed()) {
+            return false;
+        }
+        rebindInteractionTarget(tenantId, workitemId, targetAgentId, targetSdlcId, targetStepId, userId, targetDispatchId);
+        return true;
+    }
+
+    private void rebindInteractionTarget(long tenantId, long workitemId, long targetAgentId,
+            long targetSdlcId, long targetStepId, long userId, Long targetDispatchId) {
         for (int retry = 0; retry < 3; retry++) {
             WorkitemDO current = workitemDao.findById(workitemId);
             if (current == null || current.getTenantId() != tenantId) {
@@ -1500,7 +1744,7 @@ public class WorkitemService {
             }
             writeEvent(tenantId, workitemId, WorkitemEventType.ASSIGN.code(),
                     fromRef == null ? null : String.valueOf(fromRef), String.valueOf(targetAgentId),
-                    "HUMAN", userId, assignDetailJson(fromType, "AGENT"));
+                    "HUMAN", userId, assignmentDetailJson(fromType, "AGENT", null, targetDispatchId));
             return;
         }
         throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
@@ -1556,6 +1800,7 @@ public class WorkitemService {
 
     @Transactional
     public WorkitemVO updateContent(long id, String title, String contentMd, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findById(id);
         if (w == null) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1581,6 +1826,7 @@ public class WorkitemService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findById(id);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1677,6 +1923,7 @@ public class WorkitemService {
     /** 从回收站恢复工单：乐观锁防并发恢复；恢复后保留删除前的状态/指派等全部业务数据。 */
     @Transactional
     public WorkitemVO restore(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(id));
         WorkitemDO w = workitemDao.findByIdIncludingDeleted(id);
         if (w == null || !Long.valueOf(tenantId).equals(w.getTenantId())) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1694,11 +1941,13 @@ public class WorkitemService {
 
     @Transactional
     public CommentVO addComment(long workitemId, String contentMd, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         return addComment(workitemId, contentMd, List.of(), tenantId, userId);
     }
 
     @Transactional
     public CommentVO addComment(long workitemId, String contentMd, List<Long> targetHumanIds, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         WorkitemDO w = workitemDao.findById(workitemId);
         if (w == null || tenantId != w.getTenantId()) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1849,6 +2098,8 @@ public class WorkitemService {
         vo.setRoleName("真人");
         vo.setOnline(false);
         vo.setStatus(user.getStatus() == null ? null : String.valueOf(user.getStatus()));
+        vo.setUsername(user.getUsername());
+        vo.setEmail(user.getEmail());
         return vo;
     }
 
@@ -1859,24 +2110,32 @@ public class WorkitemService {
         String normalized = query.trim().toLowerCase();
         return containsIgnoreCase(participant.getName(), normalized)
                 || containsIgnoreCase(participant.getDisplayId(), normalized)
-                || containsIgnoreCase(participant.getRoleName(), normalized);
+                || containsIgnoreCase(participant.getRoleName(), normalized)
+                || containsIgnoreCase(participant.getUsername(), normalized)
+                || containsIgnoreCase(participant.getEmail(), normalized);
     }
 
     private boolean containsIgnoreCase(String value, String normalizedQuery) {
         return value != null && value.toLowerCase().contains(normalizedQuery);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public CommentVO addAgentComment(long workitemId, String contentMd, long tenantId, long agentId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         return addAgentComment(workitemId, contentMd, List.of(), tenantId, agentId, null);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public CommentVO addAgentComment(long workitemId, String contentMd, List<Long> targetHumanIds,
             long tenantId, long agentId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         return addAgentComment(workitemId, contentMd, targetHumanIds, tenantId, agentId, null);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public CommentVO addAgentComment(long workitemId, String contentMd, List<Long> targetHumanIds,
             long tenantId, long agentId, Long initiatorUserId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         WorkitemDO w = workitemDao.findById(workitemId);
         if (w == null || tenantId != w.getTenantId()) {
             throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
@@ -1885,6 +2144,26 @@ public class WorkitemService {
         if (targetHumans.isEmpty()) {
             targetHumans = resolvePlainTextHumanMentions(workitemId, tenantId, contentMd);
         }
+        return saveAgentComment(w, contentMd, targetHumans, agentId, initiatorUserId);
+    }
+
+    /** Chief summaries can quote names. They must not trigger mention notifications or guidance. */
+    @Transactional
+    public CommentVO addDiscussionSummary(long workitemId, String contentMd, long tenantId, long agentId) {
+        if (managedWrites != null) {
+            managedWrites.verifyForCommit(tenantId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
+        }
+        WorkitemDO w = workitemDao.findById(workitemId);
+        if (w == null || tenantId != w.getTenantId()) {
+            throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
+        }
+        return saveAgentComment(w, contentMd, new LinkedHashMap<>(), agentId, null);
+    }
+
+    private CommentVO saveAgentComment(WorkitemDO w, String contentMd, LinkedHashMap<Long, UserDO> targetHumans,
+            long agentId, Long initiatorUserId) {
+        long tenantId = w.getTenantId();
+        long workitemId = w.getId();
         WorkitemCommentDO c = new WorkitemCommentDO();
         c.setTenantId(tenantId);
         c.setWorkitemId(workitemId);
@@ -1953,12 +2232,14 @@ public class WorkitemService {
             dispatches = List.of();
         }
         ProgressReadContext context = new ProgressReadContext(DeliveryProgressSpill.forRequest());
-        runtimeEventDao.streamForProgress(tenantId, workitemId, row -> context.accept(row.getResultObject()));
+        runtimeEventDao.streamForProgress(tenantId, workitemId, dispatches.stream().map(DispatchDO::getId).toList(),
+                row -> context.accept(row.getResultObject()));
         context.bindDelivery(tenantId, workitemId, dispatches);
         if (deliveryRecoveryService != null) {
             context.waitingReasons.putAll(deliveryRecoveryService.waitingReasons(tenantId, dispatches.stream()
                     .filter(d -> DispatchStatus.PENDING.equals(d.getStatus())).map(DispatchDO::getId).toList()));
         }
+        loadLastActivities(tenantId, dispatches, context);
         List<Long> agentIds = resolveProgressAgentIds(w, tenantId, dispatches);
 
         List<DispatchAttemptVO> executions = buildExecutionProgress(dispatches, context);
@@ -2002,6 +2283,106 @@ public class WorkitemService {
         return result;
     }
 
+    /** Active execution statuses the dashboard uses for its 5s polling cadence. */
+    private static final Set<String> ACTIVE_PROGRESS_STATUSES = Set.of(
+            DispatchStatus.PENDING, DispatchStatus.PACKAGING, DispatchStatus.DISPATCHED, DispatchStatus.ACKED,
+            DispatchStatus.RUNNING, DispatchStatus.PAUSING, DispatchStatus.PAUSE_FAILED,
+            DispatchStatus.WAITING_FOR_PAUSE);
+
+    /**
+     * Lightweight polling channel: a revision cursor over lifecycle events and delivery state.
+     * The dashboard polls this instead of re-projecting the whole workitem every few seconds.
+     */
+    public DeliveryProgressSummaryVO getDeliveryProgressSummary(long workitemId, long tenantId) {
+        WorkitemDO w = workitemDao.findById(workitemId);
+        if (w == null) {
+            throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
+        }
+        List<DispatchDO> dispatches = safeList(dispatchDao.listByWorkitem(tenantId, workitemId));
+        List<Long> dispatchIds = dispatches.stream().map(DispatchDO::getId)
+                .filter(Objects::nonNull).distinct().toList();
+        long latestEventId = 0L;
+        if (!dispatchIds.isEmpty()) {
+            Long row = runtimeEventDao.latestProgressEventId(tenantId, workitemId, dispatchIds);
+            if (row != null) {
+                latestEventId = row;
+            }
+        }
+        long dispatchStamp = dispatches.stream().map(DispatchDO::getGmtModified)
+                .filter(Objects::nonNull).mapToLong(Date::getTime).max().orElse(0L);
+        long workitemStamp = w.getGmtModified() == null ? 0L : w.getGmtModified().getTime();
+        StringBuilder revision = new StringBuilder().append(latestEventId).append(':')
+                .append(dispatchStamp).append(':').append(workitemStamp);
+        boolean closed = false;
+        if (deliveryRecoveryService != null) {
+            closed = deliveryRecoveryService.closed(tenantId, workitemId);
+            // 关闭/重开只改控制表，不产生生命周期事件也不改派发戳，revision 必须单独折叠 closed。
+            revision.append(closed ? ":c" : ":o");
+            String controlStamp = controlRevision(tenantId, dispatchIds);
+            if (!controlStamp.isEmpty()) {
+                revision.append(':').append(controlStamp);
+            }
+        }
+        DeliveryProgressSummaryVO summary = new DeliveryProgressSummaryVO();
+        summary.setRevision(revision.toString());
+        summary.setActive(dispatches.stream().anyMatch(d -> ACTIVE_PROGRESS_STATUSES.contains(d.getStatus())));
+        summary.setClosed(closed);
+        return summary;
+    }
+
+    /** Pause/cancel flags change without touching dispatch rows or events, so the revision folds them in. */
+    private String controlRevision(long tenantId, List<Long> dispatchIds) {
+        if (dispatchIds.isEmpty() || deliveryRecoveryService == null) {
+            return "";
+        }
+        Map<Long, com.aliyun.autowonder.dispatch.DispatchRecoveryService.ControlState> states =
+                deliveryRecoveryService.controlStates(tenantId, dispatchIds);
+        if (states == null || states.isEmpty()) {
+            return "";
+        }
+        StringBuilder flags = new StringBuilder();
+        states.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> {
+            var state = entry.getValue();
+            if (state == null) {
+                return;
+            }
+            flags.append(entry.getKey()).append('=').append(state.controlEventId())
+                    .append(state.cancelRequested() ? 'c' : '-')
+                    .append(state.stopPending() ? 's' : '-')
+                    .append(state.forced() ? 'f' : '-').append(';');
+        });
+        return flags.isEmpty() ? "" : Integer.toHexString(flags.toString().hashCode());
+    }
+
+    /** Telemetry is not streamed, so the unobserved-tail cutoff reads the full activity set only where it is used. */
+    private void loadLastActivities(long tenantId, List<DispatchDO> dispatches, ProgressReadContext context) {
+        Date now = new Date();
+        List<DispatchDO> openStage = dispatches.stream()
+                .filter(dispatch -> !isInteractionDispatch(dispatch))
+                .filter(dispatch -> dispatch.getSdlcStepId() != null)
+                .filter(dispatch -> {
+                    SdlcStepDO entry = context.step(dispatch.getSdlcStepId());
+                    return entry != null && entry.getSdlcId() != null
+                            && DispatchStepTimings.needsLastActivity(dispatch,
+                                    context.eventsByDispatch.getOrDefault(dispatch.getId(), List.of()),
+                                    context.steps(entry.getSdlcId()), now);
+                })
+                .toList();
+        if (openStage.isEmpty()) {
+            return;
+        }
+        for (DispatchRuntimeEventDO activity : safeList(runtimeEventDao.lastActivityTimes(tenantId,
+                openStage.stream().map(DispatchDO::getId).toList()))) {
+            if (activity.getDispatchId() == null || activity.getEventTime() == null) {
+                continue;
+            }
+            context.lastActivityTime.merge(activity.getDispatchId(), activity.getEventTime(),
+                    java.util.function.BinaryOperator.maxBy(Date::compareTo));
+            context.agentActivityTime.merge(new ActivityKey(activity.getAgentId(), activity.getDispatchId()),
+                    activity.getEventTime(), java.util.function.BinaryOperator.maxBy(Date::compareTo));
+        }
+    }
+
     private List<DispatchAttemptVO> buildExecutionProgress(List<DispatchDO> dispatches, ProgressReadContext context) {
         List<DispatchAttemptVO> executions = buildAttempts(dispatches, null, context.latestEvents, context);
         Date timingNow = new Date();
@@ -2038,20 +2419,76 @@ public class WorkitemService {
                 .collect(Collectors.toMap(GuidanceDO::getDispatchId, row -> row,
                         (left, right) -> left, LinkedHashMap::new));
 
+        List<HumanGraphRound> humanRounds = resolveHumanRounds(tenantId, workitem, formal, byId);
+        Map<Long, String> humanNames = humanDisplayNames(humanRounds);
+
         List<ProcessGraphNodeVO> nodes = new ArrayList<>();
         List<ProcessGraphEdgeVO> edges = new ArrayList<>();
         Map<Long, ProcessGraphNodeVO> nodesByDispatch = new LinkedHashMap<>();
+
+        // A human round is drawn right after the dispatch (or previous human round) that handed
+        // over to it, and right before the dispatch it handed the delivery back to.
+        Map<Long, HumanGraphRound> humanBeforeTarget = new LinkedHashMap<>();
+        Map<String, List<HumanGraphRound>> humanAfterKey = new LinkedHashMap<>();
+        for (HumanGraphRound round : humanRounds) {
+            if (round.targetDispatchId != null) {
+                humanBeforeTarget.putIfAbsent(round.targetDispatchId, round);
+            }
+            String afterKey = round.sourceDispatchId != null
+                    ? "dispatch:" + round.sourceDispatchId : round.previousHumanKey;
+            if (afterKey != null) {
+                humanAfterKey.computeIfAbsent(afterKey, ignored -> new ArrayList<>()).add(round);
+            }
+        }
+        Set<String> emittedHumanKeys = new HashSet<>();
         for (DispatchDO row : formal) {
+            HumanGraphRound before = humanBeforeTarget.get(row.getId());
+            if (before != null) {
+                emitHumanRound(before, humanAfterKey, emittedHumanKeys, nodes, humanNames);
+            }
             ProcessGraphNodeVO node = graphNode(row, context);
             nodes.add(node);
             nodesByDispatch.put(row.getId(), node);
+            for (HumanGraphRound after : humanAfterKey.getOrDefault("dispatch:" + row.getId(), List.of())) {
+                emitHumanRound(after, humanAfterKey, emittedHumanKeys, nodes, humanNames);
+            }
+        }
+        for (HumanGraphRound round : humanRounds) {
+            emitHumanRound(round, humanAfterKey, emittedHumanKeys, nodes, humanNames);
+        }
+
+        Set<Long> humanHandledTargets = new HashSet<>();
+        for (HumanGraphRound round : humanRounds) {
+            String inboundLabel = SystemMessages.render("workitem.graph.human_handoff", new Object[0], "交接真人");
+            if (round.sourceDispatchId != null) {
+                edges.add(graphEdge("dispatch:" + round.sourceDispatchId, round.key, "HUMAN_HANDOFF",
+                        round.sourceDispatchId, null, null, inboundLabel));
+            } else if (round.previousHumanKey != null) {
+                edges.add(graphEdge(round.previousHumanKey, round.key, "HANDOFF",
+                        null, null, null, inboundLabel));
+            }
+            if (round.targetDispatchId == null) {
+                continue;
+            }
+            DispatchDO target = byId.get(round.targetDispatchId);
+            humanHandledTargets.add(round.targetDispatchId);
+            Long commentId = reworkCommentId(target, guidanceByDispatch);
+            boolean commentRework = "COMMENT_REWORK".equals(target.getResumeMode());
+            String label = commentRework
+                    ? (commentId == null ? "用户返工" : "用户返工（评论 #" + commentId + "）")
+                    : SystemMessages.render("workitem.graph.human_return", new Object[0], "交回数字人");
+            edges.add(graphEdge(round.key, "dispatch:" + round.targetDispatchId,
+                    commentRework ? "COMMENT_REWORK" : "HUMAN_RETURN",
+                    null, round.targetDispatchId, commentId, label));
         }
 
         for (DispatchDO target : formal) {
             if (target.getIdempotencyKey() != null && target.getIdempotencyKey().startsWith("restart:")
                     && target.getDeliverySourceDispatchId() != null) {
-                addGraphEdge(edges, byId, target.getDeliverySourceDispatchId(), target, "RESTART", null,
-                        com.aliyun.autowonder.common.i18n.SystemMessages.render("dispatch.round_restart", new Object[0], "交付重启"));
+                if (!humanHandledTargets.contains(target.getId())) {
+                    addGraphEdge(edges, byId, target.getDeliverySourceDispatchId(), target, "RESTART", null,
+                            com.aliyun.autowonder.common.i18n.SystemMessages.render("dispatch.round_restart", new Object[0], "交付重启"));
+                }
                 continue;
             }
             if ("COMMENT_REWORK".equals(target.getResumeMode())) {
@@ -2059,9 +2496,17 @@ public class WorkitemService {
                 GuidanceDO guidance = sideDispatchId == null ? null : guidanceByDispatch.get(sideDispatchId);
                 Long commentId = guidance == null ? null : guidance.getCommentId();
                 nodesByDispatch.get(target.getId()).setTriggerCommentId(commentId);
+                if (humanHandledTargets.contains(target.getId())) {
+                    // The human round already owns this hand-back edge; a direct digital edge
+                    // would contradict the recorded responsibility chain.
+                    continue;
+                }
                 Long sourceId = parsePrefixedId(target.getResultSummary(), "waitForDispatchId=");
                 addGraphEdge(edges, byId, sourceId, target, "COMMENT_REWORK", commentId,
                         commentId == null ? "用户返工" : "用户返工（评论 #" + commentId + "）");
+                continue;
+            }
+            if (humanHandledTargets.contains(target.getId())) {
                 continue;
             }
             Long handoffSource = parsePrefixedId(target.getIdempotencyKey(), "handoff:");
@@ -2077,11 +2522,281 @@ public class WorkitemService {
             }
         }
 
-        appendHumanHandoff(workitem, formal, nodes, edges);
+        if (!currentHumanRepresented(workitem, humanRounds)) {
+            appendHumanHandoff(workitem, formal, nodes, edges);
+        }
         ProcessGraphVO graph = new ProcessGraphVO();
         graph.setNodes(nodes);
         graph.setEdges(edges);
         return graph;
+    }
+
+    private ProcessGraphEdgeVO graphEdge(String sourceKey, String targetKey, String type,
+                                         Long sourceDispatchId, Long targetDispatchId,
+                                         Long commentId, String label) {
+        ProcessGraphEdgeVO edge = new ProcessGraphEdgeVO();
+        edge.setSourceKey(sourceKey);
+        edge.setTargetKey(targetKey);
+        edge.setType(type);
+        edge.setSourceDispatchId(sourceDispatchId);
+        edge.setTargetDispatchId(targetDispatchId);
+        edge.setCommentId(commentId);
+        edge.setLabel(label);
+        return edge;
+    }
+
+    private Long reworkCommentId(DispatchDO target, Map<Long, GuidanceDO> guidanceByDispatch) {
+        Long sideDispatchId = parsePrefixedId(target.getIdempotencyKey(), "interaction-rework:");
+        GuidanceDO guidance = sideDispatchId == null ? null : guidanceByDispatch.get(sideDispatchId);
+        return guidance == null ? null : guidance.getCommentId();
+    }
+
+    /** Parsed ASSIGN transition; only explicit HUMAN/AGENT types participate in the round chain. */
+    private record AssignRound(long eventId, Date at, String fromType, Long fromRef,
+                               String toType, Long toRef, Long fromDispatchId, Long toDispatchId) {}
+
+    private static final long HUMAN_RETURN_TARGET_BEFORE_MS = 10 * 60_000L;
+    private static final long HUMAN_RETURN_TARGET_AFTER_MS = 5 * 60_000L;
+
+    private static final class HumanGraphRound {
+        private final String key;
+        private final Long userId;
+        private final Date at;
+        private final Long sourceDispatchId;
+        private final String previousHumanKey;
+        private Long targetDispatchId;
+
+        private HumanGraphRound(String key, Long userId, Date at, Long sourceDispatchId,
+                                String previousHumanKey) {
+            this.key = key;
+            this.userId = userId;
+            this.at = at;
+            this.sourceDispatchId = sourceDispatchId;
+            this.previousHumanKey = previousHumanKey;
+        }
+    }
+
+    private List<HumanGraphRound> resolveHumanRounds(long tenantId, WorkitemDO workitem,
+                                                     List<DispatchDO> formal, Map<Long, DispatchDO> byId) {
+        List<AssignRound> events = new ArrayList<>();
+        for (WorkitemEventDO event : safeList(eventDao.listAssignEventsByWorkitemIds(
+                tenantId, List.of(workitem.getId())))) {
+            AssignRound parsed = parseAssignRound(event);
+            if (parsed != null) {
+                events.add(parsed);
+            }
+        }
+        events.sort(Comparator.comparingLong(AssignRound::eventId));
+        List<HumanGraphRound> result = new ArrayList<>();
+        Set<Long> claimedSources = new HashSet<>();
+        String holderKey = null;
+        for (AssignRound event : events) {
+            boolean takeover = "HUMAN".equals(event.toType()) && event.toRef() != null
+                    && event.fromType() != null && event.fromRef() != null;
+            if (takeover) {
+                String key = "human:assign:" + event.eventId();
+                Long source = null;
+                String previous = null;
+                if ("AGENT".equals(event.fromType()) && event.fromRef() != null) {
+                    source = validFormalDispatch(event.fromDispatchId(), byId, claimedSources);
+                    if (source == null && event.fromDispatchId() == null) {
+                        source = matchInboundDispatch(event, formal, claimedSources);
+                    }
+                } else if ("HUMAN".equals(event.fromType())) {
+                    previous = holderKey;
+                }
+                result.add(new HumanGraphRound(key, event.toRef(), event.at(), source, previous));
+                if (source != null) {
+                    claimedSources.add(source);
+                }
+                holderKey = key;
+                continue;
+            }
+            if ("HUMAN".equals(event.fromType()) && event.fromRef() != null
+                    && "AGENT".equals(event.toType()) && event.toRef() != null) {
+                // An assignment without a preceding human round is the initial creator/manual
+                // start, not a hand-back: it must not invent a human node.
+                if (holderKey == null) {
+                    continue;
+                }
+                String currentHolderKey = holderKey;
+                HumanGraphRound holder = result.stream()
+                        .filter(round -> round.key.equals(currentHolderKey) && round.targetDispatchId == null)
+                        .findFirst().orElse(null);
+                Long target = validFormalDispatch(event.toDispatchId(), byId, null);
+                if (target == null && event.toDispatchId() == null) {
+                    target = matchOutboundDispatch(event, formal);
+                }
+                if (holder != null && target != null) {
+                    holder.targetDispatchId = target;
+                }
+                holderKey = null;
+            }
+        }
+        return result;
+    }
+
+    private AssignRound parseAssignRound(WorkitemEventDO event) {
+        if (event == null || event.getId() == null
+                || !WorkitemEventType.ASSIGN.code().equals(event.getEventType())
+                || event.getDetailJson() == null || event.getDetailJson().isBlank()) {
+            return null;
+        }
+        try {
+            JSONObject detail = JSON.parseObject(event.getDetailJson());
+            if (detail == null) {
+                return null;
+            }
+            String fromType = normalizeAssignmentType(detail.getString("fromType"));
+            String toType = normalizeAssignmentType(detail.getString("toType"));
+            if (fromType == null && toType == null) {
+                return null;
+            }
+            Long fromDispatchId = parseLong(detail.get("fromDispatchId"));
+            Long toDispatchId = parseLong(detail.get("toDispatchId"));
+            if (detail.containsKey("fromDispatchId") && fromDispatchId == null
+                    || detail.containsKey("toDispatchId") && toDispatchId == null) {
+                // A recorded but unparsable dispatch id is malformed, not absent: never guess.
+                return null;
+            }
+            return new AssignRound(event.getId(), event.getGmtCreate(), fromType, parseId(event.getFromVal()),
+                    toType, parseId(event.getToVal()), fromDispatchId, toDispatchId);
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String normalizeAssignmentType(String type) {
+        if (type == null) {
+            return null;
+        }
+        String normalized = type.trim().toUpperCase(java.util.Locale.ROOT);
+        return isAssignmentType(normalized) ? normalized : null;
+    }
+
+    private Long parseId(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    private Long parseLong(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(String.valueOf(value));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** Only formal dispatches of this workitem may be referenced by an assignment round. */
+    private Long validFormalDispatch(Long dispatchId, Map<Long, DispatchDO> byId, Set<Long> claimed) {
+        if (dispatchId == null || !byId.containsKey(dispatchId)
+                || claimed != null && claimed.contains(dispatchId)) {
+            return null;
+        }
+        return dispatchId;
+    }
+
+    private Long matchInboundDispatch(AssignRound event, List<DispatchDO> formal, Set<Long> claimed) {
+        if (event.at() == null) {
+            return null;
+        }
+        DispatchDO best = null;
+        for (DispatchDO row : formal) {
+            if (!Objects.equals(row.getAgentId(), event.fromRef()) || claimed.contains(row.getId())
+                    || row.getGmtCreate() == null || row.getGmtCreate().after(event.at())) {
+                continue;
+            }
+            if (best == null || row.getId() > best.getId()) {
+                best = row;
+            }
+        }
+        return best == null ? null : best.getId();
+    }
+
+    /**
+     * A hand-back dispatch is created in the same transaction slightly before its ASSIGN event
+     * (or a few seconds after commit for manual reassignment). Match only when exactly one formal
+     * dispatch of the target agent falls in that window; otherwise the edge stays unknown.
+     */
+    private Long matchOutboundDispatch(AssignRound event, List<DispatchDO> formal) {
+        if (event.at() == null || event.toRef() == null) {
+            return null;
+        }
+        long at = event.at().getTime();
+        DispatchDO match = null;
+        for (DispatchDO row : formal) {
+            if (!Objects.equals(row.getAgentId(), event.toRef()) || row.getGmtCreate() == null) {
+                continue;
+            }
+            long created = row.getGmtCreate().getTime();
+            if (created < at - HUMAN_RETURN_TARGET_BEFORE_MS || created > at + HUMAN_RETURN_TARGET_AFTER_MS) {
+                continue;
+            }
+            if (match != null) {
+                return null;
+            }
+            match = row;
+        }
+        return match == null ? null : match.getId();
+    }
+
+    private Map<Long, String> humanDisplayNames(List<HumanGraphRound> rounds) {
+        Set<Long> ids = rounds.stream().map(round -> round.userId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> names = new LinkedHashMap<>();
+        for (UserDO user : safeList(userDao.listByIdsIncludingDeleted(ids))) {
+            if (user != null && user.getId() != null) {
+                names.put(user.getId(), UserAccountStates.displayName(user));
+            }
+        }
+        return names;
+    }
+
+    private void emitHumanRound(HumanGraphRound round, Map<String, List<HumanGraphRound>> afterKey,
+                                Set<String> emitted, List<ProcessGraphNodeVO> nodes,
+                                Map<Long, String> names) {
+        if (!emitted.add(round.key)) {
+            return;
+        }
+        nodes.add(humanGraphNode(round, names));
+        for (HumanGraphRound next : afterKey.getOrDefault(round.key, List.of())) {
+            emitHumanRound(next, afterKey, emitted, nodes, names);
+        }
+    }
+
+    private ProcessGraphNodeVO humanGraphNode(HumanGraphRound round, Map<Long, String> names) {
+        ProcessGraphNodeVO node = new ProcessGraphNodeVO();
+        node.setKey(round.key);
+        String name = names.get(round.userId);
+        if (name == null || name.isBlank()) {
+            node.setAgentNameFallback("HUMAN");
+            node.setAgentName(SystemMessages.render("workitem.graph.human", new Object[0], "真人"));
+        } else {
+            node.setAgentName(name);
+        }
+        node.setStatus("HUMAN");
+        node.setStartedAt(round.at);
+        return node;
+    }
+
+    private boolean currentHumanRepresented(WorkitemDO workitem, List<HumanGraphRound> rounds) {
+        if (!"HUMAN".equals(workitem.getAssigneeType()) || workitem.getAssigneeRef() == null) {
+            return false;
+        }
+        return rounds.stream().anyMatch(round -> Objects.equals(round.userId, workitem.getAssigneeRef())
+                && round.targetDispatchId == null);
     }
 
     private ProcessGraphNodeVO graphNode(DispatchDO row, ProgressReadContext context) {
@@ -2097,6 +2812,8 @@ public class WorkitemService {
         node.setStartedAt(row.getGmtCreate());
         node.setDurationMs(durationOf(row));
         node.setError(row.getError());
+        HandoffFailureVO failure = handoffFailure(row);
+        node.setFailureMessage(failure == null ? null : failure.getMessage());
         return node;
     }
 
@@ -2127,6 +2844,16 @@ public class WorkitemService {
         }
         DispatchDO latest = formal.get(formal.size() - 1);
         if (!DispatchStatus.SUCCEEDED.equals(latest.getStatus())) {
+            return;
+        }
+        // The ASSIGN-event chain may already have linked this handoff; never duplicate the edge.
+        Set<String> nodeKeys = nodes.stream().map(ProcessGraphNodeVO::getKey)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        boolean alreadyLinked = edges.stream().anyMatch(edge ->
+                Objects.equals(edge.getSourceDispatchId(), latest.getId())
+                        && "HUMAN_HANDOFF".equals(edge.getType())
+                        && nodeKeys.contains(edge.getTargetKey()));
+        if (alreadyLinked) {
             return;
         }
         UserDO user = userDao.findByIdIncludingDeleted(workitem.getAssigneeRef());
@@ -2184,6 +2911,7 @@ public class WorkitemService {
                     Map.of(), context));
             if (latestDispatch != null) {
                 vo.setError(latestDispatch.getError());
+                vo.setFailureDetail(handoffFailure(latestDispatch));
                 vo.setExecutionStatus(latestDispatch.getStatus());
                 vo.setCurrentDispatchId(latestDispatch.getId());
                 vo.setWaitingReason(DispatchStatus.PENDING.equals(latestDispatch.getStatus()) ? context.waitingReasons.get(latestDispatch.getId()) : null);
@@ -2324,8 +3052,10 @@ public class WorkitemService {
                     controlDispatch != null ? controlDispatch.getId() : null,
                     context.latestEvents, context));
             if (latestDispatch != null) {
-                if (latestAgentDispatch != null && Objects.equals(latestDispatch.getId(), latestAgentDispatch.getId()))
+                if (latestAgentDispatch != null && Objects.equals(latestDispatch.getId(), latestAgentDispatch.getId())) {
                     vo.setError(latestDispatch.getError());
+                    vo.setFailureDetail(handoffFailure(latestDispatch));
+                }
                 vo.setCurrentDispatchId(latestDispatch.getId());
                 vo.setExecutionStatus(latestDispatch.getStatus());
                 vo.setWaitingReason(DispatchStatus.PENDING.equals(latestDispatch.getStatus())
@@ -2359,7 +3089,10 @@ public class WorkitemService {
                     ? List.of() : runtimeState.subStepsOf(step, runtimeStatus);
             DispatchRuntimeEventDO lastEvent = runtimeStatus == null
                     ? null : runtimeState.lastEventOf(step);
-            if (runtimeStatus != null && !completedAgentWorkflow) {
+            // A successful handoff can end a dispatch before the remaining steps run.
+            // Prefer recorded step state; the whole-flow success fallback is only for
+            // legacy dispatches without usable step events.
+            if (runtimeStatus != null) {
                 vo.setStatus(runtimeStatus);
             } else if (latestDispatch != null && DispatchStatus.CANCELED.equals(latestDispatch.getStatus())) {
                 vo.setStatus("cancelled");
@@ -2900,6 +3633,40 @@ public class WorkitemService {
         return d.getGmtModified().getTime() - d.getGmtCreate().getTime();
     }
 
+    private static final String HANDOFF_FAILURE_PREFIX = "HANDOFF_";
+
+    /**
+     * Rejected handoffs persist their structured reason as a runtime event; the raw dispatch
+     * error stays untouched so logs and protocol consumers still see the original code.
+     */
+    private HandoffFailureVO handoffFailure(DispatchDO dispatch) {
+        if (dispatch == null || dispatch.getId() == null || dispatch.getTenantId() == null
+                || dispatch.getError() == null || !dispatch.getError().startsWith(HANDOFF_FAILURE_PREFIX)) {
+            return null;
+        }
+        DispatchRuntimeEventDO event = runtimeEventDao.findLatestByDispatchAndType(
+                dispatch.getTenantId(), dispatch.getId(), HandoffFailureDetail.EVENT_TYPE);
+        HandoffFailureDetail detail = event == null ? null : HandoffFailureDetail.fromJson(event.getDetailJson());
+        if (detail == null) {
+            if (event != null) {
+                log.warn("handoff rejection detail unreadable dispatchId={}", dispatch.getId());
+            }
+            return null;
+        }
+        HandoffFailureVO vo = new HandoffFailureVO();
+        vo.setReasonCode(detail.reasonCode());
+        vo.setTargetType(detail.targetType());
+        vo.setTargetRef(detail.targetRef());
+        vo.setTargetName(detail.targetName());
+        vo.setTargetRoleCode(detail.targetRoleCode());
+        vo.setMissingItems(detail.missingItems());
+        vo.setSuggestionKey(detail.suggestionKey());
+        vo.setSuggestion(HandoffFailureMessages.renderSuggestion(detail));
+        vo.setCandidateCount(detail.candidateCount());
+        vo.setMessage(HandoffFailureMessages.render(detail));
+        return vo;
+    }
+
     private List<DispatchAttemptVO> buildAttempts(List<DispatchDO> stepDispatches,
             Long resumableDispatchId, Map<Long, DispatchRuntimeEventDO> latestEventByDispatch, ProgressReadContext context) {
         List<DispatchAttemptVO> attempts = new ArrayList<>();
@@ -2927,6 +3694,7 @@ public class WorkitemService {
             vo.setError(runtimeFailed || executorFailover
                     ? runtimeFailureMessage(latestEvent)
                     : d.getError());
+            vo.setFailureDetail(handoffFailure(d));
             vo.setStartedAt(d.getGmtCreate());
             vo.setEndedAt(DispatchStatus.isTerminal(d.getStatus()) ? d.getGmtModified() : null);
             vo.setDurationMs(durationOf(d));
@@ -3786,12 +4554,28 @@ public class WorkitemService {
     }
 
     public static String assignmentDetailJson(String fromType, String toType) {
-        Map<String, String> detail = new LinkedHashMap<>();
+        return assignmentDetailJson(fromType, toType, null, null);
+    }
+
+    /**
+     * Assignment detail keeps the existing fromType/toType contract and optionally records the
+     * formal dispatch ids on either side of the transition so the process graph can link every
+     * human round without guessing from timestamps.
+     */
+    public static String assignmentDetailJson(String fromType, String toType,
+                                              Long fromDispatchId, Long toDispatchId) {
+        Map<String, Object> detail = new LinkedHashMap<>();
         if (isAssignmentType(fromType)) {
             detail.put("fromType", fromType);
         }
         if (isAssignmentType(toType)) {
             detail.put("toType", toType);
+        }
+        if (fromDispatchId != null) {
+            detail.put("fromDispatchId", fromDispatchId);
+        }
+        if (toDispatchId != null) {
+            detail.put("toDispatchId", toDispatchId);
         }
         return detail.isEmpty() ? null : JSON.toJSONString(detail);
     }
@@ -3847,6 +4631,7 @@ public class WorkitemService {
 
         // Resolve SDLC name
         vo.setSdlcId(w.getSdlcId());
+        vo.setCurrentStepId(w.getCurrentStepId());
         if (w.getSdlcId() != null) {
             SdlcDO sdlc = sdlcDao.findById(w.getSdlcId());
             if (sdlc != null) {
@@ -3864,6 +4649,8 @@ public class WorkitemService {
         List<DispatchDO> dispatches = w.getTenantId() == null || w.getId() == null
                 ? List.of()
                 : safeList(dispatchDao.listByWorkitem(w.getTenantId(), w.getId()));
+        DispatchDO latest = dispatches.stream().max(Comparator.comparing(DispatchDO::getId)).orElse(null);
+        vo.setExecutionStatus(latest == null ? null : latest.getStatus());
         applyDeleteEligibility(vo, w, dispatches);
         boolean pendingHumanRequest = w.getTenantId() != null && w.getId() != null
                 && !safeList(workitemDao.listPendingHumanRequestWorkitemIds(w.getTenantId(), List.of(w.getId()))).isEmpty();
@@ -3924,6 +4711,7 @@ public class WorkitemService {
         }
 
         vo.setSdlcId(w.getSdlcId());
+        vo.setCurrentStepId(w.getCurrentStepId());
         if (w.getSdlcId() != null) {
             SdlcDO sdlc = sdlcs.get(w.getSdlcId());
             if (sdlc != null) {

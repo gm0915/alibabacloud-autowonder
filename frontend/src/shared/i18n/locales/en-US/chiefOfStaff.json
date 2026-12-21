@@ -1,4 +1,7 @@
 {
+  "backToChat": "Back to chat",
+  "composerDisabledReadOnly": "This workspace is read-only. You cannot send messages or add images.",
+  "backToWorkbench": "Back to workbench",
   "scenarios": {
     "heading": "Common scenarios",
     "initializeTitle": "Initialize workspace",
@@ -122,6 +125,7 @@
   "imageTooLarge": "Each image cannot exceed 5 MB.",
   "imageTooMany": "Add up to {{max}} images.",
   "imageTotalTooLarge": "Total image size cannot exceed 20 MB.",
+  "chiefNotConfigured": "Chief is not configured",
   "statusNotConfigured": "No executor configured",
   "statusOffline": "All executors offline"
 }

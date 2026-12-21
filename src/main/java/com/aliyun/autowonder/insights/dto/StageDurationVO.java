@@ -65,6 +65,9 @@ public class StageDurationVO {
         private Long p90DurationMs;
         private Long externalWaitMs;
         private long otherWaitMs;
+        private Long humanApprovalWaitMs;
+        private boolean humanApprovalWaitPartial;
+        private Long pauseResumeWaitMs;
         private long unknownMs;
         private long processingMs;
         private long unobservedTailMs;

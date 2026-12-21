@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.audit;
 
+import com.aliyun.autowonder.audit.dto.AuditLogPageVO;
 import com.aliyun.autowonder.audit.dto.AuditLogQuery;
 import com.aliyun.autowonder.common.web.GlobalExceptionHandler;
 import com.aliyun.autowonder.context.AutoWonderContext;
@@ -14,10 +15,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class AuditLogControllerTest {
@@ -33,9 +36,13 @@ class AuditLogControllerTest {
     }
 
     @Test
-    void forwardsRiskLevelAndActorTypeToSearchAndCount() throws Exception {
+    void forwardsRiskLevelActorTypeAndPageModeToSearchAndCount() throws Exception {
         AutoWonderContext.get().setCurrentWorkspaceId(7L);
-        when(service.search(any(AuditLogQuery.class), eq(7L), eq(2), eq(50))).thenReturn(List.of());
+        AuditLogPageVO pageVO = new AuditLogPageVO();
+        pageVO.setList(List.of());
+        pageVO.setHasMore(true);
+        pageVO.setNextCursor("1760000000000:12");
+        when(service.searchPage(any(AuditLogQuery.class), eq(7L), eq(2), eq(50), isNull())).thenReturn(pageVO);
         when(service.count(any(AuditLogQuery.class), eq(7L))).thenReturn(4);
 
         http.perform(get("/api/audit-logs")
@@ -46,10 +53,12 @@ class AuditLogControllerTest {
                         .param("actorId", "12")
                         .param("page", "2")
                         .param("size", "50"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hasMore").value(true))
+                .andExpect(jsonPath("$.data.nextCursor").value("1760000000000:12"));
 
         ArgumentCaptor<AuditLogQuery> searchQuery = ArgumentCaptor.forClass(AuditLogQuery.class);
-        verify(service).search(searchQuery.capture(), eq(7L), eq(2), eq(50));
+        verify(service).searchPage(searchQuery.capture(), eq(7L), eq(2), eq(50), isNull());
         assertEquals("WORKITEM", searchQuery.getValue().getModule());
         assertEquals("DELETE", searchQuery.getValue().getAction());
         assertEquals("high", searchQuery.getValue().getRiskLevel());
@@ -65,5 +74,21 @@ class AuditLogControllerTest {
         verify(service).count(countQuery.capture(), eq(7L));
         assertEquals("low", countQuery.getValue().getRiskLevel());
         assertEquals("SYSTEM", countQuery.getValue().getActorType());
+    }
+
+    @Test
+    void forwardsCursorToKeysetSearch() throws Exception {
+        AutoWonderContext.get().setCurrentWorkspaceId(7L);
+        AuditLogPageVO pageVO = new AuditLogPageVO();
+        pageVO.setList(List.of());
+        when(service.searchPage(any(AuditLogQuery.class), eq(7L), eq(1), eq(20), eq("1760000000000:9")))
+                .thenReturn(pageVO);
+
+        http.perform(get("/api/audit-logs")
+                        .param("size", "20")
+                        .param("cursor", "1760000000000:9"))
+                .andExpect(status().isOk());
+
+        verify(service).searchPage(any(AuditLogQuery.class), eq(7L), eq(1), eq(20), eq("1760000000000:9"));
     }
 }

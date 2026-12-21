@@ -17,6 +17,45 @@ import static org.mockito.Mockito.*;
 
 class DispatchCheckpointServiceTest {
 
+    @Test
+    void historicalPauseReadRequiresExactAcceptedDecisionAndARegisteredArchive() throws Exception {
+        var dao = mock(DispatchCheckpointDao.class);
+        var storage = mock(ObjectStorage.class);
+        var service = serviceWith(dao, storage);
+        var store = mock(DispatchResultStore.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "resultStore", store);
+        String hash = "sha256:" + "a".repeat(64);
+        byte[] identity = ("pause:100:7:55:42:" + hash).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String resultId = java.util.UUID.nameUUIDFromBytes(identity).toString();
+        String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(identity));
+        var ack = new com.aliyun.autowonder.json.JSONObject();
+        ack.put("accepted", true);
+        ack.put("reasonCode", "PAUSE_CONFIRMED");
+        ack.put("disposition", "ACCEPTED");
+        var archive = new DispatchCheckpointDO();
+        archive.setTenantId(100L);
+        archive.setDispatchId(55L);
+        archive.setWorkitemId(9L);
+        archive.setExecutorId(7L);
+        archive.setCheckpointSeq(42L);
+        archive.setSha256(hash.substring(7));
+        archive.setOssRef("original-archive");
+        when(dao.findByDispatchAndSeq(100L,55L,42L)).thenReturn(archive);
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,9,7,55,42,hash));
+        when(store.find(100,55,resultId)).thenReturn(new DispatchResultStore.Decision(7,digest,ack,null));
+        assertSame(archive, service.confirmedPauseArchive(100,9,7,55,42,hash));
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,99,7,55,42,hash));
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,9,8,55,42,hash));
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,9,7,55,43,hash));
+        archive.setGcPending(true);
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,9,7,55,42,hash));
+        archive.setGcPending(false);
+        ack.put("accepted",false);
+        assertThrows(SecurityException.class, () -> service.confirmedPauseArchive(100,9,7,55,42,hash));
+        verifyNoInteractions(storage);
+        verify(store,never()).lockDispatch(anyLong(),anyLong());
+    }
+
     @org.junit.jupiter.api.Test void confirmedPauseAcknowledgementSurvivesCheckpointCollection() {
         var dao=org.mockito.Mockito.mock(DispatchCheckpointDao.class);
         var service=new DispatchCheckpointService(dao,org.mockito.Mockito.mock(DispatchRuntimeEventDao.class),
@@ -214,6 +253,12 @@ class DispatchCheckpointServiceTest {
         verify(dispatchDao, never()).findById(99L);
         assertNull(descriptor.providerSessionId());
         assertNull(descriptor.checkpointDownloadUrl());
+        assertFalse(descriptor.checkpointRequired());
+        dispatch.setIdempotencyKey("continue:66:restore:55");
+        ResumeDescriptor explicit = service.descriptor(dispatch);
+        assertTrue(explicit.checkpointRequired());
+        assertEquals(55L, explicit.sourceDispatchId());
+        assertNull(explicit.checkpointDownloadUrl());
     }
 
     @Test
@@ -950,6 +995,28 @@ class DispatchCheckpointServiceTest {
         verify(dao).markGarbage(100L, 55L, 2L);
     }
 
+    @Test void qcaPauseKeepsItsOriginalBoundaryWhileAnotherExecutionIsOnlyPaused() {
+        var dao=mock(DispatchCheckpointDao.class);var dispatches=mock(DispatchDao.class);var storage=mock(ObjectStorage.class);
+        var service=lineageService(dao,dispatches,storage);retentionStore(service);
+        var source=lineageDispatch(55L,DispatchStatus.PAUSED,400L);
+        var newer=lineageDispatch(66L,DispatchStatus.PAUSED,400L);
+        when(dispatches.findById(55L)).thenReturn(source);
+        when(dispatches.listBySource(100L,"WORKITEM",200L)).thenReturn(List.of(source,newer));
+        var original=checkpoint(7L,"bucket/original","original-sha");original.setId(7L);original.setProvider("qca");original.setProviderSessionId("original");original.setExecutorId(7L);
+        var replacement=checkpoint(8L,"bucket/new","new-sha");replacement.setProvider("qca");replacement.setProviderSessionId("fresh");replacement.setExecutorId(7L);
+        when(dao.findPauseCheckpoint(100L,55L,7L)).thenReturn(original);
+        when(dao.findPauseCheckpoint(100L,66L,7L)).thenReturn(replacement);
+        when(dao.listRetentionSubjects(2,200)).thenReturn(List.of(retentionSubject(55L)));
+        when(dao.listLatestByDispatch(100L,55L,2)).thenReturn(List.of(original));
+        when(dao.listObsolete(100L,55L,2)).thenReturn(List.of(original));
+        when(storage.exists("bucket/new")).thenReturn(true);
+        service.reconcileRetention();
+        newer.setStatus(DispatchStatus.SUCCEEDED);newer.setResumeMode("SIDE_INTERACTION");
+        service.reconcileRetention();
+        verify(dao,never()).markGarbage(anyLong(),anyLong(),anyLong());
+        verify(storage,never()).delete(anyString());
+    }
+
     @Test
     void retentionReconciliationRestoresReferencedGarbageBeforeDeletingObjects() {
         DispatchCheckpointDao dao = mock(DispatchCheckpointDao.class);
@@ -1187,6 +1254,60 @@ class DispatchCheckpointServiceTest {
         service.reconcileRetention();
 
         verify(storage).exists("artifact-bucket/successor");
+    }
+
+    @Test
+    void managedFreshAndRepeatedStoresDeferReplacementIoToExistingRetention() {
+        DispatchCheckpointDao dao = mock(DispatchCheckpointDao.class);
+        DispatchDao dispatchDao = mock(DispatchDao.class);
+        ObjectStorage storage = mock(ObjectStorage.class);
+        DispatchCheckpointService service = lineageService(dao, dispatchDao, storage);
+        retentionStore(service);
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+                    @Override protected Object doGetTransaction() { return new Object(); }
+                    @Override protected void doBegin(Object tx, org.springframework.transaction.TransactionDefinition definition) { }
+                    @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) { }
+                    @Override protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) { }
+                });
+        DispatchDO source = lineageDispatch(55L, DispatchStatus.PAUSED, 400L);
+        DispatchDO successor = lineageDispatch(66L, DispatchStatus.SUCCEEDED, 400L);
+        when(dispatchDao.findByIdForUpdate(100L, 55L)).thenReturn(source);
+        when(dispatchDao.findById(55L)).thenReturn(source);
+        when(dispatchDao.listBySource(100L, "WORKITEM", 200L)).thenReturn(List.of(source, successor));
+        DispatchCheckpointDO boundary = checkpoint(9L, "bucket/successor", "successor-sha");
+        boundary.setExecutorId(7L);
+        when(dao.findLatestByDispatch(100L, 66L)).thenReturn(boundary);
+        when(storage.exists("bucket/successor")).thenAnswer(call -> {
+            assertFalse(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive(),
+                    "retention storage I/O must not run in the managed attach transaction");
+            return true;
+        });
+        String resultId = "b55aa1a7-43d5-4452-b39a-278554b67942";
+        // Both managed ingress paths prepare storage first, then call this same final attach
+        // under their canonical owner transaction. Exercise that callback without mocking final guards.
+        java.util.function.Supplier<DispatchCheckpointDO> upload = () -> transaction.execute(status -> {
+            assertTrue(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive());
+            return org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "storeLocked", source,
+                    3L, null, null, null, null, new byte[]{1}, resultId,
+                    new StoredObject("bucket/prepared", "md5", 1L));
+        });
+        DispatchCheckpointDO fresh = upload.get();
+        fresh.setId(3L);
+        when(dao.findByDispatchAndSeq(100L, 55L, 3L)).thenReturn(fresh);
+        when(dao.pinCompletion(100L, 55L, 3L, resultId)).thenReturn(1);
+        assertSame(fresh, upload.get());
+        assertEquals(resultId, fresh.getCompletionResultId());
+        verify(dao, times(1)).insert(any());
+        verify(storage, never()).exists(anyString());
+        verify(dao, never()).releaseResolvedPins(anyLong(), anyLong());
+
+        when(dao.listRetentionSubjects(2, 200)).thenReturn(List.of(retentionSubject(55L)));
+        when(dao.listObsolete(100L, 55L, 2)).thenReturn(List.of(fresh));
+        service.reconcileRetention();
+        verify(storage).exists("bucket/successor");
+        verify(dao).releaseResolvedPins(100L, 55L);
+        verify(dao).markGarbage(100L, 55L, 3L);
     }
 
     private static DispatchCheckpointService lineageService(DispatchCheckpointDao dao,

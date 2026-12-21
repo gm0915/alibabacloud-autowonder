@@ -16,8 +16,9 @@ export interface AuditLog {
 }
 
 export interface AuditLogFilters {
-  page: number;
+  page?: number;
   size: number;
+  cursor?: string;
   module?: string;
   action?: string;
   riskLevel?: string;
@@ -30,12 +31,22 @@ export interface AuditLogFilters {
   keyword?: string;
 }
 
+export interface AuditLogPage {
+  rows: AuditLog[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export const EMPTY_AUDIT_PAGE: AuditLogPage = { rows: [], hasMore: false, nextCursor: null };
+
 type AuditLogListResponse = AuditLog[] | {
   data?: AuditLog[];
   list?: AuditLog[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
 };
 
-function normalizeAuditLogs(value: AuditLogListResponse): AuditLog[] {
+function normalizeRows(value: AuditLogListResponse): AuditLog[] {
   if (Array.isArray(value)) {
     return value;
   }
@@ -48,12 +59,23 @@ function normalizeAuditLogs(value: AuditLogListResponse): AuditLog[] {
   return [];
 }
 
-export async function listAuditLogs(params: AuditLogFilters): Promise<AuditLog[]> {
-  const resp = await apiClient.get<AuditLogListResponse>('/api/audit-logs', { params });
-  return normalizeAuditLogs(resp.data);
+function normalizeAuditLogPage(value: AuditLogListResponse): AuditLogPage {
+  if (Array.isArray(value)) {
+    return { rows: value, hasMore: false, nextCursor: null };
+  }
+  return {
+    rows: normalizeRows(value),
+    hasMore: value.hasMore === true,
+    nextCursor: typeof value.nextCursor === 'string' ? value.nextCursor : null,
+  };
 }
 
-export async function countAuditLogs(params: Omit<AuditLogFilters, 'page' | 'size'>): Promise<number> {
+export async function listAuditLogs(params: AuditLogFilters): Promise<AuditLogPage> {
+  const resp = await apiClient.get<AuditLogListResponse>('/api/audit-logs', { params });
+  return normalizeAuditLogPage(resp.data);
+}
+
+export async function countAuditLogs(params: Omit<AuditLogFilters, 'page' | 'size' | 'cursor'>): Promise<number> {
   const resp = await apiClient.get<number>('/api/audit-logs/count', { params });
   return resp.data;
 }

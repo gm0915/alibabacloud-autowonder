@@ -7,7 +7,7 @@ html .ant-drawer .exec-drawer-title-row {
 }
 
 .exec-drawer-title {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   color: var(--aw-text);
   overflow-wrap: anywhere;
@@ -29,7 +29,7 @@ html .ant-drawer .exec-drawer-title-row {
 }
 
 .exec-drawer-sec .sec-t {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   color: var(--aw-text);
   margin-bottom: 10px;
@@ -98,7 +98,7 @@ html .ant-drawer .exec-drawer-title-row {
 }
 
 .exec-step .st {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -122,8 +122,8 @@ html .ant-drawer .exec-drawer-title-row {
   grid-template-columns: 110px 1fr;
   row-gap: 10px;
   column-gap: 12px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   align-items: center;
 }
 
@@ -136,6 +136,12 @@ html .ant-drawer .exec-drawer-title-row {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+html[data-ui-layout='mobile'] .exec-steps { flex-wrap: wrap; gap: 12px; }
+html[data-ui-layout='mobile'] .exec-kv-list { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+html[data-ui-layout='mobile'] .exec-kv-list .v { margin-bottom: 10px; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .exec-artifact-item { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .exec-artifact-name { white-space: normal; overflow-wrap: anywhere; }
 
 .exec-kv-list .v a {
   color: var(--aw-text);
@@ -159,14 +165,14 @@ html .ant-drawer .exec-drawer-title-row {
   background: var(--aw-gray-bg);
   border-radius: 6px;
   padding: 10px 12px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text-2);
 }
 
 .exec-result-summary code {
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   background: var(--aw-panel);
   border: 1px solid var(--aw-border);
   border-radius: 4px;
@@ -180,7 +186,7 @@ html .ant-drawer .exec-drawer-title-row {
   gap: 8px;
   padding: 8px 0;
   border-bottom: 1px solid var(--aw-border);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .exec-artifact-item:last-child {

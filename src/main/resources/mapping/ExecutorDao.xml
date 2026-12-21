@@ -2,6 +2,12 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.aliyun.autowonder.executor.ExecutorDao">
+    <select id="findDeletedQcaForCancellation" resultType="com.aliyun.autowonder.executor.ExecutorDO">
+        SELECT e.* FROM executor e
+        JOIN runtime_instance r ON r.id=e.runtime_instance_id AND r.workspace_id=e.tenant_id
+        WHERE e.id=#{id} AND e.is_deleted=1 AND e.management_mode='managed'
+          AND e.provider_id='qca' AND e.worker_generation&gt;0 AND r.lifecycle_state&lt;&gt;'DELETED'
+    </select>
     <!-- config_version is left to its DEFAULT 1 so the first optimistic-lock update can carry version=1. -->
     <insert id="insert" parameterType="com.aliyun.autowonder.executor.ExecutorDO"
             useGeneratedKeys="true" keyProperty="id">
@@ -12,6 +18,17 @@
     </insert>
     <select id="findById" resultType="com.aliyun.autowonder.executor.ExecutorDO">
         SELECT * FROM executor WHERE id = #{id} AND is_deleted = 0 LIMIT 1
+    </select>
+    <select id="lockById" resultType="com.aliyun.autowonder.executor.ExecutorDO">
+        SELECT * FROM executor WHERE tenant_id = #{tenantId} AND id = #{id} AND is_deleted = 0 FOR UPDATE
+    </select>
+    <select id="findDeletedManagedById" resultMap="managedMap">
+        SELECT * FROM executor WHERE tenant_id = #{tenantId} AND id = #{id}
+        AND management_mode = 'managed' AND is_deleted = 1
+    </select>
+    <select id="lockDeletedManagedById" resultMap="managedMap">
+        SELECT * FROM executor WHERE tenant_id = #{tenantId} AND id = #{id}
+        AND management_mode = 'managed' AND is_deleted = 1 FOR UPDATE
     </select>
     <select id="listAll" resultType="com.aliyun.autowonder.executor.ExecutorDO">
         SELECT e.*, a.name AS agent_name
@@ -84,6 +101,11 @@
                OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(launch_config, '$.runtimeVersionPinned')), 'false') != 'true')
         ORDER BY id ASC
     </select>
+    <!-- SELECT * is compatible with V081 and loads management identity when migrated.
+         Keyset pages bound full-row memory; legacy pin eligibility remains the query above. -->
+    <select id="listForManagementScan" resultType="com.aliyun.autowonder.executor.ExecutorDO">
+        SELECT * FROM executor WHERE is_deleted=0 AND id &gt; #{afterId} ORDER BY id ASC LIMIT #{limit}
+    </select>
     <update id="updateLaunchConfig">
         UPDATE executor SET launch_config = #{launchConfig}, config_version = config_version + 1,
             modifier_id = #{modifierId}
@@ -114,4 +136,23 @@
             AND client_kind IS NOT NULL AND TRIM(client_kind) != ''
         ORDER BY tenant_id ASC, client_kind ASC
     </select>
+
+    <!-- P1 managed-only entry points. Never use on an unupgraded schema. -->
+    <resultMap id="managedMap" type="com.aliyun.autowonder.executor.ExecutorDO" autoMapping="true">
+        <result column="runtime_instance_id" property="runtimeInstanceId"/>
+        <result column="management_mode" property="managementMode"/>
+        <result column="provider_id" property="providerId"/>
+        <result column="desired_state" property="desiredState"/>
+        <result column="observed_config_version" property="observedConfigVersion"/>
+        <result column="worker_generation" property="workerGeneration"/>
+    </resultMap>
+    <select id="findManagedById" resultMap="managedMap">SELECT * FROM executor WHERE tenant_id=#{tenantId} AND id=#{id} AND is_deleted=0</select>
+    <update id="updateManagedFields">UPDATE executor SET runtime_instance_id=#{row.runtimeInstanceId}, management_mode=#{row.managementMode}, provider_id=#{row.providerId}, desired_state=#{row.desiredState}, observed_config_version=#{row.observedConfigVersion}, worker_generation=#{row.workerGeneration} WHERE tenant_id=#{row.tenantId} AND id=#{row.id} AND is_deleted=0
+AND worker_generation &lt;=&gt; #{expectedGeneration} AND #{row.workerGeneration} &gt; 0
+AND (worker_generation IS NULL OR #{row.workerGeneration} &gt;= worker_generation)
+AND #{row.managementMode}='managed' AND #{row.runtimeInstanceId} &gt; 0
+AND EXISTS (SELECT 1 FROM runtime_instance i WHERE i.workspace_id=#{row.tenantId} AND i.id=#{row.runtimeInstanceId})
+</update>
+    <select id="listManagedByInstance" resultMap="managedMap">SELECT * FROM executor WHERE tenant_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND management_mode='managed' AND is_deleted=0 AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}</select>
+    <select id="listManagedSnapshotByInstance" resultMap="managedMap">SELECT * FROM executor WHERE tenant_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND management_mode='managed' AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}</select>
 </mapper>

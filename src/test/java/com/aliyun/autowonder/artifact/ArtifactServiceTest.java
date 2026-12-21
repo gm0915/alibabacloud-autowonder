@@ -112,6 +112,51 @@ class ArtifactServiceTest {
     }
 
     @Test
+    void genericListAndCountHidePrivateDiscussionAttachmentsButKeepOrdinaryArtifacts() {
+        DiscussionArtifactAccessService access = mock(DiscussionArtifactAccessService.class);
+        service = new ArtifactService(artifactDao, storage, access);
+        ArtifactDO attachment = artifact(5L,"WORKITEM",3L);
+        attachment.setType("DISCUSSION_ATTACHMENT");
+        ArtifactDO report = artifact(6L,"WORKITEM",3L);
+        report.setDispatchId(8L);
+        when(artifactDao.listByWorkitem(100L,3L)).thenReturn(List.of(attachment,report));
+        when(artifactDao.listByDispatch(100L,8L)).thenReturn(List.of(attachment,report));
+        assertEquals(List.of(6L),service.listByWorkitem(3L,100L).stream().map(ArtifactVO::getId).toList());
+        assertEquals(List.of(6L),service.listByDispatch(8L,100L).stream().map(ArtifactVO::getId).toList());
+        assertEquals(1,service.listByWorkitem(3L,100L).size());
+        when(access.canRead(attachment)).thenReturn(true);
+        assertEquals(2,service.listByWorkitem(3L,100L).size());
+    }
+
+    @Test
+    void privateDownloadAndPreviewFailClosedBeforeStorageIncludingOwnerOverloads() {
+        ArtifactDO attachment = artifact(5L,"WORKITEM",3L);
+        attachment.setType("DISCUSSION_ATTACHMENT");
+        when(artifactDao.findById(5L)).thenReturn(attachment);
+        when(artifactDao.findWorkitemByTenantAndId(100L,5L)).thenReturn(attachment);
+        ArtifactOwnerRef owner = new ArtifactOwnerRef(ExecutionSourceType.WORKITEM,3L);
+        assertEquals("17010",assertThrows(BizException.class,()->service.getDownloadUrl(5L,100L)).getCode());
+        assertThrows(BizException.class,()->service.getPreviewContent(5L,100L));
+        assertThrows(BizException.class,()->service.getDownloadUrl(5L,owner,100L));
+        assertThrows(BizException.class,()->service.getPreviewContent(5L,owner,100L));
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void authorizedDiscussionParticipantKeepsGenericDownloadAndPreview() {
+        DiscussionArtifactAccessService access = mock(DiscussionArtifactAccessService.class);
+        service = new ArtifactService(artifactDao,storage,access);
+        ArtifactDO attachment = artifact(5L,"WORKITEM",3L);
+        attachment.setType("DISCUSSION_ATTACHMENT");attachment.setSize(4L);attachment.setOssRef("b/private");
+        when(access.canRead(attachment)).thenReturn(true);
+        when(artifactDao.findById(5L)).thenReturn(attachment);
+        when(storage.presignGet("b/private",600)).thenReturn("https://synthetic.example/private");
+        when(storage.get("b/private")).thenReturn("data".getBytes(StandardCharsets.UTF_8));
+        assertEquals("https://synthetic.example/private",service.getDownloadUrl(5L,100L));
+        assertArrayEquals("data".getBytes(StandardCharsets.UTF_8),service.getPreviewContent(5L,100L).getBytes());
+    }
+
+    @Test
     void listByWorkitem_maps_to_vo() {
         ArtifactDO a = new ArtifactDO();
         a.setId(1L); a.setWorkitemId(3L); a.setName("x"); a.setType("LOG");

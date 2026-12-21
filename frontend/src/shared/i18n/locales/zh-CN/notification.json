@@ -1,4 +1,7 @@
 {
+  "mobileCount": "共 {{total}} 条 · 未读 {{unread}}",
+  "searchPage": "搜索本页通知",
+  "noMatches": "本页没有匹配的通知",
   "all": "全部",
   "unread": "未读",
   "read": "已读",
@@ -19,6 +22,7 @@
   "details": "通知详情",
   "viewDetail": "详情",
   "moreActions": "更多操作",
+  "openWorkitem": "查看工单",
   "openRelated": "前往处理",
   "noBody": "无正文",
   "unknownRef": "未知类型",
@@ -28,6 +32,7 @@
   "types": {
     "WORKITEM_ASSIGNED": "工单分配",
     "COMMENT_MENTION": "评论提及",
+    "DISCUSSION_MENTION": "讨论提及",
     "WORKSPACE_ACCESS_REQUEST": "工作空间访问申请",
     "WORKSPACE_ACCESS_REVIEWED": "工作空间访问申请审核",
     "WATCHED_COMMENT": "关注工单的新评论",
@@ -52,6 +57,7 @@
     "SCHEDULED_TASK_RUN_CANCELED": "定时任务运行已取消",
     "SCHEDULED_TASK_RUN_SKIPPED": "定时任务运行已跳过",
     "PASSWORD_RESET_BY_ADMIN": "密码被管理员重置",
+    "WORKITEM_EXECUTION_ABNORMAL": "工单执行异常",
     "DUPLICATE_INTENT": "重复工单提醒"
   },
   "refs": {

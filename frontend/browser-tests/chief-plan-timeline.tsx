@@ -11,7 +11,7 @@ import { ChiefOfStaff } from '../src/features/chiefOfStaff/ChiefOfStaff';
 // 计划卡片的轮次归属、完成态折叠与待确认提醒条全部走产品实现；
 // stub 只记录请求并返回确定性数据，不模拟 React 组件行为。
 const CONVERSATION_ID = 101;
-const MODES = ['inline', 'pending', 'processing', 'same-turn', 'orphan', 'failed'] as const;
+const MODES = ['inline', 'pending', 'processing', 'same-turn', 'orphan', 'failed', 'qca-events'] as const;
 type Mode = typeof MODES[number];
 const requested = new URLSearchParams(window.location.search).get('case') as Mode | null;
 const mode: Mode = requested && MODES.includes(requested) ? requested : 'inline';
@@ -35,6 +35,7 @@ const initialPlans: Record<Mode, E2ePlan[]> = {
   'same-turn': [plan('40', 200, 'COMPLETED', outcome('later')), plan('9', 200, 'COMPLETED', outcome('earlier'))],
   orphan: [plan('7', 999, 'COMPLETED', outcome('orphan'))],
   failed: [plan('50', 200, 'FAILED', JSON.stringify([{ tool: 'autowonder.bind_repositories', failed: true, error: 'bind exploded' }]))],
+  'qca-events': [],
 };
 
 let sentMessages = 0;
@@ -50,6 +51,10 @@ const baseTurns: E2eTurn[] = [
   turn(203, 'OUT', '第二轮回答'),
 ];
 const turns = (): E2eTurn[] => {
+  if (mode === 'qca-events') {
+    return replyDelivered ? [turn(210, 'IN', 'Synthetic environment question'), turn(211, 'OUT', 'Synthetic final environment reply')]
+      : [{ ...turn(210, 'IN', 'Synthetic environment question'), status: 'PROCESSING' }];
+  }
   if (mode === 'processing') {
     return replyDelivered ? [turn(210, 'IN', '处理中问题'), turn(211, 'OUT', '处理中回答')] : [turn(210, 'IN', '处理中问题')];
   }
@@ -73,10 +78,24 @@ declare global {
 }
 window.__e2e = e2e;
 
+const qcaEvents = ['llm_started', 'llm_completed', 'llm_failed', 'usage', 'qca_future_event', 'text'].map((eventType, index) => ({
+  eventId: index + 1, eventType, dispatchAttempt: 1, eventSeq: index + 1,
+  occurredAt: '2026-01-01T00:00:00Z', state: 'READY', truncated: false,
+  detailAvailable: false, summary: '', contentLength: 1, totalSegments: 1,
+  payload: JSON.stringify({ type: eventType, status: 'completed',
+    content: eventType === 'llm_failed' ? '<b>Synthetic model retry</b>'
+      : eventType === 'qca_future_event' ? 'Original future report'
+        : eventType === 'text' ? 'Synthetic live answer' : undefined,
+    data: { inputTokens: 876543, credits: 'not-a-number' },
+  }),
+}));
+
 const conversation = () => ({
   id: CONVERSATION_ID, agentId: 42, agentName: 'Chief of Staff', title: 'Plan timeline', archivedAt: null,
-  status: 'ACTIVE', executorOnline: true, streamingSupported: true, cancelSupported: true, processingStatus: 'IDLE',
-  processingTurnId: null, lastTurnAt: null, gmtCreate: '', turns: turns(), pendingElicitations: [],
+  status: 'ACTIVE', executorOnline: true, streamingSupported: true, cancelSupported: true,
+  processingStatus: mode === 'qca-events' && !replyDelivered ? 'PROCESSING' : 'IDLE',
+  processingTurnId: mode === 'qca-events' && !replyDelivered ? 210 : null,
+  lastTurnAt: null, gmtCreate: '', turns: turns(), pendingElicitations: [],
 });
 
 // 必须是不可变更新：原地改对象会让 React Query 认为新数据与旧缓存相等，派生状态不会重算。
@@ -118,6 +137,12 @@ apiClient.defaults.adapter = async config => {
     return respond({ rows: [], nextAfterId: 0, hasMore: false });
   }
   if (method === 'get' && new RegExp(`^/api/platform/conversations/${CONVERSATION_ID}/turns/\\d+/event-summaries$`).test(url)) {
+    if (mode === 'qca-events' && url.includes('/turns/210/')) {
+      const cursor = Number(config.params?.cursor ?? 0);
+      return respond({ items: qcaEvents.filter(event => event.eventId > cursor), nextCursor: qcaEvents.length,
+        hasMore: false, preparationStatus: 'READY', projectionVersion: 'v1',
+        publicationWatermark: qcaEvents.length, pendingCount: 0, failedCount: 0, retryAfterMs: null });
+    }
     return respond({ items: [], nextCursor: null, hasMore: false, preparationStatus: 'READY',
       projectionVersion: 'v1', pendingCount: 0, failedCount: 0, retryAfterMs: null });
   }

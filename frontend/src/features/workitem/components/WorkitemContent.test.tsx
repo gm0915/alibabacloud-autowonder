@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useRef } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { WorkitemContent } from './WorkitemContent';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
+import { MobileDetailFrame, detailScreen } from '@/app/mobile/MobileDetailFrame';
 
 vi.mock('@/shared/lib/clipboard', () => ({
   copyTextToClipboard: vi.fn(),
@@ -101,5 +105,46 @@ describe('WorkitemContent body overflow containment', () => {
     expect(pre).toHaveStyle({ overflowX: 'auto', maxWidth: '100%' });
     expect(section).toHaveTextContent('工单详情页面中，工单正文部分情况会超出正文区域到右侧');
     expect(pre).toHaveTextContent('data/assigneeDisplayName must be string');
+  });
+});
+
+describe('WorkitemContent mobile editing', () => {
+  function MobileEditorFrame() {
+    const scrollRef = useRef<HTMLElement>(null);
+    return (
+      <MobileDetailFrame workspace={1} screen={detailScreen('/workitems/55')} scrollRef={scrollRef} header={<header>列表</header>}>
+        <main ref={scrollRef}>
+          <WorkitemContent title="示例工单" contentMd="# 背景" workitemId={55} />
+        </main>
+      </MobileDetailFrame>
+    );
+  }
+
+  it('leaves the mobile full-page editor from the header back control', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    const layout = document.documentElement.dataset.uiLayout;
+    try {
+      render(
+        <DisplayModeProvider>
+          <MemoryRouter initialEntries={['/workitems/55']}>
+            <Routes>
+              <Route path="/workitems/55" element={<MobileEditorFrame />} />
+            </Routes>
+          </MemoryRouter>
+        </DisplayModeProvider>,
+      );
+
+      await userEvent.click(screen.getByRole('button', { name: /编\s*辑/ }));
+      expect(await screen.findByLabelText('工单标题')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByRole('button', { name: '取消' }));
+
+      expect(screen.queryByLabelText('工单标题')).not.toBeInTheDocument();
+      expect(screen.getByTestId('workitem-content-section')).toHaveClass('aw-wi-collapsible');
+    } finally {
+      agent.mockRestore();
+      if (layout) document.documentElement.dataset.uiLayout = layout;
+      else delete document.documentElement.dataset.uiLayout;
+    }
   });
 });

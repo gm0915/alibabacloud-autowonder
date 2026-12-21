@@ -77,6 +77,9 @@ public class DebugLogService {
     /** 非法 channel 值入日志前截断到此长度，防日志注入/刷屏（S12 评审 advisory：随 loggedChannel 回移本类）。 */
     private static final int MAX_LOGGED_CHANNEL_CHARS = 32;
 
+    @org.springframework.beans.factory.annotation.Autowired private ManagedDebugLogStorage managedStorage;
+    public boolean managedUpload() {return managedStorage!=null && managedStorage.action();}
+    public String prepareManagedRelay(long tenant,byte[] bytes) {return managedStorage.immutableRelay(tenant,bytes);}
     private final DebugLogDao debugLogDao;
     private final DispatchDao dispatchDao;
     private final SquadDao squadDao;
@@ -132,11 +135,15 @@ public class DebugLogService {
         }
         int runNo = objectNamer.computeRunNo(dispatch);
         String objectKey = objectNamer.canonicalObjectKey(dispatch, runNo);
+        if(managedUpload()) {
+            String url=managedStorage.issue(dispatch,sha256,sizeBytes,()->upsertPending(dispatch,existing,runNo,objectKey,sizeBytes,sha256,truncated,dispatchStatus));
+            return new IssueResult(objectKey,url,url==null?null:Instant.now().plus(UPLOAD_URL_TTL),url==null);
+        }
         upsertPending(dispatch, existing, runNo, objectKey, sizeBytes, sha256, truncated,
                 dispatchStatus);
         // 先取时点再 presign：对外承诺的 expiresAt 不得晚于 URL 自身的签名有效期（M1）。
         Instant expiresAt = Instant.now().plus(UPLOAD_URL_TTL);
-        String uploadUrl = storage.presignPut(bucket(), objectKey, UPLOAD_URL_TTL);
+        String uploadUrl = storage.presignPut(bucket(), objectKey, UPLOAD_URL_TTL, "application/gzip");
         return new IssueResult(objectKey, uploadUrl, expiresAt, false);
     }
 
@@ -218,6 +225,14 @@ public class DebugLogService {
      */
     public void recordTaskResultReport(long tenantId, long executorId, long dispatchId,
             JSONObject debugLog) {
+        if(managedStorage!=null && managedStorage.managedResult(tenantId,executorId,dispatchId)) {
+            managedStorage.finish(tenantId,dispatchId,DebugLogColumnSanitizer.sanitizeSha256(debugLog.getString("sha256")),DebugLogStatus.UPLOADED.equals(debugLog.getString("status")),
+                    ()->recordTaskResultReportCommitted(tenantId,executorId,dispatchId,debugLog));
+            return;
+        }
+        recordTaskResultReportCommitted(tenantId,executorId,dispatchId,debugLog);
+    }
+    private void recordTaskResultReportCommitted(long tenantId,long executorId,long dispatchId,JSONObject debugLog) {
         DispatchDO dispatch = dispatchDao.findById(dispatchId);
         if (dispatch == null || !Objects.equals(dispatch.getTenantId(), tenantId)
                 || !Objects.equals(dispatch.getExecutorId(), executorId)
@@ -356,6 +371,11 @@ public class DebugLogService {
      * {@code DEBUG_LOG_INSERT_RACE_UNREADABLE} warn 后正常返回（best-effort 中转登记，
      * controller 侧另有 catch-all，rethrow 只会变成一条泛化 warn），行由对账/TASK_RESULT 收尾。
      */
+    public void recordManagedRelayUpload(long tenantId,long dispatchId,String objectKey,int runNo,long sizeBytes,JSONObject entry,String physicalRef) {
+        DispatchDO dispatch=dispatchDao.findById(dispatchId);
+        if(dispatch==null || !Objects.equals(dispatch.getTenantId(),tenantId)) throw new SecurityException("debug owner unavailable");
+        managedStorage.relay(dispatch,physicalRef,()->recordRelayUpload(tenantId,dispatchId,objectKey,runNo,sizeBytes,entry));
+    }
     public void recordRelayUpload(long tenantId, long dispatchId, String objectKey, int runNo,
             long sizeBytes, JSONObject filesMetadataEntry) {
         DispatchDO dispatch = dispatchDao.findById(dispatchId);
@@ -446,6 +466,11 @@ public class DebugLogService {
         int skipped = 0;
         for (DebugLogDO row : stale) {
             try {
+                if(managedStorage!=null && managedStorage.managed(row.getDispatchId())) {
+                    managedStorage.finish(row.getTenantId(),row.getDispatchId(),row.getSha256(),true,
+                            ()->debugLogDao.markReconciled(row.getId(),DebugLogStatus.UPLOADED,null));
+                    markedUploaded++;continue;
+                }
                 if (storage.exists(artifactBucket + "/" + row.getObjectKey())) {
                     markedUploaded += debugLogDao.markReconciled(row.getId(),
                             DebugLogStatus.UPLOADED, null);
@@ -489,6 +514,6 @@ public class DebugLogService {
         if (!DebugLogStatus.UPLOADED.equals(row.getStatus())) {
             return null;
         }
-        return storage.presignGet(bucket() + "/" + row.getObjectKey(), DOWNLOAD_URL_TTL_SECONDS);
+        return storage.presignGet(managedStorage==null?bucket()+"/"+row.getObjectKey():managedStorage.downloadRef(row.getDispatchId(),bucket()+"/"+row.getObjectKey()), DOWNLOAD_URL_TTL_SECONDS);
     }
 }

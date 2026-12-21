@@ -7,6 +7,8 @@ import com.aliyun.autowonder.storage.ObjectStorage;
 import com.aliyun.autowonder.storage.OssProperties;
 import com.aliyun.autowonder.storage.StoredObject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.core.io.FileSystemResource;
@@ -32,7 +34,7 @@ class PlatformBrandingServiceTest {
             "${autowonder.runtime.recommended-version:";
     private static final String YAML_RECOMMENDED_VERSION_PLACEHOLDER =
             "${AUTOWONDER_RUNTIME_RECOMMENDED_VERSION:";
-    private static final String EXPECTED_RECOMMENDED_RUNTIME_VERSION = "0.3.48";
+    private static final String EXPECTED_RECOMMENDED_RUNTIME_VERSION = "0.3.63";
 
     @Test
     void uploadLogoSupportsAdditionalFormatsAndPreservesBytes() {
@@ -100,14 +102,30 @@ class PlatformBrandingServiceTest {
 
         assertEquals("AutoWonder", config.getPlatformName());
         assertEquals("/logo.svg", config.getLogoUrl());
-        assertEquals("aliyun-orange", config.getThemeKey());
-        assertEquals("#f97316", config.getPrimaryColor());
+        assertEquals("alicloud-blue", config.getThemeKey());
+        assertEquals("#0064C8", config.getPrimaryColor());
         assertNull(config.getDomain());
         assertEquals("https://daily.auto-wonder.example.com/api/mcp", config.getMcpBaseUrl());
         assertEquals("0.2.130", config.getRecommendedRuntimeVersion());
         assertEquals(PlatformBrandingService.DEFAULT_DEPLOYMENT_VERSION, config.getDeploymentVersion());
         assertFalse(config.isCommunityEdition());
         assertFalse(config.isCanManage());
+    }
+
+    @Test
+    void persistedLegacyThemeIsEchoedWithoutRemapping() {
+        PlatformBrandingDao dao = mock(PlatformBrandingDao.class);
+        PlatformBrandingDO saved = new PlatformBrandingDO();
+        saved.setPlatformName("AutoWonder");
+        saved.setThemeKey("aliyun-orange");
+        saved.setPrimaryColor("#f97316");
+        saved.setVersion(0);
+        when(dao.findActive()).thenReturn(saved);
+
+        var config = newService(dao).publicConfig();
+
+        assertEquals("aliyun-orange", config.getThemeKey());
+        assertEquals("#f97316", config.getPrimaryColor());
     }
 
     @Test
@@ -178,6 +196,25 @@ class PlatformBrandingServiceTest {
                 "WonderHub".equals(config.getPlatformName())
                         && "#2563eb".equals(config.getPrimaryColor())
                         && "https://wonder.example.com".equals(config.getDomain())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "alicloud-blue", "aliyun-orange", "ocean-blue", "jade-green", "indigo", "rose",
+            "cyan", "amber", "violet", "graphite", "teal", "terracotta", "burgundy", "plum",
+            "slate-blue", "pine-green", "olive", "cocoa", "midnight-blue", "antique-gold"
+    })
+    void updatePersistsSupportedThemeKey(String themeKey) {
+        PlatformBrandingDao dao = mock(PlatformBrandingDao.class);
+        when(dao.update(any())).thenReturn(1);
+        UpdatePlatformBrandingRequest request = new UpdatePlatformBrandingRequest();
+        request.setPlatformName("WonderHub");
+        request.setThemeKey(themeKey);
+        request.setPrimaryColor("#123456");
+
+        newService(dao).update(100L, request);
+
+        verify(dao).update(argThat(config -> themeKey.equals(config.getThemeKey())));
     }
 
     @Test

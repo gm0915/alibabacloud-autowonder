@@ -12,11 +12,17 @@ import java.util.Date;
 @Getter
 @Setter
 public class PlatformAuthConfigDO {
+    private Long version;
     public static final long SINGLETON_ID = 1L;
 
     private Long id;
     private Integer registrationEnabled;
     private Long defaultProviderId;
+    /** 1 允许普通用户密码登录 / 0 关闭本地密码入口；空按允许处理（兼容旧行）。 */
+    private Integer allowPasswordLogin;
+    /** 1 访问登录页自动跳转默认连接 / 0 停留在登录页。 */
+    private Integer autoRedirectEnabled;
+    private Long passwordResetGeneration;
     private Date gmtCreate;
     private Date gmtModified;
 }

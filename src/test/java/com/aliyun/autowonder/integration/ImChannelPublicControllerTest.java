@@ -46,6 +46,58 @@ class ImChannelPublicControllerTest {
         assertEquals(0L, vo.getUnknownCount());
     }
 
+
+    @Test
+    void resolvesWecomReadinessFromTheSharedNotificationRow() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        ImChannelRuntimeStatusService statusService = mock(ImChannelRuntimeStatusService.class);
+        PlatformImChannelConfigDO config = new PlatformImChannelConfigDO();
+        config.setProvider("WECOM");
+        config.setEnabled(1);
+        config.setAppKey("bot-1");
+        config.setCredentialRef("kms://wecom");
+        when(configService.selectedProvider()).thenReturn("WECOM");
+        when(configService.findNotify("WECOM")).thenReturn(config);
+        when(configService.isGroupChatReady("WECOM")).thenReturn(true);
+        when(configService.selectionGeneration()).thenReturn(4L);
+        when(statusService.status("WECOM")).thenReturn(
+                new ImChannelRuntimeStatusService.RuntimeStatus(
+                        ImChannelRuntimeStatusService.Status.ACTIVE, 0L, 0L, 0L));
+        ImChannelPublicController controller =
+                new ImChannelPublicController(configService, statusService);
+
+        GroupChatPublicConfigVO vo = controller.groupConfig().getData();
+
+        assertEquals("WECOM", vo.getProvider());
+        assertTrue(vo.isConfigured());
+        assertTrue(vo.isReady());
+        assertEquals("bot-1", vo.getAppKey());
+        assertNull(vo.getRobotCode());
+        verify(configService, never()).findGroupChat("WECOM");
+    }
+
+    @Test
+    void callbackSupportsGroupBindingWithoutProactiveNotificationsOrABotId() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        ImChannelRuntimeStatusService statusService = mock(ImChannelRuntimeStatusService.class);
+        PlatformImChannelConfigDO config = new PlatformImChannelConfigDO();
+        config.setProvider("WECOM");
+        config.setSubscriptionMode("HTTP");
+        config.setEnabled(1);
+        when(configService.selectedProvider()).thenReturn("WECOM");
+        when(configService.findNotify("WECOM")).thenReturn(config);
+        when(configService.isGroupChatReady("WECOM")).thenReturn(true);
+        when(statusService.status("WECOM")).thenReturn(new ImChannelRuntimeStatusService.RuntimeStatus(
+                ImChannelRuntimeStatusService.Status.ACTIVE, 0L, 0L, 0L));
+
+        var configView = new ImChannelPublicController(configService, statusService).groupConfig().getData();
+
+        assertTrue(configView.isReady());
+        assertTrue(configView.isConfigured());
+        assertNull(configView.getAppKey());
+        verify(configService, never()).isReady("WECOM");
+    }
+
     @Test
     void reportsUnconfiguredChannelAsDisabled() {
         PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);

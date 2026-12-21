@@ -7,7 +7,9 @@ import { server } from '@/test/mocks/server';
 import * as workitemApi from '../api';
 import { ExecutionControlTimeline } from './ExecutionControlTimeline';
 import { DeliveryProgress, formatDuration, convergeStepsForTerminalStatus } from './DeliveryProgress';
-import type { Artifact, DeliveryProgress as DeliveryProgressModel, DeliveryStep, DispatchAttempt, RuntimeTrace, RuntimeTraceTokenUsage } from '@/shared/types/workitem';
+import { ArtifactRow, ArtifactRows } from './ArtifactRows';
+import type { Artifact, DeliveryProgress as DeliveryProgressModel, DeliveryStep, DispatchAttempt, RuntimeTrace, RuntimeTraceTokenUsage, WorkitemUsageSummary } from '@/shared/types/workitem';
+import { i18n } from '@/shared/i18n';
 
 const traceFixture = (dispatchId: number, usage: Partial<RuntimeTraceTokenUsage> = {}): RuntimeTrace => ({
   schemaVersion: 'autowonder.runtime-trace.v2', dispatchId, runtimeId: null, provider: 'qoder', source: 'LIVE',
@@ -149,10 +151,16 @@ describe('DeliveryProgress', () => {
     const preview = screen.getByLabelText(`预览产物 ${artifacts[2].name}`);
     expect(preview.tagName).toBe('BUTTON');
     expect(preview).toBeVisible();
-    fireEvent.click(screen.getByText('第 1 次执行 · 失败 · 1 个产物'));
+    fireEvent.click(screen.getByText('交付结果（1）'));
+    expect(screen.getByText('current.md')).toBeVisible();
     expect(screen.queryByText('old.md')).not.toBeInTheDocument();
-    fireEvent.click(screen.getAllByText('交付结果（1）')[1]);
+    // 产物按 Dispatch 归属：切到更早的 Dispatch 301 后标题与列表只含它自己上传的文件。
+    fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 301/ }));
+    await waitFor(() => expect(within(workbench).getByRole('tab', { name: '产物（1）' })).toBeInTheDocument());
+    fireEvent.click(within(workbench).getByText('交付结果（1）'));
     expect(screen.getByText('old.md')).toBeVisible();
+    expect(screen.queryByText('current.md')).not.toBeInTheDocument();
   });
 
   it('shows readable size and type inline next to each artifact name', async () => {
@@ -271,6 +279,58 @@ describe('DeliveryProgress', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/artifacts/1/preview');
     expect(await screen.findByRole('heading', { name: 'Dev Summary' })).toBeInTheDocument();
+    expect(screen.queryByTestId('artifact-preview-position')).not.toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+  });
+
+  it('pages through this dispatch evidence screenshots from the preview modal', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('png-bytes', { status: 200 })));
+    Object.defineProperty(URL, 'createObjectURL', { value: vi.fn(() => 'blob:artifact-preview'), configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true });
+    server.use(http.get('/api/artifacts/:id/download', ({ params }) => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: `https://oss.example/${params.id}.png`,
+    })));
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{
+        agentId: 41,
+        agentName: 'Agent Dev',
+        status: 'finished',
+        durationMs: 120_000,
+        steps: [{
+          stepId: 101,
+          name: '编码实现',
+          status: 'done',
+          agentName: 'Agent Dev', executorName: null,
+          error: null,
+          subSteps: null,
+          durationMs: 120_000,
+          attempts: [
+            { dispatchId: 301, agentName: 'Agent Dev', executorName: null, status: 'SUCCEEDED', error: null, startedAt: null, durationMs: 120_000 },
+          ],
+        }],
+      }],
+    };
+    const shot = (id: number, name: string, type = 'EVIDENCE'): Artifact => ({
+      id, workitemId: 100, dispatchId: 301, name: `artifacts/output/evidence/${name}`, type, size: 2048, gmtCreate: '',
+    });
+    const artifacts: Artifact[] = [
+      shot(501, 'screenshots/cw7965-e10-after.png'),
+      shot(502, 'screenshots/cw7965-e2-after.png'),
+      shot(503, 'screenshots/cw7965-report.pdf'),
+    ];
+
+    render(<DeliveryProgress progress={progress} artifacts={artifacts} />);
+    await openArtifacts();
+
+    fireEvent.click(await screen.findByRole('button', { name: '预览产物 artifacts/output/evidence/screenshots/cw7965-e2-after.png' }));
+    expect(await screen.findByTestId('artifact-preview-position')).toHaveTextContent('第 1 / 共 2 张');
+    expect(await screen.findByRole('img', { name: 'artifacts/output/evidence/screenshots/cw7965-e2-after.png' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '下一张' }));
+    expect(await screen.findByRole('img', { name: 'artifacts/output/evidence/screenshots/cw7965-e10-after.png' })).toBeInTheDocument();
+    expect(screen.getByTestId('artifact-preview-position')).toHaveTextContent('第 2 / 共 2 张');
 
     vi.unstubAllGlobals();
   });
@@ -1551,6 +1611,59 @@ describe('DeliveryProgress', () => {
     expect(document.querySelector('.ant-drawer')).toBeNull();
   });
 
+  it('links human handoff rounds with null dispatch ids into a contiguous chain', () => {
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{
+        agentId: 41,
+        agentName: '开发',
+        status: 'finished',
+        durationMs: 120_000,
+        steps: [{
+          stepId: 101, name: '冲突修复', status: 'done', agentName: '开发', executorName: null,
+          error: null, subSteps: null, durationMs: 120_000,
+          attempts: [{ dispatchId: 21038, agentName: '开发', executorName: null, status: 'SUCCEEDED', error: null, startedAt: '2026-11-16T13:27:58Z', durationMs: 120_000 }],
+        }],
+      }],
+      processGraph: {
+        nodes: [
+          { key: 'dispatch:21038', dispatchId: 21038, agentId: 41, agentName: '开发', stepName: '冲突修复', status: 'SUCCEEDED', durationMs: 120_000 },
+          { key: 'human:assign:162160', dispatchId: null, agentName: '过载', status: 'HUMAN', startedAt: '2026-11-16T13:28:00Z' },
+          { key: 'dispatch:21055', dispatchId: 21055, agentId: 42, agentName: '评审', stepName: '评论返工', status: 'RUNNING', durationMs: 60_000, triggerCommentId: 168284 },
+          { key: 'human:assign:162263', dispatchId: null, agentName: '过载', status: 'HUMAN', startedAt: '2026-11-16T15:31:00Z' },
+        ],
+        edges: [
+          { sourceKey: 'dispatch:21038', targetKey: 'human:assign:162160', type: 'HUMAN_HANDOFF', sourceDispatchId: 21038, label: '交接真人' },
+          { sourceKey: 'human:assign:162160', targetKey: 'dispatch:21055', type: 'COMMENT_REWORK', targetDispatchId: 21055, commentId: 168284, label: '用户返工（评论 #168284）' },
+          { sourceKey: 'dispatch:21055', targetKey: 'human:assign:162263', type: 'HUMAN_HANDOFF', sourceDispatchId: 21055, label: '交接真人' },
+        ],
+      },
+    };
+
+    render(<DeliveryProgress progress={progress} />);
+
+    const graph = screen.getByTestId('execution-process-graph');
+    const workers = within(graph).getAllByTestId('execution-graph-worker');
+    expect(workers).toHaveLength(4);
+    const humanNodes = workers.filter(worker => worker.getAttribute('data-status') === 'HUMAN');
+    expect(humanNodes).toHaveLength(2);
+    expect(humanNodes[0]).toHaveTextContent('过载');
+    expect(humanNodes[0]).not.toHaveTextContent('#');
+    expect(humanNodes[1]).not.toHaveTextContent('#');
+    expect(within(graph).getAllByTestId('execution-graph-edge')).toHaveLength(3);
+
+    fireEvent.click(humanNodes[0]);
+    const detail = screen.getByTestId('execution-graph-detail-panel');
+    expect(detail).toHaveTextContent('过载');
+    expect(detail).toHaveTextContent('交接真人');
+    expect(document.querySelector('.ant-drawer')).toBeNull();
+
+    fireEvent.click(within(graph).getAllByTestId('execution-graph-edge')[1]);
+    expect(detail).toHaveTextContent('用户返工（评论 #168284）');
+    expect(detail).toHaveTextContent('过载 → 评审');
+    expect(detail).toHaveTextContent('Dispatch - → 21055');
+  });
+
   it('opens live runtime trace inside the workbench pinned to the selected dispatch slice', async () => {
     let requestedUrl = '';
     server.use(http.get('/api/dispatches/302/runtime-trace', ({ request }) => {
@@ -1629,7 +1742,7 @@ describe('DeliveryProgress', () => {
     const workbench = await screen.findByTestId('delivery-workbench');
     expect(within(workbench).getByRole('tab', { name: 'Trace 时间线' })).toHaveAttribute('aria-selected', 'true');
     expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 302');
-    expect(within(workbench).getByText('历史会话 · 已停止跟随')).toBeInTheDocument();
+    expect(within(workbench).getByText('跟随当前执行')).toBeInTheDocument();
     expect(document.querySelector('.ant-drawer')).toBeNull();
     const drawer = within(workbench).getByTestId('runtime-trace-drawer');
     await waitFor(() => expect(requestedUrl).toContain('/api/dispatches/302/runtime-trace'));
@@ -1988,7 +2101,9 @@ describe('DeliveryProgress', () => {
     expect(within(liveRegion).getByTestId('live-activity-dispatch-select')).toBeInTheDocument();
     expect(within(liveRegion).getByText(/Dispatch 302（最新）/)).toBeInTheDocument();
     // CR-1: a finished agent (realtime disabled) still shows its persisted actions.
-    expect(await within(liveRegion).findByText('返工完成')).toBeInTheDocument();
+    const strip = await within(liveRegion).findByTestId('live-activity-current');
+    expect(strip).toHaveTextContent('返工完成');
+    expect(within(within(liveRegion).getByTestId('live-activity-timeline')).getByText('返工完成')).toBeInTheDocument();
   });
 
   it('keeps long agent names horizontal and collapses artifact files by default', async () => {
@@ -2227,9 +2342,17 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
     expect(tabs[2]).toHaveAttribute('aria-selected', 'true');
     expect(within(workbench).getByRole('button', { name: /Dispatch 401/ })).toHaveAttribute('aria-pressed', 'true');
     const resizer = within(workbench).getByRole('separator', { name: '侧栏宽度' });
+    expect(resizer).toHaveAttribute('aria-orientation', 'vertical');
+    expect(resizer).toHaveAttribute('aria-valuemin', '200');
+    expect(resizer).toHaveAttribute('aria-valuemax', '400');
+    expect(resizer).toHaveAttribute('aria-valuenow', '228');
+    expect(workbench.querySelector('.delivery-workbench-resizer')).toBeNull();
     fireEvent.keyDown(resizer, { key: 'ArrowRight' });
-    expect(layout.style.getPropertyValue('--delivery-rail-width')).toBe('236px');
-    expect(resizer).toHaveAttribute('aria-valuenow', '236');
+    expect(layout.style.getPropertyValue('--delivery-rail-width')).toBe('238px');
+    expect(resizer).toHaveAttribute('aria-valuenow', '238');
+    fireEvent.keyDown(resizer, { key: 'ArrowLeft' });
+    expect(layout.style.getPropertyValue('--delivery-rail-width')).toBe('228px');
+    expect(resizer).toHaveAttribute('aria-valuenow', '228');
     fireEvent.doubleClick(resizer);
     expect(layout.style.getPropertyValue('--delivery-rail-width')).toBe('228px');
     fireEvent.click(within(workbench).getByRole('button', { name: '收起侧栏' }));
@@ -2245,8 +2368,8 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
     render(<DeliveryProgress progress={snapshotProgress()} />);
     const workbench = await openDetails();
     const stages = within(workbench).getByLabelText('执行阶段');
-    const stageNames = (scope: HTMLElement) => within(scope).getAllByRole('button').filter(button => !button.classList.contains('is-all')).map(button => button.querySelector(':scope > span:nth-child(2)')?.textContent);
-    expect(within(stages).getByRole('button', { name: '全部阶段' })).toHaveAttribute('aria-pressed', 'true');
+    const stageNames = (scope: HTMLElement) => within(scope).getAllByRole('button').map(button => button.querySelector(':scope > span:nth-child(2)')?.textContent);
+    expect(within(workbench).getByRole('button', { name: '全部阶段' })).toHaveAttribute('aria-pressed', 'true');
     expect(stageNames(stages)).toEqual(['本轮分析原文', '本轮实现原文', '本轮待验证原文']);
     expect(within(workbench).getByTestId('delivery-step-101')).toHaveTextContent('10秒');
     expect(within(workbench).getByTestId('delivery-step-102')).toHaveTextContent('50秒');
@@ -2259,13 +2382,15 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
     expect(within(workbench).queryByTestId('dispatch-activities-402')).not.toBeInTheDocument();
     // 再次点击已选阶段即取消筛选，回到全部阶段
     fireEvent.click(within(stages).getByRole('button', { name: /本轮待验证原文$/ }));
-    expect(within(stages).getByRole('button', { name: '全部阶段' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(workbench).getByRole('button', { name: '全部阶段' })).toHaveAttribute('aria-pressed', 'true');
     expect(within(workbench).getByTestId('delivery-step-101')).toBeInTheDocument();
     fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
     fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 401/ }));
     expect(stageNames(within(workbench).getByLabelText('执行阶段'))).toEqual(['首轮分析原文', '首轮待实现原文']);
     expect(within(workbench).getByTestId('delivery-step-101')).toHaveTextContent('20秒');
-    expect(workbench.querySelector('.delivery-workbench-detail-heading')).toHaveTextContent('Developer raw1分');
+    expect(workbench.querySelector('.delivery-workbench-detail-heading')).toHaveTextContent('Developer raw');
+    expect(workbench.querySelector('.delivery-workbench-detail-heading')).toHaveTextContent('Dispatch 401');
+    expect(workbench.querySelector('.delivery-workbench-detail-heading')).toHaveTextContent('1分');
     expect(within(workbench).queryByText('本轮待验证原文')).not.toBeInTheDocument();
     expect(within(workbench).queryByTestId('delivery-step-102')).not.toBeInTheDocument();
     fireEvent.click(within(workbench).getByRole('tab', { name: 'SDLC 阶段耗时' }));
@@ -2273,6 +2398,180 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
     expect(chart).toHaveTextContent('本次执行 #401');
     expect(chart).toHaveTextContent('步骤累计 20秒');
     expect(chart).not.toHaveTextContent('本轮实现原文');
+  });
+
+  it('renders a collapsible rail stage flow that opens details filtered to the clicked stage', async () => {
+    render(<DeliveryProgress progress={snapshotProgress()} />);
+    const flow = screen.getByTestId('rail-stage-flow');
+    expect(flow.querySelector('.aw-flow-count')).toHaveTextContent('3/4');
+    expect(flow.querySelectorAll('.aw-flow-step')).toHaveLength(4);
+    expect(screen.getByTestId('rail-stage-step-101')).toHaveTextContent('50分');
+    expect(screen.getByTestId('rail-stage-step-102')).toHaveTextContent('执行中 · 50分');
+    expect(screen.getByTestId('rail-stage-step-102').closest('li')?.className).toContain('is-current');
+    const toggle = within(flow).getByRole('button', { name: /执行阶段/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(flow.className).toContain('is-collapsed');
+    fireEvent.click(toggle);
+    // 首个阶段点击也要能进入并选中（pendingStepId 接力回归）
+    fireEvent.click(screen.getByTestId('rail-stage-step-101'));
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByRole('tab', { name: '执行详情' })).toHaveAttribute('aria-selected', 'true');
+    const track = within(workbench).getByLabelText('执行阶段');
+    expect(within(track).getByTestId('wb-stage-101')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(workbench).getByTestId('delivery-step-101')).toHaveTextContent('10秒');
+    expect(within(workbench).queryByTestId('delivery-step-102')).not.toBeInTheDocument();
+  });
+
+  it('maps every rail stage status to its flow tone, meta and tooltip label', async () => {
+    const statuses = ['done', 'reused', 'active', 'paused', 'stale', 'failed', 'cancelled', 'skipped', 'pending'] as const;
+    const stage = (name: string, status: string, stepId: number, attempts?: DispatchAttempt[]) => ({
+      stepId, name, status: status as DeliveryStep['status'], executorName: null, subSteps: null,
+      durationMs: status === 'pending' || status === 'done' ? null : 60_000, attempts: attempts ?? null,
+    });
+    const steps = statuses.map((status, index) => stage(`stage-${status}`, status, 500 + index,
+      status === 'pending' ? undefined : [{ dispatchId: 601, agentName: 'RD', executorName: null, status: 'RUNNING', startedAt: null, durationMs: 60_000 }]));
+    steps.push(stage('stage-pausing', 'active', 509, [{ dispatchId: 601, agentName: 'RD', executorName: null, status: 'PAUSING', startedAt: null, durationMs: 60_000 }]));
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{ agentId: 41, agentName: 'RD', status: 'active', durationMs: 60_000, steps }],
+      executions: [{ dispatchId: 601, agentId: 41, agentName: 'RD', executorName: null, status: 'RUNNING', startedAt: null, durationMs: 60_000,
+        stepTimings: steps.map(step => ({ stepId: step.stepId, name: step.name, status: step.status, durationMs: step.durationMs })) }],
+    };
+    render(<DeliveryProgress progress={progress} />);
+    const flow = screen.getByTestId('rail-stage-flow');
+    expect(flow.querySelector('.aw-flow-count')).toHaveTextContent('2/10');
+    const rowClass = (stepId: number) => screen.getByTestId(`rail-stage-step-${stepId}`).closest('li')?.className ?? '';
+    expect(rowClass(500)).toContain('is-done');
+    expect(screen.getByTestId('rail-stage-step-500')).not.toHaveTextContent('分');
+    expect(rowClass(501)).toContain('is-done');
+    expect(screen.getByTestId('rail-stage-step-501')).toHaveTextContent('1分');
+    expect(rowClass(502)).toContain('is-current');
+    expect(screen.getByTestId('rail-stage-step-502')).toHaveTextContent('执行中 · 1分');
+    expect(rowClass(503)).toContain('is-warn');
+    expect(screen.getByTestId('rail-stage-step-503')).toHaveTextContent('已暂停 · 1分');
+    expect(rowClass(504)).toContain('is-warn');
+    expect(screen.getByTestId('rail-stage-step-504')).toHaveTextContent('旧结果失效 · 1分');
+    expect(rowClass(505)).toContain('is-error');
+    expect(screen.getByTestId('rail-stage-step-505')).toHaveTextContent('失败 · 1分');
+    expect(rowClass(506)).toContain('is-muted');
+    expect(rowClass(507)).toContain('is-muted');
+    expect(rowClass(508)).toContain('is-pending');
+    expect(rowClass(509)).toContain('is-warn');
+    const workbench = await openWorkbench();
+    const hint = within(workbench).getByTestId('session-stage-hint');
+    expect(hint).toHaveTextContent('阶段 2/10 · stage-active');
+    fireEvent.mouseOver(hint);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('已完成');
+    expect(tooltip).toHaveTextContent('已暂停');
+    expect(tooltip).toHaveTextContent('旧结果失效');
+    expect(tooltip).toHaveTextContent('失败');
+    expect(tooltip).toHaveTextContent('已取消');
+    expect(tooltip).toHaveTextContent('本轮跳过');
+    expect(tooltip).toHaveTextContent('待执行');
+  });
+
+  it('orders the rail stage flow ahead of the status block and actions so it never shifts with state', () => {
+    const progressOf = (status: 'FAILED' | 'RUNNING' | 'SUCCEEDED'): DeliveryProgressModel => ({
+      steps: [],
+      agents: [{
+        agentId: 41,
+        agentName: 'AW代码评审工程师',
+        status: status === 'RUNNING' ? 'active' : status === 'FAILED' ? 'failed' : 'finished',
+        durationMs: 60_000,
+        steps: [101, 102].map(stepId => ({
+          stepId,
+          name: `评审阶段 ${stepId}`,
+          status: status === 'SUCCEEDED' || stepId === 101 ? 'done' : (status === 'RUNNING' ? 'active' : 'failed'),
+          agentName: 'AW代码评审工程师',
+          executorName: 'rev',
+          error: null,
+          subSteps: null,
+          durationMs: 60_000,
+          attempts: [{ dispatchId: 701, agentName: 'AW代码评审工程师', executorName: 'rev', status, error: status === 'FAILED' ? 'provider unavailable' : null, startedAt: null, durationMs: 60_000 }],
+        })),
+      }],
+    });
+    const bodySequence = () => Array.from(
+      screen.getByTestId('agent-current-activity').closest('.aw-agent-block-body')!.children,
+    ).map(child => child.className.split(' ')[0]).slice(0, 5);
+
+    const { rerender } = render(<DeliveryProgress progress={progressOf('FAILED')} />);
+    expect(bodySequence()).toEqual(['aw-agent-block-exec-line', 'aw-agent-block-exec-sub', 'aw-flow', 'aw-agent-block-notice', 'aw-agent-block-actions']);
+    expect(screen.getByText('provider unavailable')).toBeInTheDocument();
+    expect(screen.queryByTestId('rail-live-activity')).not.toBeInTheDocument();
+
+    rerender(<DeliveryProgress progress={progressOf('RUNNING')} />);
+    expect(bodySequence()).toEqual(['aw-agent-block-exec-line', 'aw-agent-block-exec-sub', 'aw-flow', 'aw-agent-block-live', 'aw-agent-block-actions']);
+    expect(screen.getByTestId('rail-live-activity')).toBeInTheDocument();
+
+    rerender(<DeliveryProgress progress={progressOf('SUCCEEDED')} />);
+    expect(bodySequence()).toEqual(['aw-agent-block-exec-line', 'aw-agent-block-exec-sub', 'aw-flow', 'aw-agent-block-notice', 'aw-agent-block-actions']);
+    expect(screen.getByText('本次执行已完成，产物已归档。')).toBeInTheDocument();
+  });
+
+  it('keeps the details header fixed when filtering executed and pending stages', async () => {
+    render(<DeliveryProgress progress={snapshotProgress()} />);
+    fireEvent.click(screen.getByTestId('rail-stage-step-101'));
+    const workbench = await screen.findByTestId('delivery-workbench');
+    fireEvent.click(within(workbench).getByRole('tab', { name: '执行详情' }));
+    const details = within(workbench).getByRole('tabpanel', { name: '执行详情' });
+    const heading = details.querySelector(':scope > .delivery-workbench-detail-heading') as HTMLElement;
+    const meta = details.querySelector(':scope > .delivery-workbench-entry-meta') as HTMLElement;
+    const snapshot = [heading.textContent, meta.textContent];
+    expect(heading).toHaveTextContent('Developer raw');
+    expect(heading).toHaveTextContent('Dispatch 402');
+    expect(heading).toHaveTextContent('2分');
+    expect(meta).toHaveTextContent(/^派发时间：/);
+    expect(meta).not.toHaveTextContent('执行者');
+    expect(meta).not.toHaveTextContent('执行器');
+    fireEvent.click(screen.getByTestId('rail-stage-step-102'));
+    expect(details.querySelector(':scope > .delivery-workbench-detail-heading')).toBe(heading);
+    expect([heading.textContent, meta.textContent]).toEqual(snapshot);
+    expect(within(details).getByTestId('delivery-step-102')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('rail-stage-step-103'));
+    expect(details.querySelector(':scope > .delivery-workbench-detail-heading')).toBe(heading);
+    expect([heading.textContent, meta.textContent]).toEqual(snapshot);
+    expect(within(details).getByTestId('wb-stage-103')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(details).getByText('未执行')).toBeInTheDocument();
+    // 该 Dispatch 快照里没有的阶段同样只留「未执行」，头部不变。
+    fireEvent.click(screen.getByTestId('rail-stage-step-104'));
+    expect(details.querySelector(':scope > .delivery-workbench-detail-heading')).toBe(heading);
+    expect([heading.textContent, meta.textContent]).toEqual(snapshot);
+    expect(within(details).queryByTestId('wb-stage-104')).not.toBeInTheDocument();
+    expect(within(details).getByText('未执行')).toBeInTheDocument();
+  });
+
+  it('keeps a selected stage when switching to a dispatch that contains it', async () => {
+    render(<DeliveryProgress progress={snapshotProgress()} />);
+    fireEvent.click(screen.getByTestId('rail-stage-step-101'));
+    const workbench = await screen.findByTestId('delivery-workbench');
+    fireEvent.click(within(workbench).getByRole('tab', { name: '执行详情' }));
+    expect(within(workbench).getByTestId('wb-stage-101')).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 401/ }));
+    await waitFor(() => expect(within(workbench).getByTestId('delivery-step-101')).toHaveTextContent('20秒'));
+    expect(within(workbench).getByTestId('wb-stage-101')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(workbench).queryByTestId('delivery-step-102')).not.toBeInTheDocument();
+    // 从历史会话点右轨另一阶段：切回该阶段所属的 Dispatch 并保持筛选（pendingStepId 接力）。
+    fireEvent.click(screen.getByTestId('rail-stage-step-102'));
+    await waitFor(() => expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402'));
+    expect(within(workbench).getByTestId('wb-stage-102')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(workbench).getByTestId('delivery-step-102')).toBeInTheDocument();
+  });
+
+  it('shows a session stage hint and lists the full flow on hover', async () => {
+    render(<DeliveryProgress progress={snapshotProgress()} />);
+    const workbench = await openWorkbench();
+    const hint = within(workbench).getByTestId('session-stage-hint');
+    expect(hint).toHaveTextContent('阶段 1/3 · 本轮实现原文');
+    fireEvent.mouseOver(hint);
+    const tooltip = await screen.findByRole('tooltip');
+    expect(tooltip).toHaveTextContent('本轮分析原文');
+    expect(tooltip).toHaveTextContent('本轮实现原文');
+    expect(tooltip).toHaveTextContent('本轮待验证原文');
   });
 
   it('clears an open artifact preview when the followed dispatch changes', async () => {
@@ -2392,7 +2691,7 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
     expect(load).not.toHaveBeenCalled();
     fireEvent.click(within(workbench).getByRole('tab', { name: 'Trace 时间线' }));
     await within(workbench).findByText('Runtime 尚未上报 Session Trace');
-    expect(load).toHaveBeenCalledWith(402, null);
+    expect(load).toHaveBeenCalledWith(402, null, expect.any(AbortSignal), undefined);
     vi.useFakeTimers();
     try {
       fireEvent.click(within(workbench).getByRole('tab', { name: '控制记录' }));
@@ -2470,6 +2769,143 @@ describe('DeliveryProgress workbench dispatch isolation', () => {
       expect(detail).not.toHaveTextContent('99 credits');
       expect(heading).not.toHaveTextContent('99 credits');
     }
+  });
+});
+
+describe('DeliveryProgress rail entry scoping', () => {
+  const railProgress = (status: 'RUNNING' | 'SUCCEEDED' = 'RUNNING'): DeliveryProgressModel => ({
+    steps: [],
+    executions: [
+      { dispatchId: 401, agentId: 41, agentName: 'Developer raw', executorName: 'runner-old', status: 'SUCCEEDED', startedAt: null, durationMs: 60_000, stepTimings: [] },
+      { dispatchId: 402, agentId: 41, agentName: 'Developer raw', executorName: 'runner-current', status, startedAt: null, durationMs: 120_000, stepTimings: [] },
+    ],
+    agents: [{
+      agentId: 41, agentName: 'Developer raw', status: status === 'RUNNING' ? 'active' : 'finished', durationMs: 180_000,
+      steps: [{
+        stepId: 101, name: '实现', status: status === 'RUNNING' ? 'active' : 'done',
+        agentName: 'Developer raw', executorName: null, error: null, subSteps: null, durationMs: 120_000,
+        attempts: [
+          { dispatchId: 401, agentName: 'Developer raw', executorName: 'runner-old', status: 'SUCCEEDED', startedAt: null, durationMs: 60_000 },
+          { dispatchId: 402, agentName: 'Developer raw', executorName: 'runner-current', status, startedAt: null, durationMs: 120_000, canPause: status === 'RUNNING' },
+        ],
+      }],
+    }],
+  });
+  const railArtifacts: Artifact[] = [
+    { id: 1, workitemId: 100, dispatchId: 401, name: 'old-report.md', type: 'EVIDENCE', size: 10, gmtCreate: '' },
+    { id: 2, workitemId: 100, dispatchId: 402, name: 'new-report.md', type: 'EVIDENCE', size: 20, gmtCreate: '' },
+    { id: 3, workitemId: 100, dispatchId: 402, name: 'handoff-summary.md', type: 'HANDOFF', size: 30, gmtCreate: '' },
+  ];
+
+  it('opens the terminal from the agent card head, follows its latest dispatch and drops the all-executions link', async () => {
+    render(<DeliveryProgress progress={railProgress()} artifacts={railArtifacts} />);
+    expect(screen.queryByRole('button', { name: /全部执行记录/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('delivery-agent-row'));
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402');
+    expect(within(workbench).getByText('跟随当前执行')).toBeInTheDocument();
+    expect(within(workbench).queryByRole('button', { name: '回到当前执行' })).not.toBeInTheDocument();
+  });
+
+  it('keeps the current dispatch in follow state and enters history only after a handoff', async () => {
+    const { rerender } = render(<DeliveryProgress progress={railProgress()} />);
+    fireEvent.click(screen.getAllByRole('button', { name: '查看执行' })[0]);
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402');
+    expect(within(workbench).queryByText('历史会话 · 已停止跟随')).not.toBeInTheDocument();
+    expect(within(workbench).queryByRole('button', { name: '回到当前执行' })).not.toBeInTheDocument();
+    // 该轮结束后 pin 仍是默认会话：保持最新会话态，不出现「历史」「回到当前执行」。
+    rerender(<DeliveryProgress progress={railProgress('SUCCEEDED')} />);
+    expect(within(workbench).getByText('最近执行会话')).toBeInTheDocument();
+    expect(within(workbench).queryByRole('button', { name: '回到当前执行' })).not.toBeInTheDocument();
+    // 新 Dispatch 接管当前执行后，固定 402 才进入历史态。
+    const handoff = railProgress();
+    handoff.executions = [...handoff.executions!, { dispatchId: 403, agentId: 41, agentName: 'Developer raw', executorName: null, status: 'RUNNING', startedAt: null, durationMs: 1000, stepTimings: [] }];
+    rerender(<DeliveryProgress progress={handoff} />);
+    await waitFor(() => expect(within(workbench).getByText('历史会话 · 已停止跟随')).toBeInTheDocument());
+    expect(within(workbench).getByRole('button', { name: '回到当前执行' })).toBeInTheDocument();
+  });
+
+  it('opens recent activity from the whole live block and pins that dispatch', async () => {
+    render(<DeliveryProgress progress={railProgress()} />);
+    const live = screen.getByTestId('rail-live-activity');
+    expect(live.tagName).toBe('BUTTON');
+    expect(live).toHaveAttribute('aria-label', '查看近期动作');
+    live.focus();
+    expect(live).toHaveFocus();
+    fireEvent.click(live);
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByRole('tab', { name: '近期动作' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402');
+  });
+
+  it('opens this dispatch artifacts from the executor row', async () => {
+    render(<DeliveryProgress progress={railProgress()} artifacts={railArtifacts} />);
+    const sub = screen.getByTestId('delivery-current-execution').querySelector('.aw-agent-block-exec-sub') as HTMLElement;
+    expect(sub.textContent).toBe('执行器: runner-current · 产物 2 个（本 Dispatch）');
+    fireEvent.click(within(sub).getByRole('button', { name: '查看本 Dispatch 的产物' }));
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByRole('tab', { name: '产物（2）' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402');
+    expect(await screen.findByText('new-report.md')).toBeInTheDocument();
+    expect(screen.queryByText('old-report.md')).not.toBeInTheDocument();
+  });
+
+  it('keeps a dispatch without artifacts and without an executor name as plain text', () => {
+    const progress = railProgress();
+    progress.executions![1].executorName = null;
+    progress.agents![0].steps[0].attempts![1].executorName = null;
+    render(<DeliveryProgress progress={progress} artifacts={[railArtifacts[0]]} />);
+    const sub = screen.getByTestId('delivery-current-execution').querySelector('.aw-agent-block-exec-sub') as HTMLElement;
+    expect(sub.textContent).toBe('产物 0 个（本 Dispatch）');
+    expect(within(sub).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  it('scopes the artifacts tab count and list to the dispatch selected in the sidebar', async () => {
+    render(<DeliveryProgress progress={railProgress()} artifacts={railArtifacts} />);
+    const workbench = await openArtifacts();
+    expect(within(workbench).getByRole('tab', { name: '产物（2）' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('new-report.md')).toBeVisible();
+    expect(screen.queryByText('old-report.md')).not.toBeInTheDocument();
+    fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 401/ }));
+    await waitFor(() => expect(within(workbench).getByRole('tab', { name: '产物（1）' })).toBeInTheDocument());
+    expect(screen.getByText('old-report.md')).toBeVisible();
+    expect(screen.queryByText('new-report.md')).not.toBeInTheDocument();
+    expect(within(workbench).getByText('历史会话 · 已停止跟随')).toBeInTheDocument();
+  });
+
+  it('shows an empty artifacts tab without the legacy expand-history hint', async () => {
+    render(<DeliveryProgress progress={railProgress()} artifacts={[railArtifacts[0]]} />);
+    const workbench = await openArtifacts();
+    expect(within(workbench).getByRole('tab', { name: '产物（0）' })).toHaveAttribute('aria-selected', 'true');
+    expect(within(workbench).getByText('无产物')).toBeVisible();
+    expect(within(workbench).queryByText(/请展开历史执行查看已有文件/)).not.toBeInTheDocument();
+  });
+
+  it('shows no-session emptiness in the artifacts tab when no dispatch exists', async () => {
+    render(<DeliveryProgress progress={{ steps: [], executions: [], agents: [{ agentId: 42, agentName: 'RD', status: 'active', durationMs: null, steps: [] }] }} />);
+    const workbench = await openWorkbench();
+    fireEvent.click(within(workbench).getByRole('tab', { name: '产物（0）' }));
+    const panel = within(workbench).getByRole('tabpanel', { name: '产物（0）' });
+    expect(await within(panel).findByText('暂无执行会话')).toBeVisible();
+  });
+
+  it('clears a previous dispatch pin when the card head reopens the workbench', async () => {
+    render(<DeliveryProgress progress={railProgress()} artifacts={railArtifacts} />);
+    fireEvent.click(screen.getAllByRole('button', { name: '查看执行' })[0]);
+    const workbench = await screen.findByTestId('delivery-workbench');
+    fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 401/ }));
+    expect(within(workbench).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 401');
+    fireEvent.click(document.querySelector('.delivery-workbench-modal .ant-modal-close') as HTMLElement);
+    await waitFor(() => expect(screen.queryByTestId('delivery-workbench')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('delivery-agent-row'));
+    const reopened = await screen.findByTestId('delivery-workbench');
+    expect(within(reopened).getByTestId('live-activity-dispatch-select')).toHaveTextContent('Dispatch 402');
+    expect(within(reopened).queryByRole('button', { name: '回到当前执行' })).not.toBeInTheDocument();
   });
 });
 
@@ -2595,7 +3031,11 @@ describe('DeliveryProgress terminal convergence rendering', () => {
 
 describe('DeliveryProgress usage display', () => {
   it('keeps selected dispatch details compact without inheriting accumulated agent or step credits', async () => {
-    server.use(http.get('/api/dispatches/301/runtime-trace', () => HttpResponse.json({ success: true, code: '0', data: traceFixture(301, { available: true, credits: 12.34, inputTokens: 500, outputTokens: 100, totalTokens: 600 }) })));
+    const page = traceFixture(301, { available: true, credits: 2.5 });
+    server.use(http.get('/api/dispatches/301/runtime-trace', () => HttpResponse.json({
+      success: true, code: '0',
+      data: { ...page, nextBeforeId: 6, dispatchTokenUsage: { ...page.tokenUsage, credits: 12.34 } },
+    })));
     const progress: DeliveryProgressModel = {
       steps: [],
       agents: [{
@@ -2732,5 +3172,401 @@ describe('DeliveryProgress notice and rail fallbacks', () => {
     const row = screen.getByTestId('delivery-agent-row');
     expect(row.querySelector('.aw-fn-mark')).toHaveTextContent('·');
     expect(row.querySelector('.aw-agent-meta:not(.is-credits)')).toBeNull();
+  });
+});
+
+describe('DeliveryProgress nullable agent names', () => {
+  const stepFor = (agentId: number, dispatchId: number, agentName: string | null): DeliveryStep => ({
+    stepId: 100 + agentId, name: '开发', status: 'active', agentName, executorName: null,
+    error: null, subSteps: null, durationMs: 1000,
+    attempts: [{ dispatchId, agentId, agentName, executorName: null, status: 'RUNNING', startedAt: null, durationMs: 1000 }],
+  });
+
+  it('keeps the rail, workbench and stage list usable for null, empty and whitespace agent names', async () => {
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [
+        { agentId: 41, agentName: null, status: 'active', durationMs: 1000, steps: [stepFor(41, 501, null)] },
+        { agentId: 42, agentName: '', status: 'failed', durationMs: 2000, steps: [stepFor(42, 502, '')] },
+        { agentId: 43, agentName: '   ', status: 'paused', durationMs: 3000, steps: [stepFor(43, 503, '   ')] },
+      ],
+      // 只在 executions 里出现的数字人也要走同一套名称兜底。
+      executions: [{ dispatchId: 601, agentId: 60, agentName: null, executorName: null, status: 'SUCCEEDED', startedAt: null, durationMs: null }],
+    };
+    render(<DeliveryProgress progress={progress} />);
+    const rail = screen.getByTestId('delivery-rail');
+    const rows = within(rail).getAllByTestId('delivery-agent-row');
+    expect(rows).toHaveLength(4);
+    rows.forEach(row => {
+      expect(row.querySelector('.aw-fn-mark')).toHaveTextContent('·');
+      expect(row.querySelector('.aw-agent-name')).toHaveTextContent('—');
+    });
+    expect(screen.getByTestId('current-agent-name')).toHaveTextContent('—');
+
+    // 原工作台入口仍可从数字人行打开，且详情与阶段列表用同一套名称兜底。
+    fireEvent.click(rows[0]);
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByTestId('selected-agent-name')).toHaveTextContent('—');
+    within(workbench).getAllByTestId('agent-progress-name').forEach(node => expect(node).toHaveTextContent('—'));
+    fireEvent.click(within(workbench).getByRole('tab', { name: '执行详情' }));
+    await waitFor(() => expect(within(workbench).getByRole('tabpanel', { name: '执行详情' })).toBeVisible());
+    expect(within(workbench).getByTestId('delivery-step-141')).toBeVisible();
+    expect(within(workbench).getByTestId('delivery-stage-attempt')).toHaveTextContent('第1次: —');
+  });
+
+  it('keeps the original Chinese name, avatar initial and workbench entry', async () => {
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [
+        { agentId: 41, agentName: '开发 Dev', status: 'active', durationMs: 60_000, steps: [stepFor(41, 501, '开发 Dev')] },
+      ],
+      executions: [
+        { dispatchId: 501, agentId: 41, agentName: '开发 Dev', executorName: null, status: 'RUNNING', startedAt: null, durationMs: 60_000 },
+        { dispatchId: 502, agentId: 41, agentName: '开发 Dev', executorName: null, status: 'SUCCEEDED', startedAt: null, durationMs: 30_000 },
+      ],
+    };
+    render(<DeliveryProgress progress={progress} />);
+    const rail = screen.getByTestId('delivery-rail');
+    const row = within(rail).getByTestId('delivery-agent-row');
+    expect(row.querySelector('.aw-fn-mark')).toHaveTextContent('开');
+    expect(row.querySelector('.aw-agent-name')).toHaveTextContent('开发 Dev');
+    expect(screen.getByTestId('current-agent-name')).toHaveTextContent('开发 Dev');
+
+    fireEvent.click(row);
+    const workbench = await screen.findByTestId('delivery-workbench');
+    expect(within(workbench).getByTestId('selected-agent-name')).toHaveTextContent('开发 Dev');
+    within(workbench).getAllByTestId('agent-progress-name').forEach(node => expect(node).toHaveTextContent('开发 Dev'));
+    fireEvent.click(within(workbench).getByRole('tab', { name: '执行详情' }));
+    await waitFor(() => expect(within(workbench).getByRole('tabpanel', { name: '执行详情' })).toBeVisible());
+    // 无阶段明细的最新执行仍显示原名称。
+    expect(within(workbench).getByText('执行者: 开发 Dev')).toBeVisible();
+    fireEvent.click(within(workbench).getByRole('button', { name: '更早 1 次' }));
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 501/ }));
+    await waitFor(() => expect(within(workbench).getByTestId('delivery-step-141')).toHaveTextContent('开发'));
+    expect(within(workbench).getByText('执行者: 开发 Dev')).toBeVisible();
+    // 没有阶段明细的历史执行仍显示原名称。
+    fireEvent.click(within(workbench).getByRole('button', { name: /Dispatch 502/ }));
+    await waitFor(() => expect(within(workbench).getByText('执行者: 开发 Dev')).toBeVisible());
+  });
+
+  it('shows the localized handoff failure and keeps the raw reason code behind details', async () => {
+    const failureDetail = {
+      reasonCode: 'TARGET_AGENT_HAS_NO_SDLC',
+      targetType: 'AGENT',
+      targetRef: 12,
+      targetName: 'FS开发数字人',
+      targetRoleCode: 'FS_DEV',
+      missingItems: ['AGENT_SDLC_BINDING'],
+      suggestionKey: 'handoff.suggestion.bind_agent_sdlc',
+      candidateCount: 1,
+      message: '移交失败：目标数字员工“FS开发数字人（FS_DEV）”的当前生效版本未绑定 SDLC。',
+      suggestion: '为该数字员工绑定 SDLC 并提交审核上线。',
+    };
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [
+        {
+          agentId: 41,
+          agentName: 'AW代码评审',
+          status: 'failed',
+          durationMs: 10_000,
+          steps: [{
+            stepId: 211,
+            name: '代码评审',
+            status: 'failed',
+            agentName: 'AW代码评审', executorName: null,
+            error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+            failureDetail,
+            subSteps: null,
+            durationMs: 10_000,
+            attempts: [{
+              dispatchId: 311,
+              agentName: 'AW代码评审', executorName: null,
+              status: 'FAILED',
+              error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+              failureDetail,
+              startedAt: null,
+              durationMs: 10_000,
+              stepTimings: [{ stepId: 211, name: '代码评审', status: 'failed', durationMs: 10_000 }],
+            }],
+          }],
+        },
+      ],
+    };
+
+    render(<DeliveryProgress progress={progress} />);
+    const workbench = await openDetails();
+
+    expect(within(workbench).getAllByText(/FS开发数字人（FS_DEV）/).length).toBeGreaterThan(0);
+    expect(within(workbench).queryByText(/失败：移交失败：/)).not.toBeInTheDocument();
+    const stage = within(workbench).getByTestId('delivery-step-211');
+    expect(within(stage).getByText(failureDetail.message)).toBeInTheDocument();
+    expect(within(stage).queryByText(/HANDOFF_TARGET_AGENT_HAS_NO_SDLC/)).not.toBeInTheDocument();
+    expect(within(stage).queryByText(/失败：移交失败：/)).not.toBeInTheDocument();
+    const raw = within(workbench).getByText('HANDOFF_TARGET_AGENT_HAS_NO_SDLC');
+    expect(raw.closest('details')).not.toBeNull();
+    expect(within(workbench).getByText('原始原因码')).toBeInTheDocument();
+    expect(within(workbench).getByText(/修复建议：为该数字员工绑定 SDLC/)).toBeInTheDocument();
+  });
+
+  it('shows the localized English handoff failure on the workbench stage tag without raw code or prefix', async () => {
+    const failureDetail = {
+      reasonCode: 'TARGET_AGENT_HAS_NO_SDLC',
+      targetType: 'AGENT',
+      targetRef: 12,
+      targetName: 'FS Dev',
+      targetRoleCode: 'FS_DEV',
+      missingItems: ['AGENT_SDLC_BINDING'],
+      suggestionKey: 'handoff.suggestion.bind_agent_sdlc',
+      candidateCount: 1,
+      message: 'Handoff failed: the current version of target digital employee "FS Dev (FS_DEV)" has no SDLC bound.',
+      suggestion: 'Bind an SDLC to this digital employee, submit it for review, publish it, then retry.',
+    };
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{
+        agentId: 41,
+        agentName: 'AW代码评审',
+        status: 'failed',
+        durationMs: 10_000,
+        steps: [{
+          stepId: 211,
+          name: '代码评审',
+          status: 'failed',
+          agentName: 'AW代码评审', executorName: null,
+          error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+          failureDetail,
+          subSteps: null,
+          durationMs: 10_000,
+          attempts: [{
+            dispatchId: 311,
+            agentName: 'AW代码评审', executorName: null,
+            status: 'FAILED',
+            error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+            failureDetail,
+            startedAt: null,
+            durationMs: 10_000,
+            stepTimings: [{ stepId: 211, name: '代码评审', status: 'failed', durationMs: 10_000 }],
+          }],
+        }],
+      }],
+    };
+
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    try {
+      render(<DeliveryProgress progress={progress} />);
+      const rail = screen.getByTestId('delivery-rail');
+      const row = within(rail).queryByTestId('current-agent-name')?.closest('button')
+        ?? within(rail).getAllByTestId('delivery-agent-row')[0];
+      fireEvent.click(row as HTMLElement);
+      const workbench = await screen.findByTestId('delivery-workbench');
+      fireEvent.click(within(workbench).getByRole('tab', { name: 'Execution details' }));
+      await waitFor(() => expect(within(workbench).getByRole('tabpanel', { name: 'Execution details' })).toBeVisible());
+
+      const stage = within(workbench).getByTestId('delivery-step-211');
+      expect(within(stage).getByText(failureDetail.message)).toBeInTheDocument();
+      expect(within(stage).queryByText(/HANDOFF_TARGET_AGENT_HAS_NO_SDLC/)).not.toBeInTheDocument();
+      expect(within(stage).queryByText(/Failed: Handoff/)).not.toBeInTheDocument();
+      expect(within(workbench).getByText('Raw reason code')).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    }
+  });
+
+  it('falls back to the raw failure text when no structured handoff detail exists', () => {
+    const step: DeliveryStep = {
+      stepId: 212,
+      name: '代码评审',
+      status: 'failed',
+      agentName: 'AW代码评审', executorName: null,
+      error: '执行失败',
+      subSteps: null,
+      durationMs: 1_000,
+      attempts: [{
+        dispatchId: 312,
+        agentName: 'AW代码评审', executorName: null,
+        status: 'FAILED',
+        error: '执行失败',
+        startedAt: null,
+        durationMs: 1_000,
+      }],
+    };
+
+    render(<DeliveryProgress steps={[step]} />);
+
+    expect(within(screen.getByTestId('delivery-step-212')).getByText('失败：执行失败')).toBeInTheDocument();
+  });
+
+  it('renders the localized handoff failure on a graph node and keeps the raw code behind details', async () => {
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{
+        agentId: 41,
+        agentName: 'AW代码评审',
+        status: 'failed',
+        durationMs: 10_000,
+        steps: [{
+          stepId: 211,
+          name: '代码评审',
+          status: 'failed',
+          agentName: 'AW代码评审', executorName: null,
+          error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+          subSteps: null,
+          durationMs: 10_000,
+          attempts: [{ dispatchId: 311, agentName: 'AW代码评审', executorName: null, status: 'FAILED', error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC', startedAt: null, durationMs: 10_000 }],
+        }],
+      }],
+      processGraph: {
+        nodes: [{
+          key: 'dispatch:311', dispatchId: 311, agentId: 41, agentName: 'AW代码评审', stepName: '代码评审',
+          status: 'FAILED', durationMs: 10_000, error: 'HANDOFF_TARGET_AGENT_HAS_NO_SDLC',
+          failureMessage: '移交失败：目标数字员工“FS开发数字人（FS_DEV）”的当前生效版本未绑定 SDLC。',
+        }],
+        edges: [],
+      },
+    };
+
+    render(<DeliveryProgress progress={progress} />);
+    fireEvent.mouseOver(screen.getAllByTestId('execution-graph-worker')[0]);
+    const tip = await screen.findByRole('tooltip');
+    expect(within(tip).getByText(/FS开发数字人（FS_DEV）/).closest('details')).toBeNull();
+    expect(within(tip).getByText('HANDOFF_TARGET_AGENT_HAS_NO_SDLC').closest('details')).not.toBeNull();
+  });
+});
+
+describe('DeliveryProgress rail credits popover', () => {
+  const railProgress = (usage: WorkitemUsageSummary): DeliveryProgressModel => ({
+    steps: [],
+    executions: [],
+    agents: [{ agentId: 42, agentName: 'AW全栈开发', status: 'active', durationMs: 60_000, steps: [] }],
+    totalUsage: usage,
+  });
+  const usageRuns = (count: number): WorkitemUsageSummary => ({
+    credits: count,
+    runs: Array.from({ length: count }, (_, index) => ({
+      agentId: 42, agentName: 'AW全栈开发', runIndex: index + 1, labelKind: 'AGENT_RUN', credits: 1,
+    })),
+  });
+  const openRailBreakdown = async (): Promise<HTMLElement> => {
+    fireEvent.mouseEnter(screen.getByTestId('rail-credits-trigger'));
+    return await screen.findByTestId('rail-credits-breakdown');
+  };
+
+  it('keeps a long run list inside a bounded scroll area with the total row fixed outside it', async () => {
+    render(<DeliveryProgress progress={railProgress(usageRuns(30))} />);
+
+    const breakdown = await openRailBreakdown();
+    const scrollArea = within(breakdown).getByTestId('rail-credits-runs');
+    const totalRow = within(breakdown).getByTestId('rail-credits-total');
+
+    expect(breakdown.style.display).toBe('flex');
+    expect(breakdown.style.flexDirection).toBe('column');
+    expect(breakdown.style.maxHeight).toBe('396px');
+    expect(breakdown.style.maxWidth).toBe('100%');
+    expect(scrollArea.style.overflowY).toBe('auto');
+    expect(scrollArea.style.overflowX).toBe('hidden');
+    expect(scrollArea.style.minHeight).toBe('0');
+    expect(scrollArea.style.overflowWrap).toBe('anywhere');
+    expect(scrollArea.querySelectorAll('.aw-credit-row')).toHaveLength(30);
+    // 总计行必须是滚动区的兄弟节点，长列表滚动时仍常驻可见。
+    expect(scrollArea.contains(totalRow)).toBe(false);
+    expect(totalRow.parentElement).toBe(breakdown);
+    expect(totalRow.style.flexShrink).toBe('0');
+    expect(totalRow).toHaveTextContent('合计');
+    expect(totalRow).toHaveTextContent('30');
+  });
+
+  it('caps the credits popover root width at 360px', async () => {
+    render(<DeliveryProgress progress={railProgress(usageRuns(3))} />);
+
+    await openRailBreakdown();
+    const overlay = document.querySelector<HTMLElement>('.ant-popover');
+    if (!overlay) throw new Error('credits popover overlay not found');
+    expect(overlay).toHaveStyle({ maxWidth: '360px' });
+  });
+
+  it('lets a short breakdown shrink to its content while keeping the total visible', async () => {
+    render(<DeliveryProgress progress={railProgress(usageRuns(2))} />);
+
+    const breakdown = await openRailBreakdown();
+    const scrollArea = within(breakdown).getByTestId('rail-credits-runs');
+
+    // 使用 maxHeight 而非固定 height，短列表不产生多余空白。
+    expect(breakdown.style.height).toBe('');
+    expect(scrollArea.querySelectorAll('.aw-credit-row')).toHaveLength(2);
+    expect(within(breakdown).getByTestId('rail-credits-total')).toHaveTextContent('2');
+  });
+
+  it('renders legacy runs without agent id or run index in the breakdown', async () => {
+    render(<DeliveryProgress progress={railProgress({ credits: 2, runs: [
+      { agentId: 42, agentName: 'AW全栈开发', runIndex: 1, labelKind: 'AGENT_RUN', credits: 1 },
+      { label: 'Legacy run', credits: 1 },
+    ] })} />);
+
+    const breakdown = await openRailBreakdown();
+    expect(within(breakdown).getByTestId('rail-credits-runs').textContent).toContain('Legacy run');
+    expect(within(breakdown).getByTestId('rail-credits-total')).toHaveTextContent('2');
+  });
+
+  it('shows a plain amount when there are no run rows to break down', () => {
+    render(<DeliveryProgress progress={railProgress({ credits: 3, runs: [] })} />);
+
+    const kpi = screen.getByText('累计 Credits').closest('.aw-side-kpi');
+    expect(kpi).not.toBeNull();
+    expect(kpi).toHaveTextContent('3');
+    expect(screen.queryByTestId('rail-credits-trigger')).not.toBeInTheDocument();
+  });
+});
+
+describe('DeliveryProgress artifact rows baseline', () => {
+  it('renders shared artifact rows without approval-only markers or layout overrides', async () => {
+    const progress: DeliveryProgressModel = {
+      steps: [],
+      agents: [{
+        agentId: 41, agentName: 'Agent Dev', status: 'finished', durationMs: 120_000,
+        steps: [{
+          stepId: 101, name: '编码实现', status: 'done', agentName: 'Agent Dev', executorName: null,
+          error: null, subSteps: null, durationMs: 120_000,
+          attempts: [{ dispatchId: 301, agentName: 'Agent Dev', executorName: null, status: 'SUCCEEDED', error: null, startedAt: null, durationMs: 120_000 }],
+        }],
+      }],
+    };
+    const artifacts: Artifact[] = [
+      { id: 1, workitemId: 100, dispatchId: 301, name: 'artifacts/output/deliverables/需求方案.md', type: 'DELIVERABLE', size: 1024, gmtCreate: '' },
+    ];
+
+    render(<DeliveryProgress progress={progress} artifacts={artifacts} />);
+    await openArtifacts();
+    fireEvent.click(screen.getByText(/交付结果（/));
+
+    const nameButton = await screen.findByRole('button', { name: '打开产物 artifacts/output/deliverables/需求方案.md' });
+    expect(nameButton).toHaveClass('delivery-artifact-name');
+    expect(nameButton).not.toHaveAttribute('title');
+    const row = nameButton.closest('.delivery-artifact-row') as HTMLElement;
+    expect(row.className).toBe('delivery-artifact-row');
+    expect(row).not.toHaveAttribute('title');
+    expect(row.querySelector('.artifact-evidence-tag')).toBeNull();
+    expect(row.querySelector('.delivery-artifact-name.is-static')).toBeNull();
+    expect(row.querySelector('.delivery-artifact-note')).toBeNull();
+    expect(row).toHaveTextContent('1.0 KB · 交付结果');
+    expect(row.querySelectorAll('.ant-btn')).toHaveLength(2);
+  });
+
+  it('supports shared row loading, empty and approval-only states', () => {
+    const artifact: Artifact = { id: 1, workitemId: 100, dispatchId: 301, name: 'artifacts/output/deliverables/a.md', type: 'DELIVERABLE', size: 100, gmtCreate: '' };
+    const onPreview = vi.fn();
+    const { rerender } = render(<ArtifactRows artifacts={[]} loading onPreview={onPreview} />);
+    expect(document.querySelector('.ant-spin')).not.toBeNull();
+    rerender(<ArtifactRows artifacts={[]} onPreview={onPreview} />);
+    expect(screen.getByText('无产物')).toBeVisible();
+    rerender(<>
+      <ArtifactRows artifacts={[artifact]} evidence onPreview={onPreview} nameLayout="fill" />
+      <ArtifactRow name="missing.pdf" onPreview={onPreview} />
+    </>);
+    expect(screen.getByText('证据')).toBeVisible();
+    expect(screen.getByText('missing.pdf')).toHaveClass('delivery-artifact-name', 'is-static');
+    expect(screen.getByRole('button', { name: '预览产物 missing.pdf' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '打开产物 artifacts/output/deliverables/a.md' }));
+    expect(onPreview).toHaveBeenCalledWith(artifact, [artifact]);
   });
 });

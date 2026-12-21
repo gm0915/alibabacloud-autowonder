@@ -23,6 +23,7 @@ public class BindingView {
     private String baseUrl;
     private String regionId;
     private String status;
+    private Boolean needsRebind;
     private Date lastSuccessAt;
     private String lastError;
     private String callbackUrl; // 回调地址提示(含 token)

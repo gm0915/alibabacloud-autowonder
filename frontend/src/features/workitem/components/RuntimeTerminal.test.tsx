@@ -63,3 +63,12 @@ it('shows compact lifecycle and only displays a provider-observed duration', () 
   expect(screen.getAllByText('自动触发')).toHaveLength(2);
   expect(screen.getByText('手动触发')).toBeInTheDocument();
 });
+
+it('renders runtime.warning events with warning kind and message', () => {
+  render(<RuntimeTerminal query="" events={[{
+    seq: 1, eventType: 'runtime.warning', eventTime: '2026-12-10T06:00:00Z',
+    detail: { code: 'UNSUPPORTED_TOOL_HOOKS', level: 'WARN', provider: 'qca', message: 'Provider qca does not support packaged tool hooks (jarvis-before-tool-safety (beforeTool)); skipped for this execution.' },
+  }]} />);
+  expect(screen.getByText('告警')).toBeInTheDocument();
+  expect(screen.getByText('Provider qca does not support packaged tool hooks (jarvis-before-tool-safety (beforeTool)); skipped for this execution.')).toBeInTheDocument();
+});

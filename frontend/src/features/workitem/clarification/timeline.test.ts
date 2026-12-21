@@ -217,6 +217,37 @@ describe('buildTimeline', () => {
     expect(nodes[4].text).toBe('');
   });
 
+  it('retains model-call and usage reports in their original turn and attempt without inventing turn completion', () => {
+    const original = { type: 'llm_completed', status: 'succeeded', content: '原始模型说明' };
+    const nodes = buildTimeline([
+      { ...ev(1, 'llm_started', null), turnId: 2, dispatchAttempt: 1 },
+      { ...ev(1, 'llm_started', null), dispatchAttempt: 2 },
+      { ...ev(3, 'usage', { data: { inputTokens: '[REDACTED]', credits: -1 } }), dispatchAttempt: 1 },
+      { ...ev(1, 'llm_completed', original), dispatchAttempt: 1 },
+      { ...ev(2, 'llm_failed', { content: '原始失败原因' }), dispatchAttempt: 1 },
+    ]);
+    expect(nodes.map(n => [n.kind, n.modelPhase, n.turnId, n.dispatchAttempt])).toEqual([
+      ['model', 'completed', 1, 1], ['model', 'failed', 1, 1], ['usage', undefined, 1, 1],
+      ['model', 'started', 1, 2], ['model', 'started', 2, 1],
+    ]);
+    expect(nodes[0].text).toBe('原始模型说明');
+    expect(nodes[0].raw?.payload).toBe(original);
+    expect(nodes[1].text).toBe('原始失败原因');
+    expect(nodes.every(n => n.status === undefined)).toBe(true);
+    expect(new Set(nodes.map(n => n.id)).size).toBe(nodes.length);
+  });
+
+  it('degrades malformed known progress payloads without treating objects or untrusted status as reply text', () => {
+    const nodes = buildTimeline([
+      ev(1, 'llm_started', { content: { text: 'not a string' }, status: 'completed' }),
+      ev(2, 'llm_completed', { content: ['not a string'], status: 'completed' }),
+      ev(3, 'llm_failed', null),
+      ev(4, 'usage', { content: 1000, data: { credits: 'invalid', outputTokens: null } }),
+    ]);
+    expect(nodes).toHaveLength(4);
+    expect(nodes.every(n => n.kind !== 'unknown' && n.text === undefined && n.status === undefined)).toBe(true);
+  });
+
   // F5：未知事件类型必须保留为兜底节点。静默丢弃会让新增的 Agent
   // 能力在前端「消失」，且没人知道发生了什么。
   it('keeps unknown event types as fallback nodes', () => {

@@ -402,11 +402,11 @@ class ExecutorUpdateServiceTest {
         assertEquals(0, taskDao.size(), "an executor at the target has nothing to schedule");
 
         service.onHeartbeat(session, versionFrame(TARGET));
-        verify(executorDao, times(1)).findById(7L);
+        verify(executorDao, times(2)).findById(7L);
         assertEquals(0, taskDao.size(), "the repeated report must not re-judge the executor");
 
         service.onHeartbeat(session, versionFrame(BEHIND));
-        verify(executorDao, times(2)).findById(7L);
+        verify(executorDao, times(4)).findById(7L);
         assertEquals(1, taskDao.size(), "the version moved, so the executor is judged again");
         assertEquals("AUTO", stored().getSource());
     }
@@ -469,7 +469,7 @@ class ExecutorUpdateServiceTest {
     @Test
     void heartbeatIgnoresAnOverlongVersionAndKeepsJudgingTheRealOne() {
         service.onHeartbeat(session, versionFrame("9".repeat(65)));
-        verify(executorDao, never()).findById(anyLong());
+        verify(executorDao, times(1)).findById(7L);
         assertEquals(0, taskDao.size(), "a version nobody can compare is not worth a judgement");
 
         service.onHeartbeat(session, versionFrame(BEHIND));
@@ -620,6 +620,7 @@ class ExecutorUpdateServiceTest {
     void theSweepHonoursTheSameCooldownAsTheHeartbeatHook() {
         when(executorDao.listForVersionScan())
                 .thenReturn(List.of(executor(21L, 1L, "behind"), executor(22L, 1L, "burned")));
+        when(executorDao.listForManagementScan(0, 200)).thenAnswer(a -> executorDao.listForVersionScan());
         when(registry.isOnline(21L)).thenReturn(true);
         when(registry.isOnline(22L)).thenReturn(true);
         when(presence.supportsProtocolFeature(eq(21L), anyString())).thenReturn(true);
@@ -1049,6 +1050,7 @@ class ExecutorUpdateServiceTest {
                 executor(24L, 1L, "legacy"),
                 executor(25L, 1L, "busy"),
                 executor(26L, 1L, "unparseable")));
+        when(executorDao.listForManagementScan(0, 200)).thenAnswer(a -> executorDao.listForVersionScan());
         when(registry.isOnline(21L)).thenReturn(true);
         when(registry.isOnline(23L)).thenReturn(false);
         when(registry.isOnline(24L)).thenReturn(true);
@@ -1058,6 +1060,8 @@ class ExecutorUpdateServiceTest {
         when(presence.supportsProtocolFeature(eq(24L), anyString())).thenReturn(false);
         when(presence.supportsProtocolFeature(eq(25L), anyString())).thenReturn(true);
         when(presence.supportsProtocolFeature(eq(26L), anyString())).thenReturn(true);
+        for (ExecutorDO candidate : executorDao.listForVersionScan())
+            when(executorDao.findById(candidate.getId())).thenReturn(candidate);
         // The scan reads each reported version from presence, the only place it lives.
         when(presence.currentVersion(21L)).thenReturn(BEHIND);
         when(presence.currentVersion(22L)).thenReturn(TARGET);

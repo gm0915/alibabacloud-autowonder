@@ -2,8 +2,10 @@ import { formatDuration } from '@/features/workitem/duration';
 import { formatDateTime } from '@/shared/i18n/format';
 import { Trans, useTranslation } from 'react-i18next';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
-import { useRef } from 'react';
-import { Button, Card, Alert, Popconfirm, Result, Space, Spin, Typography } from 'antd';
+import { useRef, useState } from 'react';
+import { DetailDock, DetailTopAction } from '@/shared/ui/MobileDetail';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { Button, Card, Alert, Dropdown, Popconfirm, Result, Space, Spin, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
@@ -31,6 +33,8 @@ const { Text } = Typography;
 
 export function ScheduledTaskRunDetailPage() {
   const { t } = useTranslation('scheduledTask');
+  const { isMobile } = useDisplayMode();
+  const [forceOpen, setForceOpen] = useState(false);
   const sessions: Record<string, string> = { ISOLATED: t('session.isolated'), CONTINUOUS: t('session.continuous') };
   const triggers: Record<string, string> = { SCHEDULED: t('trigger.scheduled'), MANUAL: t('trigger.manual'), MISFIRE: t('trigger.misfire') };
   const { runId } = useParams<{ runId: string }>();
@@ -98,8 +102,8 @@ export function ScheduledTaskRunDetailPage() {
           <div className="aw-detail-title" style={{ gap: 10 }}>
             <PageBackButton to={`/scheduled-tasks/${data.scheduledTaskId}`} label={t('actions.backToTasks')} />
             {/* 原型 12 run-head 标题 16px/600；level=5 保住 heading role 供测试定位 */}
-            <Typography.Title level={5} ellipsis style={{ margin: 0, fontSize: 16, lineHeight: '24px', minWidth: 0, maxWidth: '100%' }}>{data.snapshot?.task?.name || t('labels.runId', { id: data.id })}</Typography.Title>
-            <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: 12, color: 'var(--aw-text-3)' }}>{t('run.rid', { id: data.id })}</span>
+            <Typography.Title level={5} ellipsis={!isMobile} style={{ margin: 0, fontSize: 'var(--aw-fs-page)', lineHeight: 'var(--aw-lh-page)', minWidth: 0, maxWidth: '100%' }}>{data.snapshot?.task?.name || t('labels.runId', { id: data.id })}</Typography.Title>
+            <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)' }}>{t('run.rid', { id: data.id })}</span>
             <RunStatusTag status={data.status} />
           </div>
           <div className="aw-run-meta">
@@ -118,16 +122,20 @@ export function ScheduledTaskRunDetailPage() {
           </div>
           </section>
 
-          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
+          <div className="aw-run-columns">
             {/* split · col-main */}
             <div style={{ flex: 1, minWidth: 0 }}>
           <Card size="small" title={t('run.summary')} style={{ marginBottom: 12 }} extra={
-            <Space>
-              {active && !paused ? <Button size="small" icon={<AwStrokeIcon name="pause" size={14} />} onClick={() => accessCommand('READ_WRITE', t('actions.pause'), () => transition.mutate({ action: 'pause' }))}>{t('actions.pause')}</Button> : null}
-              {paused ? <Button size="small" icon={<AwStrokeIcon name="play" size={14} />} onClick={() => accessCommand('READ_WRITE', t('actions.resume'), () => transition.mutate({ action: 'resume' }))}>{t('actions.resume')}</Button> : null}
-              {active && !paused ? <Button size="small" danger onClick={() => accessCommand('READ_WRITE', t('actions.cancel'), () => transition.mutate({ action: 'cancel' }))}>{t('actions.cancel')}</Button> : null}
-              {active ? (
+            active && <div className="aw-run-actions">
+              <DetailDock>
+                {!paused ? <Button size="small" type={isMobile ? 'primary' : 'default'} disabled={transition.isPending} icon={<AwStrokeIcon name="pause" size={14} />} onClick={() => accessCommand('READ_WRITE', t('actions.pause'), () => transition.mutate({ action: 'pause' }))}>{t('actions.pause')}</Button> : null}
+                {paused ? <Button size="small" type={isMobile ? 'primary' : 'default'} disabled={transition.isPending} icon={<AwStrokeIcon name="play" size={14} />} onClick={() => accessCommand('READ_WRITE', t('actions.resume'), () => transition.mutate({ action: 'resume' }))}>{t('actions.resume')}</Button> : null}
+                {!paused ? <Button size="small" disabled={transition.isPending} danger onClick={() => accessCommand('READ_WRITE', t('actions.cancel'), () => transition.mutate({ action: 'cancel' }))}>{t('actions.cancel')}</Button> : null}
+              </DetailDock>
+              <DetailTopAction>
                 <Popconfirm
+                  open={forceOpen}
+                  onOpenChange={open => { if (!isMobile || !open) setForceOpen(open); }}
                   title={t('confirm.forceCancel')}
                   description={t('confirm.forceCancelDescription')}
                   okText={t('actions.confirmForceCancel')}
@@ -135,10 +143,18 @@ export function ScheduledTaskRunDetailPage() {
                   cancelText={t('actions.reconsider')}
                   onConfirm={() => accessCommand('READ_WRITE', t('actions.forceCancel'), () => transition.mutate({ action: 'cancel', force: true }))}
                 >
-                  <Button size="small" danger>{t('actions.forceCancel')}</Button>
+                  {isMobile ? (
+                    <span>
+                      <Dropdown trigger={['click']} menu={{ items: [{
+                        key: 'force', danger: true, label: t('actions.forceCancel'), onClick: () => setForceOpen(true),
+                      }] }}>
+                        <Button type="text" disabled={transition.isPending} aria-label={t('actions.more')} aria-haspopup="menu" icon={<AwStrokeIcon name="more" />} />
+                      </Dropdown>
+                    </span>
+                  ) : <Button size="small" danger>{t('actions.forceCancel')}</Button>}
                 </Popconfirm>
-              ) : null}
-            </Space>
+              </DetailTopAction>
+            </div>
           }>
             {/* 原型 12 desc-grid：标签上、值下，两列栅格 */}
             <div className="aw-desc-grid">
@@ -179,7 +195,7 @@ export function ScheduledTaskRunDetailPage() {
             />
             </div>
             {/* split · col-side：原型 12 右列 360 静态面板（随主栏一起滚动） */}
-            <div style={{ width: 360, flexShrink: 0 }}>
+            <div className="aw-run-side">
               <Space direction="vertical" style={{ width: '100%' }} size={12}>
                 {participantsLoading || participants.length > 0 ? (
                   <Card size="small" title={t('run.members')}>

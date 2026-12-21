@@ -15,9 +15,25 @@ public record ExecutorDispatchSnapshot(
         Set<String> protocolFeatures,
         String inventoryError,
         long reportedAt,
-        Set<Long> computingConversationTurnIds) implements Serializable {
+        Set<Long> computingConversationTurnIds,
+        Long workerGeneration) implements Serializable {
+    public ExecutorDispatchSnapshot(String sessionId,int capacity,boolean authoritativeInventory,boolean inventoryReady,
+            Set<Long> runningDispatchIds,Set<Long> ownedDispatchIds,Set<Long> runningConversationTurnIds,
+            Set<String> protocolFeatures,String inventoryError,long reportedAt,Set<Long> computingConversationTurnIds) {
+        this(sessionId,capacity,authoritativeInventory,inventoryReady,runningDispatchIds,ownedDispatchIds,
+                runningConversationTurnIds,protocolFeatures,inventoryError,reportedAt,computingConversationTurnIds,null);
+    }
+    public ExecutorDispatchSnapshot withAuthenticatedGeneration(Long generation) {
+        return new ExecutorDispatchSnapshot(sessionId,capacity,authoritativeInventory,inventoryReady,runningDispatchIds,
+                ownedDispatchIds,runningConversationTurnIds,protocolFeatures,inventoryError,reportedAt,computingConversationTurnIds,generation);
+    }
 
     public static final String COMPUTE_INVENTORY_FEATURE = "CONVERSATION_COMPUTE_INVENTORY_V1";
+
+    /** Only a later authenticated Worker can report inventory missing from a stopped predecessor. */
+    public boolean hasPredecessorGeneration() {
+        return workerGeneration != null && workerGeneration > 1;
+    }
 
     /** Preserve existing callers and serialized legacy snapshots. */
     public ExecutorDispatchSnapshot(String sessionId, int capacity, boolean authoritativeInventory,

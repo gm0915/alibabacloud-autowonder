@@ -12,13 +12,24 @@ function CreditsBreakdown({ usage }: { usage: WorkitemUsageSummary }) {
   const { t } = useTranslation('workitem');
   const runs = creditRuns(usage);
   return (
-    <div data-testid="workitem-credits-breakdown" style={{ minWidth: 200, lineHeight: '1.8' }}>
-      {runs.map(({ run, sourceIndex }, index) => (
-        <div key={`${run.agentId ?? 'unknown'}-${run.runIndex ?? index + 1}-${sourceIndex}`}>
-          <span style={{ fontWeight: 600 }}>{creditRunLabel(run, index)}:</span> {t('usage.creditAmount', { amount: formatCredits(run.credits) })}
-        </div>
-      ))}
-      <div>
+    <div
+      data-testid="workitem-credits-breakdown"
+      style={{ display: 'flex', flexDirection: 'column', minWidth: 200, maxWidth: '100%', maxHeight: 396, lineHeight: '1.8' }}
+    >
+      <div
+        data-testid="workitem-credits-runs"
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overflowWrap: 'anywhere' }}
+      >
+        {runs.map(({ run, sourceIndex }, index) => (
+          <div key={`${run.agentId ?? 'unknown'}-${run.runIndex ?? index + 1}-${sourceIndex}`}>
+            <span style={{ fontWeight: 600 }}>{creditRunLabel(run, index)}:</span> {t('usage.creditAmount', { amount: formatCredits(run.credits) })}
+          </div>
+        ))}
+      </div>
+      <div
+        data-testid="workitem-credits-total"
+        style={{ flexShrink: 0, borderTop: '1px solid var(--aw-border)', marginTop: 6, paddingTop: 6 }}
+      >
         <span style={{ fontWeight: 600 }}>{t('usage.total')}</span> {t('usage.totalAmount', { amount: formatCreditsFixed(usage.credits) })}
       </div>
     </div>
@@ -36,11 +47,16 @@ export function WorkitemCreditsBadge({ usage }: WorkitemCreditsBadgeProps) {
   if (!usage || !(credits > 0)) return null;
 
   return (
-    <Popover content={<CreditsBreakdown usage={usage} />} trigger="hover">
+    <Popover
+      content={<CreditsBreakdown usage={usage} />}
+      trigger="hover"
+      mouseLeaveDelay={0.3}
+      styles={{ root: { maxWidth: 360 } }}
+    >
       <Text
         data-testid="workitem-credits-badge"
         type="secondary"
-        style={{ fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap' }}
+        style={{ fontSize: 'var(--aw-fs-body)', cursor: 'pointer', whiteSpace: 'nowrap' }}
       >
         <span style={{ display: 'inline-flex', verticalAlign: '-2px', marginRight: 2 }}><AwStrokeIcon name="zap" /></span>
         {i18n.t('workitem:usage.totalAmount', { amount: formatCreditsFixed(credits) })}

@@ -58,6 +58,13 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
 
     private final FederationStateStore stateStore;
     private final FederationProperties properties;
+    private FederationEndpointPolicy endpointPolicy;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setEndpointPolicy(FederationEndpointPolicy endpointPolicy) {
+        this.endpointPolicy = endpointPolicy;
+    }
+
 
     public Saml2FederationAdapter(FederationStateStore stateStore, FederationProperties properties) {
         this.stateStore = stateStore;
@@ -75,6 +82,10 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
         requireConfigured(connection, connection.getSamlSsoUrl(), "samlSsoUrl");
         requireConfigured(connection, connection.getSamlCert(), "samlCert");
         requireConfigured(connection, connection.getIssuer(), "issuer");
+        // This URL is a browser redirect target; AW never fetches it. Only outbound token/JWKS calls need DNS egress checks.
+        if (endpointPolicy != null && "true".equals(FederationProtocolSettings.get(connection, "strictIssuer", "false"))) {
+            FederationProtocolSettings.https(connection.getSamlSsoUrl());
+        }
         String requestId = "_" + UUID.randomUUID().toString().replace("-", "");
         String request = authnRequest(connection, callbackUrl, requestId);
         String encoded = Base64.getEncoder().encodeToString(deflate(request.getBytes(StandardCharsets.UTF_8)));
@@ -106,9 +117,16 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
         if (!STATUS_SUCCESS.equals(statusCode(response))) {
             throw invalid(connection, "response status is not success", null);
         }
-        Element assertion = firstDescendant(response, SAML_NS, "Assertion");
+        Element assertion = firstChild(response, SAML_NS, "Assertion");
         if (assertion == null) {
             throw invalid(connection, "response carries no assertion", null);
+        }
+        if (descendants(response, SAML_NS, "Assertion").size() != 1) {
+            throw invalid(connection, "response must contain exactly one assertion", null);
+        }
+        String destination = response.getAttribute("Destination");
+        if (!destination.isBlank() && !destination.equals(context.callbackUrl())) {
+            throw invalid(connection, "response destination mismatch", null);
         }
         verifySignature(response, assertion, connection);
         verifyIssuer(assertion, connection);
@@ -135,7 +153,23 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
                 attributeValue(assertion, connection.getNameClaim(), "displayName", "name"),
                 attributeValue(assertion, connection.getEmailClaim(), "emailaddress", "email"),
                 claimValue(assertion, connection.getFeishuUserIdClaim(), nameId),
-                claimValue(assertion, connection.getUsernameClaim(), nameId));
+                claimValue(assertion, connection.getUsernameClaim(), nameId),
+                sessionAttributes(assertion, subject, nameId));
+    }
+
+    private Map<String, String> sessionAttributes(Element assertion, Element subject, String nameId) {
+        Map<String, String> result = new java.util.LinkedHashMap<>();
+        result.put("authIssuedAt", Long.toString(parseInstant(assertion.getAttribute("IssueInstant"), null).toEpochMilli()));
+        if (nameId != null) result.put("upstreamSubject", nameId);
+        Element name = firstChild(subject, SAML_NS, "NameID");
+        if (name != null) {
+            for (String attribute : List.of("Format", "NameQualifier", "SPNameQualifier")) {
+                if (!name.getAttribute(attribute).isBlank()) result.put("nameId" + attribute, name.getAttribute(attribute));
+            }
+        }
+        Element statement = firstChild(assertion, SAML_NS, "AuthnStatement");
+        if (statement != null && !statement.getAttribute("SessionIndex").isBlank()) result.put("sessionIndex", statement.getAttribute("SessionIndex"));
+        return result;
     }
 
     private String authnRequest(FederationConnectionDO connection, String callbackUrl, String requestId) {
@@ -152,17 +186,53 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
     }
 
     private void verifySignature(Element response, Element assertion, FederationConnectionDO connection) {
-        PublicKey key = certificateKey(connection);
+        List<PublicKey> keys = new ArrayList<>();
+        keys.add(certificateKey(connection));
+        String secondary = FederationProtocolSettings.get(connection, "samlSecondaryCert", null);
+        if (secondary != null) keys.add(certificateKey(connection, secondary));
         List<Element> signatures = descendants(response, DSIG_NS, "Signature");
         for (Element signature : signatures) {
             Node parent = signature.getParentNode();
             boolean coversAssertion = parent == assertion && referencesConfiguredId(signature, assertion);
             boolean coversResponse = parent == response && referencesConfiguredId(signature, response);
-            if ((coversAssertion || coversResponse) && validate(signature, key)) {
-                return;
+            if (coversAssertion || coversResponse) {
+                for (PublicKey key : keys) {
+                    if (validate(signature, key)) return;
+                }
             }
         }
         throw invalid(connection, "no trusted signature covers the assertion", null);
+    }
+
+    void verifySignedProtocolMessage(Element message, FederationConnectionDO connection) {
+        List<PublicKey> keys = new ArrayList<>();
+        keys.add(certificateKey(connection));
+        String secondary = FederationProtocolSettings.get(connection, "samlSecondaryCert", null);
+        if (secondary != null) keys.add(certificateKey(connection, secondary));
+        for (Element signature : descendants(message, DSIG_NS, "Signature")) {
+            if (signature.getParentNode() == message && referencesConfiguredId(signature, message)) {
+                for (PublicKey key : keys) {
+                    if (validate(signature, key)) return;
+                }
+            }
+        }
+        throw invalid(connection, "SAML protocol message has no trusted signature", null);
+    }
+
+    void verifyRedirectSignature(FederationConnectionDO connection, String input, byte[] signature, String algorithm) {
+        List<PublicKey> keys = new ArrayList<>();
+        keys.add(certificateKey(connection));
+        String secondary = FederationProtocolSettings.get(connection, "samlSecondaryCert", null);
+        if (secondary != null) keys.add(certificateKey(connection, secondary));
+        for (PublicKey key : keys) {
+            try {
+                java.security.Signature verifier = java.security.Signature.getInstance(algorithm);
+                verifier.initVerify(key);
+                verifier.update(input.getBytes(StandardCharsets.US_ASCII));
+                if (verifier.verify(signature)) return;
+            } catch (java.security.GeneralSecurityException ignored) { }
+        }
+        throw invalid(connection, "SAML redirect query has no trusted signature", null);
     }
 
     private boolean validate(Element signature, PublicKey key) {
@@ -179,12 +249,18 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
 
     // SAML 的 ID 属性在无 schema 校验的 DOM 里不是 ID 类型，必须显式注册，否则引用无法解析。
     private void registerIdAttributes(Node node, DOMValidateContext context) {
+        registerIdAttributes(node, context, new java.util.HashSet<>());
+    }
+
+    private void registerIdAttributes(Node node, DOMValidateContext context, java.util.Set<String> ids) {
         if (node instanceof Element element && element.hasAttribute("ID")) {
+            String id = element.getAttribute("ID");
+            if (id.isBlank() || !ids.add(id)) throw new IllegalArgumentException("duplicate or empty SAML ID");
             context.setIdAttributeNS(element, null, "ID");
         }
         NodeList children = node.getChildNodes();
         for (int i = 0; i < children.getLength(); i++) {
-            registerIdAttributes(children.item(i), context);
+            registerIdAttributes(children.item(i), context, ids);
         }
     }
 
@@ -202,7 +278,10 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
     }
 
     private PublicKey certificateKey(FederationConnectionDO connection) {
-        String certificate = connection.getSamlCert();
+        return certificateKey(connection, connection.getSamlCert());
+    }
+
+    private PublicKey certificateKey(FederationConnectionDO connection, String certificate) {
         if (certificate == null || certificate.isBlank()) {
             throw configInvalid(connection, "samlCert is not configured");
         }
@@ -223,7 +302,7 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
     private void verifyIssuer(Element assertion, FederationConnectionDO connection) {
         requireConfigured(connection, connection.getIssuer(), "issuer");
         String issuer = textOf(firstChild(assertion, SAML_NS, "Issuer"));
-        if (!normalize(connection.getIssuer()).equals(normalize(issuer))) {
+        if (!FederationProtocolSettings.identifierEquals(connection, connection.getIssuer(), issuer)) {
             throw invalid(connection, "issuer mismatch", null);
         }
     }
@@ -243,16 +322,16 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
         if (!notOnOrAfter.isBlank() && !parseInstant(notOnOrAfter, connection).isAfter(now.minusSeconds(skew))) {
             throw invalid(connection, "assertion has expired", null);
         }
-        List<String> audiences = new ArrayList<>();
-        for (Element restriction : descendants(conditions, SAML_NS, "AudienceRestriction")) {
-            for (Element audience : children(restriction, SAML_NS, "Audience")) {
-                audiences.add(textOf(audience));
-            }
+        List<Element> restrictions = descendants(conditions, SAML_NS, "AudienceRestriction");
+        if (restrictions.isEmpty()) {
+            throw invalid(connection, "assertion carries no AudienceRestriction", null);
         }
-        boolean audienceMatched = audiences.stream()
-                .anyMatch(audience -> normalize(properties.getSpEntityId()).equals(normalize(audience)));
-        if (!audienceMatched) {
-            throw invalid(connection, "assertion audience does not include the SP entity id", null);
+        for (Element restriction : restrictions) {
+            boolean matched = false;
+            for (Element audience : children(restriction, SAML_NS, "Audience")) {
+                if (FederationProtocolSettings.identifierEquals(connection, properties.getSpEntityId(), textOf(audience))) matched = true;
+            }
+            if (!matched) throw invalid(connection, "assertion audience restriction rejects this SP", null);
         }
     }
 
@@ -279,6 +358,14 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
     private void verifyCorrelation(Element response, Element confirmationData,
                                    Map<String, String> stateAttributes, FederationConnectionDO connection) {
         String expected = stateAttributes == null ? null : stateAttributes.get("requestId");
+        if ("true".equals(stateAttributes == null ? null : stateAttributes.get("idpInitiated"))) {
+            if (!"true".equals(FederationProtocolSettings.get(connection, "samlIdpInitiatedEnabled", "false"))
+                    || !response.getAttribute("InResponseTo").isBlank()
+                    || !confirmationData.getAttribute("InResponseTo").isBlank()) {
+                throw invalid(connection, "unsolicited response is not permitted", null);
+            }
+            return;
+        }
         String actual = confirmationData.getAttribute("InResponseTo");
         if (actual == null || actual.isBlank()) {
             actual = response.getAttribute("InResponseTo");
@@ -291,7 +378,7 @@ public class Saml2FederationAdapter implements FederationProtocolAdapter {
     // Recipient 是 bearer 断言必填的约束：缺失或空白必须拒绝，不能当作「未配置」放行。
     private void verifyRecipient(Element confirmationData, String callbackUrl, FederationConnectionDO connection) {
         String recipient = confirmationData.getAttribute("Recipient");
-        if (recipient.isBlank() || !normalize(recipient).equals(normalize(callbackUrl))) {
+        if (recipient.isBlank() || !FederationProtocolSettings.identifierEquals(connection, recipient, callbackUrl)) {
             throw invalid(connection, "assertion recipient does not match the callback address", null);
         }
     }

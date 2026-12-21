@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next';
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { Button, Empty, Input, Segmented, Select } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { PageHead } from '@/shared/ui/PageHead';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { TableCard, TableFooter } from '@/shared/ui/TableCard';
@@ -30,6 +31,7 @@ const DATE_OPTIONS: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'nume
 const TIME_OPTIONS: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false };
 
 export function ExecutionListPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('execution');
   const navigate = useNavigate();
   const [page, setPage] = useState(1);
@@ -57,7 +59,7 @@ export function ExecutionListPage() {
 
   const columns: ColumnsType<DispatchVO> = [
     {
-      title: t('list.time'), dataIndex: 'gmtCreate', width: 160,
+      title: t('list.time'), className: 'aw-mobile-meta', align: 'center', dataIndex: 'gmtCreate', width: 160,
       render: (v: string) => (
         <div className="exec-time-cell">
           <span className="d">{formatDateTime(v, DATE_OPTIONS)}</span>
@@ -66,20 +68,24 @@ export function ExecutionListPage() {
       ),
     },
     { title: t('list.workitem'), align: 'left', dataIndex: 'workitemTitle', ellipsis: { showTitle: false },
-      render: (_: unknown, r) => r.workitemId && r.workitemTitle
-        ? (
+      render: (_: unknown, r) => {
+        if (!r.workitemId || !r.workitemTitle) return '—';
+        if (isMobile) return <Link className="exec-title-link" to={`/workitems/${r.workitemId}`} onClick={e => e.stopPropagation()}>{r.workitemTitle}</Link>;
+        return (
           <EllipsisText tooltip={r.workitemTitle}>
             <a className="exec-title-link" onClick={(e) => { e.stopPropagation(); navigate(`/workitems/${r.workitemId}`); }}>{r.workitemTitle}</a>
           </EllipsisText>
-        )
-        : '—' },
+        );
+      } },
     { title: t('list.agent'), dataIndex: 'agentName', width: 120, render: (v: string | null) => <AiIdentity name={v} avatar icon size="sm" /> },
-    { title: t('list.executor'), dataIndex: 'executorName', width: 130, render: (v: string | null) => <AiIdentity name={v} avatar size="sm" /> },
-    { title: t('list.status'), dataIndex: 'status', width: 130,
+    { title: t('list.executor'), hidden: isMobile, dataIndex: 'executorName', width: 130, render: (v: string | null) => <AiIdentity name={v} avatar size="sm" /> },
+    { title: t('list.status'), align: 'center', dataIndex: 'status', width: 130,
       render: (s: string) => <StatusTag dot label={statusMeta(s).label} colorKey={statusMeta(s).color} /> },
-    { title: t('list.attempt'), dataIndex: 'attempt', width: 70, render: (v: number | null) => v ?? '—' },
-    { title: t('list.actions'), width: 80,
-      render: (_: unknown, r) => <a onClick={(e) => { e.stopPropagation(); setDetailId(r.id); }}>{t('list.details')}</a> },
+    { title: t('list.attempt'), hidden: isMobile, align: 'center', dataIndex: 'attempt', width: 70, render: (v: number | null) => v ?? '—' },
+    { title: t('list.actions'), className: 'aw-mobile-actions', align: 'center', width: 80,
+      render: (_: unknown, r) => isMobile
+        ? <Button type="link" onClick={(e) => { e.stopPropagation(); setDetailId(r.id); }}>{t('list.details')}</Button>
+        : <a onClick={(e) => { e.stopPropagation(); setDetailId(r.id); }}>{t('list.details')}</a> },
   ];
 
   return (
@@ -118,7 +124,8 @@ export function ExecutionListPage() {
       >
         <Table<DispatchVO>
           rowKey="id"
-          loading={isFetching}
+          rowHoverable={false}
+          loading={isFetching && !data}
           locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('list.empty')} data-testid="executions-empty" /> }}
           columns={columns}
           dataSource={data?.list ?? []}

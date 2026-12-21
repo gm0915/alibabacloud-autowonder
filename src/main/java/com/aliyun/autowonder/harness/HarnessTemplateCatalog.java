@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -126,7 +127,14 @@ public class HarnessTemplateCatalog {
         byte[] bytes = readResource(manifest.configPath());
         String sha256 = sha256(bytes);
         if (!sha256.equalsIgnoreCase(manifest.configSha256())) {
-            throw new IllegalStateException("harness template digest does not match release manifest");
+            // Git 检出在 Windows 上可能把模板换行改为 CRLF，摘要身份仍按清单中的 LF 版本判定。
+            byte[] lfBytes = collapseCrlfPairs(bytes);
+            String lfSha256 = sha256(lfBytes);
+            if (!lfSha256.equalsIgnoreCase(manifest.configSha256())) {
+                throw new IllegalStateException("harness template digest does not match release manifest");
+            }
+            bytes = lfBytes;
+            sha256 = lfSha256;
         }
         JSONArray templatesJson = JSON.parseArray(new String(bytes, StandardCharsets.UTF_8));
         if (templatesJson == null || templatesJson.isEmpty()) {
@@ -366,6 +374,18 @@ public class HarnessTemplateCatalog {
         List<String> values = new ArrayList<>();
         array.forEach(value -> values.add(String.valueOf(value)));
         return List.copyOf(values);
+    }
+
+    private static byte[] collapseCrlfPairs(byte[] bytes) {
+        ByteArrayOutputStream collapsed = new ByteArrayOutputStream(bytes.length);
+        for (int index = 0; index < bytes.length; index++) {
+            byte current = bytes[index];
+            if (current == '\r' && index + 1 < bytes.length && bytes[index + 1] == '\n') {
+                continue;
+            }
+            collapsed.write(current);
+        }
+        return collapsed.toByteArray();
     }
 
     private static String sha256(byte[] bytes) {

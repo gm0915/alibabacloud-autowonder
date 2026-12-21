@@ -46,6 +46,7 @@ class DeliveryRestartContextTest {
                     beans.registerSingleton("dispatchService", dispatchService);
                     beans.registerSingleton("restarts", restarts);
                     beans.registerSingleton("progress", mock(DeliveryRestartProgressStore.class));
+                    beans.registerSingleton("executionOwnership", mock(ExecutionOwnershipService.class));
                 });
     }
 

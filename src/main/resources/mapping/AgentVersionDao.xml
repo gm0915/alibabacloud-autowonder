@@ -20,6 +20,14 @@
     <select id="listByAgent" resultType="com.aliyun.autowonder.agent.AgentVersionDO">
         SELECT * FROM agent_version WHERE agent_id = #{agentId} AND is_deleted = 0 ORDER BY version_no DESC
     </select>
+    <select id="listPage" resultType="com.aliyun.autowonder.agent.AgentVersionDO">
+        SELECT * FROM agent_version WHERE agent_id = #{agentId} AND is_deleted = 0
+        ORDER BY version_no DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+    <select id="countByAgent" resultType="long">
+        SELECT COUNT(*) FROM agent_version WHERE agent_id = #{agentId} AND is_deleted = 0
+    </select>
     <select id="listApprovedByAgent" resultType="com.aliyun.autowonder.agent.AgentVersionDO">
         SELECT * FROM agent_version WHERE agent_id = #{agentId} AND status = 'APPROVED' AND is_deleted = 0
         ORDER BY version_no DESC
@@ -49,6 +57,10 @@
             <otherwise>(NULL)</otherwise>
         </choose>
         ORDER BY av.sdlc_id, av.agent_id
+    </select>
+    <select id="listRoleCodesByTenant" resultType="string">
+        SELECT DISTINCT role_code FROM agent_version
+        WHERE tenant_id = #{tenantId} AND role_code IS NOT NULL AND is_deleted = 0
     </select>
     <update id="updateConfig">
         UPDATE agent_version SET role_name = #{roleName}, role_code = #{roleCode},

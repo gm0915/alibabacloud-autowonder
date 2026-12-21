@@ -16,6 +16,29 @@ bucket. OSS does not fall back to local memory. SLS is a supported public cloud
 integration and is enabled with configuration rather than replaced by an
 emulator. Aone is optional and disabled by default.
 
+## Managed Runtime and QCA
+
+Managed Runtime has supported Qoder Cloud Agents (QCA) since 1.5.0. Starting
+with 1.5.1, workspace administrators can create QCA bindings in the Community UI.
+Open AutoWonder over HTTPS or on localhost in a browser with Web Crypto
+support. On remote HTTP pages, the QCA option remains visible, but token
+entry, catalog requests and creation are disabled to protect your credentials.
+
+1. Open an online runtime instance and choose **Create execution agent**.
+   Select the digital agent and enter a name.
+2. Choose **Qoder Cloud Agent (QCA)** as the client type. Select the QCA
+   service and enter its personal access token. For a custom service, verify
+   the HTTPS endpoint before submitting the token.
+3. Fetch the models, select a model and optionally choose a cloud environment.
+   Set the maximum number of concurrent tasks and submit. Check the actual
+   binding status on the instance before dispatching work.
+
+Saving the binding does not reserve cloud resources. The runtime starts a
+separate cloud agent, environment and session per task within the concurrency
+limit and releases them on completion. Keep the runtime online. Check your QCA
+account permissions, quotas and network access before running tasks.
+Local Qoder CLI and Qoder CLI CN clients remain available.
+
 ## Configuration
 
 [application.env.example](application.env.example) is the environment variable

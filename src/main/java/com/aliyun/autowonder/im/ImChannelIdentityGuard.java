@@ -6,6 +6,9 @@ import com.aliyun.autowonder.integration.dingtalk.DingtalkRobotBindingDO;
 import com.aliyun.autowonder.integration.dingtalk.DingtalkRobotBindingDao;
 import com.aliyun.autowonder.integration.feishu.FeishuBinding;
 import com.aliyun.autowonder.integration.feishu.FeishuBindingDao;
+import com.aliyun.autowonder.integration.wecom.WecomBinding;
+import com.aliyun.autowonder.integration.wecom.WecomBindingDao;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -17,12 +20,21 @@ public class ImChannelIdentityGuard {
     private final PlatformImChannelConfigDao configDao;
     private final DingtalkRobotBindingDao dingtalkBindings;
     private final FeishuBindingDao feishuBindings;
+    private final WecomBindingDao wecomBindings;
 
     public ImChannelIdentityGuard(PlatformImChannelConfigDao configDao,
             DingtalkRobotBindingDao dingtalkBindings, FeishuBindingDao feishuBindings) {
+        this(configDao, dingtalkBindings, feishuBindings, null);
+    }
+
+    @Autowired
+    public ImChannelIdentityGuard(PlatformImChannelConfigDao configDao,
+            DingtalkRobotBindingDao dingtalkBindings, FeishuBindingDao feishuBindings,
+            WecomBindingDao wecomBindings) {
         this.configDao = configDao;
         this.dingtalkBindings = dingtalkBindings;
         this.feishuBindings = feishuBindings;
+        this.wecomBindings = wecomBindings;
     }
 
     /** Shared GROUP_CHAT identity must differ from every LEGACY binding that owns an inbound connection. */
@@ -84,6 +96,10 @@ public class ImChannelIdentityGuard {
             occupiedBy = row == null ? null : row.getId();
         } else if ("FEISHU".equals(provider)) {
             FeishuBinding row = feishuBindings.findSharedByConfigAndGroup(platformConfigId, group);
+            occupiedBy = row == null ? null : row.getId();
+        } else if ("WECOM".equals(provider)) {
+            WecomBinding row = wecomBindings == null ? null
+                    : wecomBindings.findSharedByConfigAndGroup(platformConfigId, group);
             occupiedBy = row == null ? null : row.getId();
         } else {
             return;

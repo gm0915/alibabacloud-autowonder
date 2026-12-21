@@ -117,7 +117,7 @@ class DebugLogServiceIssueTest {
         stubRoleCode("DevAgent");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
         when(storage.presignPut("test-artifact-bucket", "debug/200/DevAgent-run-2.log.gz",
-                Duration.ofMinutes(20))).thenReturn("https://oss/put?sig=1");
+                Duration.ofMinutes(20), "application/gzip")).thenReturn("https://oss/put?sig=1");
 
         DebugLogService.IssueResult result = service().issueUpload(self, 123L,
                 "a".repeat(64), false, "SUCCEEDED");
@@ -176,7 +176,7 @@ class DebugLogServiceIssueTest {
         when(debugLogDao.findByDispatchId(900L)).thenReturn(pending);
         when(dispatchDao.listBySource(100L, "WORKITEM", 200L)).thenReturn(List.of(self));
         stubRoleCode("DevAgent");
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put?sig=2");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put?sig=2");
 
         DebugLogService.IssueResult result = service().issueUpload(self, 456L, null, true, "FAILED");
 
@@ -199,7 +199,7 @@ class DebugLogServiceIssueTest {
         stubRoleCode("DevAgent");
         org.mockito.Mockito.doThrow(new DuplicateKeyException("uk_dispatch"))
                 .when(debugLogDao).insert(any(DebugLogDO.class));
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put?sig=3");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put?sig=3");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -240,7 +240,7 @@ class DebugLogServiceIssueTest {
         when(scheduledTaskRunDao.findById(100L, 77L)).thenReturn(run);
         stubRoleCode("QA");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put?sig=4");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put?sig=4");
 
         DebugLogService.IssueResult result = service().issueUpload(self, 1L, null, false,
                 "CANCELED");
@@ -254,7 +254,7 @@ class DebugLogServiceIssueTest {
         when(dispatchDao.listBySource(100L, "WORKITEM", 200L)).thenReturn(List.of(self));
         when(agentVersionDao.findById(410L)).thenReturn(null);
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -273,7 +273,7 @@ class DebugLogServiceIssueTest {
                 .thenReturn(List.of(self, sameMillisEarlierId));
         stubRoleCode("DevAgent");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         DebugLogService.IssueResult result = service().issueUpload(self, null, null, false,
                 "SUCCEEDED");
@@ -335,7 +335,7 @@ class DebugLogServiceIssueTest {
         // status <> 'UPLOADED' 守卫落空：并发窗口里另一条链路已把行标成 UPLOADED。
         when(debugLogDao.updateOnIssue(any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(0);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put?sig=6");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put?sig=6");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -357,7 +357,7 @@ class DebugLogServiceIssueTest {
                 workitemDispatch(850L, 400L, new Date(950L))));
         stubRoleCode("DevAgent");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -375,7 +375,7 @@ class DebugLogServiceIssueTest {
         when(scheduledTaskRunDao.findById(100L, 77L)).thenReturn(null);
         stubRoleCode("QA");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -396,7 +396,7 @@ class DebugLogServiceIssueTest {
         when(scheduledTaskRunDao.findById(100L, 77L)).thenReturn(orphan);
         stubRoleCode("QA");
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -417,7 +417,7 @@ class DebugLogServiceIssueTest {
         foreign.setRoleCode("DevAgent");
         when(agentVersionDao.findById(410L)).thenReturn(foreign);
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -436,7 +436,7 @@ class DebugLogServiceIssueTest {
         when(dispatchDao.listBySource(100L, "WORKITEM", 200L)).thenReturn(List.of(self));
         stubRoleCode(roleCode);
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(
@@ -453,7 +453,7 @@ class DebugLogServiceIssueTest {
         self.setAgentVersionId(null);
         when(dispatchDao.listBySource(100L, "WORKITEM", 200L)).thenReturn(List.of(self));
         when(debugLogDao.findByDispatchId(900L)).thenReturn(null);
-        when(storage.presignPut(anyString(), anyString(), any())).thenReturn("https://oss/put");
+        when(storage.presignPut(anyString(), anyString(), any(), org.mockito.ArgumentMatchers.eq("application/gzip"))).thenReturn("https://oss/put");
 
         AtomicReference<DebugLogService.IssueResult> result = new AtomicReference<>();
         List<String> warns = captureWarns(() -> result.set(

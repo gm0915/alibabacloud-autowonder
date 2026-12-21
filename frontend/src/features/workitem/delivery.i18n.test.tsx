@@ -7,7 +7,7 @@ import { RuntimeLogDrawer } from './components/RuntimeLogDrawer';
 import { HumanInterventionBadge } from './components/HumanInterventionBadge';
 import { TokenUsageBadge } from './components/TokenUsageBadge';
 import { runtimeStatusLabel, artifactTypeLabel } from './runtimeLabels';
-import { artifactCategories, groupArtifactsByExecution } from './artifactGrouping';
+import { artifactCategories } from './artifactGrouping';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -147,7 +147,7 @@ it('refreshes visible validation and preserves canonical assignment across async
   await waitFor(() => expect(finish).toBeTypeOf('function'));
   await language('zh-CN');
   await act(async () => finish!());
-  await waitFor(() => expect(success).toHaveBeenCalledWith('已启动交付'));
+  await waitFor(() => expect(success).toHaveBeenCalledWith('已提交交付启动请求'));
   expect(submitted).toMatchObject({ assigneeType: 'AGENT', assigneeRef: 77, squadId: 1 });
 });
 it('keeps graph selection, zoom and selected dispatch while independently localized options refresh', async () => {
@@ -196,13 +196,13 @@ it('localizes live action fallback labels and relative durations without rewriti
   server.use(http.get('/api/dispatches/44/live-activity', () => ok({ actions: [action], currentAction: null, lastUpdatedAt: eventTime, changed: true, lastSeq: 1, truncated: true })));
   route(<LiveActivityPanel dispatchId={44} enabled={false} />);
   await screen.findByTestId('live-activity-panel');
-  fireEvent.click(screen.getByText('近期动作（1） · 已裁剪'));
+  fireEvent.click(screen.getByText('近期动作（1） · 仅显示最近动作'));
   expect(screen.getByText(authored)).toBeVisible();
   await language('en-US');
   expect(screen.getByText('Command execution')).toBeVisible();
   expect(screen.getByText('2 minutes ago')).toBeVisible();
   expect(screen.getByText(authored)).toBeVisible();
-  expect(screen.getByText('Recent actions (1) · Trimmed')).toBeVisible();
+  expect(screen.getByText('Recent actions (1) · Recent only')).toBeVisible();
 });
 it('preserves log filters and raw event content while drawer controls and timestamps react', async () => {
   server.use(http.get('/api/dispatches/44/runtime-trace/events/window', () => ok({ changed: true, lastSeq: 1, events: [{ seq: 1, eventType: 'raw.tool', eventTime: '2026-08-01T10:20:30Z', detail: { outputSummary: authored } }] })));
@@ -217,16 +217,12 @@ it('preserves log filters and raw event content while drawer controls and timest
   expect(screen.getByRole('columnheader', { name: 'Time' })).toBeInTheDocument();
   expect(screen.getByText(/^Refreshes every 3 seconds · 1 event/)).toBeInTheDocument();
 });
-it('resolves category and known enum labels on demand while preserving unknown protocol values and grouping payloads', async () => {
+it('resolves category and known enum labels on demand while preserving unknown protocol values and payloads', async () => {
   const file = { id: 1, dispatchId: 44, type: 'EVIDENCE', name: authored, workitemId: 42, size: 1, gmtCreate: '' };
-  const steps = [{ name: authored, attempts: [{ dispatchId: 44, executorName: null, status: 'FAILED', startedAt: null, durationMs: null }] }];
   expect(artifactCategories.find(category => category.key === 'evidence')?.label).toBe('验证证据');
   await language('en-US');
   expect(artifactCategories.find(category => category.key === 'evidence')?.label).toBe('Verification evidence');
-  const group = groupArtifactsByExecution(steps, [file])[0];
-  expect(group.label).toBe('Execution 1 · Failed');
-  expect(group.status).toBe('FAILED');
-  expect(group.artifacts[0]).toBe(file);
+  expect(file.name).toBe(authored);
   expect(runtimeStatusLabel('FUTURE_STATUS')).toBe('FUTURE_STATUS');
   expect(artifactTypeLabel('EVIDENCE')).toBe('Verification evidence');
   expect(artifactTypeLabel('FUTURE_TYPE')).toBe('FUTURE_TYPE');
@@ -310,4 +306,56 @@ it('translates only explicitly owned cached substeps and missing human graph nam
   expect(screen.getByText('Human')).toBeInTheDocument();
   expect(screen.getByText('真人')).toBeInTheDocument();
   expect(document.querySelector('b')).toBeNull();
+});
+
+it('renders human handoff rounds and hand-back edges in the current locale', async () => {
+  const progress = {
+    steps: [],
+    agents: [{
+      agentId: 41, agentName: '开发', status: 'finished', durationMs: null,
+      steps: [{ stepId: 1, name: '冲突修复', status: 'done', agentName: '开发', executorName: null, error: null,
+        durationMs: null, subSteps: null,
+        attempts: [{ dispatchId: 21038, agentName: '开发', executorName: null, status: 'SUCCEEDED', startedAt: null, durationMs: null }] }],
+    }],
+    processGraph: {
+      nodes: [
+        { key: 'dispatch:21038', dispatchId: 21038, agentId: 41, agentName: '开发', stepName: '冲突修复', status: 'SUCCEEDED', durationMs: null },
+        { key: 'human:assign:162160', dispatchId: null, agentName: '过载', status: 'HUMAN' },
+        { key: 'dispatch:21055', dispatchId: 21055, agentId: 42, agentName: '评审', stepName: '评论返工', status: 'RUNNING', durationMs: null },
+      ],
+      edges: [
+        { sourceKey: 'dispatch:21038', targetKey: 'human:assign:162160', type: 'HUMAN_HANDOFF', sourceDispatchId: 21038, label: '交接真人' },
+        { sourceKey: 'human:assign:162160', targetKey: 'dispatch:21055', type: 'HUMAN_RETURN', targetDispatchId: 21055, label: '交回数字人' },
+      ],
+    },
+  } as unknown as Progress;
+  route(<DeliveryProgress progress={progress} />);
+  expect(screen.getAllByText('交接真人').length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/交回数字人/).length).toBeGreaterThan(0);
+  expect(screen.getByText('过载')).toBeInTheDocument();
+  await language('en-US');
+  expect(screen.getAllByText('Hand off to a person').length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Hand back to the digital worker/).length).toBeGreaterThan(0);
+});
+
+it('pairs the approval delivery artifact labels across locales', async () => {
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifacts')).toBe('本次交付产物');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsCount', { count: 0 })).toBe('0 个文件');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsCount', { count: 2 })).toBe('2 个文件');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsEmpty')).toBe('本次交付未上传产物');
+  expect(i18n.t('workitem:dispatchRequests.artifactEvidenceTag')).toBe('证据');
+  expect(i18n.t('workitem:dispatchRequests.unmatchedEvidence')).toBe('未匹配证据');
+  expect(i18n.t('workitem:dispatchRequests.evidenceUnavailable')).toBe('平台未登记该文件，无法预览或下载');
+  expect(i18n.t('workitem:dispatchRequests.evidenceUnregistered')).toBe('平台未登记');
+  expect(i18n.t('workitem:dispatchRequests.version')).toBe('产物版本');
+  await language('en-US');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifacts')).toBe('Delivery artifacts');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsCount', { count: 1 })).toBe('1 file');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsCount', { count: 2 })).toBe('2 files');
+  expect(i18n.t('workitem:dispatchRequests.deliveryArtifactsEmpty')).toBe('No artifacts uploaded for this delivery');
+  expect(i18n.t('workitem:dispatchRequests.artifactEvidenceTag')).toBe('Evidence');
+  expect(i18n.t('workitem:dispatchRequests.unmatchedEvidence')).toBe('Unmatched evidence');
+  expect(i18n.t('workitem:dispatchRequests.evidenceUnavailable')).toBe('File not registered on the platform; preview/download unavailable');
+  expect(i18n.t('workitem:dispatchRequests.evidenceUnregistered')).toBe('Not registered');
+  expect(i18n.t('workitem:dispatchRequests.version')).toBe('Artifact version');
 });

@@ -1,20 +1,24 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileRange, MobileNote, MobileStats } from '../MobileInsightControls';
 import { Trans, useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime, formatNumber } from '@/shared/i18n/format';
-import type { ReactNode } from 'react';
-import { Spin, Empty, Card, Statistic, Button, Modal, Tooltip, message, Select } from 'antd';
+import { useState, type ReactNode } from 'react';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Spin, Empty, Card, Statistic, Button, Modal, Tooltip, message } from 'antd';
 import { ExclamationCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { TimeRangePicker } from '@/shared/ui/TimeRangePicker';
-import { useHumanAgentParticipation, useForceRefreshParticipation } from '../hooks';
+import { useHumanAgentParticipation, useForceRefreshParticipation, useInsightsWorkHours } from '../hooks';
 import { formatDuration } from '@/shared/lib/duration';
 import { ParticipationDailyChart, ParticipationDistribution, ParticipationRatioTrend, cumulativeDurations } from './ParticipationPanels';
 import { SlowTailTable } from './SlowTailTable';
 import { StatValue } from './StatValue';
 import { useInsightDateRange, useInsightWorkType, type InsightWorkType } from '../useInsightPreference';
 import { ErrorCodes } from '@/shared/types/common';
+import { WorkHoursSettingsModal } from '../workhours/WorkHoursSettingsModal';
 
 
 function errorCode(err: unknown): string | undefined {
@@ -30,6 +34,8 @@ function defaultDateRange(): [Dayjs, Dayjs] {
 }
 
 export function ParticipationTab() {
+  const {isMobile}=useDisplayMode();
+  const [workHoursModalOpen, setWorkHoursModalOpen] = useState(false);
   const { t } = useTranslation('insights');
   const [dateRange, setDateRange] = useInsightDateRange('participation.dates', defaultDateRange, 181, dayjs(), dayjs().subtract(180, 'day'));
   const [workType, setWorkType] = useInsightWorkType();
@@ -44,6 +50,12 @@ export function ParticipationTab() {
     { value: 'TASK', label: t('participation.workTypeTask') },
   ];
   const forceRefresh = useForceRefreshParticipation();
+  const workHoursQuery = useInsightsWorkHours();
+  const workHours = data?.workHours ?? workHoursQuery.data;
+  const workStart = workHours?.workStart ?? '09:00';
+  const workEnd = workHours?.workEnd ?? '18:00';
+  const workTimezone = workHours?.timezone ?? 'Asia/Shanghai';
+  const workHoursText = `${workStart}–${workEnd}`;
   const hasSamples = !!data?.sampleSize;
   const trend = data?.trend ?? [];
   const cumulative = cumulativeDurations(trend);
@@ -56,7 +68,9 @@ export function ParticipationTab() {
     : null;
   const trendHasSamples = trend.some(row => (row.sampleSize ?? (row.averageTotalSeconds > 0 ? 1 : 0)) > 0);
   const scopeTip = <>
-    <p>{t('participation.scopeLifecycle')}</p>
+    <p>{t('participation.scopeLifecycle', { start: workStart, end: workEnd, timezone: workTimezone })}</p>
+    <p>{t('participation.workHoursEffective', { start: workStart, end: workEnd, timezone: workTimezone })}</p>
+    <p>{t('participation.calendarScopeNote')}</p>
     <p>{t('participation.scopeWeight')}</p>
     <p>{t('participation.scopeSharedSource')}</p>
     <p>{data?.sampleSize != null ? t('participation.scopeRecords', { identified: data.identifiedCompletedCount ?? '—', count: data.sampleSize }) : t('participation.scopeRecordsUnavailable', { identified: data?.identifiedCompletedCount ?? '—' })}</p>
@@ -93,33 +107,38 @@ export function ParticipationTab() {
   return (
     <div className="participation-page">
       {/* Controls stay available during empty, loading and error states. */}
-      <div className="participation-controls">
-        <TimeRangePicker
+      {isMobile&&<MobileRange title={t('analytics.participation')} end={data?.dataThrough?dayjs(data.dataThrough):dayjs().subtract(1,'day')} value={dateRange} onChange={setDateRange}/>}
+      <div className={isMobile?'mi-tools':'participation-controls'}>
+        {!isMobile && <TimeRangePicker
           ariaLabel={t('participation.range')}
           end={data?.dataThrough ? dayjs(data?.dataThrough) : dayjs().subtract(1, 'day')}
           value={dateRange}
           onChange={setDateRange}
-        />
+        />}
         <Select<InsightWorkType>
           aria-label={t('participation.workTypeFilter')}
           value={workType}
           onChange={setWorkType}
           options={workTypeOptions}
-          style={{ width: 140 }}
+          style={isMobile ? undefined : { width: 140 }}
         />
         <Button
-          style={{ marginLeft: 'auto' }}
+          aria-label={t('participation.refresh')}
+          style={isMobile ? undefined : { marginLeft: 'auto' }}
           icon={<AwStrokeIcon name="refresh" />}
           loading={forceRefresh.isPending}
           onClick={handleForceRefresh}
         >
-          {t('participation.refresh')}
+          {!isMobile&&t('participation.refresh')}
         </Button>
+        {isMobile&&<MobileNote title={t('participation.scopeAria')}>{scopeTip}</MobileNote>}
       </div>
 
       <div className="participation-scope">
-        <span className="participation-scope-summary"><span>{data?.sampleSize != null ? <Trans ns="insights" i18nKey="participation.scopeSummary" count={data.sampleSize} components={{ date: <span>{data.dataThrough || '—'}</span>, samples: <strong>{data.sampleSize}</strong> }} /> : t('participation.scopeUnavailable', { date: data?.dataThrough || '—' })}</span>
-          <Tooltip title={scopeTip}><button type="button" className="participation-help" aria-label={t('participation.scopeAria')}><AwStrokeIcon name="info" /> {t('participation.scopeMethod')}</button></Tooltip>
+        <span className="participation-scope-summary">
+          {!isMobile&&<><span>{data?.sampleSize != null ? <Trans ns="insights" i18nKey="participation.scopeSummary" count={data.sampleSize} components={{ date: <span>{data.dataThrough || '—'}</span>, samples: <strong>{data.sampleSize}</strong> }} /> : t('participation.scopeUnavailable', { date: data?.dataThrough || '—' })}</span>
+          <Tooltip title={scopeTip}><button type="button" className="participation-help" aria-label={t('participation.scopeAria')}><AwStrokeIcon name="info" /> {t('participation.scopeMethod')}</button></Tooltip></>}
+          <Button type="link" className="participation-workhours-link" onClick={() => setWorkHoursModalOpen(true)}>{t('participation.workHoursEntry')}</Button>
         </span>
         <span>{isFetching ? t('participation.updating') : data?.generatedAt ? t('participation.updatedAt', { time: formatDateTime(data.generatedAt, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) }) : t('participation.offline')}</span>
       </div>
@@ -130,6 +149,11 @@ export function ParticipationTab() {
         : <>
       {/* Summary cards and charts stay visible but dimmed while a new filter result is in flight. */}
       <Spin spinning={isFetching}>
+      {isMobile&&<MobileStats items={[
+        [t('mobile.completed'),formatNumber(data.sampleSize)],
+        [t('mobile.assisted'),data.agentWorkitemCount==null?'—':formatNumber(data.agentWorkitemCount)],
+        [t('mobile.share'),participationShare==null?'—':t('participation.percentValue',{value:participationShare.toFixed(1)})],
+      ]}/>}
       {data.average && (
         <div className="participation-stats">
           <StatCard label={t('participation.average')} value={hasSamples ? formatDuration(data.average.totalDurationSeconds) : '—'} splitStat
@@ -139,9 +163,9 @@ export function ParticipationTab() {
               ? t('participation.medianDetail', { p90: data.p90 ? formatDuration(data.p90.totalDurationSeconds) : '—', ratio: meanMedianRatio.toFixed(1) })
               : t('participation.p90Detail', { duration: data.p90 ? formatDuration(data.p90.totalDurationSeconds) : '—' })}
             tip={t('participation.medianTip')} />
-          <StatCard tone="agent" label={t('participation.agentShare')} value={participationShare != null ? t('participation.percentValue', { value: participationShare.toFixed(1) }) : '—'}
+          {!isMobile&&<StatCard tone="agent" label={t('participation.agentShare')} value={participationShare != null ? t('participation.percentValue', { value: participationShare.toFixed(1) }) : '—'}
             detail={t('participation.sampleFraction', { participating: data.agentWorkitemCount ?? '—', count: data.sampleSize })}
-            tip={t('participation.agentShareTip')} />
+            tip={t('participation.agentShareTip')} />}
           <StatCard label={t('participation.agentDurationShare')} value={agentDurationShare != null ? t('participation.percentValue', { value: (agentDurationShare * 100).toFixed(1) }) : '—'}
             detail={agentDurationShare != null
               ? <Trans ns="insights" i18nKey="participation.agentDurationDetail"
@@ -156,7 +180,7 @@ export function ParticipationTab() {
           <span className="participation-insight-icon" aria-hidden="true"><AwStrokeIcon name="info" size={14} /></span>
           <span className="participation-insight-text">
             <Trans ns="insights" i18nKey="participation.insightBody"
-              values={{ participating: data.agentWorkitemCount ?? '—', sample: data.sampleSize, participationShare: participationShare.toFixed(1), agentShare: (agentDurationShare * 100).toFixed(1), humanShare: ((1 - agentDurationShare) * 100).toFixed(1) }}
+              values={{ participating: data.agentWorkitemCount ?? '—', sample: data.sampleSize, participationShare: participationShare.toFixed(1), agentShare: (agentDurationShare * 100).toFixed(1), humanShare: ((1 - agentDurationShare) * 100).toFixed(1), workHours: workHoursText }}
               components={{ strong: <b /> }} />
             {meanMedianRatio != null && <span className="participation-insight-tail">
               <Trans ns="insights" i18nKey="participation.insightRatio"
@@ -176,6 +200,7 @@ export function ParticipationTab() {
 
       <SlowTailTable key={`${startDate}-${endDate}-${workType}`} startDate={startDate} endDate={endDate} workType={workType} cumulativeSeconds={cumulative.total} />
       </>}
+      {workHoursModalOpen && <WorkHoursSettingsModal open={workHoursModalOpen} onClose={() => setWorkHoursModalOpen(false)} />}
     </div>
   );
 }

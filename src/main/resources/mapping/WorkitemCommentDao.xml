@@ -34,6 +34,18 @@
         SELECT <include refid="cols"/> FROM workitem_comment
         WHERE tenant_id = #{tenantId} AND id = #{id} LIMIT 1
     </select>
+    <select id="latestDecisionContext" resultType="string">
+        SELECT LEFT(content_md, 600) FROM workitem_comment
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId}
+        <if test="_databaseId == 'autowonder-source-aware'">AND source_type = 'WORKITEM'</if>
+        ORDER BY gmt_create DESC, id DESC LIMIT 4
+    </select>
+    <select id="latestCommentId" resultType="long">
+        SELECT id FROM workitem_comment
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId}
+        <if test="_databaseId == 'autowonder-source-aware'">AND source_type = 'WORKITEM'</if>
+        ORDER BY gmt_create DESC, id DESC LIMIT 1
+    </select>
     <select id="listByWorkitem" databaseId="autowonder-source-aware"
             resultType="com.aliyun.autowonder.workitem.WorkitemCommentDO">
         SELECT <include refid="cols"/> FROM workitem_comment WHERE tenant_id = #{tenantId}

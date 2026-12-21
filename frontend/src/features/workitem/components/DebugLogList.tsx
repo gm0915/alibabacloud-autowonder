@@ -68,13 +68,13 @@ export function DebugLogList({ workitemId }: DebugLogListProps) {
             >
               <Space direction="vertical" size={2} style={{ width: '100%' }}>
                 <Space size={6}>
-                  <Text style={{ fontSize: 13 }}>{t('delivery.round', { number: log.runNo })}</Text>
+                  <Text style={{ fontSize: 'var(--aw-fs-body)' }}>{t('delivery.round', { number: log.runNo })}</Text>
                   {/* dispatchStatus 可能是非终态临时值（RUNNING，relay 补插路径），原样展示 */}
                   <Tag color={STATUS_COLOR[log.dispatchStatus] ?? 'default'}>{runtimeStatusLabel(log.dispatchStatus)}</Tag>
                   <Tag color={STATUS_COLOR[log.status] ?? 'default'}>{runtimeStatusLabel(log.status)}</Tag>
                   {log.truncated ? <Tag color="orange">{t('debug.truncated')}</Tag> : null}
                 </Space>
-                <Text type="secondary" style={{ fontSize: 11 }}>
+                <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)' }}>
                   dispatch #{log.dispatchId} · {formatSize(log.sizeBytes)}
                   {log.uploadChannel ? ` · ${log.uploadChannel}` : ''}
                 </Text>
@@ -83,7 +83,7 @@ export function DebugLogList({ workitemId }: DebugLogListProps) {
                 {log.errorMessage ? (
                   <Text
                     type={log.status === 'FAILED' ? 'danger' : 'warning'}
-                    style={{ fontSize: 11 }}
+                    style={{ fontSize: 'var(--aw-fs-micro)' }}
                   >
                     {log.errorMessage}
                   </Text>

@@ -1,12 +1,14 @@
+import { MobileAccountHeading } from '@/features/auth/MobileAccountHeading';
 import { formatDateTime } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { PageHead } from '@/shared/ui/PageHead';
 import { TableFooter } from '@/shared/ui/TableCard';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
-  Alert, Button, Dropdown, Empty, List, Popconfirm, Tabs, message, type MenuProps,
+  Alert, Button, Dropdown, Empty, Input, List, Popconfirm, Tabs, message, type MenuProps,
 } from 'antd';
 import { CloseCircleFilled, ExclamationCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -60,6 +62,8 @@ export function NotificationCenterPage() {
   const tabItems = [{ key: 'ALL', label: t('all') }, { key: 'UNREAD', label: t('unread') }, { key: 'READ', label: t('read') }];
   const queryClient = useQueryClient();
   const navigate = useNavigate();
+  const { isMobile } = useDisplayMode();
+  const [keyword, setKeyword] = useState('');
   const [tab, setTab] = useState('ALL');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Notification | null>(null);
@@ -87,6 +91,11 @@ export function NotificationCenterPage() {
 
   // 直接写 data?.items ?? [] 每次渲染都会得到新数组，下游 useMemo 的依赖会恒变
   const items = useMemo(() => data?.items ?? [], [data]);
+  const search = isMobile ? keyword.trim().toLocaleLowerCase() : '';
+  const visibleItems = search
+    ? items.filter(item => [item.title, item.content, typeLabel(item.type, t)]
+      .some(text => text?.toLocaleLowerCase().includes(search)))
+    : items;
   const total = data?.total ?? 0;
 
   // 删除末页唯一一行、或在「未读」页把该行置已读后 total 会收缩，而受控 Pagination 不会自行回退页码，
@@ -122,13 +131,17 @@ export function NotificationCenterPage() {
     const record = deepLinkQuery.data;
     if (!record || openedDeepLinkRef.current === deepLinkId) return;
     openedDeepLinkRef.current = deepLinkId;
-    setSelected(record);
-    setDetailOpen(true);
     // 成功读取后才标已读，读取失败的深链不能误报已读。
     if (record.status === 'UNREAD') {
       markRead.mutate(record.id);
     }
-  }, [deepLinkId, deepLinkQuery.data, markRead]);
+    if (record.type === 'DISCUSSION_MENTION' && record.link?.startsWith('/discussions/')) {
+      navigate(record.link, { replace: true });
+      return;
+    }
+    setSelected(record);
+    setDetailOpen(true);
+  }, [deepLinkId, deepLinkQuery.data, markRead, navigate]);
 
   useEffect(() => {
     // 权限可能在浏览器站点设置里被改动；回到页面时重新读取真实状态。
@@ -278,20 +291,22 @@ export function NotificationCenterPage() {
     );
   };
 
+  const actions = (
+    <Button aria-label={t('markAllRead')} onClick={handleMarkAllRead} loading={markAllRead.isPending}>
+      {t('markAllRead')}
+    </Button>
+  );
+  const description = t('pageDesc', { total, unread: unreadCount });
   return (
     <div>
-      <PageHead
-        title={t('title')}
-        description={t('pageDesc', { total, unread: unreadCount })}
-        actions={
-          <Button aria-label={t('markAllRead')} onClick={handleMarkAllRead} loading={markAllRead.isPending}>
-            {t('markAllRead')}
-          </Button>
-        }
-      />
+      <MobileAccountHeading title={t('title')}
+        fallback={<PageHead title={t('title')} description={description} actions={actions} />}>
+        <div className="ntf-mobile-toolbar"><span>{t('mobileCount', { total, unread: unreadCount })}</span>{actions}</div>
+      </MobileAccountHeading>
 
       {/* 原型 17 perm-bar：primary-weak 底 + 主色图标 + 权限说明 + 右置开启按钮 */}
       <div
+        className="ntf-permission"
         style={{
           display: 'flex',
           alignItems: 'center',
@@ -305,7 +320,7 @@ export function NotificationCenterPage() {
         <span style={{ color: 'var(--aw-primary)', fontSize: 14, flexShrink: 0, display: 'inline-flex' }}>
           <AwStrokeIcon name="alert-c" size={14} />
         </span>
-        <span style={{ fontSize: 13, color: 'var(--aw-text-2)' }}>{t(PERMISSION_TEXT_KEYS[permission])}</span>
+        <span style={{ fontSize: 'var(--aw-fs-body)', color: 'var(--aw-text-2)' }}>{t(PERMISSION_TEXT_KEYS[permission])}</span>
         {/* 只在用户点击时申请授权；拒绝后引导去浏览器站点设置，不反复弹窗。 */}
         {canRequestBrowserPermission && (
           <Button size="small" type="primary" style={{ marginLeft: 'auto' }} onClick={() => { void enableBrowserNotifications(); }}>
@@ -329,6 +344,10 @@ export function NotificationCenterPage() {
         />
       )}
 
+      {isMobile && <Input allowClear value={keyword} className="aw-list-search"
+        prefix={<AwStrokeIcon name="search" size={16} />}
+        onChange={event => setKeyword(event.target.value)}
+        aria-label={t('searchPage')} placeholder={t('searchPage')} />}
       <Tabs className="aw-list-tabs" activeKey={tab} items={tabItems} onChange={handleTabChange} />
 
       {isError ? (
@@ -345,9 +364,9 @@ export function NotificationCenterPage() {
           <List
             className="ntf-list"
             rowKey="id"
-            dataSource={items}
+            dataSource={visibleItems}
             loading={isLoading}
-            locale={{ emptyText: <Empty description={t('empty')} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
+            locale={{ emptyText: <Empty description={search ? t('noMatches') : t('empty')} image={Empty.PRESENTED_IMAGE_SIMPLE} /> }}
             renderItem={(item) => (
               <List.Item
                 className={`ntf-item${item.status === 'UNREAD' ? ' ntf-item--unread' : ''}`}

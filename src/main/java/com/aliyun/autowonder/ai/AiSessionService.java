@@ -11,6 +11,7 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.repo.RepoDO;
 import com.aliyun.autowonder.repo.RepoDao;
 import com.aliyun.autowonder.redis.RedisManager;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -32,10 +33,12 @@ public class AiSessionService {
     private final AiUsageService aiUsageService;
     private final RepoDao repoDao;
     private final WorkspaceDomainGuard domainGuard;
+    private final SdlcVersionService sdlcVersionService;
 
     public AiSessionService(AiSessionDao sessionDao, AiMessageDao messageDao,
             SceneRegistry sceneRegistry, RedisManager redisManager,
-            AiUsageService aiUsageService, RepoDao repoDao, WorkspaceDomainGuard domainGuard) {
+            AiUsageService aiUsageService, RepoDao repoDao, WorkspaceDomainGuard domainGuard,
+            SdlcVersionService sdlcVersionService) {
         this.sessionDao = sessionDao;
         this.messageDao = messageDao;
         this.sceneRegistry = sceneRegistry;
@@ -43,6 +46,7 @@ public class AiSessionService {
         this.aiUsageService = aiUsageService;
         this.repoDao = repoDao;
         this.domainGuard = domainGuard;
+        this.sdlcVersionService = sdlcVersionService;
     }
 
     @Transactional
@@ -63,6 +67,12 @@ public class AiSessionService {
         session.setScene(req.getScene());
         session.setBizRefType(req.getBizRefType());
         session.setBizRefId(req.getBizRefId());
+        if (AiConstants.Scene.SDLC_GEN.equals(req.getScene())
+                && "SDLC".equalsIgnoreCase(req.getBizRefType())
+                && req.getBizRefId() != null) {
+            // 创建时固化来源版本：确认前源流程若被修改，父版本仍指向 AI 实际读取的配置。
+            session.setBizRefVersionNo(sdlcVersionService.latestVersionNo(req.getBizRefId(), tenantId));
+        }
         session.setStatus(AiConstants.Status.QUEUED);
         session.setCreatorId(userId);
         sessionDao.insert(session);

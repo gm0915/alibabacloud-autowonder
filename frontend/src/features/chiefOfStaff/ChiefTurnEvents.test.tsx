@@ -35,6 +35,19 @@ function mount(processing: boolean, props: {
 }
 
 describe('ChiefTurnEvents detail presentation', () => {
+  it('releases the active timeline height when completed events are hidden', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ChiefTurnEvents scope={['test']} conversationId={1} turnId={2} processing={false}
+          showCompletedEvents={false} />
+      </QueryClientProvider>,
+    );
+    const events = view.container.querySelector('.aw-turn-events');
+    expect(events).toBeEmptyDOMElement();
+    expect(events).not.toHaveStyle({ minHeight: '1px' });
+  });
+
   it('keeps historical execution details collapsed and unread until the reader opens them', async () => {
     let calls = 0;
     server.use(http.get(SUMMARIES, () => {
@@ -130,6 +143,25 @@ describe('ChiefTurnEvents detail presentation', () => {
     view.setProcessing(false);
     expect(screen.queryByText('Bash')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '查看执行详情' })).toBeInTheDocument();
+  });
+
+  it('scopes a manual detail choice to the processing state it was made in', async () => {
+    server.use(http.get(SUMMARIES, () => HttpResponse.json({
+      success: true, code: '0', data: summaryPage([item({
+        eventType: 'tool_result', payload: JSON.stringify({ tool: 'Bash', callId: 'scoped', status: 'running', output: 'scoped output' }),
+      })]),
+    })));
+    const user = userEvent.setup();
+    const view = mount(true);
+    expect(await screen.findByText('Bash')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '收起执行详情' }));
+    expect(screen.queryByText('Bash')).not.toBeInTheDocument();
+    view.setProcessing(false);
+    expect(screen.queryByText('Bash')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '查看执行详情' }));
+    expect(await screen.findByText('Bash')).toBeInTheDocument();
+    view.setProcessing(true);
+    expect(await screen.findByText('Bash')).toBeInTheDocument();
   });
 
   it('keeps answered question history outside the collapsed tool details', () => {

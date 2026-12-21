@@ -1,5 +1,7 @@
 package com.aliyun.autowonder.auth.filter;
 
+import com.aliyun.autowonder.auth.directory.DirectoryLifecycleService;
+
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
 import com.aliyun.autowonder.auth.jwt.JwtService;
@@ -32,7 +34,19 @@ import java.util.regex.Pattern;
 
 public class AuthFilter extends OncePerRequestFilter {
 
-    private static final List<String> WHITELIST_EXACTS = List.of("/api/mcp");
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DirectoryLifecycleService directoryLifecycleService;
+
+    public void setDirectoryLifecycleService(DirectoryLifecycleService service) {
+        this.directoryLifecycleService = service;
+    }
+
+    private boolean directorySuspended(Long userId) {
+        return directoryLifecycleService != null && directoryLifecycleService.isSuspended(userId);
+    }
+
+    private static final List<String> WHITELIST_EXACTS = List.of(
+            "/api/mcp", "/api/mcp/views/workitems", "/api/mcp/views/workitems/");
     private static final String DINGTALK_CALLBACK_PATH = "/api/integrations/dingtalk/callback";
     private static final String INTEGRATION_CAPABILITIES_PATH = "/api/integrations/capabilities";
     private static final String PLATFORM_BRANDING_PUBLIC_PATH = "/api/platform/branding/public";
@@ -47,10 +61,16 @@ public class AuthFilter extends OncePerRequestFilter {
     // 空间发现列表按调用者可见范围统计，与 token 绑定的当前空间无关；绑定空间已失效时
     // 仍要能列出全部空间，否则用户无法切换或申请，只能看到 403。
     private static final String WORKSPACE_ALL_PATH = "/api/workspaces/all";
+    private static final Pattern CLI_DISCUSSION_MESSAGES =
+            Pattern.compile("^/api/cli/discussions/[a-f0-9]{32}/messages$");
     private static final Pattern CLI_WORKITEM_UPLOAD_PATH =
             Pattern.compile("^/api/cli/workitems/[0-9]+/requirement-documents$");
     private static final Pattern CLI_SCHEDULED_TASK_UPLOAD_PATH =
             Pattern.compile("^/api/cli/scheduled-tasks/[0-9]+/documents$");
+    private static final Pattern CLI_SKILL_PACKAGE_UPLOAD_PATH =
+            Pattern.compile("^/api/cli/workspaces/[0-9]+/skill-packages$");
+    private static final Pattern CLI_SKILL_PACKAGE_DOWNLOAD_PATH =
+            Pattern.compile("^/api/cli/workspaces/[0-9]+/skills/[0-9]+/package$");
     private static final Pattern CLI_WORKITEM_DOWNLOAD_INDEX_PATH =
             Pattern.compile("^/api/cli/workitems/[0-9]+/requirement-documents/index$");
     private static final Pattern CLI_WORKITEM_DOWNLOAD_CONTENT_PATH =
@@ -69,12 +89,16 @@ public class AuthFilter extends OncePerRequestFilter {
     private static final String SPACE_DASHBOARD_PREFIX = "/api/space-dashboard/";
     private static final Pattern PLATFORM_USER_READ = Pattern.compile(
             "^/api/platform/users(?:/[0-9]+(?:/(?:workspaces|im-identity))?)?$");
+    /** 按创建来源查询注册用户的平台级只读端点（与用户总表同权限）。 */
+    private static final String PLATFORM_REGISTERED_USERS_PATH = "/api/platform/users/by-origin/registered";
+    /** 目录来源与快照读取：平台级资源，不依赖令牌绑定的当前空间。 */
+    private static final String PLATFORM_DIRECTORY_PREFIX = "/api/platform/directory/";
     private static final Pattern PLATFORM_USER_UPDATE = Pattern.compile(
             "^/api/platform/users/[0-9]+/(?:profile|workspace-creation-permission|workspaces/[0-9]+|im-identity/[A-Za-z0-9_-]+)$");
     private static final Pattern PLATFORM_USER_ACTION = Pattern.compile(
             "^/api/platform/users/[0-9]+/(?:password|delete|restore|registration-review|workspaces|im-identity/[A-Za-z0-9_-]+/test)$");
     private static final List<String> WHITELIST_PREFIXES = List.of(
-            "/api/auth/", "/api/hello", "/api/daemon/", "/api/mcp/rpc", "/api/mcp/tools");
+            "/api/scim/v2/", "/scim/v2/", "/api/auth/", "/api/hello", "/api/daemon/", "/api/mcp/rpc", "/api/mcp/tools");
 
     private final JwtService jwtService;
     private final SessionService sessionService;
@@ -112,6 +136,26 @@ public class AuthFilter extends OncePerRequestFilter {
         LocaleContextHolder.setLocale(SystemMessages.resolveAcceptLanguage(request.getHeader("Accept-Language")), false);
         try {
             String path = request.getRequestURI();
+            // Machine routes bypass user JWT only after the earlier independent filter
+            // authenticated
+            // an exact route. Without its principal this remains a protected user route.
+            if (path.startsWith(
+                            com.aliyun.autowonder.runtimeinstance.RuntimeMachineAuthFilter.ROOT
+                                    + "/")
+                    && request.getAttribute(
+                                    com.aliyun.autowonder.runtimeinstance.RuntimeMachineAuthFilter
+                                            .PRINCIPAL)
+                            instanceof
+                            com.aliyun.autowonder.runtimeinstance.RuntimeCredentialService
+                                    .InstanceAuth) {
+                chain.doFilter(request, response);
+                return;
+            }
+            if (com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.exactRoute(request)
+                    && request.getAttribute(com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.PRINCIPAL)
+                        instanceof com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal) {
+                chain.doFilter(request, response); return;
+            }
             if (isWhitelisted(request)) {
                 chain.doFilter(request, response);
                 return;
@@ -134,7 +178,8 @@ public class AuthFilter extends OncePerRequestFilter {
                 writeUnauthorized(response);
                 return;
             }
-            if (payload.getJti() != null && sessionService.isBlacklisted(payload.getJti())) {
+            if ((payload.getJti() != null && sessionService.isBlacklisted(payload.getJti()))
+                    || sessionService.isFederatedSessionRevoked(payload.getSessionId())) {
                 writeUnauthorized(response);
                 return;
             }
@@ -144,6 +189,13 @@ public class AuthFilter extends OncePerRequestFilter {
             UserDO user = userDao.findById(payload.getUserId());
             if (user == null) {
                 writeUnauthorized(response);
+                return;
+            }
+            if (directorySuspended(user.getId())
+                    || (directoryLifecycleService != null
+                        && directoryLifecycleService.revoked(user.getId(), payload.getSessionIssuedAt()))) {
+                writeFailure(response, HttpServletResponse.SC_UNAUTHORIZED,
+                        ErrorCode.DEACTIVATION_ACCOUNT_DISABLED);
                 return;
             }
             // status=1 is the platform-wide disabled flag; pure SSO accounts have no password
@@ -161,8 +213,9 @@ public class AuthFilter extends OncePerRequestFilter {
                         ErrorCode.USER_REGISTRATION_PENDING_REVIEW);
                 return;
             }
-            // 邮箱验证门禁：已登录会话同样即时受限，不能只依赖前端跳转。
-            if (emailVerificationPolicyService != null
+            // 邮箱验证门禁：企业 SSO/目录会话的邮箱由 IdP 维护，不套用平台补验/改绑规则。
+            if (!payload.getAuthMethod().isEnterprise()
+                    && emailVerificationPolicyService != null
                     && emailVerificationPolicyService.requiresVerification(user)) {
                 writeFailure(response, HttpServletResponse.SC_FORBIDDEN,
                         ErrorCode.EMAIL_VERIFICATION_REQUIRED);
@@ -171,6 +224,9 @@ public class AuthFilter extends OncePerRequestFilter {
             try {
                 AutoWonderContext ctx = AutoWonderContext.get();
                 ctx.setUserId(payload.getUserId());
+                ctx.setAuthMethod(payload.getAuthMethod());
+                ctx.setSessionId(payload.getSessionId());
+                ctx.setSessionIssuedAt(payload.getSessionIssuedAt());
                 boolean platformRequest = isPlatformUserRequest(request);
                 boolean personalNotification = isPersonalNotificationRequest(request);
                 ctx.setCurrentWorkspaceId(platformRequest ? null : payload.getCurrentWorkspaceId());
@@ -281,9 +337,20 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private boolean isWhitelisted(HttpServletRequest request) {
         String path = request.getRequestURI();
+        // The dedicated controller authenticates a short-lived, single-discussion bearer.
+        if (("GET".equals(request.getMethod()) || "POST".equals(request.getMethod()))
+                && CLI_DISCUSSION_MESSAGES.matcher(path).matches()) return true;
+        if ("/api/integrations/wecom/callback".equals(path)) {
+            return "GET".equals(request.getMethod()) || "POST".equals(request.getMethod());
+        }
+        if (("GET".equals(request.getMethod()) || "POST".equals(request.getMethod()))
+                && path.matches("^/api/directory/events/[0-9]+$")) {
+            return true;
+        }
         if ("POST".equalsIgnoreCase(request.getMethod())
                 && ("/api/integrations/feishu/callback".equals(path)
-                    || "/api/integrations/feishu/group-callback".equals(path))) {
+                    || "/api/integrations/feishu/group-callback".equals(path)
+                    || "/api/integrations/feishu/notify-callback".equals(path))) {
             return true;
         }
         if (WHITELIST_EXACTS.contains(path) || DINGTALK_CALLBACK_PATH.equals(path)) {
@@ -297,12 +364,14 @@ public class AuthFilter extends OncePerRequestFilter {
         }
         if ("POST".equalsIgnoreCase(request.getMethod())
                 && (CLI_WORKITEM_UPLOAD_PATH.matcher(path).matches()
-                    || CLI_SCHEDULED_TASK_UPLOAD_PATH.matcher(path).matches())) {
+                    || CLI_SCHEDULED_TASK_UPLOAD_PATH.matcher(path).matches()
+                    || CLI_SKILL_PACKAGE_UPLOAD_PATH.matcher(path).matches())) {
             return true;
         }
         if ("GET".equalsIgnoreCase(request.getMethod())
                 && (CLI_WORKITEM_DOWNLOAD_INDEX_PATH.matcher(path).matches()
                     || CLI_WORKITEM_DOWNLOAD_CONTENT_PATH.matcher(path).matches()
+                    || CLI_SKILL_PACKAGE_DOWNLOAD_PATH.matcher(path).matches()
                     || SHARE_WORKITEM_PATH.matcher(path).matches())) {
             return true;
         }
@@ -354,10 +423,15 @@ public class AuthFilter extends OncePerRequestFilter {
     private boolean isPlatformUserRequest(HttpServletRequest request) {
         String path = normalizeTrailingSlash(request.getRequestURI());
         return switch (request.getMethod()) {
-            case "GET" -> PLATFORM_USER_READ.matcher(path).matches();
-            case "PUT" -> PLATFORM_USER_UPDATE.matcher(path).matches();
-            case "POST" -> PLATFORM_USER_ACTION.matcher(path).matches();
-            case "DELETE" -> path.matches("^/api/platform/users/[0-9]+/workspaces/[0-9]+$");
+            case "GET" -> PLATFORM_USER_READ.matcher(path).matches()
+                    || PLATFORM_REGISTERED_USERS_PATH.equals(path)
+                    || path.startsWith(PLATFORM_DIRECTORY_PREFIX);
+            case "PUT" -> PLATFORM_USER_UPDATE.matcher(path).matches()
+                    || path.startsWith(PLATFORM_DIRECTORY_PREFIX);
+            case "POST" -> PLATFORM_USER_ACTION.matcher(path).matches()
+                    || path.startsWith(PLATFORM_DIRECTORY_PREFIX);
+            case "DELETE" -> path.matches("^/api/platform/users/[0-9]+/workspaces/[0-9]+$")
+                    || path.startsWith(PLATFORM_DIRECTORY_PREFIX);
             default -> false;
         };
     }

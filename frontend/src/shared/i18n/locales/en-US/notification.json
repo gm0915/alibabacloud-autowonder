@@ -1,4 +1,7 @@
 {
+  "mobileCount": "{{total}} total · {{unread}} unread",
+  "searchPage": "Search this page of notifications",
+  "noMatches": "No matching notifications on this page",
   "all": "All",
   "unread": "Unread",
   "read": "Read",
@@ -19,6 +22,7 @@
   "details": "Notification details",
   "viewDetail": "Details",
   "moreActions": "More actions",
+  "openWorkitem": "Open Work item",
   "openRelated": "Open related item",
   "noBody": "No body",
   "unknownRef": "Unknown type",
@@ -28,6 +32,7 @@
   "types": {
     "WORKITEM_ASSIGNED": "Work item assigned",
     "COMMENT_MENTION": "Comment mention",
+    "DISCUSSION_MENTION": "Discussion mention",
     "WORKSPACE_ACCESS_REQUEST": "Workspace access request",
     "WORKSPACE_ACCESS_REVIEWED": "Workspace access request reviewed",
     "WATCHED_COMMENT": "New comment on a watched Work item",
@@ -52,6 +57,7 @@
     "SCHEDULED_TASK_RUN_CANCELED": "Scheduled task run canceled",
     "SCHEDULED_TASK_RUN_SKIPPED": "Scheduled task run skipped",
     "PASSWORD_RESET_BY_ADMIN": "Password reset by admin",
+    "WORKITEM_EXECUTION_ABNORMAL": "Work item execution issue",
     "DUPLICATE_INTENT": "Duplicate work item"
   },
   "refs": {

@@ -1,5 +1,7 @@
 {
   "fields": {
+    "designBase": "交互设计基线分支",
+    "designBaseHint": "填写后可用于交互设计，每个需求从此分支创建独立分支。留空则不用于交互设计。",
     "id": "ID",
     "name": "名称",
     "url": "URL",
@@ -24,6 +26,7 @@
     "back": "返回",
     "edit": "编辑",
     "backList": "返回列表",
+    "viewRelations": "查看关系",
     "addRelation": "新增关系",
     "deleteRelation": "删除关系",
     "close": "关闭",
@@ -213,6 +216,27 @@
       "service": "{{source}} 调用 {{target}} 提供的服务",
       "other": "{{source}} 与 {{target}} 的其他关系"
     }
+  },
+  "token": {
+    "configureAction": "配置访问令牌",
+    "manageAction": "管理访问令牌",
+    "label": "访问令牌（可选）",
+    "detailLabel": "云端访问令牌",
+    "placeholder": "Git PAT / Access Token",
+    "replacementPlaceholder": "输入新的访问令牌",
+    "help": "仅用于云端执行器（Qoder Cloud Agents）在云端克隆、推送此仓库；本地执行器仍使用所在机器自己的 Git 凭据。令牌会注入云端执行环境，请使用仅限所需仓库、最小权限的令牌。保存后无法再查看。 内网 Git 请使用包含域账号的 HTTPS 克隆地址，例如 https://user@gitlab.example/team/repo.git；令牌单独填写。",
+    "httpsRequired": "填写访问令牌时，仓库地址需为 HTTPS 地址（SSH 地址无法使用令牌）",
+    "invalid": "令牌不得包含首尾空白或控制字符，且不得超过 4096 个字符。",
+    "configured": "已配置",
+    "notConfigured": "未配置",
+    "updated": "更新于 {{time}}",
+    "publicOnly": "云端执行器只能访问公开仓库",
+    "replace": "更换令牌",
+    "clear": "清除令牌",
+    "cancelReplacement": "取消更换",
+    "pendingClear": "保存后清除",
+    "clearHelp": "清除后云端执行器只能访问公开仓库",
+    "undo": "撤销"
   },
   "list": {
     "total_other": "共 {{count}} 条"

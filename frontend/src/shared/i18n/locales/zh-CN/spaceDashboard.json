@@ -1,7 +1,5 @@
 {
   "scope": {
-    "platform": "统计范围：全平台 {{total}} 个空间",
-    "platformDetail": "已排除停用空间与回收站空间",
     "managed": "统计范围：你管理的 {{total}} 个空间",
     "managedDetail": "统计你负责或拥有管理员角色的空间；已排除停用与回收站空间"
   },
@@ -35,8 +33,11 @@
     "inProgressTooltip": "创建于窗口内，当前状态为初始或进行中（含待决策）",
     "topCompleted": "已完成工单最多的空间",
     "bottomCompleted": "已完成工单最少的空间",
-    "rankHint": "点击空间名可跳转该空间洞察页",
-    "rankZeroHint": "0 单的空间同样计入"
+    "rankEmpty": "窗口内暂无已完成工单",
+    "topTotal": "共 {{total}} 个空间有已完成工单",
+    "bottomTotal": "共 {{total}} 个空间纳入统计（含 0 单）",
+    "rankHighHint": "按窗口内已完成工单数降序，仅列出有已完成工单的空间；点击空间名可跳转该空间洞察页",
+    "rankLowHint": "按窗口内已完成工单数升序，0 单空间同样计入；点击空间名可跳转该空间洞察页"
   },
   "cost": {
     "total": "Credits 总消耗数",
@@ -52,8 +53,10 @@
     "unavailableValue": "--",
     "topCredits": "消耗 Credits 最多的空间",
     "bottomCredits": "消耗 Credits 最少的空间",
-    "rankHint": "点击空间名可跳转该空间洞察页",
-    "rankZeroHint": "0 消耗的空间同样计入"
+    "rankEmpty": "窗口内暂无 Credits 消耗",
+    "creditsTotal": "共 {{total}} 个空间有 Credits 消耗",
+    "rankHighHint": "按窗口内 Credits 消耗降序，仅列出有消耗的空间；点击空间名可跳转该空间洞察页",
+    "rankLowHint": "按窗口内 Credits 消耗升序，仅列出有消耗的空间；点击空间名可跳转该空间洞察页"
   },
   "workType": {
     "label": "工单类型",
@@ -62,9 +65,6 @@
     "TASK": "任务"
   },
   "rank": {
-    "empty": "暂无数据",
-    "more": "等 {{total}} 个空间",
-    "moreTooltip": "并列共 {{total}} 个空间，仅展示前 {{shown}} 个：{{names}}",
     "drilldown": "跳转到「{{name}}」洞察页",
     "drilldownWithValue": "跳转到「{{name}}」洞察页 · {{value}}"
   },

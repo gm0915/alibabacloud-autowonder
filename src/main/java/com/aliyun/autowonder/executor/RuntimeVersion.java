@@ -7,7 +7,7 @@ import java.util.OptionalInt;
  * Anything that does not parse is reported as unknown rather than assumed older, so a mis-reported
  * client is never silently downgraded or force-upgraded.
  */
-final class RuntimeVersion {
+public final class RuntimeVersion {
 
     private RuntimeVersion() {
     }
@@ -28,7 +28,7 @@ final class RuntimeVersion {
     }
 
     /** True only when {@code reported} is a parseable stable version strictly below {@code target}. */
-    static boolean isBehind(String reported, String target) {
+    public static boolean isBehind(String reported, String target) {
         return compare(reported, target).orElse(1) < 0;
     }
 

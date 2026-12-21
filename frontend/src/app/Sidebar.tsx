@@ -16,21 +16,27 @@ export type NavLabelKey =
   | 'nav.insightsGroup'
   | 'nav.workbench'
   | 'nav.workitems'
+  | 'nav.discussions'
+  | 'nav.autopilot'
   | 'nav.scheduledTasks'
   | 'nav.executions'
   | 'nav.recycled'
   | 'nav.squads'
   | 'nav.sdlc'
+  | 'nav.runtimes'
   | 'nav.executors'
   | 'nav.repos'
   | 'nav.memories'
   | 'nav.skills'
   | 'nav.insights'
+  | 'nav.office'
+  | 'nav.platformSettings'
   | 'nav.settingsHub'
   | 'nav.groupDeliveryConfig'
   | 'nav.groupWorkspace'
   | 'nav.groupCompliance'
   | 'nav.statusTemplates'
+  | 'nav.executionApproval'
   | 'nav.environment'
   | 'nav.integrations'
   | 'nav.members'
@@ -44,6 +50,7 @@ export interface NavEntry {
   icon: string;
   aliases?: string[];
   /** 面板分组标题；同组连续项只渲染一次标题，未设置的面板保持扁平列表。 */
+  isNew?: boolean;
   groupLabelKey?: NavLabelKey;
   /** 定时任务相关页面随空间能力门控，未就绪时不显示。 */
   requiresScheduledTasks?: boolean;
@@ -69,6 +76,8 @@ export const NAV_SPACES: NavSpace[] = [
     items: [
       { key: '/workbench', labelKey: 'nav.workbench', icon: 'dash' },
       { key: '/workitems', labelKey: 'nav.workitems', icon: 'file' },
+      { key: '/discussions', labelKey: 'nav.discussions', icon: 'comment', aliases: [] },
+      { key: '/autopilot', labelKey: 'nav.autopilot', icon: 'zap' },
       { key: '/scheduled-tasks', labelKey: 'nav.scheduledTasks', icon: 'clock', aliases: ['/scheduled-task-runs'], requiresScheduledTasks: true },
       { key: '/executions', labelKey: 'nav.executions', icon: 'history' },
       { key: '/workitems/recycled', labelKey: 'nav.recycled', icon: 'trash' },
@@ -80,6 +89,7 @@ export const NAV_SPACES: NavSpace[] = [
     icon: 'chart',
     items: [
       { key: '/insights', labelKey: 'nav.insights', icon: 'chart' },
+      { key: '/office', labelKey: 'nav.office', icon: 'robot' },
     ],
   },
 ];
@@ -93,11 +103,13 @@ export const SETTINGS_SPACE: NavSpace = {
     { key: '/agents', labelKey: 'nav.agentsGroup', icon: 'robot', groupLabelKey: 'nav.agentsGroup' },
     { key: '/squads', labelKey: 'nav.squads', icon: 'team', groupLabelKey: 'nav.agentsGroup' },
     { key: '/sdlcs', labelKey: 'nav.sdlc', icon: 'node', groupLabelKey: 'nav.agentsGroup' },
+    { key: '/runtimes', labelKey: 'nav.runtimes', icon: 'server', isNew: true, groupLabelKey: 'nav.agentsGroup' },
     { key: '/executors', labelKey: 'nav.executors', icon: 'zap', groupLabelKey: 'nav.agentsGroup' },
     { key: '/repos', labelKey: 'nav.repos', icon: 'branch', groupLabelKey: 'nav.knowledge' },
     { key: '/memories', labelKey: 'nav.memories', icon: 'book', groupLabelKey: 'nav.knowledge' },
     { key: '/skills', labelKey: 'nav.skills', icon: 'bulb', groupLabelKey: 'nav.knowledge' },
     { key: '/status-templates', labelKey: 'nav.statusTemplates', icon: 'node', groupLabelKey: 'nav.groupDeliveryConfig' },
+    { key: '/settings/execution-approval', labelKey: 'nav.executionApproval', icon: 'audit', groupLabelKey: 'nav.groupDeliveryConfig' },
     { key: '/settings/environment-variables', labelKey: 'nav.environment', icon: 'key', groupLabelKey: 'nav.groupDeliveryConfig' },
     { key: '/integrations', labelKey: 'nav.integrations', icon: 'api', groupLabelKey: 'nav.groupDeliveryConfig' },
     { key: '/settings/members', labelKey: 'nav.members', icon: 'team', groupLabelKey: 'nav.groupWorkspace' },
@@ -107,6 +119,7 @@ export const SETTINGS_SPACE: NavSpace = {
 };
 
 export const ABOUT_NAV_ITEM: NavEntry = { key: '/about', labelKey: 'nav.about', icon: 'compass' };
+const PLATFORM_SETTINGS_ITEM: NavEntry = { key: '/workspaces/branding', labelKey: 'nav.platformSettings', icon: 'sliders' };
 
 const ALL_NAV_ITEMS: NavEntry[] = [...NAV_SPACES.flatMap((space) => space.items), ...SETTINGS_SPACE.items, ABOUT_NAV_ITEM];
 
@@ -217,16 +230,7 @@ export function Sidebar({
   const scheduledTaskReady = isScheduledTaskCapabilityQueryReady(scheduledTaskCapability);
 
   const routeSpaceKey = resolveSelectedSpaceKey(location.pathname);
-  const [selectedSpaceKey, setSelectedSpaceKey] = useState<NavSpaceKey>(
-    () => routeSpaceKey ?? 'delivery',
-  );
   const [overlayPanelOpen, setOverlayPanelOpen] = useState(false);
-
-  useEffect(() => {
-    if (routeSpaceKey) {
-      setSelectedSpaceKey(routeSpaceKey);
-    }
-  }, [routeSpaceKey]);
 
   useEffect(() => {
     writeLastSettingsPath(location.pathname);
@@ -240,7 +244,8 @@ export function Sidebar({
 
   const selectedItemKey = resolveSelectedNavKey(location.pathname);
   const aboutActive = location.pathname === '/about';
-  const settingsActive = selectedSpaceKey === 'settings';
+  // 设置场景与面板显隐同源于路由：离开设置（如 /about）面板立即关闭，不再依赖点击缓存。
+  const settingsActive = routeSpaceKey === 'settings';
   const panelVisible = settingsActive && (!overlay || overlayPanelOpen);
   const iconOnly = collapsed || compact;
 
@@ -248,7 +253,6 @@ export function Sidebar({
 
   // 窄屏浮层只负责打开；不在设置页时点设置直接落到上次访问的设置页（没有则第一项）。
   const openSettings = () => {
-    setSelectedSpaceKey('settings');
     if (overlay) {
       setOverlayPanelOpen(true);
     }
@@ -270,7 +274,7 @@ export function Sidebar({
   // 轨道只留图标时用 Tooltip 即时显示名称；展开态不需要。
   const railTooltipVisible = iconOnly;
 
-  const renderRailItem = (space: NavSpace, item: NavEntry) => {
+  const renderRailItem = (item: NavEntry) => {
     const label = t(item.labelKey);
     const active = selectedItemKey === item.key;
     const row = (
@@ -280,7 +284,6 @@ export function Sidebar({
         aria-current={active ? 'page' : undefined}
         aria-label={iconOnly ? label : undefined}
         onClick={(event) => {
-          setSelectedSpaceKey(space.key);
           go(item.key)(event);
         }}
       >
@@ -373,6 +376,7 @@ export function Sidebar({
                 >
                   <AwStrokeIcon name={item.icon} size={15} />
                   <span className="aw-panel-label">{label}</span>
+                  {item.isNew && <span className="aw-panel-new" title={t('nav.newFeatureHint')}>{t('nav.newFeature')}</span>}
                   {badge != null && <span className="aw-panel-badge">{badge}</span>}
                 </a>
               </Fragment>
@@ -395,12 +399,13 @@ export function Sidebar({
           {NAV_SPACES.map((space) => (
             <div className="aw-rail-group" key={space.key}>
               <div className="aw-rail-group-title">{t(space.labelKey)}</div>
-              {visibleSpaceItems(space, scheduledTaskReady).map((item) => renderRailItem(space, item))}
+              {visibleSpaceItems(space, scheduledTaskReady).map((item) => renderRailItem(item))}
             </div>
           ))}
         </nav>
         <div className="aw-rail-foot">
           {renderSettingsRow()}
+          {renderRailItem(PLATFORM_SETTINGS_ITEM)}
           {renderAboutItem()}
           {renderToggle()}
         </div>

@@ -1,0 +1,20 @@
+[
+  {
+    "name": "actual-multipart-entry-prefixed-sha",
+    "frame": {
+      "path": "observability/usage.json",
+      "sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sizeBytes": 1791530186795428001
+    },
+    "transportPayloadDigest": "66ebb2809cb29b92228e22dd550be81cd3b6f03ad387a96f79aa514e306843e0"
+  },
+  {
+    "name": "actual-multipart-entry-empty-file",
+    "frame": {
+      "path": "artifacts/output/原样<>& 🧪.txt",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "sizeBytes": 0
+    },
+    "transportPayloadDigest": "8cd36051ebc8693286d51622c6135ba2c77ffdab2879edb6f5f26710a0fca7b0"
+  }
+]

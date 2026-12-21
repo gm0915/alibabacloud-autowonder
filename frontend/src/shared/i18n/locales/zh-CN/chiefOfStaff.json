@@ -1,4 +1,7 @@
 {
+  "backToChat": "返回聊天",
+  "composerDisabledReadOnly": "当前工作空间为只读，无法发送消息或添加图片",
+  "backToWorkbench": "返回工作台",
   "scenarios": {
     "heading": "常用场景",
     "initializeTitle": "初始化工作空间",
@@ -120,6 +123,7 @@
   "imageTooLarge": "单张图片不能超过 5 MB",
   "imageTooMany": "最多添加 {{max}} 张图片",
   "imageTotalTooLarge": "图片总大小不能超过 20 MB",
+  "chiefNotConfigured": "尚未配置 Chief",
   "statusNotConfigured": "未配置执行器",
   "statusOffline": "执行器全部离线"
 }

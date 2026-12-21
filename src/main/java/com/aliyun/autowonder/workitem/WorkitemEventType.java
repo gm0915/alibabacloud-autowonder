@@ -18,6 +18,7 @@ public enum WorkitemEventType {
     TAG_CHANGE("工单标签已更新"),
     EXECUTION_CONTROL("执行控制"),
     DELIVERY_CONTROL("交付控制"),
+    APPROVAL_HANDOFF("交接已沿用本轮执行批准"),
 
     AONE_IMPORT("已从 Aone 工单导入"),
     AONE_UPDATE("已从 Aone 工单同步更新"),

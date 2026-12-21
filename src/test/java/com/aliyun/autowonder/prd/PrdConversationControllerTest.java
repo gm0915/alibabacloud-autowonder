@@ -39,6 +39,28 @@ class PrdConversationControllerTest {
         doAnswer(i -> { ((AgentConversationDO)i.getArgument(0)).setId(5L); return 1; }).when(conversations).insert(any());
     }
     @AfterEach void clear() { AutoWonderContext.destroy(); }
+    @Test void freshDesignConversationDoesNotRequirePreviewBootstrap() throws IllegalAccessException {
+        // Populate field-injected collaborators as production does. Leaving new collaborators
+        // null would hide a regression in the original, non-preview conversation entry point.
+        for (var field : PrdConversationController.class.getDeclaredFields()) {
+            if (field.isAnnotationPresent(org.springframework.beans.factory.annotation.Autowired.class)) {
+                field.setAccessible(true);
+                field.set(controller, mock(field.getType()));
+            }
+        }
+        var design = new com.aliyun.autowonder.prd.dto.PrdDesignVO();
+        design.setLatestVersionNo(0);
+        when(designs.get(1L, 10L)).thenReturn(design);
+        when(router.select(1L, 3L, 4L, null)).thenReturn(9L);
+
+        var prepared = assertDoesNotThrow(() -> controller.prepare(10L,
+                new PrdConversationController.Input(3L, "", "prepare-original-design")));
+
+        assertEquals(5L, prepared.getData().id());
+        verify(conversations).insert(argThat(c -> "WORKITEM_PRD".equals(c.getChannel())
+                && Long.valueOf(9L).equals(c.getExecutorId())));
+        verifyNoInteractions(execution);
+    }
     @Test void historyReportsProcessingOutsideLatestFiftyQueuedTurnsWithoutChangingThePage() {
         var conversation = new AgentConversationDO(); conversation.setId(5L);
         when(conversations.findLatestByBizRef(1L, "WORKITEM_PRD", "WORKITEM", 10L, 3L))

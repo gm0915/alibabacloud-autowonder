@@ -1,12 +1,15 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Alert, Button, Segmented, Space, Tooltip } from 'antd';
 import { CloseCircleFilled, LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useAppearance } from '@/shared/theme/AppearanceProvider';
+import { getFontScaleMetrics, normalizeFontScale } from '@/shared/theme/fontScale';
 import { PageHead } from '@/shared/ui/PageHead';
 import { SectionCard } from '@/shared/ui/SectionCard';
 import { TableFooter } from '@/shared/ui/TableCard';
@@ -61,12 +64,15 @@ function createdStatusColor(category: string | null): StatusColorKey {
   return 'blue';
 }
 
-function renderId(id: number) {
-  return <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: 11, color: 'var(--aw-text-3)', fontVariantNumeric: 'tabular-nums' }}>{id}</span>;
+function WorkitemId({ id }: { id: number }) {
+  const { scale } = useAppearance();
+  const { microFont } = getFontScaleMetrics(normalizeFontScale(scale));
+  return <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: microFont, color: 'var(--aw-text-3)', fontVariantNumeric: 'tabular-nums' }}>{id}</span>;
 }
 
 export function DeliveryOverviewPage() {
   const { t } = useTranslation('overview');
+  const { isMobile } = useDisplayMode();
   const systemLabel = useSystemLabel();
   const navigate = useNavigate();
   const [rangeKey, setRangeKey] = useState<'week' | 'month'>('week');
@@ -97,19 +103,19 @@ export function DeliveryOverviewPage() {
 
   const columns: ColumnsType<PendingWorkitem> = [
     {
-      title: t('pending.workitem'), dataIndex: 'id', width: COLUMN_WIDTH.id, align: 'left',
-      render: renderId,
+      title: t('pending.workitem'), dataIndex: 'id', width: COLUMN_WIDTH.id, align: 'center',
+      render: (id: number) => <WorkitemId id={id} />,
     },
     {
       title: t('pending.name'), dataIndex: 'title', align: 'left', className: 'overview-title-cell', ellipsis: { showTitle: false },
       render: (title: string, record: PendingWorkitem) => (
         <EllipsisText tooltip={title}>
-          <a onClick={(event) => { event.stopPropagation(); navigate(`/workitems/${record.id}`); }}>{title}</a>
+          <Link to={`/workitems/${record.id}`} onClick={event => event.stopPropagation()}>{title}</Link>
         </EllipsisText>
       ),
     },
     {
-      title: t('pending.status'), dataIndex: 'statusName', width: COLUMN_WIDTH.status,
+      title: t('pending.status'), align: 'center', dataIndex: 'statusName', width: COLUMN_WIDTH.status,
       render: (name: string | null, record: PendingWorkitem) => {
         if (!name) return MISSING;
         const label = systemLabel(record.statusLabelKey, name);
@@ -121,7 +127,7 @@ export function DeliveryOverviewPage() {
       },
     },
     {
-      title: t('pending.priority'), dataIndex: 'priority', width: COLUMN_WIDTH.priority,
+      title: t('pending.priority'), align: 'center', dataIndex: 'priority', width: COLUMN_WIDTH.priority,
       render: (priority: number) => {
         const meta = getPriorityMeta(priority);
         return (
@@ -132,7 +138,7 @@ export function DeliveryOverviewPage() {
       },
     },
     {
-      title: t('pending.reason'), dataIndex: 'reason', width: COLUMN_WIDTH.reason,
+      title: t('pending.reason'), dataIndex: 'reason', align: 'left', width: COLUMN_WIDTH.reason,
       render: (reason: string) => (
         <Tooltip title={t(reasonKey(reason))} trigger={['hover', 'focus']}>
           <span className="overview-reason" tabIndex={0}>{t(reasonKey(reason))}</span>
@@ -140,26 +146,26 @@ export function DeliveryOverviewPage() {
       ),
     },
     {
-      title: t('pending.updatedAt'), dataIndex: 'gmtModified', width: COLUMN_WIDTH.time, className: 'overview-time-cell',
+      title: t('pending.updatedAt'), align: 'center', dataIndex: 'gmtModified', hidden: isMobile, width: COLUMN_WIDTH.time, className: 'overview-time-cell',
       render: (value: string) => <TimeCell value={value} />,
     },
   ];
 
   const createdColumns: ColumnsType<CreatedWorkitem> = [
     {
-      title: t('createdList.workitem'), dataIndex: 'id', width: COLUMN_WIDTH.id, align: 'left',
-      render: renderId,
+      title: t('createdList.workitem'), dataIndex: 'id', width: COLUMN_WIDTH.id, align: 'center',
+      render: (id: number) => <WorkitemId id={id} />,
     },
     {
       title: t('createdList.name'), dataIndex: 'title', align: 'left', className: 'overview-title-cell', ellipsis: { showTitle: false },
       render: (title: string, record: CreatedWorkitem) => (
         <EllipsisText tooltip={title}>
-          <a onClick={(event) => { event.stopPropagation(); navigate(`/workitems/${record.id}`); }}>{title}</a>
+          <Link to={`/workitems/${record.id}`} onClick={event => event.stopPropagation()}>{title}</Link>
         </EllipsisText>
       ),
     },
     {
-      title: t('createdList.status'), dataIndex: 'statusName', width: COLUMN_WIDTH.status,
+      title: t('createdList.status'), align: 'center', dataIndex: 'statusName', width: COLUMN_WIDTH.status,
       render: (name: string | null, record: CreatedWorkitem) => {
         if (!name) return MISSING;
         const label = systemLabel(record.statusLabelKey, name);
@@ -171,7 +177,7 @@ export function DeliveryOverviewPage() {
       },
     },
     {
-      title: t('createdList.priority'), dataIndex: 'priority', width: COLUMN_WIDTH.priority,
+      title: t('createdList.priority'), align: 'center', dataIndex: 'priority', width: COLUMN_WIDTH.priority,
       render: (priority: number) => {
         const meta = getPriorityMeta(priority);
         return (
@@ -182,7 +188,7 @@ export function DeliveryOverviewPage() {
       },
     },
     {
-      title: t('createdList.createdAt'), dataIndex: 'createdAt', width: COLUMN_WIDTH.time, className: 'overview-time-cell',
+      title: t('createdList.createdAt'), align: 'center', dataIndex: 'createdAt', hidden: isMobile, width: COLUMN_WIDTH.time, className: 'overview-time-cell',
       render: (value: string) => <TimeCell value={value} />,
     },
   ];

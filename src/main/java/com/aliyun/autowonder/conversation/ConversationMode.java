@@ -48,6 +48,12 @@ public enum ConversationMode {
     /** 内部情报渠道：没有真人在线回答，交互工具的提问会掉进黑洞。 */
     PLATFORM_INTERNAL("", true),
 
+    /**
+     * 工单讨论与审批分类的后台 Chief 任务：一轮只读当前工单并产出文本，
+     * 没有真人会回答中途提问，也不允许它取得通用工具。
+     */
+    WORKITEM_CHIEF("", true),
+
     /** 其余渠道：能否交互取决于执行器是否声明了 ACP 能力。 */
     GENERIC("", false);
 
@@ -63,6 +69,9 @@ public enum ConversationMode {
         if ("WORKITEM_PRD".equals(channel)) return WORKITEM_PRD;
         if (channel == null) {
             return GENERIC;
+        }
+        if (WorkitemChiefChannel.isRestricted(channel)) {
+            return WORKITEM_CHIEF;
         }
         if (PlatformConversationChannel.CHANNEL.equals(channel)) {
             return PLATFORM_ASSISTANT;

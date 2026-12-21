@@ -21,9 +21,11 @@ describe('StatusTag', () => {
     const el = container.firstChild as HTMLElement;
     expect(el).toHaveTextContent('执行中');
     expect(el.getAttribute('style')).toContain('height: 22px');
+    expect(el.style.lineHeight).toBe('20px');
     const sm = render(<StatusTag label="P1" colorKey="red" size="sm" />).container.firstChild as HTMLElement;
     expect(sm.getAttribute('style')).toContain('height: 18px');
     expect(sm.getAttribute('style')).toContain('font-size: 11px');
+    expect(sm.style.lineHeight).toBe('16px');
   });
 
   it('dot renders a 6px currentColor circle', () => {

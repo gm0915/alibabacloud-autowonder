@@ -1,52 +1,62 @@
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
-import { useEffect, useState, type ReactNode } from 'react';
+import { formatDateTime } from '@/shared/i18n/format';
+import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Button,
   Card,
+  Descriptions,
   Form,
   Input,
   Modal,
   Popconfirm,
-  Select,
   Switch,
   Tag,
   Tooltip,
   Typography,
   message,
-} from 'antd';
+ } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Table } from '@/shared/theme/ThemedTable';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
+import { LOGIN_POLICY_QUERY_KEY } from '@/features/auth/loginPolicyApi';
+import { SSO_PROVIDERS_QUERY_KEY } from '@/features/auth/ssoApi';
 import type { ColumnsType } from 'antd/es/table';
 import type { PlatformBranding } from './brandingApi';
 import { resolvePlatformBaseUrl } from './platformBaseUrl';
 import {
-  FEDERATION_AUTH_CONFIG_QUERY_KEY,
+  DIRECTORY_SOURCES_QUERY_KEY,
   FEDERATION_CONNECTIONS_QUERY_KEY,
+  FEDERATION_AUTH_CONFIG_QUERY_KEY,
   FEDERATION_IDPS_QUERY_KEY,
   PLATFORM_IM_SELECTION_QUERY_KEY,
   createFederationConnection,
-  createFederationIdp,
+  deleteFederationConnection,
+  deleteFederationIdp,
   federationCallbackUrl,
+  fetchDirectorySource,
+  fetchDirectorySources,
   fetchFederationConnections,
   fetchFederationIdps,
-  fetchPlatformAuthConfig,
   fetchPlatformImSelection,
+  updateDirectorySource,
   updateFederationConnection,
   updateFederationIdp,
-  updatePlatformAuthConfig,
   type CreateConnectionParams,
+  type DirectorySource,
   type FederationConnection,
   type FederationIdp,
   type FederationProtocol,
   type UpdateConnectionParams,
+  type UpdateDirectorySourceParams,
 } from './ssoApi';
 import './ssoConfig.css';
 
 interface ConnectionFormValues {
   idpId: number;
-  protocol: FederationProtocol;
+  protocol: FederationProtocol | string;
   name: string;
   enabled: boolean;
   issuer: string;
@@ -74,6 +84,51 @@ interface IdpFormValues {
   description?: string;
 }
 
+interface DirectoryFormValues {
+  name: string;
+  enabled: boolean;
+  connectionId?: number | null;
+}
+
+type ConfiguredPurpose = 'login' | 'directory' | 'mixed';
+
+type IdentityRow =
+  | {
+    key: string;
+    kind: 'login';
+    purpose: 'login' | 'mixed';
+    connection: FederationConnection;
+    linkedSource: DirectorySource | null;
+  }
+  | {
+    key: string;
+    kind: 'directory';
+    purpose: 'directory' | 'mixed';
+    source: DirectorySource;
+  }
+  | {
+    key: string;
+    kind: 'idp';
+    idp: FederationIdp;
+  };
+
+type SourceTypeKey =
+  | 'ssoSourceDingtalk'
+  | 'ssoSourceFeishu'
+  | 'ssoSourceWecom'
+  | 'ssoSourceScim'
+  | 'ssoSourceLdap'
+  | 'ssoSourceAd';
+
+const SOURCE_TYPE_KEYS: Record<string, SourceTypeKey> = {
+  DINGTALK: 'ssoSourceDingtalk',
+  FEISHU: 'ssoSourceFeishu',
+  WECOM: 'ssoSourceWecom',
+  SCIM: 'ssoSourceScim',
+  LDAP: 'ssoSourceLdap',
+  AD: 'ssoSourceAd',
+};
+
 function trimmed(value: string | null | undefined): string | null {
   const next = (value ?? '').trim();
   return next ? next : null;
@@ -83,14 +138,17 @@ function text(value: string | null | undefined): string {
   return (value ?? '').trim();
 }
 
-function normalizeProtocol(value: string): FederationProtocol {
-  return value === 'OIDC' ? 'OIDC' : 'SAML2';
+/** 仅 OIDC 与 SAML2 有可回填的编辑表单；其他类型保留原值，只允许查看。 */
+function isSupportedProtocol(protocol: string | null | undefined): boolean {
+  return protocol === 'OIDC' || protocol === 'SAML2';
 }
 
 function toCreateParams(values: ConnectionFormValues): CreateConnectionParams {
+  // 新建只提供受支持协议，这里不做未知值回退。
+  const protocol: FederationProtocol = values.protocol === 'OIDC' ? 'OIDC' : 'SAML2';
   const common = {
     idpId: values.idpId,
-    protocol: values.protocol,
+    protocol,
     name: values.name.trim(),
     enabled: values.enabled ? 1 : 0,
     issuer: text(values.issuer),
@@ -124,41 +182,109 @@ function toCreateParams(values: ConnectionFormValues): CreateConnectionParams {
   };
 }
 
-function toUpdateParams(params: CreateConnectionParams): UpdateConnectionParams {
-  return {
-    name: params.name,
-    enabled: params.enabled,
-    issuer: params.issuer,
-    samlSsoUrl: params.samlSsoUrl,
-    samlCert: params.samlCert,
-    oidcAuthorizeUrl: params.oidcAuthorizeUrl,
-    oidcTokenUrl: params.oidcTokenUrl,
-    oidcJwksUrl: params.oidcJwksUrl,
-    clientId: params.clientId,
-    clientSecret: params.clientSecret,
-    scopes: params.scopes,
-    subjectClaim: params.subjectClaim,
-    nameClaim: params.nameClaim,
-    emailClaim: params.emailClaim,
-    usernameClaim: params.usernameClaim,
-    feishuUserIdClaim: params.feishuUserIdClaim,
-    autoProvision: params.autoProvision,
-    bindExistingByUsername: params.bindExistingByUsername,
-    defaultLogin: params.defaultLogin,
-    allowedTenants: params.allowedTenants,
-  };
+/**
+ * 编辑既有连接时只提交管理员实际改动过的字段：未触碰的默认、声明、租户、
+ * JIT 与证书保持服务端原值；密钥留空不进入请求体，显式输入才替换。
+ */
+function buildConnectionUpdate(
+  values: ConnectionFormValues,
+  touched: string[],
+): UpdateConnectionParams {
+  const params: UpdateConnectionParams = {};
+  for (const key of touched) {
+    switch (key) {
+      case 'name':
+        params.name = values.name.trim();
+        break;
+      case 'enabled':
+        params.enabled = values.enabled ? 1 : 0;
+        break;
+      case 'issuer':
+        params.issuer = text(values.issuer);
+        break;
+      case 'samlSsoUrl':
+        params.samlSsoUrl = text(values.samlSsoUrl);
+        break;
+      case 'samlCert':
+        params.samlCert = text(values.samlCert);
+        break;
+      case 'oidcAuthorizeUrl':
+        params.oidcAuthorizeUrl = text(values.oidcAuthorizeUrl);
+        break;
+      case 'oidcTokenUrl':
+        params.oidcTokenUrl = text(values.oidcTokenUrl);
+        break;
+      case 'oidcJwksUrl':
+        params.oidcJwksUrl = text(values.oidcJwksUrl);
+        break;
+      case 'clientId':
+        params.clientId = text(values.clientId);
+        break;
+      case 'clientSecret': {
+        const secret = trimmed(values.clientSecret);
+        if (secret) params.clientSecret = secret;
+        break;
+      }
+      case 'scopes':
+        params.scopes = text(values.scopes);
+        break;
+      case 'subjectClaim':
+        params.subjectClaim = text(values.subjectClaim);
+        break;
+      case 'nameClaim':
+        params.nameClaim = text(values.nameClaim);
+        break;
+      case 'emailClaim':
+        params.emailClaim = text(values.emailClaim);
+        break;
+      case 'usernameClaim':
+        params.usernameClaim = text(values.usernameClaim);
+        break;
+      case 'feishuUserIdClaim':
+        params.feishuUserIdClaim = text(values.feishuUserIdClaim);
+        break;
+      case 'autoProvision':
+        params.autoProvision = values.autoProvision ? 1 : 0;
+        break;
+      case 'bindExistingByUsername':
+        params.bindExistingByUsername = values.bindExistingByUsername ? 1 : 0;
+        break;
+      case 'defaultLogin':
+        params.defaultLogin = Boolean(values.defaultLogin);
+        break;
+      case 'allowedTenants':
+        params.allowedTenants = text(values.allowedTenants);
+        break;
+      default:
+        break;
+    }
+  }
+  return params;
 }
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+const deleteBusyKey = (connectionId: number) => `delete-${connectionId}`;
+const idpSetupPath = (idpId: number) => `/workspaces/branding/identity-config?idpId=${idpId}`;
+
+function isLoginRow(row: IdentityRow): row is Extract<IdentityRow, { kind: 'login' }> {
+  return row.kind === 'login';
+}
+
 function SectionTitle({ children }: { children: ReactNode }) {
   return <div className="sso-section-title">{children}</div>;
 }
 
-export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | null }) {
+export function SsoConfigPanel({ branding, section }: {
+  branding?: PlatformBranding | null;
+  /** Desktop shows both sources and connections in a single table. */
+  section?: 'idps' | 'connections' | 'directories';
+}) {
   const { t } = useTranslation('platform');
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   // 后端以 effectivePublicBaseUrl 生成 ACS/Redirect URI，这里必须用同一基准。
   const platformBaseUrl = resolvePlatformBaseUrl(branding);
@@ -172,9 +298,9 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     queryFn: fetchFederationConnections,
     retry: false,
   });
-  const authConfigQuery = useQuery({
-    queryKey: FEDERATION_AUTH_CONFIG_QUERY_KEY,
-    queryFn: fetchPlatformAuthConfig,
+  const directoriesQuery = useQuery({
+    queryKey: DIRECTORY_SOURCES_QUERY_KEY,
+    queryFn: fetchDirectorySources,
     retry: false,
   });
   const channelQuery = useQuery({
@@ -182,47 +308,46 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     queryFn: fetchPlatformImSelection,
     retry: false,
   });
+  const showIdpsOnly = section === 'idps';
   const idps = idpsQuery.data ?? [];
   const connections = connectionsQuery.data ?? [];
-  const registrationEnabled = authConfigQuery.data?.registrationEnabled ?? true;
+  const directories = directoriesQuery.data ?? [];
   const channelProvider = channelQuery.data?.provider ?? null;
 
+  const openWizard = (kind: 'login' | 'directory', id: number) => {
+    navigate(`/workspaces/branding/identity-config?kind=${kind}&id=${id}`);
+  };
+  const verified = searchParams.get('verified');
+  useEffect(() => {
+    // 兼容已有服务端管理员登录验证回跳地址。
+    if (verified) navigate(`/workspaces/branding/identity-config?verified=${encodeURIComponent(verified)}`, { replace: true });
+  }, [verified, navigate]);
   const [connectionEditor, setConnectionEditor] = useState<FederationConnection | 'new' | null>(null);
-  const [idpEditor, setIdpEditor] = useState<FederationIdp | 'new' | null>(null);
-  const [callbackTarget, setCallbackTarget] = useState<FederationConnection | null>(null);
+  const [connectionTouched, setConnectionTouched] = useState<string[]>([]);
+  const [idpEditor, setIdpEditor] = useState<FederationIdp | null>(null);
+  const [directoryEditor, setDirectoryEditor] = useState<DirectorySource | null>(null);
+  const [detailRow, setDetailRow] = useState<IdentityRow | null>(null);
   const [savingConnection, setSavingConnection] = useState(false);
   const [savingIdp, setSavingIdp] = useState(false);
+  const [savingDirectory, setSavingDirectory] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
-  // 保存成功必须以服务端回读为准：写后重新拉取两个列表与认证配置，任一失败都不提示成功。
+  // 保存成功必须以服务端回读为准：写后重新拉取全部管理列表，任一失败都不提示成功。
   const readback = async () => {
-    const [nextIdps, nextConnections, nextAuthConfig] = await Promise.all([
+    const [nextIdps, nextConnections, nextDirectories] = await Promise.all([
       fetchFederationIdps(),
       fetchFederationConnections(),
-      fetchPlatformAuthConfig(),
+      fetchDirectorySources(),
     ]);
     queryClient.setQueryData(FEDERATION_IDPS_QUERY_KEY, nextIdps);
     queryClient.setQueryData(FEDERATION_CONNECTIONS_QUERY_KEY, nextConnections);
-    queryClient.setQueryData(FEDERATION_AUTH_CONFIG_QUERY_KEY, nextAuthConfig);
-  };
-
-  const toggleRegistration = async (enabled: boolean) => {
-    setBusyKey('registration');
-    try {
-      await updatePlatformAuthConfig({ registrationEnabled: enabled });
-      await readback();
-      message.success(i18n.t('platform:ssoRegistrationUpdated'));
-    } catch (error) {
-      message.error(errorText(error, i18n.t('platform:ssoRegistrationUpdateFailed')));
-    } finally {
-      setBusyKey(null);
-    }
+    queryClient.setQueryData(DIRECTORY_SOURCES_QUERY_KEY, nextDirectories);
   };
 
   const toggleDefaultLogin = async (connection: FederationConnection) => {
     setBusyKey(`default-${connection.id}`);
     try {
-      await updateFederationConnection(connection.id, { defaultLogin: !connection.defaultLogin });
+      await updateFederationConnection(connection.id, { defaultLogin: !connection.defaultLogin, expectedVersion: connection.version });
       await readback();
       message.success(i18n.t(connection.defaultLogin
         ? 'platform:ssoDefaultLoginCleared'
@@ -234,19 +359,99 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     }
   };
 
+  const requestDeleteIdp = (idp: FederationIdp) => {
+    const deleteKey = `idp-${idp.id}`;
+    let pending = false;
+    let deleted = false;
+    const confirmation = Modal.confirm({
+      title: i18n.t('platform:ssoDeleteIdpTitle', { name: idp.name }),
+      content: i18n.t('platform:ssoDeleteIdpConfirm'),
+      okText: i18n.t('platform:ssoDeleteConnectionConfirmOk'),
+      cancelText: i18n.t('platform:cancel'),
+      okButtonProps: { danger: true },
+      onOk: (close) => {
+        if (pending) return;
+        pending = true;
+        setBusyKey(deleteKey);
+        confirmation.update({ okButtonProps: { danger: true, loading: true }, cancelButtonProps: { disabled: true } });
+        void (async () => {
+          try {
+            if (!deleted) {
+              await deleteFederationIdp(idp.id);
+              deleted = true;
+            }
+            await readback();
+            message.success(i18n.t('platform:ssoIdpDeleted'));
+            close();
+          } catch (error) {
+            message.error(errorText(error, i18n.t('platform:ssoIdpDeleteFailed')));
+          } finally {
+            pending = false;
+            setBusyKey(null);
+            confirmation.update({ okButtonProps: { danger: true, loading: false }, cancelButtonProps: { disabled: false } });
+          }
+        })();
+      },
+    });
+  };
+
+  const requestDeleteConnection = (connection: FederationConnection) => {
+    const deleteKey = deleteBusyKey(connection.id);
+    const confirmation = Modal.confirm({
+      title: i18n.t('platform:ssoDeleteConnectionTitle', { name: connection.name }),
+      content: (
+        <div>
+          <p>{i18n.t('platform:ssoDeleteConnectionConfirm')}</p>
+          {connection.defaultLogin && (
+            <p>{i18n.t('platform:ssoDeleteConnectionDefaultImpact')}</p>
+          )}
+        </div>
+      ),
+      okText: i18n.t('platform:ssoDeleteConnectionConfirmOk'),
+      cancelText: i18n.t('platform:cancel'),
+      okButtonProps: { danger: true },
+      // 显式关闭弹窗：失败时保留确认内容，且不向静态 Modal 抛出未处理拒绝。
+      onOk: (close) => {
+        setBusyKey(deleteKey);
+        confirmation.update({ okButtonProps: { danger: true, loading: true }, cancelButtonProps: { disabled: true } });
+        void (async () => {
+          try {
+            await deleteFederationConnection(connection.id);
+            await readback();
+            await queryClient.invalidateQueries({ queryKey: FEDERATION_AUTH_CONFIG_QUERY_KEY });
+            setDetailRow((current) => (current && isLoginRow(current)
+              && current.connection.id === connection.id ? null : current));
+            message.success(i18n.t('platform:ssoConnectionDeleted'));
+            close();
+          } catch (error) {
+            message.error(errorText(error, i18n.t('platform:ssoConnectionDeleteFailed')));
+          } finally {
+            setBusyKey(null);
+            confirmation.update({ okButtonProps: { danger: true, loading: false }, cancelButtonProps: { disabled: false } });
+          }
+        })();
+      },
+    });
+  };
+
   const handleConnectionSubmit = async (values: ConnectionFormValues) => {
     const editing = connectionEditor !== 'new' ? connectionEditor : null;
-    const created = toCreateParams(values);
     setSavingConnection(true);
     try {
       if (editing) {
-        await updateFederationConnection(editing.id, toUpdateParams(created));
+        const payload = buildConnectionUpdate(values, connectionTouched);
+        if (Object.keys(payload).length === 0) {
+          setConnectionEditor(null);
+          return;
+        }
+        await updateFederationConnection(editing.id, { ...payload, expectedVersion: editing.version });
       } else {
-        await createFederationConnection(created);
+        await createFederationConnection(toCreateParams(values));
       }
       await readback();
       message.success(i18n.t(editing ? 'platform:ssoConnectionUpdated' : 'platform:ssoConnectionCreated'));
       setConnectionEditor(null);
+      setConnectionTouched([]);
     } catch (error) {
       message.error(errorText(error, i18n.t('platform:ssoConnectionSaveFailed')));
     } finally {
@@ -255,22 +460,15 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
   };
 
   const handleIdpSubmit = async (values: IdpFormValues) => {
-    const editing = idpEditor !== 'new' ? idpEditor : null;
+    if (!idpEditor) return;
     setSavingIdp(true);
     try {
-      if (editing) {
-        await updateFederationIdp(editing.id, {
-          name: values.name.trim(),
-          description: trimmed(values.description),
-        });
-      } else {
-        await createFederationIdp({
-          name: values.name.trim(),
-          description: trimmed(values.description),
-        });
-      }
+      await updateFederationIdp(idpEditor.id, {
+        name: values.name.trim(),
+        description: trimmed(values.description),
+      });
       await readback();
-      message.success(i18n.t(editing ? 'platform:ssoIdpUpdated' : 'platform:ssoIdpCreated'));
+      message.success(i18n.t('platform:ssoIdpUpdated'));
       setIdpEditor(null);
     } catch (error) {
       message.error(errorText(error, i18n.t('platform:ssoIdpSaveFailed')));
@@ -279,12 +477,56 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     }
   };
 
+  const handleDirectorySubmit = async (values: DirectoryFormValues) => {
+    const editing = directoryEditor;
+    if (!editing) return;
+    const payload: UpdateDirectorySourceParams = {};
+    const nextName = values.name.trim();
+    if (nextName !== editing.name) payload.name = nextName;
+    const nextEnabled = values.enabled ? 1 : 0;
+    if (nextEnabled !== editing.enabled) payload.enabled = nextEnabled;
+    const nextConnection = values.connectionId ?? null;
+    if (nextConnection !== editing.connectionId) {
+      if (nextConnection == null) payload.clearConnection = true;
+      else payload.connectionId = nextConnection;
+    }
+    if (Object.keys(payload).length === 0) {
+      setDirectoryEditor(null);
+      return;
+    }
+    setSavingDirectory(true);
+    try {
+      await updateDirectorySource(editing.id, payload);
+      await readback();
+      message.success(i18n.t('platform:ssoDirectoryUpdated'));
+      setDirectoryEditor(null);
+    } catch (error) {
+      message.error(errorText(error, i18n.t('platform:ssoDirectoryUpdateFailed')));
+    } finally {
+      setSavingDirectory(false);
+    }
+  };
+
   const toggleConnection = async (connection: FederationConnection) => {
     setBusyKey(`connection-${connection.id}`);
     try {
       await updateFederationConnection(connection.id, {
+        expectedVersion: connection.version,
         enabled: connection.enabled === 1 ? 0 : 1,
       });
+      await readback();
+      message.success(i18n.t('platform:ssoStatusUpdated'));
+    } catch (error) {
+      message.error(errorText(error, i18n.t('platform:ssoStatusUpdateFailed')));
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const toggleDirectory = async (source: DirectorySource) => {
+    setBusyKey(`directory-${source.id}`);
+    try {
+      await updateDirectorySource(source.id, { enabled: source.enabled === 1 ? 0 : 1 });
       await readback();
       message.success(i18n.t('platform:ssoStatusUpdated'));
     } catch (error) {
@@ -298,6 +540,8 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     setBusyKey(`idp-${idp.id}`);
     try {
       await updateFederationIdp(idp.id, { enabled: idp.enabled === 1 ? 0 : 1 });
+      void queryClient.invalidateQueries({ queryKey: LOGIN_POLICY_QUERY_KEY, refetchType: 'none' });
+      void queryClient.invalidateQueries({ queryKey: SSO_PROVIDERS_QUERY_KEY, refetchType: 'none' });
       await readback();
       message.success(i18n.t('platform:ssoStatusUpdated'));
     } catch (error) {
@@ -307,7 +551,8 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
     }
   };
 
-  const loadError = idpsQuery.error || connectionsQuery.error || authConfigQuery.error;
+  const loadError = idpsQuery.error || connectionsQuery.error
+    || directoriesQuery.error;
   if (loadError) {
     return (
       <div className="aw-sso-panel">
@@ -319,7 +564,7 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
             <Button size="small" onClick={() => {
               void idpsQuery.refetch();
               void connectionsQuery.refetch();
-              void authConfigQuery.refetch();
+              void directoriesQuery.refetch();
             }}>
               {t('ssoRetry')}
             </Button>
@@ -333,65 +578,200 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
   for (const connection of connections) {
     connectionCountBySource.set(connection.idpId, (connectionCountBySource.get(connection.idpId) ?? 0) + 1);
   }
+  const idpById = new Map(idps.map((idp) => [idp.id, idp]));
 
-  const enabledIdpIds = new Set(idps.filter((idp) => idp.enabled === 1).map((idp) => idp.id));
-  // 列表顺序即后端按 sort_order/id 返回的添加顺序；这里不提供排序字段或拖拽入口。
-  const loginEntries = connections.filter(
-    (connection) => connection.enabled === 1 && enabledIdpIds.has(connection.idpId),
-  );
+  const linkedSourceByConnection = new Map<number, DirectorySource>();
+  for (const source of directories) {
+    if (source.connectionId != null) linkedSourceByConnection.set(source.connectionId, source);
+  }
+  const connectionById = new Map(connections.map((connection) => [connection.id, connection]));
 
-  const idpColumns: ColumnsType<FederationIdp> = [
+  // 只为没有引用的身份源生成待完善行。各类资源使用各自的 ID。
+  const referencesReady = connectionsQuery.isSuccess && connectionsQuery.fetchStatus === 'idle';
+  const rows: IdentityRow[] = [
+    ...connections.map((connection): IdentityRow => {
+      const linked = linkedSourceByConnection.get(connection.id) ?? null;
+      return {
+        key: `login-${connection.id}`,
+        kind: 'login',
+        purpose: linked ? 'mixed' : 'login',
+        connection,
+        linkedSource: linked,
+      };
+    }),
+    ...directories.map((source): IdentityRow => ({
+      key: `directory-${source.id}`,
+      kind: 'directory',
+      purpose: source.connectionId != null ? 'mixed' : 'directory',
+      source,
+    })),
+    ...idps.filter((idp) => referencesReady && !connectionCountBySource.has(idp.id))
+      .map((idp): IdentityRow => ({ key: `idp-${idp.id}`, kind: 'idp', idp })),
+  ];
+
+  const directoryOnly = section === 'directories';
+  const idpRows: IdentityRow[] = idps.map((idp): IdentityRow => ({
+    key: `idp-${idp.id}`,
+    kind: 'idp',
+    idp,
+  }));
+  const visibleRows = !section
+    ? rows
+    : showIdpsOnly
+      ? idpRows
+      : rows.filter(row => row.kind === (directoryOnly ? 'directory' : 'login'));
+  const purposeLabel = (purpose: ConfiguredPurpose): string => {
+    if (purpose === 'mixed') return t('ssoPurposeMixed');
+    return purpose === 'login' ? t('ssoPurposeLogin') : t('ssoPurposeDirectory');
+  };
+
+  const sourceTypeLabel = (sourceType: string | null | undefined): string => {
+    const key = sourceType ? SOURCE_TYPE_KEYS[sourceType.toUpperCase()] : undefined;
+    return key ? t(key) : (sourceType || t('ssoTypeUnknown'));
+  };
+
+  const openConnectionEditor = (connection: FederationConnection | 'new') => {
+    setConnectionTouched([]);
+    setConnectionEditor(connection);
+  };
+
+  const loginStatusLabel = (connection: FederationConnection): string => {
+    const idp = idpById.get(connection.idpId);
+    if (idp && idp.enabled !== 1) return t('ssoIdpDisabledStatus');
+    if (connection.enabled !== 1) return t('ssoStatusDisabled');
+    if (!idp) return t('ssoIdpStatusUnknown');
+    return t('ssoStatusEnabled');
+  };
+
+  const identityColumns: ColumnsType<IdentityRow> = [
     {
-      title: t('ssoIdpName'),
-      dataIndex: 'name',
-      align: 'left',
+      title: t('ssoIdentityName'),
+      key: 'name',
+      align: 'center',
       ellipsis: true,
-      render: (name: string) => <span className="sso-strong">{name}</span>,
+      render: (_, row) => {
+        if (row.kind === 'login') {
+          return (
+            <div className="sso-stacked">
+              <span className="sso-strong">{row.connection.name}</span>
+              <span className="sso-dim">
+                {t('ssoOriginConnection', {
+                  origin: idpById.get(row.connection.idpId)?.name || row.connection.idpName || t('ssoValueMissing'),
+                  id: row.connection.id,
+                })}
+              </span>
+            </div>
+          );
+        }
+        const name = row.kind === 'idp' ? row.idp.name : row.source.name;
+        const origin = row.kind === 'idp'
+          ? t('ssoOriginIdp', { id: row.idp.id })
+          : t('ssoOriginDirectory', { id: row.source.id });
+        return (
+          <div className="sso-stacked">
+            <span className="sso-strong">{name}</span>
+            <span className="sso-dim">{origin}</span>
+          </div>
+        );
+      },
     },
     {
-      title: t('ssoIdpDescription'),
-      dataIndex: 'description',
-      align: 'left',
-      ellipsis: true,
-      render: (description: string | null) => (
-        <span className="sso-dim">{description || t('ssoValueMissing')}</span>
-      ),
+      title: t('ssoPurpose'),
+      key: 'purpose',
+      align: 'center',
+      width: 138,
+      render: (_, row) => row.kind === 'idp'
+        ? <span className="sso-dim">{t('ssoValueMissing')}</span>
+        : <Tag color={row.purpose === 'mixed' ? 'gold' : undefined}>{purposeLabel(row.purpose)}</Tag>,
     },
     {
-      title: t('ssoIdpConnections'),
-      key: 'connections',
-      width: 110,
-      render: (_, idp) => t('ssoCountTag', { count: connectionCountBySource.get(idp.id) ?? 0 }),
+      title: t('ssoType'),
+      key: 'type',
+      align: 'center',
+      width: 112,
+      render: (_, row) => {
+        if (row.kind === 'idp') return <span className="sso-dim">{t('ssoValueMissing')}</span>;
+        if (row.kind === 'login') {
+          const protocol = row.connection.protocol;
+          const label = protocol === 'SAML2'
+            ? t('ssoProtocolSaml')
+            : protocol === 'OIDC'
+              ? t('ssoProtocolOidc')
+              : (protocol || t('ssoTypeUnknown'));
+          return <Tag color={protocol === 'OIDC' ? 'blue' : undefined}>{label}</Tag>;
+        }
+        return <Tag>{sourceTypeLabel(row.source.sourceType)}</Tag>;
+      },
     },
     {
-      title: t('ssoIdpStatus'),
+      title: t('ssoStatus'),
       key: 'status',
-      width: 170,
-      render: (_, idp) => {
-        const switchingOff = idp.enabled === 1;
-        const impact = connectionCountBySource.get(idp.id) ?? 0;
-        const requiresConfirm = switchingOff && impact > 0;
+      align: 'center',
+      className: 'sso-status-column',
+      width: 180,
+      render: (_, row) => {
+        if (row.kind === 'idp') return <Tag color="gold">{t('ssoIdentityPending')}</Tag>;
+        if (row.kind === 'login') {
+          const connection = row.connection;
+          const switchingOff = connection.enabled === 1;
+          const parentEnabled = idpById.get(connection.idpId)?.enabled === 1;
+          const needsVerification = connection.verificationRequired === 1
+            && connection.testedVersion !== connection.authenticationVersion;
+          const requiresConfirm = switchingOff && (connection.defaultLogin || row.linkedSource != null);
+          const switchControl = (
+            <Switch
+              size="small"
+              aria-label={t('ssoToggleConnectionAria', { name: connection.name })}
+              checked={switchingOff}
+              disabled={busyKey === `connection-${connection.id}` || (!switchingOff && needsVerification)}
+              onChange={() => {
+                if (!requiresConfirm) void toggleConnection(connection);
+              }}
+            />
+          );
+          return (
+            <span className="sso-cell">
+              {requiresConfirm ? (
+                <Popconfirm
+                  title={t('ssoDisableConnectionConfirm', { name: connection.name })}
+                  description={connection.defaultLogin
+                    ? t('ssoDisableConnectionDefaultImpact')
+                    : t('ssoDisableConnectionSyncImpact')}
+                  okText={t('ssoConfirmDisable')}
+                  cancelText={t('cancel')}
+                  onConfirm={() => { void toggleConnection(connection); }}
+                >
+                  {switchControl}
+                </Popconfirm>
+              ) : switchControl}
+              <Tag color={switchingOff && parentEnabled ? 'green' : undefined} className={switchingOff && parentEnabled ? undefined : 'aw-tag-gray'}>
+                {loginStatusLabel(connection)}
+              </Tag>
+            </span>
+          );
+        }
+        const source = row.source;
+        const switchingOff = source.enabled === 1;
         const switchControl = (
           <Switch
             size="small"
-            aria-label={t('ssoToggleIdpAria', { name: idp.name })}
+            aria-label={t('ssoToggleDirectoryAria', { name: source.name })}
             checked={switchingOff}
-            disabled={busyKey === `idp-${idp.id}`}
-            // 需要二次确认时，点击只负责打开确认气泡，真正的停用由 onConfirm 执行。
+            disabled={busyKey === `directory-${source.id}`}
             onChange={() => {
-              if (!requiresConfirm) void toggleIdp(idp);
+              if (!switchingOff) void toggleDirectory(source);
             }}
           />
         );
         return (
           <span className="sso-cell">
-            {requiresConfirm ? (
+            {switchingOff ? (
               <Popconfirm
-                title={t('ssoDisableIdpConfirm', { name: idp.name })}
-                description={t('ssoDisableIdpImpact', { connections: impact })}
-                okText={t('ssoConfirmDisable')}
+                title={t('ssoDisableDirectoryConfirm', { name: source.name })}
+                description={t('ssoDisableDirectoryImpact')}
+                okText={t('ssoConfirmPause')}
                 cancelText={t('cancel')}
-                onConfirm={() => { void toggleIdp(idp); }}
+                onConfirm={() => { void toggleDirectory(source); }}
               >
                 {switchControl}
               </Popconfirm>
@@ -404,289 +784,180 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
       },
     },
     {
-      title: t('actions'),
-      key: 'actions',
-      width: 90,
-      render: (_, idp) => (
-        <span className="sso-actions">
-          <Button type="link" size="small" onClick={() => setIdpEditor(idp)}>
-            {t('ssoEditIdp')}
-          </Button>
-        </span>
-      ),
-    },
-  ];
-
-  const connectionColumns: ColumnsType<FederationConnection> = [
-    {
-      title: t('ssoConnectionName'),
-      dataIndex: 'name',
-      align: 'left',
-      ellipsis: true,
-      render: (name: string) => <span className="sso-strong">{name}</span>,
-    },
-    {
-      title: t('ssoIdpColumn'),
-      dataIndex: 'idpName',
-      align: 'left',
-      ellipsis: true,
-      render: (idpName: string | null) => idpName || t('ssoValueMissing'),
-    },
-    {
       title: t('ssoDefaultLogin'),
       key: 'defaultLogin',
-      width: 110,
-      render: (_, connection) => {
-        const usable = connection.enabled === 1 && enabledIdpIds.has(connection.idpId);
+      hidden: directoryOnly,
+      align: 'center',
+      width: 128,
+      render: (_, row) => {
+        if (row.kind !== 'login') return <span className="sso-dim">{t('ssoValueMissing')}</span>;
+        const connection = row.connection;
+        const usable = connection.enabled === 1 && idpById.get(connection.idpId)?.enabled === 1;
         return (
-          <Switch
-            size="small"
-            aria-label={t('ssoDefaultLoginAria', { name: connection.name })}
-            checked={connection.defaultLogin}
-            disabled={!usable || busyKey === `default-${connection.id}`}
-            onChange={() => void toggleDefaultLogin(connection)}
-          />
+          <span className="sso-cell">
+            <Switch
+              size="small"
+              aria-label={t('ssoDefaultLoginAria', { name: connection.name })}
+              checked={connection.defaultLogin}
+              disabled={!usable || connection.protocol === 'LDAP' || connection.protocol === 'AD' || busyKey === `default-${connection.id}`}
+              onChange={() => void toggleDefaultLogin(connection)}
+            />
+            {connection.defaultLogin && <Tag color="blue">{t('ssoDefaultLogin')}</Tag>}
+          </span>
         );
       },
     },
     {
-      title: t('ssoProtocol'),
-      dataIndex: 'protocol',
-      width: 110,
-      render: (protocol: string) => {
-        const label = protocol === 'SAML2' ? t('ssoProtocolSaml') : t('ssoProtocolOidc');
-        return <Tag color={protocol === 'SAML2' ? undefined : 'blue'}>{label}</Tag>;
-      },
-    },
-    {
-      title: t('ssoConnectionStatus'),
-      key: 'status',
-      width: 170,
-      render: (_, connection) => (
-        <span className="sso-cell">
-          <Switch
-            size="small"
-            aria-label={t('ssoToggleConnectionAria', { name: connection.name })}
-            checked={connection.enabled === 1}
-            disabled={busyKey === `connection-${connection.id}`}
-            onChange={() => void toggleConnection(connection)}
-          />
-          <Tag color={connection.enabled === 1 ? 'green' : undefined} className={connection.enabled === 1 ? undefined : 'aw-tag-gray'}>
-            {connection.enabled === 1 ? t('ssoStatusEnabled') : t('ssoStatusDisabled')}
-          </Tag>
-        </span>
-      ),
-    },
-    {
       title: t('actions'),
+      align: 'center',
       key: 'actions',
-      width: 176,
-      render: (_, connection) => (
-        <span className="sso-actions">
-          <Button type="link" size="small" onClick={() => setConnectionEditor(connection)}>
-            {t('ssoConfigure')}
-          </Button>
-          <Button type="link" size="small" onClick={() => setCallbackTarget(connection)}>
-            {t('ssoCallbackInfo')}
-          </Button>
-        </span>
-      ),
+      width: 242,
+      render: (_, row) => {
+        if (row.kind === 'idp') {
+          const { idp } = row;
+          const busy = busyKey === `idp-${idp.id}`;
+          const path = idpSetupPath(idp.id);
+          return (
+            <span className="sso-actions">
+              <Button type="link" size="small" href={path} disabled={busy} onClick={(event) => {
+                event.preventDefault();
+                navigate(path);
+              }}>
+                {t('ssoContinueIdentity')}
+              </Button>
+              <Button type="link" size="small" disabled={busy} onClick={() => setIdpEditor(idp)}>
+                {t('ssoSourceSettings')}
+              </Button>
+              <Button type="link" size="small" danger disabled={busy} onClick={() => requestDeleteIdp(idp)}>
+                {t('ssoDeleteIdp')}
+              </Button>
+            </span>
+          );
+        }
+        const editable = row.kind === 'directory'
+          || ['OIDC', 'SAML2', 'DINGTALK', 'FEISHU', 'WECOM', 'OAUTH2', 'CAS', 'LDAP', 'AD'].includes(row.connection.protocol);
+        const legacyConnection = row.kind === 'login' && isSupportedProtocol(row.connection.protocol) ? row.connection : null;
+        const idp = row.kind === 'login' ? idpById.get(row.connection.idpId) : undefined;
+        const deleting = isLoginRow(row) && busyKey === deleteBusyKey(row.connection.id);
+        return (
+          <span className="sso-actions">
+            <Button type="link" size="small" onClick={() => setDetailRow(row)}>
+              {t('ssoView')}
+            </Button>
+            {editable && (
+              <Button
+                type="link"
+                size="small"
+                onClick={() => {
+                  if (row.kind === 'login') openWizard('login', row.connection.id);
+                  else openWizard('directory', row.source.id);
+                }}
+              >
+                {t('ssoConfigure')}
+              </Button>
+            )}
+            {legacyConnection && <Button type="link" size="small" onClick={() => openConnectionEditor(legacyConnection)}>{t('ssoLegacyEdit')}</Button>}
+            {idp && (
+              <Button type="link" size="small" disabled={busyKey === `idp-${idp.id}`} onClick={() => setIdpEditor(idp)}>
+                {t('ssoSourceSettings')}
+              </Button>
+            )}
+            {isLoginRow(row) && (
+              <Tooltip
+                title={row.linkedSource
+                  ? t('ssoDeleteConnectionLinkedHint', { name: row.linkedSource.name })
+                  : undefined}
+              >
+                {/* 禁用按钮不派发鼠标事件，由外层 span 承载 tooltip */}
+                <span>
+                  <Button
+                    type="link"
+                    size="small"
+                    danger
+                    disabled={row.linkedSource != null || deleting}
+                    onClick={() => requestDeleteConnection(row.connection)}
+                  >
+                    {t('ssoDeleteConnection')}
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+          </span>
+        );
+      },
     },
   ];
 
   const connectionEditorValue = connectionEditor === 'new' ? null : connectionEditor;
-  const idpEditorValue = idpEditor === 'new' ? null : idpEditor;
-  const platformName = branding?.platformName?.trim() || t('ssoPlatformNameFallback');
-  const callbackUrl = callbackTarget
-    ? federationCallbackUrl(callbackTarget.id, callbackTarget.protocol, platformBaseUrl)
-    : '';
-  const callbackHint = callbackTarget
-    ? (callbackTarget.protocol === 'SAML2' ? t('ssoSamlCallbackHint') : t('ssoOidcCallbackHint'))
-    : '';
+  const currentIdp = idpEditor ? idpById.get(idpEditor.id) : undefined;
 
   return (
     <div className="aw-sso-panel">
-      <NoticeTip kind="info" title={t('ssoHint')} style={{ marginBottom: 12 }} />
-
+      <div className="sso-toolbar">
+        <Button href="/workspaces/branding/login-config" onClick={(event) => { event.preventDefault(); navigate('/workspaces/branding/login-config'); }}>
+          {t('ssoLoginConfiguration')}
+        </Button>
+        <Button type="primary" href="/workspaces/branding/identity-config" onClick={(event) => { event.preventDefault(); navigate('/workspaces/branding/identity-config'); }}>
+          {t('ssoCreateIdentity')}
+        </Button>
+      </div>
       <Card
         className="aw-platform-message-card"
-        style={{ marginBottom: 12 }}
         title={(
           <div className="aw-config-card-title">
-            <span>{t('ssoRegistrationSection')}</span>
+            <span>{showIdpsOnly ? t('ssoIdpSection') : directoryOnly ? t('mobile.directories') : section ? t('mobile.connections') : t('ssoConfiguredSection')}</span>
             <div className="aw-config-tags">
-              <Tag color={registrationEnabled ? 'green' : undefined} className={registrationEnabled ? undefined : 'aw-tag-gray'}>
-                {registrationEnabled ? t('ssoRegistrationOn') : t('ssoRegistrationOff')}
-              </Tag>
+              <Tag className="aw-tag-gray">{t('ssoCountTag', { count: visibleRows.length })}</Tag>
             </div>
           </div>
         )}
-      >
-        <div className="sso-toggle-row">
-          <Switch
-            size="small"
-            aria-label={t('ssoRegistrationToggleAria')}
-            checked={registrationEnabled}
-            disabled={busyKey === 'registration'}
-            onChange={(checked) => void toggleRegistration(checked)}
-          />
-          <div className="sso-toggle-copy">
-            <b>{t('ssoRegistrationLabel')}</b>
-            <p>{t('ssoRegistrationHint')}</p>
-          </div>
-        </div>
-      </Card>
-
-      <Card
-        className="aw-platform-message-card"
-        style={{ marginBottom: 12 }}
-        title={(
-          <div className="aw-config-card-title">
-            <span>{t('ssoIdpSection')}</span>
-            <div className="aw-config-tags">
-              <Tag className="aw-tag-gray">{t('ssoCountTag', { count: idps.length })}</Tag>
-            </div>
-          </div>
-        )}
-        extra={idps.length > 0 ? (
-          <Button type="primary" className="sso-head-action" onClick={() => setIdpEditor('new')}>
-            {t('ssoAddIdp')}
-          </Button>
-        ) : undefined}
       >
         <div className="sso-table-scroll">
-          <Table<FederationIdp>
+          <Table<IdentityRow>
             className="sso-table"
-            rowKey="id"
+            rowKey="key"
             size="small"
-            columns={idpColumns}
-            dataSource={idps}
-            loading={idpsQuery.isLoading}
+            columns={identityColumns}
+            dataSource={visibleRows}
+            loading={idpsQuery.isLoading || !referencesReady || directoriesQuery.isLoading}
             pagination={false}
             locale={{
-              emptyText: (
+              emptyText: showIdpsOnly ? (
                 <div className="sso-empty">
-                  <b>{t('ssoEmptyIdpsTitle')}</b>
-                  <p>{t('ssoEmptyIdpsHint')}</p>
-                  <Button size="small" type="primary" onClick={() => setIdpEditor('new')}>
-                    {t('ssoAddIdp')}
-                  </Button>
+                  <b>{t('ssoEmptyIdps')}</b>
+                  <p>{t('ssoEmptyConfiguredHint')}</p>
+                </div>
+              ) : directoryOnly ? (
+                <div className="sso-empty">
+                  <b>{t('mobile.noDirectories')}</b>
+                  <p>{t('mobile.setupDirectory')}</p>
+                </div>
+              ) : (
+                <div className="sso-empty">
+                  <b>{section ? t('ssoEmptyConnectionsTitle') : t('ssoEmptyConfiguredTitle')}</b>
+                  <p>{t('ssoEmptyConfiguredHint')}</p>
                 </div>
               ),
             }}
           />
         </div>
-        <p className="sso-hint">{t('ssoIdpDisableHint')}</p>
+        {!directoryOnly && <p className="sso-hint">{t('ssoConnectionDisableHint')}</p>}
       </Card>
 
-      <Card
-        className="aw-platform-message-card"
-        style={{ marginBottom: 12 }}
-        title={(
-          <div className="aw-config-card-title">
-            <span>{t('ssoConnectionsSection')}</span>
-            <div className="aw-config-tags">
-              <Tag className="aw-tag-gray">{t('ssoCountTag', { count: connections.length })}</Tag>
-            </div>
-          </div>
-        )}
-        extra={connections.length > 0 ? (
-          <Tooltip title={idps.length === 0 ? t('ssoNoIdpsHint') : undefined}>
-            <span>
-              <Button
-                type="primary"
-                className="sso-head-action"
-                disabled={idps.length === 0}
-                onClick={() => setConnectionEditor('new')}
-              >
-                {t('ssoAddConnection')}
-              </Button>
-            </span>
-          </Tooltip>
-        ) : undefined}
-      >
-        <p className="sso-hint sso-hint-tight">{t('ssoConnectionHint')}</p>
-        <div className="sso-table-scroll">
-          <Table<FederationConnection>
-            className="sso-table"
-            rowKey="id"
-            size="small"
-            columns={connectionColumns}
-            dataSource={connections}
-            loading={connectionsQuery.isLoading}
-            pagination={false}
-            locale={{
-              emptyText: (
-                <div className="sso-empty">
-                  <b>{t('ssoEmptyConnectionsTitle')}</b>
-                  <p>{t('ssoEmptyConnectionsHint')}</p>
-                  <Tooltip title={idps.length === 0 ? t('ssoNoIdpsHint') : undefined}>
-                    <span>
-                      <Button
-                        size="small"
-                        disabled={idps.length === 0}
-                        onClick={() => setConnectionEditor('new')}
-                      >
-                        {t('ssoAddConnection')}
-                      </Button>
-                    </span>
-                  </Tooltip>
-                </div>
-              ),
-            }}
-          />
-        </div>
-        <p className="sso-hint">{t('ssoConnectionDisableHint')}</p>
-      </Card>
-
-      <Card
-        className="aw-platform-message-card"
-        title={(
-          <div className="aw-config-card-title">
-            <span>{t('ssoPreviewTitle')}</span>
-            <div className="aw-config-tags">
-              <Tag className="aw-tag-gray">{t('ssoPreviewTag')}</Tag>
-            </div>
-          </div>
-        )}
-      >
-        <p className="sso-hint sso-hint-tight">{t('ssoPreviewHint')}</p>
-        <div className="sso-preview-frame">
-          <div className="sso-preview-card">
-            <h4>{t('ssoPreviewCardTitle', { name: platformName })}</h4>
-            <p className="sso-preview-sub">{t('ssoPreviewCardSub', { name: platformName })}</p>
-            {loginEntries.length > 0 && (
-              <>
-                <div className="sso-preview-sso-list">
-                  {loginEntries.map((connection) => (
-                    <button key={connection.id} type="button" className="sso-preview-sso-btn" disabled>
-                      {t('ssoPreviewLoginWith', { name: connection.name })}
-                    </button>
-                  ))}
-                </div>
-                <div className="sso-preview-divider">{t('ssoPreviewOr')}</div>
-                <p className="sso-preview-local">{t('ssoPreviewLocalLabel', { name: platformName })}</p>
-              </>
-            )}
-            <div className="sso-preview-form">
-              <input className="sso-preview-input" placeholder={t('ssoPreviewUsername')} disabled />
-              <input className="sso-preview-input" type="password" placeholder={t('ssoPreviewPassword')} disabled />
-              <button type="button" className="sso-preview-login" disabled>{t('ssoPreviewLogin')}</button>
-            </div>
-          </div>
-        </div>
-        <p className="sso-hint">
-          {loginEntries.length === 0 ? t('ssoPreviewEmpty') : t('ssoPreviewNote')}
-        </p>
-      </Card>
-
-      <SsoIdpModal
-        open={idpEditor !== null}
-        idp={idpEditorValue}
-        saving={savingIdp}
-        onCancel={() => setIdpEditor(null)}
-        onSubmit={(values) => void handleIdpSubmit(values)}
-      />
+      {idpEditor && currentIdp && (
+        <SsoIdpModal
+          key={idpEditor.id}
+          initialIdp={idpEditor}
+          idp={currentIdp}
+          connectionCount={connectionCountBySource.get(currentIdp.id) ?? 0}
+          saving={savingIdp}
+          toggling={!referencesReady || busyKey === `idp-${currentIdp.id}`}
+          onToggle={() => void toggleIdp(currentIdp)}
+          onCreateConnection={() => navigate(idpSetupPath(currentIdp.id))}
+          onCancel={() => setIdpEditor(null)}
+          onSubmit={(values) => void handleIdpSubmit(values)}
+        />
+      )}
 
       <SsoConnectionModal
         open={connectionEditor !== null}
@@ -694,66 +965,102 @@ export function SsoConfigPanel({ branding }: { branding?: PlatformBranding | nul
         idps={idps}
         channelProvider={channelProvider}
         saving={savingConnection}
-        onCancel={() => setConnectionEditor(null)}
+        onValuesChange={(keys) => setConnectionTouched((prev) => Array.from(new Set([...prev, ...keys])))}
+        onCancel={() => {
+          setConnectionEditor(null);
+          setConnectionTouched([]);
+        }}
         onSubmit={(values) => void handleConnectionSubmit(values)}
       />
 
-      <Modal
-        open={callbackTarget !== null}
-        title={t('ssoCallbackTitle')}
-        width={520}
-        className="sso-modal"
-        footer={<Button onClick={() => setCallbackTarget(null)}>{t('ssoCallbackClose')}</Button>}
-        onCancel={() => setCallbackTarget(null)}
-      >
-        {callbackTarget && (
-          <>
-            <b className="sso-callback-name">{callbackTarget.name}</b>
-            <div className="sso-code-line">
-              <code>{callbackUrl}</code>
-              <Typography.Text copyable={{ text: callbackUrl }} aria-label={t('ssoCopyCallback')} />
-            </div>
-            <p className="sso-hint">{callbackHint}</p>
-            <p className="sso-hint">{t('ssoCallbackDeployHint')}</p>
-          </>
-        )}
-      </Modal>
+      <SsoDirectoryModal
+        open={directoryEditor !== null}
+        source={directoryEditor}
+        connections={connections}
+        saving={savingDirectory}
+        onCancel={() => setDirectoryEditor(null)}
+        onSubmit={(values) => void handleDirectorySubmit(values)}
+      />
+
+      <ConnectionDetailModal
+        row={detailRow && detailRow.kind === 'login' ? detailRow : null}
+        purposeLabel={purposeLabel}
+        statusLabel={loginStatusLabel}
+        platformBaseUrl={platformBaseUrl}
+        onClose={() => setDetailRow(null)}
+      />
+
+      <DirectoryDetailModal
+        source={detailRow && detailRow.kind === 'directory' ? detailRow.source : null}
+        connection={detailRow && detailRow.kind === 'directory' && detailRow.source.connectionId != null
+          ? (connectionById.get(detailRow.source.connectionId) ?? null)
+          : null}
+        onClose={() => setDetailRow(null)}
+      />
     </div>
   );
 }
 
 interface SsoIdpModalProps {
-  open: boolean;
-  idp: FederationIdp | null;
+  initialIdp: FederationIdp;
+  idp: FederationIdp;
+  connectionCount: number;
   saving: boolean;
+  toggling: boolean;
+  onToggle: () => void;
+  onCreateConnection: () => void;
   onCancel: () => void;
   onSubmit: (values: IdpFormValues) => void;
 }
 
-function SsoIdpModal({ open, idp, saving, onCancel, onSubmit }: SsoIdpModalProps) {
+function SsoIdpModal({
+  initialIdp,
+  idp,
+  connectionCount,
+  saving,
+  toggling,
+  onToggle,
+  onCreateConnection,
+  onCancel,
+  onSubmit,
+}: SsoIdpModalProps) {
   const { t } = useTranslation('platform');
   const [form] = Form.useForm<IdpFormValues>();
-
-  useEffect(() => {
-    if (!open) return;
-    form.resetFields();
-    form.setFieldsValue({ name: idp?.name ?? '', description: idp?.description ?? '' });
-  }, [open, idp, form]);
+  const statusHintId = useId();
+  const enabled = idp.enabled === 1;
+  const confirmDisable = enabled && connectionCount > 0;
+  const switchControl = (
+    <Switch
+      size="small"
+      aria-label={t('ssoToggleIdpAria', { name: idp.name })}
+      aria-describedby={statusHintId}
+      checked={enabled}
+      disabled={saving || toggling}
+      onChange={() => {
+        if (!confirmDisable) onToggle();
+      }}
+    />
+  );
 
   return (
     <Modal
-      open={open}
-      title={idp ? t('ssoEditIdpTitle') : t('ssoAddIdp')}
+      open
+      title={t('ssoSourceSettings')}
       okText={t('ssoSaveIdp')}
       cancelText={t('cancel')}
       confirmLoading={saving}
+      okButtonProps={{ disabled: toggling }}
       onOk={() => form.submit()}
       onCancel={onCancel}
       width={520}
       className="sso-modal"
-      destroyOnClose
     >
-      <Form form={form} layout="vertical" preserve={false} onFinish={onSubmit}>
+      <Form
+        form={form}
+        layout="vertical"
+        initialValues={{ name: initialIdp.name, description: initialIdp.description ?? '' }}
+        onFinish={onSubmit}
+      >
         <Form.Item
           label={t('ssoIdpName')}
           name="name"
@@ -765,6 +1072,108 @@ function SsoIdpModal({ open, idp, saving, onCancel, onSubmit }: SsoIdpModalProps
           <Input.TextArea rows={3} maxLength={512} placeholder={t('ssoIdpDescriptionPlaceholder')} />
         </Form.Item>
       </Form>
+      <div className="sso-switch-row">
+        <div className="sso-switch-copy">
+          <b>{t('ssoSourceEnabled')}</b>
+          <p id={statusHintId}>{t('ssoSourceStatusImmediate')}</p>
+          {connectionCount > 0 && <p>{t('ssoSourceSettingsImpact', { count: connectionCount })}</p>}
+        </div>
+        {confirmDisable ? (
+          <Popconfirm
+            title={t('ssoDisableIdpConfirm', { name: idp.name })}
+            description={(
+              <>
+                <div>{t('ssoDisableIdpImpact', { connections: connectionCount })}</div>
+                <div>{t('ssoSourceDefaultLoginImpact')}</div>
+              </>
+            )}
+            okText={t('ssoConfirmDisable')}
+            cancelText={t('cancel')}
+            onConfirm={onToggle}
+          >
+            {switchControl}
+          </Popconfirm>
+        ) : switchControl}
+      </div>
+      {connectionCount > 0 && (
+        <Button type="link" size="small" href={idpSetupPath(idp.id)} disabled={saving || toggling} onClick={(event) => {
+          event.preventDefault();
+          onCreateConnection();
+        }}>
+          {t('ssoCreateLinkedIdentity')}
+        </Button>
+      )}
+    </Modal>
+  );
+}
+
+interface SsoDirectoryModalProps {
+  open: boolean;
+  source: DirectorySource | null;
+  connections: FederationConnection[];
+  saving: boolean;
+  onCancel: () => void;
+  onSubmit: (values: DirectoryFormValues) => void;
+}
+
+function SsoDirectoryModal({ open, source, connections, saving, onCancel, onSubmit }: SsoDirectoryModalProps) {
+  const { t } = useTranslation('platform');
+  const [form] = Form.useForm<DirectoryFormValues>();
+
+  useEffect(() => {
+    if (!open) return;
+    form.resetFields();
+    form.setFieldsValue({
+      name: source?.name ?? '',
+      enabled: source?.enabled === 1,
+      connectionId: source?.connectionId ?? null,
+    });
+  }, [open, source, form]);
+
+  const connectionOptions = connections.map((connection) => ({
+    value: connection.id,
+    label: t('ssoConnectionOption', { id: connection.id, name: connection.name }),
+  }));
+
+  return (
+    <Modal
+      open={open}
+      title={t('ssoEditDirectoryTitle')}
+      okText={t('ssoSaveDirectory')}
+      cancelText={t('cancel')}
+      confirmLoading={saving}
+      onOk={() => form.submit()}
+      onCancel={onCancel}
+      width={560}
+      className="sso-modal"
+      destroyOnClose
+    >
+      <Form form={form} layout="vertical" preserve={false} onFinish={onSubmit}>
+        <Form.Item
+          label={t('ssoDirectoryName')}
+          name="name"
+          rules={[{ required: true, whitespace: true, message: t('ssoDirectoryNameRequired') }]}
+        >
+          <Input maxLength={128} placeholder={t('ssoDirectoryNamePlaceholder')} />
+        </Form.Item>
+        <div className="sso-switch-row">
+          <div className="sso-switch-copy">
+            <b>{t('ssoDirectoryEnabled')}</b>
+            <p>{t('ssoDirectoryEnabledHint')}</p>
+          </div>
+          <Form.Item name="enabled" valuePropName="checked" noStyle>
+            <Switch size="small" aria-label={t('ssoDirectoryEnabled')} />
+          </Form.Item>
+        </div>
+        <Form.Item
+          label={t('ssoLinkedConnection')}
+          name="connectionId"
+          extra={t('ssoLinkedConnectionHint')}
+        >
+          <Select allowClear options={connectionOptions} placeholder={t('ssoNotLinked')} />
+        </Form.Item>
+        <p className="sso-hint">{t('ssoDirectorySecretLockedHint')}</p>
+      </Form>
     </Modal>
   );
 }
@@ -775,6 +1184,7 @@ interface SsoConnectionModalProps {
   idps: FederationIdp[];
   channelProvider: string | null;
   saving: boolean;
+  onValuesChange: (keys: string[]) => void;
   onCancel: () => void;
   onSubmit: (values: ConnectionFormValues) => void;
 }
@@ -785,6 +1195,7 @@ function SsoConnectionModal({
   idps,
   channelProvider,
   saving,
+  onValuesChange,
   onCancel,
   onSubmit,
 }: SsoConnectionModalProps) {
@@ -799,7 +1210,8 @@ function SsoConnectionModal({
     if (!open) return;
     form.resetFields();
     if (connection) {
-      const nextProtocol = normalizeProtocol(connection.protocol);
+      // 未知协议不会进入编辑态（列表只对 OIDC/SAML2 提供编辑），这里仍保留原值展示语义。
+      const nextProtocol: FederationProtocol = connection.protocol === 'OIDC' ? 'OIDC' : 'SAML2';
       setProtocol(nextProtocol);
       form.setFieldsValue({
         idpId: connection.idpId,
@@ -872,7 +1284,13 @@ function SsoConnectionModal({
       className="sso-modal"
       destroyOnClose
     >
-      <Form form={form} layout="vertical" preserve={false} onFinish={onSubmit}>
+      <Form
+        form={form}
+        layout="vertical"
+        preserve={false}
+        onValuesChange={(changed) => onValuesChange(Object.keys(changed))}
+        onFinish={onSubmit}
+      >
         <SectionTitle>{t('ssoBasicInfo')}</SectionTitle>
         <div className="sso-form-grid">
           <Form.Item
@@ -1080,6 +1498,185 @@ function SsoConnectionModal({
         {!editing && <p className="sso-hint">{t('ssoNewConnectionDisabledHint')}</p>}
         {editing && <p className="sso-hint">{t('ssoEditLockedHint')}</p>}
       </Form>
+    </Modal>
+  );
+}
+
+interface ConnectionDetailModalProps {
+  row: Extract<IdentityRow, { kind: 'login' }> | null;
+  purposeLabel: (purpose: ConfiguredPurpose) => string;
+  statusLabel: (connection: FederationConnection) => string;
+  platformBaseUrl: string;
+  onClose: () => void;
+}
+
+function ConnectionDetailModal({ row, purposeLabel, statusLabel, platformBaseUrl, onClose }: ConnectionDetailModalProps) {
+  const { t } = useTranslation('platform');
+  const connection = row?.connection ?? null;
+  const callbackUrl = connection
+    ? federationCallbackUrl(connection.id, connection.protocol, platformBaseUrl)
+    : '';
+  const callbackHint = connection
+    ? (connection.protocol === 'SAML2' ? t('ssoSamlCallbackHint') : t('ssoOidcCallbackHint'))
+    : '';
+
+  const items = connection ? [
+    { key: 'name', label: t('ssoConnectionName'), children: connection.name },
+    { key: 'id', label: t('ssoConnectionIdLabel'), children: `#${connection.id}` },
+    { key: 'purpose', label: t('ssoPurpose'), children: purposeLabel(row?.purpose ?? 'login') },
+    {
+      key: 'protocol',
+      label: t('ssoProtocol'),
+      children: connection.protocol === 'SAML2'
+        ? t('ssoProtocolSaml')
+        : connection.protocol === 'OIDC'
+          ? t('ssoProtocolOidc')
+          : connection.protocol,
+    },
+    { key: 'status', label: t('ssoStatus'), children: statusLabel(connection) },
+    { key: 'idp', label: t('ssoIdp'), children: connection.idpName || t('ssoValueMissing') },
+    { key: 'issuer', label: t('ssoIssuer'), children: connection.issuer || t('ssoValueMissing') },
+    ...(connection.protocol === 'OIDC' ? [
+      { key: 'authorize', label: t('ssoOidcAuthorizeUrl'), children: connection.oidcAuthorizeUrl || t('ssoValueMissing') },
+      { key: 'token', label: t('ssoOidcTokenUrl'), children: connection.oidcTokenUrl || t('ssoValueMissing') },
+      { key: 'jwks', label: t('ssoOidcJwksUrl'), children: connection.oidcJwksUrl || t('ssoValueMissing') },
+      { key: 'clientId', label: t('ssoClientId'), children: connection.clientId || t('ssoValueMissing') },
+      {
+        key: 'clientSecret',
+        label: t('ssoClientSecret'),
+        children: connection.clientSecretConfigured
+          ? t('ssoDirectoryCredentialConfigured', { hint: '' })
+          : t('ssoDirectoryCredentialMissing'),
+      },
+      { key: 'scopes', label: t('ssoScopes'), children: connection.scopes || t('ssoValueMissing') },
+      { key: 'tenants', label: t('ssoAllowedTenants'), children: connection.allowedTenants || t('ssoValueMissing') },
+    ] : [
+      { key: 'samlUrl', label: t('ssoSamlSsoUrl'), children: connection.samlSsoUrl || t('ssoValueMissing') },
+      { key: 'samlCert', label: t('ssoSamlCert'), children: connection.samlCert || t('ssoValueMissing') },
+    ]),
+    {
+      key: 'callback',
+      label: t('ssoCallbackTitle'),
+      children: (
+        <span className="sso-code-line">
+          <code>{callbackUrl}</code>
+          <Typography.Text copyable={{ text: callbackUrl }} aria-label={t('ssoCopyCallback')} />
+        </span>
+      ),
+    },
+    { key: 'subject', label: t('ssoSubjectClaim'), children: connection.subjectClaim || t('ssoValueMissing') },
+    { key: 'nameClaim', label: t('ssoNameClaim'), children: connection.nameClaim || t('ssoValueMissing') },
+    { key: 'email', label: t('ssoEmailClaim'), children: connection.emailClaim || t('ssoValueMissing') },
+    { key: 'username', label: t('ssoUsernameClaim'), children: connection.usernameClaim || t('ssoValueMissing') },
+    { key: 'feishu', label: t('ssoFeishuUserIdClaim'), children: connection.feishuUserIdClaim || t('ssoValueMissing') },
+    { key: 'autoProvision', label: t('ssoAutoProvisionLabel'), children: connection.autoProvision ? t('ssoYes') : t('ssoNo') },
+    { key: 'bind', label: t('ssoBindExistingLabel'), children: connection.bindExistingByUsername ? t('ssoYes') : t('ssoNo') },
+    { key: 'default', label: t('ssoDefaultLogin'), children: connection.defaultLogin ? t('ssoYes') : t('ssoNo') },
+  ] : [];
+
+  return (
+    <Modal
+      open={connection != null}
+      title={t('ssoConnectionDetailTitle')}
+      width={680}
+      className="sso-modal"
+      footer={<Button onClick={onClose}>{t('ssoDetailClose')}</Button>}
+      onCancel={onClose}
+    >
+      {connection && (
+        <>
+          <Descriptions column={1} size="small" bordered items={items} />
+          <p className="sso-hint">{callbackHint}</p>
+          <p className="sso-hint">{t('ssoCallbackDeployHint')}</p>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+interface DirectoryDetailModalProps {
+  source: DirectorySource | null;
+  connection: FederationConnection | null;
+  onClose: () => void;
+}
+
+function DirectoryDetailModal({ source, connection, onClose }: DirectoryDetailModalProps) {
+  const { t } = useTranslation('platform');
+  const query = useQuery({
+    queryKey: ['platform', 'directory', 'source', source?.id],
+    queryFn: () => fetchDirectorySource(source!.id),
+    enabled: source != null,
+    retry: false,
+  });
+  const detail = query.data ?? source;
+
+  const sourceTypeLabel = (sourceType: string | null | undefined): string => {
+    const key = sourceType ? SOURCE_TYPE_KEYS[sourceType.toUpperCase()] : undefined;
+    return key ? t(key) : (sourceType || t('ssoTypeUnknown'));
+  };
+
+  const items = detail ? [
+    { key: 'name', label: t('ssoDirectoryName'), children: detail.name },
+    { key: 'id', label: t('ssoDirectoryIdLabel'), children: `#${detail.id}` },
+    {
+      key: 'purpose',
+      label: t('ssoPurpose'),
+      children: detail.connectionId != null ? t('ssoPurposeMixed') : t('ssoPurposeDirectory'),
+    },
+    { key: 'type', label: t('ssoType'), children: sourceTypeLabel(detail.sourceType) },
+    {
+      key: 'status',
+      label: t('ssoStatus'),
+      children: detail.enabled === 1 ? t('ssoStatusEnabled') : t('ssoStatusDisabled'),
+    },
+    {
+      key: 'linked',
+      label: t('ssoLinkedConnection'),
+      children: detail.connectionId == null
+        ? t('ssoNotLinked')
+        : `#${detail.connectionId} ${detail.connectionName || connection?.name || t('ssoValueMissing')}`,
+    },
+    { key: 'tenant', label: t('ssoDirectoryTenantScope'), children: detail.tenantScope || t('ssoValueMissing') },
+    {
+      key: 'credential',
+      label: t('ssoDirectoryCredential'),
+      children: detail.credentialConfigured
+        ? t('ssoDirectoryCredentialConfigured', { hint: detail.credentialHint ?? '' })
+        : t('ssoDirectoryCredentialMissing'),
+    },
+    {
+      key: 'lastSync',
+      label: t('ssoDirectoryLastSync'),
+      children: detail.lastSuccessfulSyncAt
+        ? formatDateTime(detail.lastSuccessfulSyncAt)
+        : t('ssoDirectoryNeverSynced'),
+    },
+  ] : [];
+
+  return (
+    <Modal
+      open={source != null}
+      title={t('ssoDirectoryDetailTitle')}
+      width={680}
+      className="sso-modal"
+      footer={<Button onClick={onClose}>{t('ssoDetailClose')}</Button>}
+      onCancel={onClose}
+    >
+      {query.error ? (
+        <NoticeTip
+          kind="error"
+          title={t('ssoDirectoryDetailLoadFailed')}
+          detail={query.error instanceof Error ? query.error.message : t('retryLater')}
+          action={<Button size="small" onClick={() => { void query.refetch(); }}>{t('ssoRetry')}</Button>}
+        />
+      ) : (
+        <Descriptions
+          column={1}
+          size="small"
+          bordered
+          items={items}
+        />
+      )}
     </Modal>
   );
 }

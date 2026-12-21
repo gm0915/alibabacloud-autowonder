@@ -10,7 +10,10 @@ import lombok.Setter;
 @Getter
 @Setter
 public class UpdatePlatformAuthConfigRequest {
+    private Long expectedVersion;
     private Boolean registrationEnabled;
+    private Boolean allowPasswordLogin;
+    private Boolean autoRedirectEnabled;
     private Long defaultProviderId;
     private Boolean clearDefaultProvider;
 }

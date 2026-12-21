@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.dispatch;
 
+import com.aliyun.autowonder.approval.ApprovalService;
 import com.aliyun.autowonder.auth.jwt.JwtProperties;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.common.error.BizException;
@@ -20,9 +21,12 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.AutowiredAnnotationBeanPostProcessor;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -101,6 +105,176 @@ class DispatchRequestServiceTest {
         return service.create(100, new DispatchRequestService.Create(kind,key,"30",1,"Choose or wait",
                 json("{\"type\":\"object\",\"properties\":{\"choice\":{\"type\":\"string\",\"enum\":[\"A\",\"B\"]}},\"required\":[\"choice\"]}"),
                 json("{\"fingerprint\":\"" + "a".repeat(64) + "\"}"),0));
+    }
+
+    private ApprovalService injectExecutionInputApproval(boolean allowed) {
+        var approvals = mock(ApprovalService.class);
+        when(approvals.authorizeGuidance(1L, 10L)).thenAnswer(invocation -> {
+            assertTrue(TransactionSynchronizationManager.isActualTransactionActive(),
+                    "The execution-input decision must share the request write transaction");
+            return new ApprovalService.DispatchDecision(allowed,
+                    allowed ? null : "GUIDANCE_REAPPROVAL_REQUIRED");
+        });
+        // Use normal optional injection so the regression runs against the pre-fix service too.
+        // Without the production guard, the behavior assertions below fail instead of compilation.
+        var beans = new DefaultListableBeanFactory();
+        beans.registerSingleton("executionInputApprovals", approvals);
+        // Human replies have no Managed execution context; use the actual final guard.
+        beans.registerSingleton("managedWrites", new ManagedWriteGuard(null));
+        var injection = new AutowiredAnnotationBeanPostProcessor();
+        injection.setBeanFactory(beans);
+        injection.processInjection(service);
+        return approvals;
+    }
+
+    private void assertExecutionInputReapproval(BizException error) {
+        assertEquals("10409", error.getCode());
+        assertEquals("dispatch_request.execution_input_reapproval_required", error.getMessageKey());
+        assertArrayEquals(new Object[0], error.getMessageArgs());
+        assertTrue(error.getMessage().contains("GUIDANCE_REAPPROVAL_REQUIRED"));
+        String diagnostic = error.getMessage();
+        var handler = new com.aliyun.autowonder.common.web.GlobalExceptionHandler();
+        try {
+            for (var locale : List.of(java.util.Locale.CHINA, java.util.Locale.US)) {
+                org.springframework.context.i18n.LocaleContextHolder.setLocale(locale);
+                var response = handler.handleBiz(error);
+                assertEquals(409, response.getStatusCode().value());
+                assertEquals(error.getCode(), response.getBody().getCode());
+                assertEquals(locale.equals(java.util.Locale.US)
+                                ? "Execution approval is enabled. Add new answers or approval feedback to the execution snapshot and submit it for approval again."
+                                : "执行审批已启用。请将新增回答或审批意见纳入执行版本，并重新提交审批。",
+                        response.getBody().getMessage());
+                assertFalse(response.getBody().getMessage().contains("GUIDANCE_REAPPROVAL_REQUIRED"));
+                assertEquals(diagnostic, error.getMessage());
+                assertEquals(diagnostic, error.getLocalizedMessage());
+            }
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+    }
+
+    @Test void controlledInputQuestionRemainsVisibleWithoutAuthorizingAnAnswer() {
+        var approvals = injectExecutionInputApproval(false);
+        var request = create("INPUT", "controlled-question");
+        var runtimeView = service.get(1, 100, request.id());
+        assertEquals("PENDING", runtimeView.status());
+        assertEquals("Choose or wait", runtimeView.body().getString("message"));
+        assertEquals(request.body(), runtimeView.body());
+        assertNull(runtimeView.answer());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_request", Integer.class));
+        var event = org.mockito.ArgumentCaptor.forClass(DispatchRequestService.HumanRequestCreated.class);
+        verify(events).publishEvent(event.capture());
+        assertEquals("INPUT", event.getValue().kind());
+        assertEquals("Choose or wait", event.getValue().message());
+        assertEquals(List.of(9L, 10L), event.getValue().recipients());
+        verifyNoInteractions(approvals);
+    }
+
+    @Test void controlledInputAcceptAndDeclineRequireReapprovalWithoutExposingAnswersToRuntime() {
+        var accept = create("INPUT", "pending-before-policy-accept");
+        var decline = create("INPUT", "pending-before-policy-decline");
+        var approvals = injectExecutionInputApproval(false);
+        var signaler = mock(com.aliyun.autowonder.office.OfficeActivitySignaler.class);
+        service.setOfficeActivitySignaler(signaler);
+        clearInvocations(events);
+        for (var request : List.of(accept, decline)) {
+            String action = request.id() == accept.id() ? "accept" : "decline";
+            var answer = "accept".equals(action) ? json("{\"choice\":\"New unapproved answer {0}\"}") : null;
+            var error = assertThrows(BizException.class, () -> service.reply(1, 10, request.id(), 9,
+                    new DispatchRequestService.Reply(action, answer)));
+            assertExecutionInputReapproval(error);
+            var runtimeView = service.get(1, 100, request.id());
+            assertEquals("PENDING", runtimeView.status());
+            assertNull(runtimeView.answer());
+            assertNull(runtimeView.actorId());
+            assertNull(runtimeView.answeredAt());
+            assertEquals(request.body(), runtimeView.body());
+        }
+        verify(approvals, times(2)).authorizeGuidance(1L, 10L);
+        verifyNoInteractions(events, signaler);
+    }
+
+    @Test void disabledExecutionApprovalPreservesInputCreateAcceptDeclineAndRawAnswers() {
+        var approvals = injectExecutionInputApproval(true);
+        var accept = create("INPUT", "uncontrolled-accept");
+        var rawAnswer = json("{\"choice\":\"原始答案 {0} — O'Reilly\"}");
+        service.reply(1, 10, accept.id(), 9, new DispatchRequestService.Reply("accept", rawAnswer));
+        var runtimeAnswer = service.get(1, 100, accept.id());
+        assertEquals("RESOLVED", runtimeAnswer.status());
+        assertEquals(rawAnswer, runtimeAnswer.answer().getJSONObject("content"));
+        assertEquals("accept", runtimeAnswer.answer().getString("action"));
+        assertNotNull(accept.expiresAt());
+        var decline = create("INPUT", "uncontrolled-decline");
+        service.reply(1, 10, decline.id(), 9, new DispatchRequestService.Reply("decline", null));
+        var runtimeDecline = service.get(1, 100, decline.id());
+        assertEquals("RESOLVED", runtimeDecline.status());
+        assertEquals("decline", runtimeDecline.answer().getString("action"));
+        assertNull(runtimeDecline.answer().get("content"));
+        verify(approvals, times(2)).authorizeGuidance(1L, 10L);
+    }
+
+    @Test void executionInputReapprovalPolicyPreservesEmptyApprovalCheckpointConfirmations() {
+        var approvals = injectExecutionInputApproval(false);
+        var emptyContents = java.util.Arrays.asList(null, json("{}"), json("{\"note\":null}"),
+                json("{\"note\":\"\"}"), json("{\"note\":\" \\t\\n\"}"));
+        for (int index = 0; index < emptyContents.size(); index++) {
+            var approval = create("APPROVAL", "frozen-checkpoint-empty-" + index);
+            assertNull(approval.expiresAt());
+            assertEquals("a".repeat(64), approval.body().getJSONObject("context").getString("fingerprint"));
+            service.reply(1, 10, approval.id(), 9,
+                    new DispatchRequestService.Reply("approve", emptyContents.get(index)));
+            var runtimeView = service.get(1, 100, approval.id());
+            assertEquals("RESOLVED", runtimeView.status());
+            assertEquals("approve", runtimeView.answer().getString("action"));
+            assertEquals(emptyContents.get(index) == null ? null : json(JSON.toJSONString(emptyContents.get(index))),
+                    runtimeView.answer().getJSONObject("content"));
+        }
+        verifyNoInteractions(approvals);
+    }
+
+    @Test void controlledApprovalFeedbackRequiresReapprovalWithoutExposingContentToRuntime() {
+        var approvals = injectExecutionInputApproval(false);
+        var signaler = mock(com.aliyun.autowonder.office.OfficeActivitySignaler.class);
+        service.setOfficeActivitySignaler(signaler);
+        var replies = List.of(
+                new DispatchRequestService.Reply("approve", json("{\"note\":\"新增审批意见 {0} — O'Reilly\"}")),
+                new DispatchRequestService.Reply("reject", json("{\"note\":\"按原要求返工并补齐证据\"}")),
+                new DispatchRequestService.Reply("approve", json("{\"extra\":\"新增指令\"}")),
+                new DispatchRequestService.Reply("approve", json("{\"note\":\" \",\"extra\":\"新增指令\"}")),
+                new DispatchRequestService.Reply("approve", json("{\"extra\":null}")),
+                new DispatchRequestService.Reply("approve", json("{\"note\":42}")));
+        for (int index = 0; index < replies.size(); index++) {
+            var approval = create("APPROVAL", "controlled-checkpoint-feedback-" + index);
+            var reply = replies.get(index);
+            var error = assertThrows(BizException.class, () -> service.reply(1, 10, approval.id(), 9, reply));
+            assertExecutionInputReapproval(error);
+            var runtimeView = service.get(1, 100, approval.id());
+            assertEquals("PENDING", runtimeView.status());
+            assertNull(runtimeView.answer());
+            assertNull(runtimeView.actorId());
+            assertNull(runtimeView.answeredAt());
+            assertEquals(approval.body(), runtimeView.body());
+        }
+        verify(approvals, times(replies.size())).authorizeGuidance(1L, 10L);
+        verifyNoInteractions(signaler);
+    }
+
+    @Test void disabledExecutionApprovalPreservesRawApprovalNotesAndAdditionalContent() {
+        var approvals = injectExecutionInputApproval(true);
+        var replies = List.of(
+                new DispatchRequestService.Reply("approve", json("{\"note\":\"原始审批意见 {0} — O'Reilly\"}")),
+                new DispatchRequestService.Reply("reject", json("{\"note\":\"原始返工意见 {0} — O'Reilly\"}")),
+                new DispatchRequestService.Reply("approve", json("{\"note\":\"\",\"extra\":{\"instruction\":\"原始附加内容 {0}\"}}")));
+        for (int index = 0; index < replies.size(); index++) {
+            var approval = create("APPROVAL", "uncontrolled-checkpoint-feedback-" + index);
+            var reply = replies.get(index);
+            service.reply(1, 10, approval.id(), 9, reply);
+            var runtimeView = service.get(1, 100, approval.id());
+            assertEquals("RESOLVED", runtimeView.status());
+            assertEquals(reply.action(), runtimeView.answer().getString("action"));
+            assertEquals(reply.content(), runtimeView.answer().getJSONObject("content"));
+        }
+        verify(approvals, times(replies.size())).authorizeGuidance(1L, 10L);
     }
 
     @Test void historyResolvesActorNamesInOneBatchAndPreservesRawAnswers() {

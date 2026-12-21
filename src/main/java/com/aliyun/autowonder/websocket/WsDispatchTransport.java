@@ -30,6 +30,7 @@ public class WsDispatchTransport implements DispatchTransport {
     static final String TASK_PACKAGE_HOOKS_V1 = "TASK_PACKAGE_HOOKS_V1";
     static final String TASK_PACKAGE_TOOL_HOOKS_V1 = "TASK_PACKAGE_TOOL_HOOKS_V1";
     static final String DEBUG_LOG_V1 = "DEBUG_LOG_V1";
+    static final String REQUIRED_CHECKPOINT_RECOVERY_V1 = "REQUIRED_CHECKPOINT_RECOVERY_V1";
     public static final String AGENT_ENVIRONMENT_VARIABLES_V1 =
             ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
     /** 单轮 debug 日志硬上限 200MB（协议契约缺省值，runtime 超限截断并上报 truncated=true）。 */
@@ -38,6 +39,8 @@ public class WsDispatchTransport implements DispatchTransport {
     @Autowired(required = false)
     private com.aliyun.autowonder.dispatch.DispatchModelSelectionService modelSelectionService;
 
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    @Autowired public void setExecutionOwnership(com.aliyun.autowonder.dispatch.ExecutionOwnershipService value) { executionOwnership=value; }
     private final SessionRegistry sessionRegistry;
     private final RedisManager redisManager;
     private final NodeIdentity nodeIdentity;
@@ -45,6 +48,10 @@ public class WsDispatchTransport implements DispatchTransport {
     private final DispatchMcpTokenService dispatchMcpTokenService;
     private final PresenceManager presenceManager;
     private final SecretCrypto secretCrypto;
+    @Autowired
+    private com.aliyun.autowonder.repo.RepoDao repoDao;
+    @Autowired
+    private com.aliyun.autowonder.executor.ExecutorDao executorDao;
     @Autowired(required = false)
     private MemoryStoreApplicationService memoryStoreApplicationService;
     private final AgentEnvironmentVariableResolver environmentVariableResolver;
@@ -102,6 +109,16 @@ public class WsDispatchTransport implements DispatchTransport {
                 frame.getCheckpointUploadPath(), frame.getResumeMode(),
                 SignedUrlRedactor.redact(frame.getResumeCheckpointUrl()));
         String frameJson = serializeFrame(frame);
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(dispatch.getTenantId(),dispatch.getExecutorId())) {
+            var proof=executionOwnership.currentGrant(dispatch.getTenantId(),dispatch.getExecutorId(),dispatch.getId(),null);
+            var managed=JSON.parseObject(frameJson);
+            managed.put("mode","managed");
+            if(proof.resultOriginCapsule()==null) throw new IllegalStateException("admitted result origin unavailable");
+            managed.put("resultOriginCapsule",proof.resultOriginCapsule());
+            managed.put("executionGrant",JSON.parseObject(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.encode(
+                    com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionGrant/v1",proof.grant()))).getJSONObject("payload"));
+            frameJson=managed.toJSONString();
+        }
 
         ExecutorSession es = sessionRegistry.findByExecutorId(dispatch.getExecutorId());
         if (es != null && es.getSession().isOpen()) {
@@ -218,8 +235,31 @@ public class WsDispatchTransport implements DispatchTransport {
             }
             f.setMcpSecrets(values);
         }
+        if (pkg.getRepoUrls() != null && !pkg.getRepoUrls().isEmpty() && executorDao != null) {
+            var executor = executorDao.findById(dispatch.getExecutorId());
+            if (executor != null && java.util.Objects.equals(executor.getTenantId(), dispatch.getTenantId())
+                    && "managed".equals(executor.getManagementMode()) && "QODER_CLOUD_AGENT".equals(executor.getClientKind())) {
+                java.util.Map<String, String> credentials = new java.util.LinkedHashMap<>();
+                for (var entry : pkg.getRepoUrls().entrySet()) {
+                    Long repoId = Long.valueOf(entry.getKey());
+                    var repo = repoDao.findById(repoId);
+                    if (repo == null || !java.util.Objects.equals(repo.getTenantId(), dispatch.getTenantId())
+                            || !java.util.Objects.equals(repo.getUrl(), entry.getValue())) {
+                        throw new IllegalStateException("QCA repository identity changed");
+                    }
+                    if (repo.getAccessTokenRef() != null) {
+                        try { credentials.put(repoId.toString(), secretCrypto.decrypt(repo.getAccessTokenRef())); }
+                        catch (RuntimeException unsafe) { throw new IllegalStateException("QCA repository credential unavailable"); }
+                    }
+                }
+                if (!credentials.isEmpty()) f.setRepoCredentials(credentials);
+            }
+        }
         ResumeDescriptor resume = checkpointService != null ? checkpointService.descriptor(dispatch) : null;
         if (resume != null) {
+            if (resume.checkpointRequired() && (presenceManager == null || !presenceManager.supportsProtocolFeature(
+                    dispatch.getExecutorId(), REQUIRED_CHECKPOINT_RECOVERY_V1)))
+                throw new ExecutorProtocolCompatibilityException(REQUIRED_CHECKPOINT_RECOVERY_V1);
             f.setResumeMode(resume.mode());
             f.setResumeSessionBehavior(resume.sessionBehavior());
             f.setResumeFromDispatchId(resume.sourceDispatchId());
@@ -228,6 +268,7 @@ public class WsDispatchTransport implements DispatchTransport {
             f.setResumeCheckpointUrl(resume.checkpointDownloadUrl());
             f.setResumeCheckpointSha256(resume.checkpointSha256());
             f.setResumeCheckpointSeq(resume.checkpointSeq());
+            f.setResumeCheckpointRequired(resume.checkpointRequired());
             f.setResumeCheckpointCandidates(resume.checkpointCandidates());
         }
         java.util.Map<String, String> environmentVariables = environmentVariableResolver == null

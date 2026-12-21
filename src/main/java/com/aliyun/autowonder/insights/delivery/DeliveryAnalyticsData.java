@@ -8,7 +8,11 @@ public record DeliveryAnalyticsData(List<Event> events, List<Dispatch> dispatche
         List<Wait> waits, List<Entry> entries, List<Skill> skills) {
     public record Event(long id,long workitemId,String type,String actor,String from,String to,
                         String source,LocalDateTime at) {}
-    public record Dispatch(long id,long workitemId,LocalDateTime at) {}
+    public record Dispatch(long id,long workitemId,LocalDateTime at,String status) {
+        public Dispatch(long id,long workitemId,LocalDateTime at) {
+            this(id,workitemId,at,null);
+        }
+    }
     public record Edge(long id,long dispatchId,long workitemId,String type,LocalDateTime at,String session) {
         public Edge(long id,long dispatchId,long workitemId,String type,LocalDateTime at) {
             this(id,dispatchId,workitemId,type,at,null);

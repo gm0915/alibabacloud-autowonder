@@ -223,6 +223,9 @@ public class DaemonMemoryController {
         return ResponseEntity.accepted().build();
     }
 
+    @ExceptionHandler(SecurityException.class)
+    public ResponseEntity<Void> rejectedManagedOwner(SecurityException denied) { return ResponseEntity.status(403).build(); }
+
     private DispatchMcpTokenService.DispatchPrincipal authenticateActive(long dispatchId, String authorization) {
         return authenticate(dispatchId, authorization, false);
     }

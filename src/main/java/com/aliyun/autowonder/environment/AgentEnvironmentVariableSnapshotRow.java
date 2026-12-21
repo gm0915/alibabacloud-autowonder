@@ -14,4 +14,11 @@ public class AgentEnvironmentVariableSnapshotRow {
     private Long variableTenantId;
     private String name;
     private String credentialRef;
+    private String valueType;
+    private String plainValue;
+
+    /** 存量行没有类型时按私密处理，只有显式 PLAIN 才走明文。 */
+    public boolean isPlainValue() {
+        return EnvironmentVariableValueType.PLAIN.name().equalsIgnoreCase(valueType);
+    }
 }

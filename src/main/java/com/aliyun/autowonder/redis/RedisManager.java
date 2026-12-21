@@ -5,6 +5,7 @@ import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import redis.clients.jedis.*;
+import redis.clients.jedis.exceptions.JedisConnectionException;
 import redis.clients.jedis.exceptions.JedisDataException;
 import redis.clients.jedis.params.XAddParams;
 import redis.clients.jedis.params.XAutoClaimParams;
@@ -58,6 +59,17 @@ public class RedisManager extends AbstractRedisManager {
         try (Jedis jedis = jedisPool.getResource()) {
             Object value = jedis.eval(script, keys, args);
             return value instanceof byte[] serialized ? (T) deserialize(serialized) : null;
+        }
+    }
+
+    /** Compare against the same bytes as set(), preserving a replacement owner's value. */
+    public boolean compareAndDelete(Serializable key, Serializable expectedValue) {
+        byte[] script = ("if redis.call('get', KEYS[1]) == ARGV[1] then "
+                + "return redis.call('del', KEYS[1]) end return 0").getBytes(UTF8);
+        try (Jedis jedis = jedisPool.getResource()) {
+            Object result = jedis.eval(script, List.of(stringifyKey(key).getBytes(UTF8)),
+                    List.of(serialize(expectedValue)));
+            return result instanceof Number count && count.longValue() == 1;
         }
     }
 
@@ -405,8 +417,24 @@ public class RedisManager extends AbstractRedisManager {
         }
     }
 
+    // Only acquisition may be retried. Replaying XAUTOCLAIM after a lost
+    // response could claim a second batch and leave the first one stranded.
+    private Jedis borrowForStreamPoll() {
+        try {
+            return jedisPool.getResource();
+        } catch (JedisConnectionException failure) {
+            Throwable cause = failure;
+            while (cause != null && !(cause instanceof java.net.SocketTimeoutException)) {
+                cause = cause.getCause();
+            }
+            if (cause == null || Thread.currentThread().isInterrupted()) throw failure;
+            LOGGER.error("Redis stream connection timed out before command, borrowing once more", failure);
+            return jedisPool.getResource();
+        }
+    }
+
     public void ensureConsumerGroup(String stream, String group) {
-        try (Jedis jedis = jedisPool.getResource()) {
+        try (Jedis jedis = borrowForStreamPoll()) {
             jedis.xgroupCreate(stream, group, StreamEntryID.LAST_ENTRY, true);
         } catch (JedisDataException e) {
             if (e.getMessage() != null && e.getMessage().contains("BUSYGROUP")) {
@@ -417,7 +445,7 @@ public class RedisManager extends AbstractRedisManager {
     }
 
     public List<StreamEntry> xreadGroup(String stream, String group, String consumer, int count, int blockMillis) {
-        try (Jedis jedis = jedisPool.getResource()) {
+        try (Jedis jedis = borrowForStreamPoll()) {
             XReadGroupParams params = XReadGroupParams.xReadGroupParams().count(count);
             if (blockMillis > 0) {
                 params.block(blockMillis);
@@ -439,7 +467,7 @@ public class RedisManager extends AbstractRedisManager {
 
     public List<StreamEntry> xautoClaim(String stream, String group, String consumer,
                                         long minIdleMillis, int count) {
-        try (Jedis jedis = jedisPool.getResource()) {
+        try (Jedis jedis = borrowForStreamPoll()) {
             Map.Entry<StreamEntryID, List<StreamEntry>> result = jedis.xautoclaim(
                     stream,
                     group,
@@ -452,7 +480,7 @@ public class RedisManager extends AbstractRedisManager {
     }
 
     public long xpendingDeliveryCount(String stream, String group, String messageId) {
-        try (Jedis jedis = jedisPool.getResource()) {
+        try (Jedis jedis = borrowForStreamPoll()) {
             List<StreamPendingEntry> entries = jedis.xpending(
                     stream,
                     group,

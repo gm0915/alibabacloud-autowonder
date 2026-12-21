@@ -38,6 +38,10 @@ public class HumanAgentParticipationVO {
     public boolean isRealtimeTail() { return realtimeTail; }
     public void setRealtimeTail(boolean value) { realtimeTail = value; }
 
+    private InsightsWorkHoursVO workHours;
+    public InsightsWorkHoursVO getWorkHours() { return workHours; }
+    public void setWorkHours(InsightsWorkHoursVO value) { workHours = value; }
+
     public boolean isAvailable() { return available; }
     public void setAvailable(boolean available) { this.available = available; }
     public String getGeneratedAt() { return generatedAt; }

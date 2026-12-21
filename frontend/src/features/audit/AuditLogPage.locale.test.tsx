@@ -30,15 +30,11 @@ const language = (locale: string) => act(async () => { await i18n.changeLanguage
 
 let requests: string[] = [];
 
-function stubAudit(rows: AuditLog[], total: number) {
+function stubAudit(rows: AuditLog[]) {
   server.use(
     http.get('/api/audit-logs', ({ request }) => {
       requests.push(request.url);
-      return ok(rows);
-    }),
-    http.get('/api/audit-logs/count', ({ request }) => {
-      requests.push(request.url);
-      return ok(total);
+      return ok({ list: rows, hasMore: false, nextCursor: null });
     }),
   );
 }
@@ -64,17 +60,16 @@ describe('AuditLogPage v2 locale boundary', () => {
   });
 
   it('translates labels while keeping filters, drawer JSON and requests stable', async () => {
-    stubAudit([record], 23);
+    stubAudit([record]);
     const user = userEvent.setup();
     renderPage();
 
-    expect(await screen.findByText('当前筛选 23 条')).toBeInTheDocument();
+    expect(await screen.findByText('已加载 1 条')).toBeInTheDocument();
     expect(screen.getByText('审计日志')).toBeInTheDocument();
     expect(await screen.findByText(/工作空间内人工与数字员工的操作留痕/)).toBeInTheDocument();
     for (const name of ['时间', '操作人', '模块 / 操作', '风险', '对象', '触发 / 事件', '摘要']) {
       expect(screen.getAllByText(name).length).toBeGreaterThan(0);
     }
-    expect(screen.getByText('共 23 条')).toBeInTheDocument();
     expect(screen.getByText('工单')).toBeInTheDocument();
     expect(screen.getByText('高危')).toBeInTheDocument();
     expect(screen.getByPlaceholderText('搜索详情关键词')).toBeInTheDocument();
@@ -95,8 +90,7 @@ describe('AuditLogPage v2 locale boundary', () => {
     for (const name of ['Time', 'Actor', 'Module / Action', 'Risk', 'Target', 'Trigger / Event', 'Summary']) {
       expect(screen.getAllByText(name).length).toBeGreaterThan(0);
     }
-    expect(screen.getByText('23 records in current filter')).toBeInTheDocument();
-    expect(screen.getByText('23 records')).toBeInTheDocument();
+    expect(screen.getByText('1 record loaded')).toBeInTheDocument();
     expect(screen.getByText('Work item')).toBeInTheDocument();
     expect(screen.getByText('High')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Risk level definition' })).toBeInTheDocument();
@@ -113,23 +107,22 @@ describe('AuditLogPage v2 locale boundary', () => {
     expect(within(dialog).getByRole('region', { name: 'Full record' }).querySelector('code')?.textContent).toBe(json);
 
     await language('zh-CN');
-    expect(screen.getByText('当前筛选 23 条')).toBeInTheDocument();
+    expect(screen.getByText('已加载 1 条')).toBeInTheDocument();
     expect(within(dialog).getByRole('region', { name: '完整记录' }).querySelector('code')?.textContent).toBe(json);
   });
 
-  it.each([0, 1, 2])('renders the count chip plural for %i records in both languages', async (count) => {
-    stubAudit(count === 0 ? [] : [record], count);
+  it.each([0, 1, 2])('renders the loaded chip plural for %i records in both languages', async (count) => {
+    stubAudit(count === 0 ? [] : Array.from({ length: count }, (_, index) => ({ ...record, id: index + 1 })));
     renderPage();
 
-    expect(await screen.findByText(`当前筛选 ${count} 条`)).toBeInTheDocument();
+    expect(await screen.findByText(`已加载 ${count} 条`)).toBeInTheDocument();
     await language('en-US');
-    expect(screen.getByText(count === 1 ? '1 record in current filter' : `${count} records in current filter`)).toBeInTheDocument();
+    expect(screen.getByText(count === 1 ? '1 record loaded' : `${count} records loaded`)).toBeInTheDocument();
   });
 
   it('translates the load failure alert', async () => {
     server.use(
       http.get('/api/audit-logs', () => HttpResponse.json({ success: false, code: '500', message: 'boom' }, { status: 500 })),
-      http.get('/api/audit-logs/count', () => ok(0)),
     );
     renderPage();
 

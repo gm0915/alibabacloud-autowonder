@@ -1,14 +1,19 @@
 package com.aliyun.autowonder.user;
 
+import com.aliyun.autowonder.auth.directory.DirectoryLifecycleService;
+
 import com.aliyun.autowonder.access.SystemAdminService;
+import com.aliyun.autowonder.auth.federation.PlatformAuthConfigService;
 import com.aliyun.autowonder.auth.jwt.JwtProperties;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.jwt.TokenPayload;
+import com.aliyun.autowonder.auth.session.AuthMethod;
 import com.aliyun.autowonder.auth.session.SessionIssuanceService;
 import com.aliyun.autowonder.auth.session.SessionService;
 import com.aliyun.autowonder.common.crypto.PasswordEncoderUtil;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.email.EmailVerificationPolicyService;
 import com.aliyun.autowonder.email.EmailVerificationService;
 import com.aliyun.autowonder.feature.PlatformFeatureSwitchService;
@@ -22,6 +27,9 @@ import com.aliyun.autowonder.user.dto.UpdateProfileRequest;
 import com.aliyun.autowonder.user.dto.UserVO;
 import com.aliyun.autowonder.user.dto.UserProfileVO;
 import com.aliyun.autowonder.user.event.UserRegistrationReviewRequestedEvent;
+import com.aliyun.autowonder.user.origin.CreationOrigin;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDO;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDao;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDO;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDao;
 import com.aliyun.autowonder.workspace.WorkspaceDao;
@@ -38,6 +46,16 @@ import java.util.regex.Pattern;
 
 @Service
 public class UserService {
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private DirectoryLifecycleService directoryLifecycleService;
+
+    @Autowired(required = false)
+    private com.aliyun.autowonder.auth.federation.FederationSessionLinkService federationSessionLinkService;
+
+    private boolean directorySuspended(Long userId) {
+        return directoryLifecycleService != null && directoryLifecycleService.isSuspended(userId);
+    }
     private static final Pattern EMAIL_PATTERN =
             Pattern.compile("^[A-Za-z0-9+_.-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$");
     private static final Pattern PHONE_PATTERN = Pattern.compile("^\\+?[0-9][0-9 -]*$");
@@ -48,7 +66,7 @@ public class UserService {
      */
     public static final String RESERVED_USERNAME_PREFIX = "#";
     /** 与前端一致的最短密码长度。 */
-    private static final int MIN_PASSWORD_LENGTH = 6;
+    static final int MIN_PASSWORD_LENGTH = 6;
 
     private final UserDao userDao;
     private final JwtService jwtService;
@@ -69,6 +87,12 @@ public class UserService {
     private EmailVerificationPolicyService emailVerificationPolicyService;
     @Autowired(required = false)
     private EmailVerificationService emailVerificationService;
+    /** 可选登录策略依赖：保留既有构造签名；缺失时按“允许密码登录”的旧行为处理。 */
+    @Autowired(required = false)
+    private PlatformAuthConfigService platformAuthConfigService;
+    /** 可选建号来源证据：自助注册事务内写入，存量部署缺失时跳过。 */
+    @Autowired(required = false)
+    private UserCreationEvidenceDao userCreationEvidenceDao;
 
     public UserService(UserDao userDao, JwtService jwtService,
                        SessionService sessionService, JwtProperties jwtProperties,
@@ -144,6 +168,7 @@ public class UserService {
             throw BizException.keyed(ErrorCode.CONFLICT, "user.email_in_use", null,
                     "邮箱已被使用");
         }
+        recordCreationEvidence(user.getId(), CreationOrigin.SELF_REGISTRATION, null, null);
         if (emailVerificationOn) {
             // 同一事务语义内消费注册验证凭据：凭据无效会回滚建号。
             emailVerificationService.consumeRegisterProof(req.getEmailVerificationProof(), email);
@@ -166,6 +191,12 @@ public class UserService {
     }
 
     public LoginResponse login(LoginRequest req) {
+        // 平台关闭普通用户密码登录时，即便凭据正确也不签发密码会话；该限制对所有账号生效（含平台管理员）。
+        // 平台管理员可经独立救援入口（/api/auth/emergency/login-policy，本地密码 + 限流 + 审计）回滚策略，
+        // 策略层仍需保证关闭时至少存在一条可用企业登录路径，避免救援成为日常密码入口。
+        if (platformAuthConfigService != null && !platformAuthConfigService.allowPasswordLogin()) {
+            throw new BizException(ErrorCode.FEDERATION_PASSWORD_LOGIN_DISABLED);
+        }
         UserDO user = userDao.findByUsername(req.getUsername());
         // A pure-SSO account carries no password hash at all; it simply cannot pass password login.
         if (user == null || user.getPasswordHash() == null
@@ -173,7 +204,7 @@ public class UserService {
             throw BizException.keyed(ErrorCode.UNAUTHORIZED, "user.credentials_incorrect", null,
                     "用户名或密码错误");
         }
-        if (UserAccountStates.isLegacyDeactivated(user)) {
+        if ((UserAccountStates.isLegacyDeactivated(user) || directorySuspended(user.getId()))) {
             throw new BizException(ErrorCode.DEACTIVATION_ACCOUNT_DISABLED);
         }
         // 正确凭据下待审账号不签发会话，只返回审核提示与管理员联系方式；错误凭据保持原错误。
@@ -215,7 +246,12 @@ public class UserService {
             throw new RegistrationReviewPendingException(
                     workspaceCreationPermissionService.availableAdministratorContacts());
         }
-        if (UserAccountStates.isLegacyDeactivated(sessionUser)) {
+        if ((UserAccountStates.isLegacyDeactivated(sessionUser) || directorySuspended(sessionUser.getId()))) {
+            throw new BizException(ErrorCode.DEACTIVATION_ACCOUNT_DISABLED);
+        }
+        if (directoryLifecycleService != null
+                && directoryLifecycleService.revoked(userId, sessionService.issuedAt(refreshToken))) {
+            sessionService.revokeRefresh(refreshToken);
             throw new BizException(ErrorCode.DEACTIVATION_ACCOUNT_DISABLED);
         }
         if (userActivity && sessionService.extendRefreshSession(
@@ -225,13 +261,26 @@ public class UserService {
             throw BizException.keyed(ErrorCode.UNAUTHORIZED, "user.refresh_token_expired", null,
                     "刷新令牌无效或已过期");
         }
-        // 邮箱验证门禁：刷新令牌不能绕过，受限账号必须先完成验证。
-        if (emailVerificationPolicyService != null) {
+        // 邮箱验证门禁：企业 SSO/目录会话的邮箱由 IdP 维护，刷新不重新套用平台邮箱规则。
+        AuthMethod authMethod = sessionService.getAuthMethodByRefresh(refreshToken);
+        if (authMethod == null) {
+            authMethod = AuthMethod.PASSWORD;
+        }
+        if (!authMethod.isEnterprise() && emailVerificationPolicyService != null) {
             emailVerificationPolicyService.requireUsable(sessionUser);
         }
         String jti = UUID.randomUUID().toString();
-        return jwtService.signAccess(
-                new TokenPayload(userId, resolveWorkspaceClaim(userId, workspaceId), jti));
+        String federationSessionId = sessionService.federatedSessionId(refreshToken);
+        if (sessionService.isFederatedSessionRevoked(federationSessionId)) {
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        }
+        TokenPayload payload = new TokenPayload(userId, resolveWorkspaceClaim(userId, workspaceId), jti, authMethod);
+        payload.setSessionId(federationSessionId);
+        payload.setSessionIssuedAt(sessionService.issuedAt(refreshToken));
+        if (federationSessionId != null && federationSessionLinkService != null) {
+            federationSessionLinkService.renewSession(federationSessionId);
+        }
+        return jwtService.signAccess(payload);
     }
 
     // AuthFilter reads the workspace claim back into the request context, so signing it as null
@@ -322,8 +371,9 @@ public class UserService {
             throw BizException.keyed(ErrorCode.PARAM_INVALID, "user.nickname_too_long", new Object[]{64},
                     "昵称最多 64 个字符");
         }
+        boolean enterpriseProfile = !adminInitiated && AutoWonderContext.get().getAuthMethod().isEnterprise();
         String email = trimToNull(req.getEmail());
-        if (email != null) {
+        if (email != null && !enterpriseProfile) {
             if (email.length() > 128) {
                 throw BizException.keyed(ErrorCode.PARAM_INVALID, "user.email_too_long", new Object[]{128},
                     "邮箱最多 128 个字符");
@@ -348,6 +398,15 @@ public class UserService {
         if (existing == null) {
             throw BizException.keyed(ErrorCode.NOT_FOUND, "user.not_found", null,
                     "用户不存在");
+        }
+        if (enterpriseProfile) {
+            if ((req.getEmail() != null && !Objects.equals(trimToNull(existing.getEmail()), email))
+                    || (req.getEmailVerificationProof() != null && !req.getEmailVerificationProof().isBlank())) {
+                throw new BizException(ErrorCode.FEDERATION_EMAIL_MANAGED_BY_IDP);
+            }
+            // An omitted enterprise email must preserve the independent local recovery address and proof.
+            userDao.updateProfile(userId, nickname, existing.getEmail(), phone);
+            return getProfile(userId);
         }
         boolean verificationOn = emailVerificationPolicyService != null
                 && emailVerificationPolicyService.verificationEnabled();
@@ -427,6 +486,19 @@ public class UserService {
         return updateProfile(userId, req, true);
     }
 
+    /** 写入账号创建来源证据；DAO 未装配（旧测试/裁剪部署）时保持无操作。 */
+    private void recordCreationEvidence(Long userId, CreationOrigin origin, Long sourceId, Long connectionId) {
+        if (userCreationEvidenceDao == null || userId == null) {
+            return;
+        }
+        UserCreationEvidenceDO evidence = new UserCreationEvidenceDO();
+        evidence.setUserId(userId);
+        evidence.setCreationOrigin(origin.name());
+        evidence.setSourceId(sourceId);
+        evidence.setConnectionId(connectionId);
+        userCreationEvidenceDao.insert(evidence);
+    }
+
     private static String trimToNull(String value) {
         if (value == null) {
             return null;
@@ -450,6 +522,10 @@ public class UserService {
                     && user.getVerifiedEmail().trim().equalsIgnoreCase(user.getEmail().trim());
         vo.setEmailVerified(verified);
         vo.setEmailVerifiedAt(verified ? user.getVerifiedAt() : null);
+        // 企业会话展示 IdP 维护的邮箱投影，但不改写本地 email 与验证证据：密码会话仍按本地邮箱找回。
+        boolean enterpriseSession = AutoWonderContext.get().getAuthMethod().isEnterprise();
+        vo.setEmailManagedByEnterprise(enterpriseSession);
+        vo.setEnterpriseEmail(enterpriseSession ? trimToNull(user.getEnterpriseEmail()) : null);
         return vo;
     }
 

@@ -7,6 +7,9 @@ import java.util.List;
 
 @Mapper
 public interface AgentConversationTurnDao {
+    Long recoverableTurnId(@Param("tenantId") long tenantId, @Param("conversationId") long conversationId,
+            @Param("userId") long userId);
+
     List<AgentConversationTurnDO> listHistoryAfterPage(@Param("tenantId") Long tenantId,
             @Param("conversationId") Long conversationId, @Param("afterTurnId") Long afterTurnId,
             @Param("limit") int limit, @Param("prd") boolean prd);
@@ -42,6 +45,13 @@ public interface AgentConversationTurnDao {
 
     List<AgentConversationTurnDO> listQueuedInboundAfter(@Param("afterId") long afterId,
             @Param("limit") int limit);
+
+    List<Long> managedRecoveryPageIds(@Param("afterId") long afterId, @Param("limit") int limit);
+
+    List<AgentConversationTurnDO> listPendingManagedAdmissions(@Param("ids") List<Long> ids, @Param("retrySeconds") int retrySeconds);
+
+    int touchPendingManagedAdmission(@Param("tenantId") long tenantId, @Param("conversationId") long conversationId,
+            @Param("id") long id, @Param("attempt") int attempt, @Param("retrySeconds") int retrySeconds);
 
     List<AgentConversationTurnDO> listStaleProcessingInboundAfter(@Param("cutoff") Date cutoff,
             @Param("afterId") long afterId, @Param("limit") int limit);
@@ -89,6 +99,11 @@ public interface AgentConversationTurnDao {
     int recordDispatchAttemptIfProcessing(@Param("tenantId") Long tenantId,
             @Param("conversationId") Long conversationId, @Param("id") Long id);
 
+    /** Managed prepare retry preserves the existing business attempt; never confuses TTL with stop proof. */
+    @org.apache.ibatis.annotations.Update("UPDATE agent_conversation_turn SET last_dispatch_at=NOW() WHERE tenant_id=#{tenantId} AND conversation_id=#{conversationId} AND id=#{id} AND status='PROCESSING' AND direction='IN' AND (last_dispatch_at IS NULL OR last_dispatch_at <= #{cutoff})")
+    int touchManagedPreparationIfStale(@Param("tenantId") Long tenantId,@Param("conversationId") Long conversationId,
+            @Param("id") Long id,@Param("cutoff") Date cutoff);
+
     int claimStaleDispatchAttemptIfProcessing(@Param("tenantId") Long tenantId,
             @Param("conversationId") Long conversationId, @Param("id") Long id,
             @Param("cutoff") Date cutoff);
@@ -114,4 +129,12 @@ public interface AgentConversationTurnDao {
     int expireUnconfirmedDelivery(@Param("id") Long id, @Param("error") String error);
 
     int cancelUndeliverableDelivery(@Param("id") Long id, @Param("error") String error);
+
+    /** Managed-only persistence contract; call the local schema/protocol gate first. Legacy callers keep existing methods. */
+    AgentConversationTurnDO findManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    /** CAS storage only: P3/P4 must authenticate, hold the business transaction, and prove predecessor
+     * termination before transfer. A lease expiry alone is never permission to start duplicate work. */
+    int compareAndSetManagedOwner(@Param("row") AgentConversationTurnDO row, @Param("expectedEpoch") Long expectedEpoch, @Param("expectedAttempt") int expectedAttempt, @Param("expectedStatus") String expectedStatus, @Param("expectedExecutorId") Long expectedExecutorId);
+    /** Tenant/binding/status bounded scan. Resume using BOTH the last leaseExpiresAt and id. */
+    List<AgentConversationTurnDO> listManagedActive(@Param("tenantId") Long tenantId, @Param("executorId") Long executorId, @Param("status") String status, @Param("before") java.util.Date before, @Param("afterLease") java.util.Date afterLease, @Param("afterId") long afterId, @Param("limit") int limit);
 }

@@ -7,12 +7,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ParticipationTab } from './ParticipationTab';
-import { useForceRefreshParticipation, useHumanAgentParticipation, useHumanAgentSlowTail } from '../hooks';
+import { useForceRefreshParticipation, useHumanAgentParticipation, useHumanAgentSlowTail, useInsightsWorkHours, useUpdateWorkHours } from '../hooks';
+import { useAuthStore } from '@/shared/auth/store';
 import dayjs from 'dayjs';
 vi.mock('../hooks', () => ({
   useHumanAgentParticipation: vi.fn(),
   useForceRefreshParticipation: vi.fn(() => ({ mutate: vi.fn() })),
   useHumanAgentSlowTail: vi.fn(() => ({ data: { items: [] }, isLoading: false })),
+  useInsightsWorkHours: vi.fn(() => ({ data: undefined })),
+  useUpdateWorkHours: vi.fn(() => ({ mutateAsync: vi.fn(), isPending: false })),
 }));
 it('keeps the date control available when data is empty or fails and omits granularity', async () => {
   vi.mocked(useHumanAgentParticipation).mockReturnValue({ data: { available: false }, isLoading: false } as ReturnType<typeof useHumanAgentParticipation>);
@@ -52,11 +55,13 @@ it('renders only completion stat cards, labels the slow tail as top 10 and expos
   expect(screen.getByText('Top 10')).toBeInTheDocument();
   await userEvent.hover(screen.getByRole('button', { name: '查看人机协作统计口径' }));
   const tooltip = await screen.findByRole('tooltip');
-  expect(tooltip).toHaveTextContent('与实时看板「流水线健康 · 平均耗时」同源：共享 T+1 快照事实层，今日为实时尾数据。');
+  expect(tooltip).toHaveTextContent('与实时看板「流水线健康 · 平均耗时」同源：共享 T+1 快照事实层，今日为实时尾数据；总时长 = 人工有效时长 + Agent 自然时长。');
+  expect(tooltip).toHaveTextContent('工作时段');
+  expect(tooltip).not.toHaveTextContent('完整自然时长');
   expect(tooltip).not.toHaveTextContent('缺少创建事件');
 });
 
-beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
+beforeEach(async () => { await i18n.changeLanguage('zh-CN'); useAuthStore.getState().clear(); });
 afterEach(async () => { act(() => { Modal.destroyAll(); message.destroy(); }); cleanup(); localStorage.clear(); vi.restoreAllMocks(); await i18n.changeLanguage('zh-CN'); });
 
 it('switches a cached participation tab without changing its date-only payload and uses completion-time feedback', async () => {
@@ -186,4 +191,97 @@ it('maps busy refresh rejections to the retry-later message and keeps the generi
   expect(error).toHaveBeenLastCalledWith('数据正在刷新中，请稍后再试');
   handlers.onError({ code: '10000' });
   expect(error).toHaveBeenLastCalledWith('刷新请求失败，请稍后重试');
+});
+
+it('shows the effective tenant working hours and calendar scope in the scope popover', async () => {
+  vi.mocked(useInsightsWorkHours).mockReturnValue({
+    data: { workStart: '08:30', workEnd: '17:30', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026' },
+  } as ReturnType<typeof useInsightsWorkHours>);
+  const data = { available: true, sampleSize: 1, medianTotalSeconds: 60, agentWorkitemCount: 1, identifiedCompletedCount: 1,
+    average: { totalDurationSeconds: 90, humanDurationSeconds: 30, agentDurationSeconds: 60 }, trend: [] };
+  vi.mocked(useHumanAgentParticipation).mockReturnValue({ data, isLoading: false } as unknown as ReturnType<typeof useHumanAgentParticipation>);
+  render(<ParticipationTab />);
+
+  await userEvent.hover(screen.getByRole('button', { name: '查看人机协作统计口径' }));
+  const tooltip = await screen.findByRole('tooltip');
+  expect(tooltip).toHaveTextContent('当前工作时段：08:30–17:30（Asia/Shanghai）');
+  expect(tooltip).toHaveTextContent('仅 2026 年含法定节假日与调休，其他年份按周一至周五判定');
+  vi.mocked(useInsightsWorkHours).mockReturnValue({ data: undefined } as ReturnType<typeof useInsightsWorkHours>);
+});
+
+it('shows the working-hours caliber inside the insight banner when samples exist', async () => {
+  const data = { available: true, sampleSize: 2, medianTotalSeconds: 60, agentWorkitemCount: 1, identifiedCompletedCount: 2,
+    average: { totalDurationSeconds: 90, humanDurationSeconds: 30, agentDurationSeconds: 60 },
+    trend: [{ label: '2026-12-01', sampleSize: 2, averageTotalSeconds: 90, averageHumanSeconds: 30, averageAgentSeconds: 60 }] };
+  vi.mocked(useInsightsWorkHours).mockReturnValue({
+    data: { workStart: '08:30', workEnd: '17:30', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026' },
+  } as ReturnType<typeof useInsightsWorkHours>);
+  vi.mocked(useHumanAgentParticipation).mockReturnValue({ data, isLoading: false } as unknown as ReturnType<typeof useHumanAgentParticipation>);
+  render(<ParticipationTab />);
+
+  expect(screen.getByText(/仅计工作时段 08:30–17:30/)).toBeInTheDocument();
+  vi.mocked(useInsightsWorkHours).mockReturnValue({ data: undefined } as ReturnType<typeof useInsightsWorkHours>);
+});
+
+it('offers the working hours settings link to every member and opens a read-only modal for non-admins', async () => {
+  useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+  vi.mocked(useHumanAgentParticipation).mockReturnValue({ data: { available: false }, isLoading: false } as ReturnType<typeof useHumanAgentParticipation>);
+  vi.mocked(useInsightsWorkHours).mockReturnValue({
+    data: { workStart: '08:30', workEnd: '17:30', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026' },
+  } as ReturnType<typeof useInsightsWorkHours>);
+  render(<ParticipationTab />);
+
+  const link = screen.getByRole('button', { name: '设置工作时间段' });
+  await userEvent.click(link);
+
+  expect(await screen.findByText('工作时间段设置')).toBeInTheDocument();
+  const start = await screen.findByLabelText('工作开始时间');
+  await waitFor(() => expect(start).toHaveValue('08:30'));
+  expect(start).toBeDisabled();
+  expect(screen.getByLabelText('工作结束时间')).toBeDisabled();
+  expect(screen.getByRole('combobox', { name: '时区' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '恢复默认 09:00–18:00' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '保存工作时间段' })).toBeDisabled();
+  expect(screen.getAllByText('只读 · 仅管理员可修改').length).toBeGreaterThan(0);
+  vi.mocked(useInsightsWorkHours).mockReturnValue({ data: undefined } as ReturnType<typeof useInsightsWorkHours>);
+});
+
+it('lets admins edit and confirm working hours including timezone from the participation tab', async () => {
+  useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'ADMIN');
+  const mutateAsync = vi.fn().mockResolvedValue(undefined);
+  vi.mocked(useUpdateWorkHours).mockReturnValue({ mutateAsync, isPending: false } as unknown as ReturnType<typeof useUpdateWorkHours>);
+  vi.mocked(useHumanAgentParticipation).mockReturnValue({ data: { available: false }, isLoading: false } as ReturnType<typeof useHumanAgentParticipation>);
+  vi.mocked(useInsightsWorkHours).mockReturnValue({
+    data: { workStart: '09:00', workEnd: '18:00', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026' },
+  } as ReturnType<typeof useInsightsWorkHours>);
+  const success = vi.spyOn(message, 'success');
+  const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue({ destroy: vi.fn(), update: vi.fn() } as never);
+  render(<ParticipationTab />);
+
+  await userEvent.click(screen.getByRole('button', { name: '设置工作时间段' }));
+  const start = await screen.findByLabelText('工作开始时间');
+  await waitFor(() => expect(start).toHaveValue('09:00'));
+  expect(start).toBeEnabled();
+  await userEvent.clear(start);
+  await userEvent.type(start, '08:30');
+  await userEvent.click(screen.getByRole('combobox', { name: '时区' }));
+  const option = await waitFor(() => {
+    const found = Array.from(document.querySelectorAll('.ant-select-item-option-content'))
+      .find(node => node.textContent === 'Europe/London') as HTMLElement | undefined;
+    expect(found).toBeTruthy();
+    return found!;
+  });
+  await userEvent.click(option);
+  await userEvent.click(screen.getByRole('button', { name: '保存工作时间段' }));
+
+  await waitFor(() => expect(confirm).toHaveBeenCalled());
+  const confirmOptions = confirm.mock.calls.at(-1)![0];
+  expect(confirmOptions.title).toBe('确认修改工作时间段？');
+  await act(async () => {
+    await confirmOptions.onOk?.();
+  });
+  expect(mutateAsync).toHaveBeenCalledWith({ workStart: '08:30', workEnd: '18:00', timezone: 'Europe/London' });
+  expect(success).toHaveBeenCalledWith('工作时间段已保存，历史数据全量重算已触发');
+  await waitFor(() => expect(screen.queryByText('工作时间段设置')).not.toBeInTheDocument());
+  vi.mocked(useInsightsWorkHours).mockReturnValue({ data: undefined } as ReturnType<typeof useInsightsWorkHours>);
 });

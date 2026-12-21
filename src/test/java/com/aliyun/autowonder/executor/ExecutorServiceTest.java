@@ -4,6 +4,8 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.executor.dto.*;
 import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.redis.RedisManager;
+import com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO;
+import com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao;
 import com.aliyun.autowonder.squad.SquadAttributionService;
 import com.aliyun.autowonder.websocket.ExecutorSession;
 import com.aliyun.autowonder.websocket.PresenceManager;
@@ -48,6 +50,158 @@ class ExecutorServiceTest {
                 new ExecutorLaunchOptionsService(mock(ProviderModelCatalogService.class)));
         service = new ExecutorService(executorDao, tokenService,
                 redisManager, presenceManager, sessionRegistry, launchConfigService);
+    }
+
+    @Test void managedBindingLogicalDeletionDoesNotWaitForNativeResources() {
+        var row=new ExecutorDO();row.setId(20L);row.setTenantId(7L);row.setAgentId(9L);row.setManagementMode("managed");
+        when(executorDao.findById(20L)).thenReturn(row);
+        assertDoesNotThrow(()->service.delete(20,7,100));
+        verify(executorDao).softDelete(20L,7L,100L);
+        verify(presenceManager).unregister(20L,9L);
+    }
+
+    @Test
+    void managedCredentialsAreDeliveredOnlyThroughInstanceAuthorization() {
+        var row = new ExecutorDO();
+        row.setId(9L);
+        row.setTenantId(100L);
+        row.setManagementMode("managed");
+        row.setRuntimeInstanceId(11L);
+        when(executorDao.findById(9L)).thenReturn(row);
+        assertThrows(BizException.class, () -> service.getToken(9, 100));
+        verify(tokenService, never()).resolve(any());
+    }
+
+    @Test
+    void managedUpgradeCapabilityComesFromTheInstanceWhenWorkerCannotSelfUpdate() {
+        var executor = exec(9L, 5L);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(11L);
+        when(executorDao.findById(9L)).thenReturn(executor);
+        var updates = mock(ExecutorUpdateService.class);
+        when(updates.managedTargetVersion()).thenReturn("0.4.1");
+        service.setUpdateService(updates);
+        var lifecycle = mock(ExecutorRestartService.class);
+        service.setRestartService(lifecycle);
+        when(lifecycle.managedAvailable()).thenReturn(true);
+        presence(9L, true, Set.of(), "0.4.0", null);
+        assertTrue(service.getDetail(9L, 100L).isUpgradeSupported());
+        when(lifecycle.managedAvailable()).thenReturn(false);
+        assertFalse(service.getDetail(9L, 100L).isUpgradeSupported());
+        verify(updates, never()).supportsUpgrade(anySet());
+    }
+
+    private RuntimeInstanceDO runtimeInstance(long id, String lifecycle, String admission) {
+        RuntimeInstanceDO instance = new RuntimeInstanceDO();
+        instance.setId(id);
+        instance.setTenantId(100L);
+        instance.setLifecycleState(lifecycle);
+        instance.setAdmissionState(admission);
+        return instance;
+    }
+
+    @Test
+    void listAll_reportsManagedExecutorUnavailableWhenRuntimeManagerOffline() {
+        var executor = exec(9L, 5L);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(11L);
+        when(executorDao.listAll(100L, null)).thenReturn(List.of(executor));
+        presenceBatch(Map.of(9L, new PresenceManager.ExecutorPresence(true, Set.of(), null, null)));
+        var instances = mock(RuntimeInstanceDao.class);
+        when(instances.listByIds(eq(100L), anyCollection()))
+                .thenReturn(List.of(runtimeInstance(11L, "READY", "OPEN")));
+        when(presenceManager.runtimeManagersOnline(eq(100L), anyCollection())).thenReturn(Map.of(11L, false));
+        service.setManagedAvailability(new ManagedExecutorAvailability(instances, presenceManager));
+
+        ExecutorVO vo = service.listAll(100L, null).get(0);
+
+        assertEquals("ONLINE", vo.getStatus());
+        assertFalse(vo.isDispatchable());
+        assertEquals(ManagedExecutorAvailability.REASON_RUNTIME_MANAGER_OFFLINE, vo.getUnavailableReason());
+        assertEquals(Boolean.FALSE, vo.getRuntimeManagerOnline());
+        assertEquals("READY", vo.getRuntimeLifecycleState());
+        assertEquals("OPEN", vo.getRuntimeAdmissionState());
+    }
+
+    @Test
+    void listAll_marksManagedExecutorDispatchableWhenRuntimeRecovers() {
+        var executor = exec(9L, 5L);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(11L);
+        when(executorDao.listAll(100L, null)).thenReturn(List.of(executor));
+        presenceBatch(Map.of(9L, new PresenceManager.ExecutorPresence(true, Set.of(), null, null)));
+        var instances = mock(RuntimeInstanceDao.class);
+        when(instances.listByIds(eq(100L), anyCollection()))
+                .thenReturn(List.of(runtimeInstance(11L, "READY", "OPEN")));
+        when(presenceManager.runtimeManagersOnline(eq(100L), anyCollection())).thenReturn(Map.of(11L, true));
+        service.setManagedAvailability(new ManagedExecutorAvailability(instances, presenceManager));
+
+        ExecutorVO vo = service.listAll(100L, null).get(0);
+
+        assertTrue(vo.isDispatchable());
+        assertNull(vo.getUnavailableReason());
+        assertEquals(Boolean.TRUE, vo.getRuntimeManagerOnline());
+    }
+
+    @Test
+    void getDetail_reportsManagedExecutorUnavailableWhenLifecycleNotReady() {
+        var executor = exec(9L, 5L);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(11L);
+        when(executorDao.findById(9L)).thenReturn(executor);
+        presence(9L, true, Set.of(), null, null);
+        var instances = mock(RuntimeInstanceDao.class);
+        when(instances.listByIds(eq(100L), anyCollection()))
+                .thenReturn(List.of(runtimeInstance(11L, "DEGRADED", "CLOSED")));
+        when(presenceManager.runtimeManagersOnline(eq(100L), anyCollection())).thenReturn(Map.of(11L, true));
+        service.setManagedAvailability(new ManagedExecutorAvailability(instances, presenceManager));
+
+        ExecutorVO vo = service.getDetail(9L, 100L);
+
+        assertEquals("ONLINE", vo.getStatus());
+        assertFalse(vo.isDispatchable());
+        assertEquals(ManagedExecutorAvailability.REASON_RUNTIME_NOT_READY, vo.getUnavailableReason());
+    }
+
+    @Test
+    void listAll_offlineManagedExecutorStaysNotDispatchableWhenRuntimeAdmits() {
+        var executor = exec(9L, 5L);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(11L);
+        when(executorDao.listAll(100L, null)).thenReturn(List.of(executor));
+        var instances = mock(RuntimeInstanceDao.class);
+        when(instances.listByIds(eq(100L), anyCollection()))
+                .thenReturn(List.of(runtimeInstance(11L, "READY", "OPEN")));
+        when(presenceManager.runtimeManagersOnline(eq(100L), anyCollection())).thenReturn(Map.of(11L, true));
+        service.setManagedAvailability(new ManagedExecutorAvailability(instances, presenceManager));
+
+        ExecutorVO vo = service.listAll(100L, null).get(0);
+
+        assertEquals("OFFLINE", vo.getStatus());
+        assertFalse(vo.isDispatchable());
+        assertNull(vo.getUnavailableReason());
+        assertEquals(Boolean.TRUE, vo.getRuntimeManagerOnline());
+    }
+
+    @Test
+    void legacyExecutorKeepsHeartbeatDispatchSemanticsEvenWithManagedAvailability() {
+        var legacy = exec(9L, 5L);
+        when(executorDao.findById(9L)).thenReturn(legacy);
+        var instances = mock(RuntimeInstanceDao.class);
+        service.setManagedAvailability(new ManagedExecutorAvailability(instances, presenceManager));
+
+        presence(9L, true, Set.of(), null, null);
+        ExecutorVO online = service.getDetail(9L, 100L);
+        assertTrue(online.isDispatchable());
+        assertNull(online.getUnavailableReason());
+        assertNull(online.getRuntimeManagerOnline());
+        assertNull(online.getRuntimeLifecycleState());
+        assertNull(online.getRuntimeAdmissionState());
+
+        presence(9L, false, Set.of(), null, null);
+        assertFalse(service.getDetail(9L, 100L).isDispatchable());
+        verifyNoInteractions(instances);
+        verify(presenceManager, never()).runtimeManagersOnline(anyLong(), anyCollection());
     }
 
     private void presence(long id, boolean online, Set<String> features, String version, String model) {
@@ -151,7 +305,7 @@ class ExecutorServiceTest {
         // The row is command-ready the moment it exists, so no default backfill is needed on read.
         verify(executorDao).insert(argThat((ExecutorDO e) ->
                 ("{\"model\":\"auto\",\"reasoningEffort\":\"medium\",\"contextWindow\":\"260000\","
-                        + "\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":5}").equals(e.getLaunchConfig())));
+                        + "\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":10}").equals(e.getLaunchConfig())));
         assertEquals("auto", vo.getModel());
         assertEquals("medium", vo.getReasoningEffort());
         assertEquals("260000", vo.getContextWindow());
@@ -179,7 +333,7 @@ class ExecutorServiceTest {
 
         verify(executorDao).insert(argThat((ExecutorDO e) ->
                 ("{\"model\":\"lite\",\"reasoningEffort\":\"low\",\"contextWindow\":\"400000\","
-                        + "\"memoryMode\":\"none\",\"maxConcurrentDispatches\":5}").equals(e.getLaunchConfig())));
+                        + "\"memoryMode\":\"none\",\"maxConcurrentDispatches\":10}").equals(e.getLaunchConfig())));
         assertEquals("lite", vo.getModel());
         assertEquals("low", vo.getReasoningEffort());
         assertEquals("400000", vo.getContextWindow());
@@ -397,6 +551,81 @@ class ExecutorServiceTest {
     }
 
     @Test
+    void managedDeletionLocksInstanceBeforeItsCurrentChildRow() {
+        var row=exec(9L,5L);row.setManagementMode("managed");row.setRuntimeInstanceId(21L);
+        when(executorDao.findById(9L)).thenReturn(row);
+        var instances=mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"runtimeInstances",instances);
+        var instance = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO();
+        instance.setDesiredRevision(2L);instance.setManagerEpoch(3L);instance.setAdmissionState("OPEN");
+        when(instances.lockById(100L,21L)).thenReturn(instance);
+        when(executorDao.lockById(100L,9L)).thenReturn(row);
+        when(executorDao.softDelete(9L,100L,7L)).thenReturn(1);
+        when(instances.updateState(instance,3L,2L)).thenReturn(1);
+        service.delete(9L,100L,7L);
+        var order=inOrder(instances,executorDao);order.verify(executorDao).findById(9L);order.verify(instances).lockById(100L,21L);order.verify(executorDao).lockById(100L,9L);order.verify(executorDao).softDelete(9L,100L,7L);
+        order.verify(instances).updateState(instance,3L,2L);
+        assertEquals(3L,instance.getDesiredRevision());
+        assertEquals("CLOSED",instance.getAdmissionState());
+    }
+    @Test
+    void managedDeletionCannotRevokeWorkerWhenSnapshotRevisionUpdateFails() {
+        var row=exec(9L,5L);row.setManagementMode("managed");row.setRuntimeInstanceId(21L);
+        var instances=mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"runtimeInstances",instances);
+        var instance=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO();
+        instance.setDesiredRevision(2L);instance.setManagerEpoch(3L);
+        when(executorDao.findById(9L)).thenReturn(row);
+        when(instances.lockById(100L,21L)).thenReturn(instance);
+        when(executorDao.lockById(100L,9L)).thenReturn(row);
+        when(executorDao.softDelete(9L,100L,7L)).thenReturn(1);
+        assertThrows(IllegalStateException.class,()->service.delete(9L,100L,7L));
+        verify(presenceManager,never()).unregister(anyLong(),anyLong());
+        verifyNoInteractions(sessionRegistry,redisManager);
+    }
+    @Test
+    void managedDeletionRetryPublishesHistoricalTombstoneWithoutRestoringBinding() {
+        var row=exec(9L,5L);row.setManagementMode("managed");row.setRuntimeInstanceId(21L);row.setIsDeleted(1);
+        var instances=mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"runtimeInstances",instances);
+        var instance=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO();
+        instance.setDesiredRevision(2L);instance.setManagerEpoch(3L);
+        when(executorDao.findDeletedManagedById(100L,9L)).thenReturn(row);
+        when(instances.lockById(100L,21L)).thenReturn(instance);
+        when(executorDao.lockDeletedManagedById(100L,9L)).thenReturn(row);
+        when(instances.updateState(instance,3L,2L)).thenReturn(1);
+        service.delete(9L,100L,7L);
+        var order=inOrder(instances,executorDao);
+        order.verify(executorDao).findById(9L);
+        order.verify(executorDao).findDeletedManagedById(100L,9L);
+        order.verify(instances).lockById(100L,21L);
+        order.verify(executorDao).lockDeletedManagedById(100L,9L);
+        order.verify(executorDao).softDelete(9L,100L,7L);
+        order.verify(instances).updateState(instance,3L,2L);
+        assertEquals(3L,instance.getDesiredRevision());assertEquals(1,row.getIsDeleted());
+        verify(executorDao,never()).updateManagedFields(any(),anyLong());
+        verify(tokenService,never()).resolve(anyString());
+    }
+    @Test
+    void deletionDoesNotCloseSessionsUntilItsTransactionCommits() {
+        when(executorDao.findById(9L)).thenReturn(exec(9L,5L));
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            service.delete(9L,100L,7L);
+            verify(presenceManager,never()).unregister(9L,5L);
+            for(var callback:org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations())callback.afterCommit();
+            verify(presenceManager).unregister(9L,5L);
+        } finally { org.springframework.transaction.support.TransactionSynchronizationManager.clear(); }
+    }
+    @Test
+    void notificationFailureCannotUndoDeletedExecutorOrSkipSocketClose() throws Exception {
+        when(executorDao.findById(9L)).thenReturn(exec(9L,5L));
+        var ws=mock(Session.class);when(sessionRegistry.findByExecutorId(9L)).thenReturn(new ExecutorSession(9L,5L,100L,ws));
+        doThrow(new IllegalStateException("redis unavailable")).when(redisManager).setIfAbsent(anyString(),anyString(),anyLong());
+        assertDoesNotThrow(()->service.delete(9L,100L,7L));verify(ws).close();verify(executorDao).softDelete(9L,100L,7L);
+    }
+    @Test
     void deleteWritesTombstone() {
         when(executorDao.findById(9L)).thenReturn(exec(9L, 5L));
         when(executorDao.softDelete(9L, 100L, 7L)).thenReturn(1);
@@ -446,6 +675,43 @@ class ExecutorServiceTest {
         assertDoesNotThrow(() -> service.delete(9L, 100L, 7L));
         verify(redisManager).setIfAbsent("exec:deleted:9", "1", 86400L);
         verify(presenceManager).unregister(9L, 5L);
+    }
+
+    @Test
+    void publicDeleteImmediatelyRevokesLegacyLocalAndCloudExecutors() {
+        var policy = mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        service.setProviderBindings(policy);
+        ExecutorDO legacy = exec(9L, 5L);
+        ExecutorDO local = exec(10L, 5L); local.setManagementMode("managed"); local.setProviderId("qoder");
+        ExecutorDO cloud = exec(11L, 5L); cloud.setManagementMode("managed"); cloud.setProviderId("qca");
+        when(executorDao.findById(9L)).thenReturn(legacy);
+        when(executorDao.findById(10L)).thenReturn(local);
+        when(executorDao.findById(11L)).thenReturn(cloud);
+
+        service.delete(9L, 100L, 7L);
+        verifyNoInteractions(policy);
+        service.delete(10L, 100L, 7L);
+        verify(policy, never()).requireRetired(any());
+        verify(policy, never()).discardFinalizedQcaCredentials(any());
+
+        assertDoesNotThrow(() -> service.delete(11L, 100L, 7L));
+        verify(executorDao).softDelete(11L, 100L, 7L);
+        verify(policy, never()).discardFinalizedQcaCredentials(any());
+    }
+
+    @Test
+    void cloudModelsSkipTheUnsupportedLocalCatalogLookup() {
+        var catalog = mock(ProviderModelCatalogService.class);
+        service.setProviderModelCatalogService(catalog);
+        ExecutorDO cloud = exec(11L, 5L); cloud.setClientKind("QODER_CLOUD_AGENT"); cloud.setManagementMode("managed");
+        cloud.setProviderId("qca"); cloud.setLaunchConfig("{\"model\":\"auto\",\"maxConcurrentDispatches\":3}");
+        when(executorDao.listByAgent(100L, 5L)).thenReturn(List.of(cloud));
+
+        var listed = service.listByAgent(5L, 100L);
+
+        assertEquals("auto", listed.get(0).getModel());
+        assertNull(listed.get(0).getModelName());
+        verify(catalog, never()).read(anyLong(), eq("qca"));
     }
 
     @Test
@@ -946,6 +1212,24 @@ class ExecutorServiceTest {
         assertTrue(vo.isRestartPolicySupported());
         assertTrue(vo.isLaunchCommandSupported());
         assertFalse(vo.isRestartSupported());
+    }
+
+    @Test
+    void detailExposesTheConcurrencyCeilingFromPresence() {
+        var executor = exec(9L, 5L);
+        executor.setClientKind("QODER_CLI");
+        when(executorDao.findById(9L)).thenReturn(executor);
+        var policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(presenceManager);
+        service.setConcurrencyPolicy(policy);
+
+        when(presenceManager.presenceState(9L)).thenReturn(new PresenceManager.ExecutorPresence(
+                true, java.util.Set.of(ExecutorConcurrencyPolicy.FEATURE), "0.3.49", null));
+        assertEquals(9999, service.getDetail(9L, 100L).getMaxConcurrentDispatchesCeiling());
+
+        when(presenceManager.presenceState(9L)).thenReturn(new PresenceManager.ExecutorPresence(
+                true, java.util.Set.of("TASK_MODEL_SELECTION_V1"), "0.3.48", null));
+        assertEquals(10, service.getDetail(9L, 100L).getMaxConcurrentDispatchesCeiling());
     }
 
     private ExecutorDO exec(long id, long agentId) {

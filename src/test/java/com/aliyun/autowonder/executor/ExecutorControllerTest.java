@@ -59,6 +59,18 @@ class ExecutorControllerTest {
                         .getData().getToken());
     }
 
+    @Test void existingQcaModelsAreWorkspaceScopedAdminOnlyAndNotCached() throws Exception {
+        var config=mock(ExecutorLaunchConfigService.class);
+        var controller=new ExecutorController(mock(ExecutorService.class),mock(ProviderModelCatalogService.class),config,mock(ExecutorLaunchCommandService.class));
+        AutoWonderContext.get().setCurrentWorkspaceId(100L);
+        var response=new org.springframework.mock.web.MockHttpServletResponse();
+        when(config.availableQcaModels(7,100)).thenReturn(List.of());
+        assertEquals(List.of(),controller.getQcaModels(7L,response).getData());
+        assertEquals("no-store",response.getHeader("Cache-Control")); verify(config).availableQcaModels(7,100);
+        var method=ExecutorController.class.getMethod("getQcaModels",Long.class,javax.servlet.http.HttpServletResponse.class);
+        assertEquals(com.aliyun.autowonder.access.WorkspaceAccessLevel.ADMIN,method.getAnnotation(com.aliyun.autowonder.access.RequireWorkspaceAccess.class).value());
+    }
+
     @Test
     void launchConfigReadUsesTheSideEffectFreeView() {
         var configService = mock(ExecutorLaunchConfigService.class);
@@ -72,6 +84,25 @@ class ExecutorControllerTest {
 
         assertSame(stored, controller.getLaunchConfig(7L).getData());
         verify(configService).readStoredConfig(7L, 100L);
+    }
+
+    /** Cloud retirement runs outside the transactional delete; the controller only routes to it. */
+    @Test
+    void deleteRoutesThroughNonTransactionalRetirementWhenAvailable() {
+        var executorService = mock(ExecutorService.class);
+        var controller = new ExecutorController(executorService, mock(ProviderModelCatalogService.class),
+                mock(ExecutorLaunchConfigService.class), mock(ExecutorLaunchCommandService.class));
+        AutoWonderContext.get().setCurrentWorkspaceId(100L);
+        AutoWonderContext.get().setUserId(10000L);
+        controller.delete(7L);
+        verify(executorService).delete(7L, 100L, 10000L);
+
+        var deletion = mock(com.aliyun.autowonder.runtimeinstance.ManagedExecutorDeletion.class);
+        controller.setManagedDeletion(deletion);
+        controller.delete(8L);
+        verify(deletion).delete(8L, 100L, 10000L);
+        verify(executorService, org.mockito.Mockito.never()).delete(eq(8L), org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong());
     }
 
     private ExecutorController controller() {

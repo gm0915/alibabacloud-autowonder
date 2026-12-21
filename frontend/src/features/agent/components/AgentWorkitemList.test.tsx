@@ -1,9 +1,10 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { AgentWorkitemList, PRIORITY_TAG_COLOR } from './AgentWorkitemList';
 import { priorityMap } from '@/features/workitem/constants';
 
@@ -110,5 +111,43 @@ describe('AgentWorkitemList 优先级展示', () => {
     fireEvent.click(document.querySelector('.ant-pagination .ant-pagination-item-2') as HTMLElement);
     expect(await screen.findByText('任务21号')).toBeInTheDocument();
     expect(secondPageServed).toBe(true);
+  });
+});
+
+describe('AgentWorkitemList mobile rows', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it('renders the mobile id column and navigates on row open', async () => {
+    mockWorkitems([{ id: 1, title: '移动任务', priority: 2, statusCategory: 'IN_PROGRESS' }]);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/']}>
+            <Routes>
+              <Route path="/" element={<AgentWorkitemList agentId={1} />} />
+              <Route path="/workitems/:id" element={<div>工单详情路由</div>} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+
+    const row = await screen.findByRole('row', { name: /移动任务/ });
+    const idCell = within(row).getByText('#1');
+    expect(idCell).toBeInTheDocument();
+
+    fireEvent.click(idCell);
+
+    expect(await screen.findByText('工单详情路由')).toBeInTheDocument();
   });
 });

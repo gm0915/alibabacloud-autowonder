@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { render, screen, within, waitFor, act } from '@testing-library/react';
+import { render, screen, within, waitFor, act, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { message } from 'antd';
 import { AgentReviewPage } from './AgentReviewPage';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 
 function renderPageWith(queryClient: QueryClient) {
   return render(
@@ -19,6 +20,13 @@ function renderPageWith(queryClient: QueryClient) {
 
 function renderPage() {
   return renderPageWith(new QueryClient({ defaultOptions: { queries: { retry: false } } }));
+}
+
+function versionsPage(list: unknown[]) {
+  return HttpResponse.json({
+    success: true, code: '0', message: '', traceId: null,
+    data: { list, total: list.length, pageNum: 1, pageSize: 10 },
+  });
 }
 
 // 回归用例要验证 hook 覆盖了 App 全局默认值（staleTime 30s、refetchOnWindowFocus false），
@@ -34,7 +42,7 @@ describe('AgentReviewPage', () => {
     useAuthStore.getState().clear();
     useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
     server.use(
-      http.get('/api/agents/:id/versions', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: [] })),
+      http.get('/api/agents/:id/versions', () => versionsPage([])),
       http.get('/api/sdlcs', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: [] })),
     );
   });
@@ -179,7 +187,7 @@ describe('AgentReviewPage', () => {
 
   const pendingAgent = {
     id: 1, name: 'PendingBot', avatarUrl: null, status: 'PENDING_REVIEW',
-    onlineVersionId: 5, editingVersionId: 6, latestVersionNo: 6, version: 1, gmtCreate: '2026-07-01',
+    onlineVersionId: 5, onlineVersionNo: 5, editingVersionId: 6, latestVersionNo: 6, version: 1, gmtCreate: '2026-07-01',
   };
 
   function versionDetail(versionNo: number, overrides: Record<string, unknown> = {}) {
@@ -202,10 +210,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => {
         fetched.push('base');
         return HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5, { status: 'ONLINE', businessBackground: 'old soul' }) });
@@ -234,11 +239,9 @@ describe('AgentReviewPage', () => {
     server.use(
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [{ ...pendingAgent, onlineVersionId: null }],
+        data: [{ ...pendingAgent, onlineVersionId: null, onlineVersionNo: null }],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([])),
       http.get('/api/agents/1/versions/6', () => {
         fetched.push('target');
         return HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6) });
@@ -259,13 +262,10 @@ describe('AgentReviewPage', () => {
         success: true, code: '0', message: '', traceId: null,
         data: [{ ...pendingAgent, gmtCreate: '2026-07-01T08:00:00' }],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [
-          { id: 6, versionNo: 6, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', gmtCreate: '2026-11-16T09:42:00' },
-          { id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01T08:00:00' },
-        ],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([
+        { id: 6, versionNo: 6, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', gmtCreate: '2026-11-16T09:42:00' },
+        { id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', gmtCreate: '2026-07-01T08:00:00' },
+      ])),
     );
 
     renderPage();
@@ -279,10 +279,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5, { status: 'ONLINE' }) })),
       http.get('/api/agents/1/versions/6', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6, { sdlcId: 2 }) })),
       http.get('/api/sdlcs', () => HttpResponse.json({
@@ -305,10 +302,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5) })),
       http.get('/api/agents/1/versions/6', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6) })),
       http.post('/api/agents/1/approve', async ({ request }) => {
@@ -335,10 +329,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5) })),
       http.get('/api/agents/1/versions/6', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6) })),
       http.post('/api/agents/1/reject', async ({ request }) => {
@@ -366,10 +357,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5) })),
       http.get('/api/agents/1/versions/6', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6) })),
     );
@@ -387,10 +375,7 @@ describe('AgentReviewPage', () => {
       http.get('/api/agents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
       })),
-      http.get('/api/agents/1/versions', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }],
-      })),
+      http.get('/api/agents/1/versions', () => versionsPage([{ id: 5, versionNo: 5, status: 'ONLINE', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' }])),
       http.get('/api/agents/1/versions/5', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5) })),
       http.get('/api/agents/1/versions/6', () => {
         attempts += 1;
@@ -409,5 +394,138 @@ describe('AgentReviewPage', () => {
 
     expect(await screen.findByText(/提交人：蔡何/)).toBeInTheDocument();
     expect(attempts).toBe(2);
+  });
+
+  it('resolves the review baseline from onlineVersionNo when the online version is not on the first page', async () => {
+    const fetched: string[] = [];
+    server.use(
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
+      })),
+      http.get('/api/agents/1/versions', () => versionsPage([
+        { id: 6, versionNo: 6, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' },
+      ])),
+      http.get('/api/agents/1/versions/5', () => {
+        fetched.push('base');
+        return HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(5, { status: 'ONLINE', businessBackground: 'old soul' }) });
+      }),
+      http.get('/api/agents/1/versions/6', () => {
+        fetched.push('target');
+        return HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: versionDetail(6, { businessBackground: 'new soul' }) });
+      }),
+    );
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /查看变更/ }));
+
+    expect((await screen.findAllByText('在线版本 v5')).length).toBeGreaterThan(0);
+    expect(await screen.findByText('new soul')).toBeInTheDocument();
+    expect(screen.queryByText(/基线版本已不可用/)).not.toBeInTheDocument();
+    expect(fetched.sort()).toEqual(['base', 'target']);
+  });
+
+  it('degrades the review diff when onlineVersionNo is missing from the agent summary', async () => {
+    server.use(
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: [{ ...pendingAgent, onlineVersionId: 5, onlineVersionNo: null }],
+      })),
+      http.get('/api/agents/1/versions', () => versionsPage([
+        { id: 6, versionNo: 6, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' },
+      ])),
+      http.get('/api/agents/1/versions/6', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: versionDetail(6),
+      })),
+    );
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /查看变更/ }));
+
+    expect(await screen.findByText(/基线版本已不可用/)).toBeInTheDocument();
+  });
+
+  it('degrades the review diff when the baseline snapshot fails to load', async () => {
+    server.use(
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
+      })),
+      http.get('/api/agents/1/versions', () => versionsPage([
+        { id: 6, versionNo: 6, status: 'PENDING_REVIEW', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' },
+      ])),
+      http.get('/api/agents/1/versions/5', () => HttpResponse.json(
+        { success: false, code: '14001', message: '版本读取失败', traceId: null, data: null },
+        { status: 500 },
+      )),
+      http.get('/api/agents/1/versions/6', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: versionDetail(6),
+      })),
+    );
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /查看变更/ }));
+
+    expect(await screen.findByText(/基线版本已不可用/)).toBeInTheDocument();
+  });
+
+  it('renders a dash for the submit time when the pending version is not on the first page', async () => {
+    server.use(
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: [pendingAgent],
+      })),
+      http.get('/api/agents/1/versions', () => versionsPage([
+        { id: 12, versionNo: 12, status: 'APPROVED', roleName: 'Frontend Dev', roleCode: 'FRONTEND_DEV', gmtCreate: '2026-07-01' },
+      ])),
+    );
+
+    renderPage();
+    const row = (await screen.findByText('PendingBot')).closest('tr')!;
+    expect(within(row).getByText('-')).toBeInTheDocument();
+  });
+});
+
+describe('AgentReviewPage mobile rows', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    server.use(
+      http.get('/api/agents/:id/versions', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: [] })),
+      http.get('/api/sdlcs', () => HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: [] })),
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: [{
+          id: 1, name: 'PendingBot', avatarUrl: null, status: 'PENDING_REVIEW',
+          onlineVersionId: null, editingVersionId: 5, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01',
+        }],
+      })),
+    );
+  });
+
+  afterEach(() => {
+    message.destroy();
+    vi.restoreAllMocks();
+  });
+
+  it('navigates to the agent detail when a mobile pending row is opened', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/agents/review']}>
+            <Routes>
+              <Route path="/agents/review" element={<AgentReviewPage />} />
+              <Route path="/agents/:id" element={<div>数字员工详情路由</div>} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+
+    const row = (await screen.findByText('PendingBot')).closest('tr');
+    expect(row).not.toBeNull();
+    fireEvent.click(within(row as HTMLElement).getByText('v2'));
+
+    expect(await screen.findByText('数字员工详情路由')).toBeInTheDocument();
   });
 });

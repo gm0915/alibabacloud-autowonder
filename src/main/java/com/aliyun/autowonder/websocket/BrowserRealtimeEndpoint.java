@@ -1,11 +1,14 @@
 package com.aliyun.autowonder.websocket;
 
-import com.aliyun.autowonder.json.JSON;
-import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.jwt.TokenPayload;
+import com.aliyun.autowonder.json.JSON;
+import com.aliyun.autowonder.json.JSONObject;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.util.concurrent.ConcurrentHashMap;
 
 import javax.websocket.CloseReason;
 import javax.websocket.OnClose;
@@ -14,13 +17,13 @@ import javax.websocket.OnMessage;
 import javax.websocket.OnOpen;
 import javax.websocket.Session;
 import javax.websocket.server.ServerEndpoint;
-import java.util.concurrent.ConcurrentHashMap;
 
 @ServerEndpoint("/ws")
 public class BrowserRealtimeEndpoint {
 
     private static final Logger log = LoggerFactory.getLogger(BrowserRealtimeEndpoint.class);
-    private static final ConcurrentHashMap<Session, Long> SESSION_WORKSPACES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Session, Long> SESSION_WORKSPACES =
+            new ConcurrentHashMap<>();
 
     private volatile boolean authenticated = false;
 
@@ -56,7 +59,10 @@ public class BrowserRealtimeEndpoint {
                     handleUnsubscribe(frame, session);
                     break;
                 default:
-                    log.debug("browser realtime unknown frame type sessionId={} type={}", session.getId(), type);
+                    log.debug(
+                            "browser realtime unknown frame type sessionId={} type={}",
+                            session.getId(),
+                            type);
                     break;
             }
         } catch (Exception e) {
@@ -78,47 +84,30 @@ public class BrowserRealtimeEndpoint {
         }
         long workspaceId = payload.getCurrentWorkspaceId();
         long userId = payload.getUserId() != null ? payload.getUserId() : 0L;
-        // 长连接不能绕过邮箱验证门禁：鉴权时立即校验当前策略，并按原因区分关闭语义。
-        switch (emailGate(userId)) {
-            case UNKNOWN_USER -> {
-                closeQuietly(session, "unknown user");
-                return;
-            }
-            case VERIFICATION_REQUIRED -> {
-                closeQuietly(session, "email verification required");
-                return;
-            }
-            default -> {
-            }
+        BrowserRealtimeSubscriberManager subscriberManager =
+                WsSpringContext.getBean(BrowserRealtimeSubscriberManager.class);
+        var principal =
+                new BrowserRealtimeSubscriberManager.PrincipalInfo(
+                        workspaceId,
+                        userId,
+                        payload.getAuthMethod(),
+                        payload.getSessionIssuedAt(),
+                        payload.getSessionId(),
+                        payload.getJti());
+        String failure = subscriberManager.accessFailure(principal);
+        if (failure != null) {
+            closeQuietly(session, failure);
+            return;
         }
         SESSION_WORKSPACES.put(session, workspaceId);
         authenticated = true;
+        subscriberManager.recordPrincipal(session, principal);
 
-        BrowserRealtimeSubscriberManager subscriberManager =
-                WsSpringContext.getBean(BrowserRealtimeSubscriberManager.class);
-        subscriberManager.recordPrincipal(session, workspaceId, userId);
-
-        log.info("browser realtime authenticated sessionId={} workspaceId={} userId={}",
-                session.getId(), workspaceId, userId);
-    }
-
-    /** 区分「未知用户」与「需要邮箱验证」，避免把鉴权失败误报成验证拦截。 */
-    private EmailGate emailGate(long userId) {
-        if (userId <= 0) {
-            return EmailGate.UNKNOWN_USER;
-        }
-        com.aliyun.autowonder.user.UserDO user =
-                WsSpringContext.getBean(com.aliyun.autowonder.user.UserDao.class).findById(userId);
-        if (user == null) {
-            return EmailGate.UNKNOWN_USER;
-        }
-        com.aliyun.autowonder.email.EmailVerificationPolicyService policy =
-                WsSpringContext.getBean(com.aliyun.autowonder.email.EmailVerificationPolicyService.class);
-        return policy.requiresVerification(user) ? EmailGate.VERIFICATION_REQUIRED : EmailGate.PASS;
-    }
-
-    private enum EmailGate {
-        PASS, UNKNOWN_USER, VERIFICATION_REQUIRED
+        log.info(
+                "browser realtime authenticated sessionId={} workspaceId={} userId={}",
+                session.getId(),
+                workspaceId,
+                userId);
     }
 
     private void handleSubscribe(JSONObject frame, Session session) {
@@ -131,20 +120,30 @@ public class BrowserRealtimeEndpoint {
         BrowserRealtimeAuthorizationService authService =
                 WsSpringContext.getBean(BrowserRealtimeAuthorizationService.class);
 
-        BrowserRealtimeSubscriberManager.PrincipalInfo principal = subscriberManager.getPrincipal(session);
+        BrowserRealtimeSubscriberManager.PrincipalInfo principal =
+                subscriberManager.getPrincipal(session);
         if (principal == null) {
             return;
         }
         // 业务动作边界重新检查：策略变更后既有长连接不继续读取数据。
-        EmailGate gate = emailGate(principal.getUserId());
-        if (gate != EmailGate.PASS) {
-            log.warn("browser subscription denied sessionId={} userId={} reason={}",
-                    session.getId(), principal.getUserId(), gate);
+        String failure = subscriberManager.accessFailure(principal);
+        if (failure != null) {
+            log.warn(
+                    "browser subscription denied sessionId={} userId={} reason={}",
+                    session.getId(),
+                    principal.getUserId(),
+                    failure);
+            subscriberManager.removeSession(session);
+            authenticated = false;
             return;
         }
         if (!authService.authorize(principal.getTenantId(), principal.getUserId(), channel)) {
-            log.warn("browser subscription denied sessionId={} workspaceId={} userId={} channel={}",
-                    session.getId(), principal.getTenantId(), principal.getUserId(), channel);
+            log.warn(
+                    "browser subscription denied sessionId={} workspaceId={} userId={} channel={}",
+                    session.getId(),
+                    principal.getTenantId(),
+                    principal.getUserId(),
+                    channel);
             return;
         }
         subscriberManager.addSubscription(session, channel);
@@ -207,6 +206,7 @@ public class BrowserRealtimeEndpoint {
         try {
             SESSION_WORKSPACES.remove(session);
             session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, reason));
-        } catch (Exception ignore) {}
+        } catch (Exception ignore) {
+        }
     }
 }

@@ -46,9 +46,31 @@ jobs:
           fi
           echo "count=$count" >> "$GITHUB_OUTPUT"
 
-  deploy:
+  build:
     needs: stars
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || needs.stars.outputs.count != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
+    outputs:
+      # A deploy-only rerun must reuse the artifact from the successful build.
+      artifact_name: ${{ env.PAGES_ARTIFACT }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Embed the latest AutoWonder star count
+        if: needs.stars.outputs.count != ''
+        env:
+          COUNT: ${{ needs.stars.outputs.count }}
+        run: |
+          sed -i "s/data-star-updated=\"0\">/data-star-updated=\"$(date +%s000)\">$COUNT/" website/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          name: ${{ env.PAGES_ARTIFACT }}
+          path: website
+
+  deploy:
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -59,17 +81,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v5
       - uses: actions/configure-pages@v5
-      - name: Embed the latest AutoWonder star count
-        if: needs.stars.outputs.count != ''
-        env:
-          COUNT: ${{ needs.stars.outputs.count }}
-        run: |
-          sed -i "s/data-star-updated=\"0\">/data-star-updated=\"$(date +%s000)\">$COUNT/" website/index.html
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: website
       - name: Deploy portal
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.build.outputs.artifact_name }}

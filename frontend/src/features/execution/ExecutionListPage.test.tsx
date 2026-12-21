@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import { MemoryRouter, createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -10,6 +10,7 @@ import { ExecutionListPage } from './ExecutionListPage';
 import { ExecutionDetailDrawer } from './components/ExecutionDetailDrawer';
 import { statusMeta } from './statusMeta';
 import { i18n } from '@/shared/i18n';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import userEvent from '@testing-library/user-event';
 
 const ROW = {
@@ -57,9 +58,67 @@ function renderPage() {
   );
 }
 
+function renderMobilePage(initialEntry = '/executions') {
+  const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile');
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith('autowonder.ui.layout.')) window.localStorage.removeItem(key);
+  }
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const router = createMemoryRouter([
+    { path: '/executions', element: <ExecutionListPage /> },
+    { path: '/workitems/:id', element: <ExecutionListPage /> },
+  ], { initialEntries: [initialEntry] });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <DisplayModeProvider>
+        <RouterProvider router={router} />
+      </DisplayModeProvider>
+    </QueryClientProvider>,
+  );
+  return {
+    router,
+    restore: () => {
+      userAgent.mockRestore();
+      for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+        const key = window.localStorage.key(index);
+        if (key?.startsWith('autowonder.ui.layout.')) window.localStorage.removeItem(key);
+      }
+    },
+  };
+}
+
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
   window.localStorage.removeItem('autowonder.executions.pageSize');
+});
+
+it('keeps the loaded table interactive while refreshing its data', async () => {
+  let finishRefresh!: () => void;
+  const pendingRefresh = new Promise<void>(resolve => { finishRefresh = resolve; });
+  let requestCount = 0;
+  server.use(http.get('/api/dispatches', async () => {
+    if (++requestCount > 1) await pendingRefresh;
+    return HttpResponse.json({ success: true, data: { list: [ROW], total: 1, page: 1, pageSize: 10 } });
+  }));
+  const { container } = renderPage();
+  const title = await screen.findByText(ROW.workitemTitle);
+  const cells = within(title.closest('tr')!).getAllByRole('cell');
+  for (const cell of cells) {
+    fireEvent.mouseEnter(cell);
+    expect(cell).not.toHaveClass('ant-table-cell-row-hover');
+    fireEvent.mouseLeave(cell);
+  }
+  try {
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+    await waitFor(() => expect(requestCount).toBe(2));
+    expect(screen.getByText(ROW.workitemTitle)).toBe(title);
+    expect(container.querySelector('.ant-spin-spinning')).toBeNull();
+  } finally {
+    await act(async () => { finishRefresh(); });
+  }
 });
 
 // Catch missing route subscriptions, translated query values, and locale-driven state resets.
@@ -163,7 +222,9 @@ it('updates an independently mounted failed drawer and keeps raw errors and arti
   render(<QueryClientProvider client={client}><MemoryRouter><ExecutionDetailDrawer dispatchId={312} open onClose={() => {}} /></MemoryRouter></QueryClientProvider>);
   const dialog = await screen.findByRole('dialog');
   await within(dialog).findByText('错误');
-  expect(within(within(dialog).getByRole('alert')).queryByRole('img')).not.toBeInTheDocument();
+  // The alert now carries an intentional copy affordance; raw error safety is asserted below
+  // by rendering the literal markup as text (no nested <b> element).
+  expect(within(dialog).getByRole('alert').querySelector('.anticon-copy')).not.toBeNull();
   const rawError = within(dialog).getByText('<b>服务器原始错误</b>');
   await act(async () => { await i18n.changeLanguage('en-US'); });
   expect(within(dialog).getByText('Error')).toBeInTheDocument();
@@ -265,5 +326,57 @@ describe('ExecutionListPage', () => {
     await screen.findByText('执行记录');
     fireEvent.click(screen.getByText('近 7 天'));
     await waitFor(() => expect(lastUrl).toContain('time_range=7d'));
+  });
+
+  it('follows the mobile workitem link without opening the row detail', async () => {
+    server.use(
+      http.get('/api/dispatches', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { list: [ROW], total: 1, page: 1, pageSize: 10 },
+      })),
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: [],
+      })),
+    );
+    const { router, restore } = renderMobilePage('/workitems/312');
+    try {
+      const link = await screen.findByRole('link', { name: ROW.workitemTitle });
+      expect(link).toHaveAttribute('href', '/workitems/312');
+      const initialKey = router.state.location.key;
+      fireEvent.click(link);
+      await waitFor(() => expect(router.state.location.key).not.toBe(initialKey));
+      expect(router.state.location.pathname).toBe('/workitems/312');
+      expect(screen.getByText(ROW.workitemTitle)).toBeInTheDocument();
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  it('opens the execution detail from the mobile details button', async () => {
+    server.use(
+      http.get('/api/dispatches', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { list: [ROW], total: 1, page: 1, pageSize: 10 },
+      })),
+      http.get('/api/agents', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: [],
+      })),
+      http.get('/api/dispatches/312', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { ...ROW, resultSummary: LONG_MARKDOWN, artifacts: [] },
+      })),
+    );
+    const { restore } = renderMobilePage();
+    try {
+      const details = await screen.findByRole('button', { name: /详\s*情/ });
+      fireEvent.click(details);
+      const dialog = await screen.findByRole('dialog');
+      expect(await within(dialog).findByText('执行详情 · #312')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 });

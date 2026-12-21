@@ -5,8 +5,12 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
 import com.aliyun.autowonder.user.UserService;
+import com.aliyun.autowonder.user.origin.CreationOrigin;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDO;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDao;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -35,6 +39,9 @@ public class SsoAccountProvisioningService {
 
     private final UserDao userDao;
     private final FederatedIdentityDao identityDao;
+    /** 可选建号来源证据：JIT 建号事务内写入 SSO_JIT 与连接 ID。 */
+    @Autowired(required = false)
+    private UserCreationEvidenceDao userCreationEvidenceDao;
     private final SecureRandom random = new SecureRandom();
 
     public SsoAccountProvisioningService(UserDao userDao, FederatedIdentityDao identityDao) {
@@ -74,7 +81,21 @@ public class SsoAccountProvisioningService {
         ResolvedUser resolved = mappedUsername == null
                 ? createGeneratedUser(identity)
                 : createMappedUser(identity, mappedUsername, connection);
+        if (resolved.created()) {
+            recordJitEvidence(resolved.user().getId(), connection);
+        }
         return new ProvisionOutcome(bind(identity, resolved.user().getId()), resolved.created());
+    }
+
+    private void recordJitEvidence(Long userId, FederationConnectionDO connection) {
+        if (userCreationEvidenceDao == null || userId == null) {
+            return;
+        }
+        UserCreationEvidenceDO evidence = new UserCreationEvidenceDO();
+        evidence.setUserId(userId);
+        evidence.setCreationOrigin(CreationOrigin.SSO_JIT.name());
+        evidence.setConnectionId(connection == null ? null : connection.getId());
+        userCreationEvidenceDao.insert(evidence);
     }
 
     /** 建号结果：created=false 表示写库时撞上了并发创建的同名账号并复用了它。 */
@@ -231,6 +252,7 @@ public class SsoAccountProvisioningService {
         binding.setIssuer(identity.issuer());
         binding.setSubject(identity.subject());
         binding.setUserId(userId);
+        binding.setExternalUsername(FederatedIdentityService.displayUsername(identity.username()));
         binding.setDisplayName(identity.displayName());
         binding.setEmail(identity.email());
         binding.setLastLoginAt(new Date());
@@ -247,6 +269,8 @@ public class SsoAccountProvisioningService {
         user.setUsername(username);
         user.setNickname(nickname);
         user.setEmail(email);
+        // JIT 账号的企业邮箱同时落投影列，供企业会话展示；本地验证依据保持为空。
+        user.setEnterpriseEmail(email);
         // 纯 SSO 账号不设置本地密码。
         user.setPasswordHash(null);
         user.setStatus(0);

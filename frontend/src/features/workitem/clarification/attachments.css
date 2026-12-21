@@ -52,7 +52,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   color: var(--aw-text);
 }
 
@@ -60,7 +60,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-muted);
 }
 
@@ -71,7 +71,7 @@
 }
 
 .aw-clarify-attachment-error {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-error-deep);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -144,6 +144,10 @@
   border-radius: 10px;
   background: rgba(var(--aw-accent-rgb), 0.08);
   color: var(--aw-accent-text);
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   pointer-events: none;
 }
+
+html[data-ui-layout='mobile'] .aw-clarify-attachment-remove { min-width: 44px; min-height: 44px; }
+html[data-ui-layout='mobile'] .aw-clarify-attachment-meta { max-width: 100%; }
+html[data-ui-layout='mobile'] .aw-clarify-attachment-chip { box-sizing: border-box; }

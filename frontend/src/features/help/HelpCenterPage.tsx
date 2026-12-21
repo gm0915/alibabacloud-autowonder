@@ -1,10 +1,13 @@
+import { MobileAccountHeading } from '@/features/auth/MobileAccountHeading';
+import { MobileSettingsBack, SettingsEntries } from '@/shared/ui/MobileSettingsMenu';
 import { useTranslation } from 'react-i18next';
 import { useLocale } from '@/shared/i18n/LocaleProvider';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useAppearance } from '@/shared/theme/AppearanceProvider';
 import { useEffect, useRef, useState, type CSSProperties, type ComponentPropsWithoutRef } from 'react';
-import { Button, theme } from 'antd';
+import { Button, Input, theme } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Root, Blockquote } from 'mdast';
@@ -132,12 +135,16 @@ function CodeBlock({ children, node, ...props }: ComponentPropsWithoutRef<'pre'>
 }
 
 export function HelpCenterPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('help');
   const { locale } = useLocale();
   const { resolved: appearance } = useAppearance();
   const { token } = theme.useToken();
   const [params] = useSearchParams();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState('');
+  const showIndex = isMobile && !params.get('chapter') && !location.hash;
   const [chapters, setChapters] = useState<HelpChapter[] | null>(null);
   const [retry, setRetry] = useState(0);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -172,25 +179,35 @@ export function HelpCenterPage() {
 
   useEffect(() => {
     const container = article.current;
+    if (showIndex) {
+      window.scrollTo?.(0, 0);
+      return;
+    }
     if (!container) return;
     const headings = Array.from(container.querySelectorAll<HTMLElement>('h2[id], h3[id]'));
     const target = headings.find((heading) => `#${heading.id}` === location.hash);
-    const scrollToTarget = () => container.scrollTo?.(0, target
-      ? target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 24
-      : 0);
-    scrollToTarget();
+    // Mobile reads in the document flow; desktop keeps its independently scrolling article.
+    if (isMobile) {
+      const headingHeight = container.previousElementSibling?.clientHeight ?? 0;
+      window.scrollTo?.(0, Math.max(0, (target ?? container).getBoundingClientRect().top + window.scrollY - headingHeight - 24));
+    } else {
+      container.scrollTo?.(0, target
+        ? target.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop - 24
+        : 0);
+    }
     const updateSection = () => {
-      const top = container.getBoundingClientRect().top + 100;
+      const top = isMobile ? 100 : container.getBoundingClientRect().top + 100;
       let active = 0;
       headings.forEach((heading, index) => {
         if (heading.getBoundingClientRect().top <= top) active = index;
       });
       setActiveSection(active);
     };
-    container.addEventListener('scroll', updateSection, { passive: true });
+    const scrollHost = isMobile ? window : container;
+    scrollHost.addEventListener('scroll', updateSection, { passive: true });
     updateSection();
-    return () => container.removeEventListener('scroll', updateSection);
-  }, [chapter, location.hash, location.key]);
+    return () => scrollHost.removeEventListener('scroll', updateSection);
+  }, [chapter, location.hash, location.key, isMobile, showIndex]);
 
   const variables = {
     '--help-primary': token.colorPrimary,
@@ -209,18 +226,42 @@ export function HelpCenterPage() {
     </main>;
   }
 
+  if (showIndex) {
+    const query = search.trim().toLocaleLowerCase();
+    const items = chapters.flatMap(item => {
+      const link = '/help?chapter=' + encodeURIComponent(item.id);
+      if (!query || item.title.toLocaleLowerCase().includes(query)) {
+        return [{ key: link, label: item.title, icon: 'book' }];
+      }
+      return item.sections.filter(section => section.title.toLocaleLowerCase().includes(query))
+        .map(section => ({ key: link + '#' + section.id, label: section.title, description: item.title, icon: 'doc' }));
+    });
+    return <main className="ms-menu help-mobile-index" style={variables}>
+      <MobileAccountHeading title={t('title')} fallback={<h1>{t('title')}</h1>} />
+      <Input allowClear value={search} prefix={<AwStrokeIcon name="search" size={16} />}
+        onChange={event => setSearch(event.target.value)} aria-label={t('search')} placeholder={t('search')} />
+      <nav aria-label={t('chapters')}>
+        {items.length ? <SettingsEntries items={items} /> : <p role="status">{t('noMatches')}</p>}
+      </nav>
+    </main>;
+  }
+
   return (
     <main className={`help-center${chapter.sections.length === 0 ? ' help-center-no-outline' : ''}`} style={variables}>
-      <nav className="help-chapters" aria-label={t('chapters')}>
-        <div className="help-nav-title">{t('title')}</div>
-        <div className="help-chapter-links">
-          {chapters.map((item) => (
-            <Link key={item.id} to={`/help?chapter=${item.id}`} aria-current={item.id === chapter.id ? 'page' : undefined}>
-              {item.title}
-            </Link>
-          ))}
-        </div>
-      </nav>
+      {isMobile ? (
+        <MobileSettingsBack title={t('title')} onBack={() => navigate('/help')} />
+      ) : (
+        <nav className="help-chapters" aria-label={t('chapters')}>
+          <div className="help-nav-title">{t('title')}</div>
+          <div className="help-chapter-links">
+            {chapters.map((item) => (
+              <Link key={item.id} to={`/help?chapter=${item.id}`} aria-current={item.id === chapter.id ? 'page' : undefined}>
+                {item.title}
+              </Link>
+            ))}
+          </div>
+        </nav>
+      )}
 
       <article className="help-article" ref={article} key={chapter.id}>
         <div className="help-reading-width">

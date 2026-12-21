@@ -51,6 +51,9 @@ import java.util.regex.Pattern;
 
 @Service
 public class GuidanceService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
     private static final Logger log = LoggerFactory.getLogger(GuidanceService.class);
     private static final String FORMAL_WORKFLOW_ACKNOWLEDGEMENT = "收到，已转入正式工作流程。";
     private static final Set<String> ACTIVE_TURN_STATUSES = Set.of(
@@ -80,6 +83,12 @@ public class GuidanceService {
     private ScheduledTaskRunCommentService scheduledTaskRunCommentService;
     private DispatchRecoveryService recoveryService;
     private ExecutionAvailabilityService executionAvailabilityService;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        executionApprovalGuard = value;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setRecoveryService(DispatchRecoveryService value) {
@@ -111,6 +120,12 @@ public class GuidanceService {
     @Transactional
     public void createForComment(long workspaceId, long workitemId, long commentId, String contentMd,
             List<Long> explicitTargetAgentIds, long creatorId) {
+        createForCommentWithWarnings(workspaceId, workitemId, commentId, contentMd, explicitTargetAgentIds, creatorId);
+    }
+
+    private List<CommentVO.InteractionWarning> createForCommentWithWarnings(long workspaceId, long workitemId,
+            long commentId, String contentMd, List<Long> explicitTargetAgentIds, long creatorId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         WorkitemCommentDO comment = requireComment(workspaceId, ExecutionSourceType.WORKITEM, workitemId, commentId);
         if ("AGENT".equals(comment.getAuthorType())) {
             // An agent-authored comment must never wake another agent, whether the target came
@@ -119,28 +134,61 @@ public class GuidanceService {
             log.info("drop agent targets on agent-authored comment workitemId={} commentId={} "
                             + "authorAgentId={} explicitTargets={}",
                     workitemId, commentId, comment.getAuthorRef(), explicitTargetAgentIds);
-            return;
+            return List.of();
         }
         List<Long> targetAgentIds = explicitTargetAgentIds == null ? List.of()
                 : explicitTargetAgentIds.stream().filter(Objects::nonNull).distinct().toList();
         if (targetAgentIds.isEmpty()) {
             targetAgentIds = resolveMention(workspaceId, workitemId, contentMd);
         }
+        if (!targetAgentIds.isEmpty()) {
+            if (executionApprovalGuard != null) {
+                executionApprovalGuard.lockWorkitemForAdmission(workspaceId, workitemId);
+            }
+            if (recoveryService != null) {
+                DispatchDO subject = new DispatchDO();
+                subject.setTenantId(workspaceId);
+                subject.setWorkitemId(workitemId);
+                subject.setSourceType(ExecutionSourceType.WORKITEM.name());
+                try {
+                    recoveryService.requireOpen(subject);
+                } catch (BizException ex) {
+                    throw commentInteractionFailure(ex);
+                }
+            }
+        }
+        // The newly persisted comment is execution input. Check after saving it so an older
+        // approval cannot authorize new instructions, while preserving the ordinary comment.
+        if (!targetAgentIds.isEmpty() && executionApprovalGuard != null) {
+            var preflight = executionApprovalGuard.preflight(workspaceId, workitemId);
+            if (!preflight.allowed()) {
+                String message = com.aliyun.autowonder.common.i18n.SystemMessages.render(
+                        "approval.comment.execution_not_started", new Object[]{
+                                com.aliyun.autowonder.approval.ApprovalAdmissionGuard.reasonMessage(preflight.reason())},
+                        "comment saved; agent execution was not started because execution approval is required");
+                return List.of(new CommentVO.InteractionWarning(ErrorCode.CONFLICT.getCode(), preflight.reason(),
+                        preflight.discussionKey(), message));
+            }
+        }
         for (Long targetAgentId : targetAgentIds) {
             try {
                 create(workspaceId, workitemId, commentId, targetAgentId, creatorId, contentMd);
             } catch (BizException ex) {
-                // Reachable callers (REST, Aone sync, MCP comment tool) save the comment in this
-                // transaction, so the notice must say the comment was not saved and point at
-                // reopening delivery; other conflicts keep their code.
-                if (DispatchRecoveryService.DELIVERY_CLOSED_MESSAGE_KEY.equals(ex.getMessageKey())) {
-                    throw BizException.keyed(ErrorCode.WORKITEM_DELIVERY_CLOSED,
-                            "workitem.comment.delivery_closed", new Object[0],
-                            "交付已关闭，评论未发送，无法启动数字员工", ex);
-                }
-                throw ex;
+                throw commentInteractionFailure(ex);
             }
         }
+        return List.of();
+    }
+
+    private BizException commentInteractionFailure(BizException failure) {
+        // Human comment and interaction share a transaction. Closed delivery rolls both back;
+        // other conflicts retain their original metadata and diagnostic.
+        if (DispatchRecoveryService.DELIVERY_CLOSED_MESSAGE_KEY.equals(failure.getMessageKey())) {
+            return BizException.keyed(ErrorCode.WORKITEM_DELIVERY_CLOSED,
+                    "workitem.comment.delivery_closed", new Object[0],
+                    "交付已关闭，评论未发送，无法启动数字员工", failure);
+        }
+        return failure;
     }
 
     /**
@@ -150,8 +198,12 @@ public class GuidanceService {
     @Transactional
     public CommentVO addCommentWithInteraction(long workspaceId, long workitemId, String contentMd,
             List<Long> targetHumanIds, List<Long> targetAgentIds, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
+        if (executionApprovalGuard != null) executionApprovalGuard.lockWorkitemForAdmission(workspaceId, workitemId);
         CommentVO comment = workitemService.addComment(workitemId, contentMd, targetHumanIds, workspaceId, userId);
-        createForComment(workspaceId, workitemId, comment.getId(), contentMd, targetAgentIds, userId);
+        List<CommentVO.InteractionWarning> warnings = createForCommentWithWarnings(
+                workspaceId, workitemId, comment.getId(), contentMd, targetAgentIds, userId);
+        if (!warnings.isEmpty()) comment.setInteractionWarnings(warnings);
         return comment;
     }
 
@@ -159,6 +211,7 @@ public class GuidanceService {
     @Transactional
     public CommentVO addAgentCommentWithInteraction(long workspaceId, long workitemId, long agentId,
             long operatorUserId, String contentMd, List<Long> targetHumanIds, List<Long> targetAgentIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         CommentVO comment = workitemService.addAgentComment(workitemId, contentMd, targetHumanIds, workspaceId,
                 agentId, operatorUserId);
         createForComment(workspaceId, workitemId, comment.getId(), contentMd, targetAgentIds, operatorUserId);
@@ -169,6 +222,7 @@ public class GuidanceService {
     @Transactional
     public GuidanceDO createForScheduledRunComment(long workspaceId, long runId, long commentId,
             long targetAgentId, long creatorId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         if (scheduledTaskRunDao == null) throw new IllegalStateException("scheduled run guidance unavailable");
         ScheduledTaskRunDO run = scheduledTaskRunDao.findById(workspaceId, runId);
         if (run == null || !Objects.equals(run.getWorkspaceId(), workspaceId)) {
@@ -356,6 +410,7 @@ public class GuidanceService {
     @Transactional
     public GuidanceDO create(long workspaceId, long workitemId, long commentId, long targetAgentId,
             long creatorId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         return create(workspaceId, workitemId, commentId, targetAgentId, creatorId, null);
     }
 
@@ -370,6 +425,7 @@ public class GuidanceService {
             throw new KeyedIllegalArgumentException("guidance.validation.agent_wrong_tenant", new Object[0], "target agent does not belong to tenant");
         }
         requireComment(workspaceId, ExecutionSourceType.WORKITEM, workitemId, commentId);
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(workspaceId, workitemId);
 
         GuidanceDO guidance = new GuidanceDO();
         guidance.setTenantId(workspaceId);
@@ -477,7 +533,12 @@ public class GuidanceService {
             guidanceDao.updateStatus(guidance.getId(), dispatch.getTenantId(), GuidanceStatus.DELIVERED, null);
             WorkitemCommentDO comment = requireComment(dispatch.getTenantId(), sourceType(guidance),
                     guidance.getWorkitemId(), guidance.getCommentId());
-            transport.send(guidance, comment.getContentMd());
+            Runnable delivery=()->transport.send(guidance, comment.getContentMd());
+            if(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() { try { delivery.run(); } catch(RuntimeException unavailable) { /* Existing DELIVERED row is retried on reconnect. */ } }
+                });
+            } else delivery.run();
         }
     }
 

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.user.origin.UserCreationEvidenceDao">
+
+    <select id="findByUserId" resultType="com.aliyun.autowonder.user.origin.UserCreationEvidenceDO">
+        SELECT * FROM user_creation_evidence
+        WHERE user_id = #{userId}
+        LIMIT 1
+    </select>
+
+    <!-- 证据不可变：唯一键 uk_user_creation_evidence_user 保证每账号一条，重复写入直接失败。 -->
+    <insert id="insert" parameterType="com.aliyun.autowonder.user.origin.UserCreationEvidenceDO"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO user_creation_evidence
+            (user_id, creation_origin, source_id, connection_id, evidence_ref, operator_id, created_at)
+        VALUES
+            (#{userId}, #{creationOrigin}, #{sourceId,jdbcType=BIGINT}, #{connectionId,jdbcType=BIGINT},
+             #{evidenceRef,jdbcType=VARCHAR}, #{operatorId,jdbcType=BIGINT},
+             COALESCE(#{createdAt,jdbcType=TIMESTAMP}, CURRENT_TIMESTAMP(3)))
+    </insert>
+
+</mapper>

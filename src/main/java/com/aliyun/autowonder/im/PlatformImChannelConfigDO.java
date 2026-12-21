@@ -11,6 +11,7 @@ public class PlatformImChannelConfigDO {
     private Long id;
     private String provider;
     private String purpose;
+    private String subscriptionMode;
     private Integer enabled;
     private Long routeVersion;
     private String appKey;

@@ -33,6 +33,11 @@
     <select id="listByWorkitem" resultType="com.aliyun.autowonder.workitem.WorkitemEventDO">
         SELECT * FROM workitem_event WHERE workitem_id = #{workitemId} ORDER BY id ASC
     </select>
+    <select id="listExecutionControls" resultType="com.aliyun.autowonder.workitem.WorkitemEventDO">
+        SELECT id, detail_json FROM workitem_event
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId} AND event_type = 'EXECUTION_CONTROL'
+        ORDER BY id ASC
+    </select>
     <select id="listAssignEventsByWorkitemIds" resultType="com.aliyun.autowonder.workitem.WorkitemEventDO">
         SELECT * FROM workitem_event
         WHERE tenant_id = #{tenantId} AND event_type = 'ASSIGN' AND workitem_id IN
@@ -44,4 +49,9 @@
         </choose>
         ORDER BY id ASC
     </select>
+    <update id="updateAssignDetailJson">
+        UPDATE workitem_event SET detail_json = #{detailJson}
+        WHERE tenant_id = #{tenantId} AND id = #{id} AND event_type = 'ASSIGN'
+          AND (detail_json IS NULL OR detail_json NOT LIKE '%"toDispatchId"%')
+    </update>
 </mapper>

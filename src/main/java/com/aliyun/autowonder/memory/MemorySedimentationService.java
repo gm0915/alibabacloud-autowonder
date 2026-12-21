@@ -23,6 +23,14 @@ public class MemorySedimentationService {
     }
 
     public void ingest(long tenantId, long agentId, long dispatchId, byte[] json) {
+        ingest(tenantId,agentId,dispatchId,json,null);
+    }
+    public void ingestCompletionReceipt(long tenant,long agent,long dispatch,String path,byte[] bytes,
+            com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit) {
+        permit.requireFile(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.MEMORY_DELTA,tenant,dispatch,agent,path,bytes);
+        ingest(tenant,agent,dispatch,bytes,permit);
+    }
+    private void ingest(long tenantId,long agentId,long dispatchId,byte[] json,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit) {
         try {
             JSONObject root = JSON.parseObject(new String(json, StandardCharsets.UTF_8));
             JSONArray entries = root == null ? null : root.getJSONArray("entries");
@@ -48,7 +56,8 @@ public class MemorySedimentationService {
                 req.setType("memory");
                 req.setTitle(title);
                 req.setContentMd(content);
-                memoryService.createFromLearningDelta(req, tenantId, dispatchId, i);
+                if(permit==null)memoryService.createFromLearningDelta(req, tenantId, dispatchId, i);
+                else memoryService.createFromCompletionLearningDelta(req,tenantId,dispatchId,i,permit);
             }
         } catch (Exception ex) {
             log.warn("memory sedimentation skipped dispatchId={}", dispatchId, ex);

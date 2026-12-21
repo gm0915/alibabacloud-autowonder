@@ -1,7 +1,8 @@
+import { Pagination } from '@/shared/ui/Pagination';
 import { useEffect, useMemo, useState } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
-import { Alert, Button, Checkbox, Empty, Input, Modal, Pagination, Spin, Tag } from 'antd';
+import { Alert, Button, Checkbox, Empty, Input, Modal, Spin, Tag } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { ApiError } from '@/shared/types/common';
@@ -271,6 +272,7 @@ export function SquadCopyModal({ squad, onClose }: SquadCopyModalProps) {
           <div>
             <div className="squad-cp-search">
               <Input
+                className="aw-list-search"
                 aria-label={t('copyTargetsSearch')}
                 placeholder={t('copyTargetsSearch')}
                 prefix={<AwStrokeIcon name="search" />}

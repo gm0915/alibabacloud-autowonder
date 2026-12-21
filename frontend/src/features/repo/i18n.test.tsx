@@ -21,7 +21,7 @@ function renderRoute(path = '/repos') {
 beforeEach(async () => {
   await i18n.changeLanguage('zh-CN');
   useAuthStore.setState({ accessLevel: 'READ_WRITE' });
-  server.use(http.get('/api/repos', () => response([repo])), http.get('/api/repos/1', () => response(repo)), http.get('/api/repos/1/conclusion', () => response(null)), http.get('/api/repos/relations', () => response([])));
+  server.use(http.get('/api/repos', () => response({ list: [repo], total: 1, pageNum: 1, pageSize: 20 })), http.get('/api/repos/1', () => response(repo)), http.get('/api/repos/1/conclusion', () => response(null)), http.get('/api/repos/relations', () => response([])));
 });
 afterEach(async () => { cleanup(); vi.restoreAllMocks(); await i18n.changeLanguage('zh-CN'); });
 

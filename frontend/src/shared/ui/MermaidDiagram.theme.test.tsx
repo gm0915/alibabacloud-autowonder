@@ -11,7 +11,7 @@ const mermaidMock = vi.hoisted(() => ({
 vi.mock('mermaid', () => ({ default: mermaidMock }));
 
 vi.mock('@/shared/theme/AppearanceProvider', () => ({
-  useAppearance: () => ({ mode: 'dark', resolved: 'dark', setMode: () => undefined }),
+  useAppearance: () => ({ mode: 'dark', resolved: 'dark', scale: 'xlarge', setMode: () => undefined, setScale: () => undefined }),
 }));
 
 describe('MermaidDiagram theme', () => {
@@ -27,7 +27,7 @@ describe('MermaidDiagram theme', () => {
     render(<MermaidDiagram code={'flowchart TD\n  A-->B'} />);
 
     await waitFor(() => expect(mermaidMock.render).toHaveBeenCalledTimes(1));
-    expect(mermaidMock.initialize).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark', securityLevel: 'strict' }));
+    expect(mermaidMock.initialize).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark', securityLevel: 'strict', fontSize: 15, themeVariables: { fontSize: '15px' } }));
     expect(screen.getByTestId('mermaid-diagram')).toHaveAttribute('data-status', 'rendered');
   });
 });

@@ -10,6 +10,7 @@ import { humanAvatarColor } from '@/shared/ui/AiIdentity';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { Toolbar } from '@/shared/ui/Toolbar';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { workspaceRoleLabel } from './roles';
 import { useAccessRequests, useApproveAccessRequest, useRejectAccessRequest } from './hooks';
 import type { AccessRequestVO } from './api';
@@ -95,7 +96,15 @@ export function AccessRequestsPanel() {
       },
     },
     {
+      title: t('requesterEmail'),
+      dataIndex: 'requesterEmail',
+      align: 'center',
+      width: 220,
+      render: (email: string | null | undefined) => email ? <EllipsisText>{email}</EllipsisText> : MISSING,
+    },
+    {
       title: t('requestedAccess'),
+      align: 'center',
       dataIndex: 'requestedLevel',
       width: 140,
       render: (level: string) => {
@@ -105,6 +114,7 @@ export function AccessRequestsPanel() {
     },
     {
       title: t('submittedAt'),
+      align: 'center',
       dataIndex: 'gmtCreate',
       width: 160,
       render: (value: string) => value
@@ -128,7 +138,7 @@ export function AccessRequestsPanel() {
     ...(status === 'REJECTED'
       ? [{
           title: t('rejectReason'),
-          dataIndex: 'rejectReason',
+          dataIndex: 'rejectReason', align: 'left',
           render: (value: string | null) => (
             <span className={value ? 'aw-request-reason' : 'aw-request-reason is-none'} title={value ?? undefined}>
               {value || MISSING}
@@ -139,6 +149,7 @@ export function AccessRequestsPanel() {
     ...(status === 'PENDING'
       ? [{
           title: t('actions'),
+          align: 'center',
           key: 'action',
           width: 120,
           render: (_, request: AccessRequestVO) => (
@@ -220,7 +231,7 @@ export function AccessRequestsPanel() {
         dataSource={requests}
         loading={isLoading}
         pagination={false}
-        scroll={{ x: 860 }}
+        scroll={{ x: 1080 }}
         locale={{ emptyText: emptyNode }}
       />
       {requests.length > 0 && (

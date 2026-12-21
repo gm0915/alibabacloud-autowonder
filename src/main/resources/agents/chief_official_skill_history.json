@@ -318,5 +318,48 @@
       ],
       "instructions": "在 AutoWonder Chief 中完成当前工作空间的初始化配置：初始化交付模板，引导配置项目变量、部署 Skill、仓库权限及执行器，直到具备创建工单交付的条件。"
     }
+  },
+  {
+    "sourceCommit": "bf58271dff5980cc9fd34e57070be30839eb5c91",
+    "config": {
+      "kind": "codex-skill",
+      "id": "autowonder-workitem-operator",
+      "mcpServer": "autowonder",
+      "tools": [
+        "autowonder.create_workitem",
+        "autowonder.list_workitems",
+        "autowonder.get_workitem",
+        "autowonder.add_workitem_comment",
+        "autowonder.list_workitem_comments",
+        "autowonder.update_workitem",
+        "autowonder.delete_workitem",
+        "autowonder.assign_workitem",
+        "autowonder.transition_workitem",
+        "autowonder.pause_workitem",
+        "autowonder.resume_workitem",
+        "autowonder.workitem_cli_upload_token",
+        "autowonder.workitem_cli_download_token"
+      ],
+      "instructions": "Create, inspect, update, assign, comment, pause, resume and transition AutoWonder workitems through MCP tools."
+    }
+  },
+  {
+    "sourceCommit": "d308b6a4b6d9eff77d001d7fb2565417d18c525c",
+    "config": {
+      "kind": "codex-skill",
+      "id": "autowonder-agent-manager",
+      "mcpServer": "autowonder",
+      "tools": [
+        "autowonder.create_agent",
+        "autowonder.update_agent",
+        "autowonder.list_agents",
+        "autowonder.get_agent",
+        "autowonder.bind_agent_memories",
+        "autowonder.unbind_agent_memories",
+        "autowonder.bind_agent_environment_variables",
+        "autowonder.unbind_agent_environment_variables"
+      ],
+      "instructions": "Create, update, list and inspect AutoWonder digital workers from MCP clients, including memory and environment-variable bindings on the editing draft."
+    }
   }
 ]

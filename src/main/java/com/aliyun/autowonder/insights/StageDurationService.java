@@ -293,6 +293,9 @@ public class StageDurationService {
                     versionSample.getStages().add(measuredStage);
                 }
                 stage.setSampleCount(stage.getSampleCount() + 1);
+                if (timing.getHumanApprovalWaitMs() == null || timing.isHumanApprovalWaitPartial()) {
+                    stage.setHumanApprovalWaitPartial(true);
+                }
                 String status = timing.getStatus();
                 if ("reused".equals(status)) stage.setReusedCount(stage.getReusedCount() + 1);
                 else if ("skipped".equals(status)) stage.setSkippedCount(stage.getSkippedCount() + 1);
@@ -305,6 +308,12 @@ public class StageDurationService {
                 if (timing.getDurationMs() != null) {
                     stage.setTotalDurationMs(stage.getTotalDurationMs() + timing.getDurationMs());
                     stage.setOtherWaitMs(stage.getOtherWaitMs() + timing.getOtherWaitMs());
+                    if (timing.getPauseResumeWaitMs() != null) {
+                        stage.setPauseResumeWaitMs(Objects.requireNonNullElse(stage.getPauseResumeWaitMs(), 0L) + timing.getPauseResumeWaitMs());
+                    }
+                    if (timing.getHumanApprovalWaitMs() != null) {
+                        stage.setHumanApprovalWaitMs(Objects.requireNonNullElse(stage.getHumanApprovalWaitMs(), 0L) + timing.getHumanApprovalWaitMs());
+                    }
                     stage.setUnknownMs(stage.getUnknownMs() + timing.getUnknownMs());
                     stage.setAfterKnownWaitMs(stage.getAfterKnownWaitMs() + timing.getAfterKnownWaitMs());
                     stage.setUnobservedTailMs(stage.getUnobservedTailMs() + timing.getUnobservedTailMs());

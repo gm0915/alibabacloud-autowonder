@@ -87,7 +87,9 @@ public class NotifyService {
             n.setScope(scope);
             n.setRecipientId(recipientId);
             n.setType(event.getType());
-            n.setTitle(SystemMessages.render(event.getTitleKey(), event.getTitleArgs(), event.getTitle(), locale));
+            Object[] titleArgs = event.getTitleKey() != null && event.getTitleArgsResolver() != null
+                    ? event.getTitleArgsResolver().apply(locale) : event.getTitleArgs();
+            n.setTitle(SystemMessages.render(event.getTitleKey(), titleArgs, event.getTitle(), locale));
             Object[] contentArgs = event.getContentKey() != null && event.getContentArgsResolver() != null
                     ? event.getContentArgsResolver().apply(locale) : event.getContentArgs();
             n.setContent(SystemMessages.render(event.getContentKey(), contentArgs, event.getContent(), locale));

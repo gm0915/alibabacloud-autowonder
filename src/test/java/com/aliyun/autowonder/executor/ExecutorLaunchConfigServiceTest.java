@@ -75,6 +75,36 @@ class ExecutorLaunchConfigServiceTest {
     }
 
     @Test
+    void qcaEditsValidateLimitsPreserveOtherFieldsAndRequireManagedAuthority() {
+        var row = executor(9L,"QODER_CLOUD_AGENT","{\"model\":\"auto\",\"memoryMode\":\"none\",\"maxConcurrentDispatches\":5,\"debug\":true}",4);
+        row.setName("cloud"); row.setManagementMode("managed"); row.setProviderId("qca"); row.setRuntimeInstanceId(10L);
+        when(executorDao.findById(9L)).thenReturn(row);
+        var draft=req(4,null,"dfmodel",null,null); draft.setMaxConcurrentDispatches(7);
+        var config=service.previewConfig(9,TENANT,draft);
+        assertEquals("dfmodel",config.model); assertEquals(7,config.maxConcurrentDispatches); assertEquals("none",config.memoryMode); assertTrue(config.debug);
+        draft.setModel(null); assertEquals("auto",service.previewConfig(9,TENANT,draft).model);
+        draft.setMaxConcurrentDispatches(10000); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        draft.setMaxConcurrentDispatches(0); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        draft.setMaxConcurrentDispatches(7); draft.setModel("invalid model"); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        draft.setModel("auto"); draft.setMemoryMode("platform"); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        draft.setMemoryMode(null); draft.setWorkspaceRoot("/new/root"); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        draft.setWorkspaceRoot(null); row.setManagementMode("legacy"); assertThrows(BizException.class,()->service.previewConfig(9,TENANT,draft));
+        verify(executorDao,never()).updateLaunchConfig(anyLong(),anyLong(),anyString(),anyInt(),anyLong());
+    }
+
+    @Test void qcaModelCatalogChecksWorkspaceAndProviderBeforeCredentials() {
+        var qca=mock(com.aliyun.autowonder.runtimeinstance.QcaBindingService.class); service.setQcaBindings(qca);
+        var row=executor(9,"QODER_CLOUD_AGENT","{}",1);
+        row.setManagementMode("managed"); row.setProviderId("qca"); row.setRuntimeInstanceId(10L);
+        when(executorDao.findById(9L)).thenReturn(row);
+        assertThrows(BizException.class,()->service.availableQcaModels(9,999));
+        row.setProviderId("qoder"); assertThrows(BizException.class,()->service.availableQcaModels(9,TENANT));
+        org.mockito.Mockito.verifyNoInteractions(qca);
+        row.setProviderId("qca"); when(qca.availableModelsForBinding(row)).thenReturn(List.of());
+        assertEquals(List.of(),service.availableQcaModels(9,TENANT)); verify(qca).availableModelsForBinding(row);
+    }
+
+    @Test
     void previewValidatesTheDraftAndPreservesSavedLaunchFieldsWithoutWriting() {
         String original = "{\"memoryMode\":\"platform\",\"model\":\"auto\",\"reasoningEffort\":\"medium\","
                 + "\"contextWindow\":\"260000\",\"runtimeVersion\":\"0.3.9\",\"workspaceRoot\":\"/data/tasks\","
@@ -102,7 +132,7 @@ class ExecutorLaunchConfigServiceTest {
         request.setModel("removed-model");
         assertThrows(BizException.class, () -> service.previewConfig(9L, TENANT, request));
         request.setModel("ultimate");
-        request.setMaxConcurrentDispatches(11);
+        request.setMaxConcurrentDispatches(10000);
         assertThrows(BizException.class, () -> service.previewConfig(9L, TENANT, request));
     }
 
@@ -121,15 +151,124 @@ class ExecutorLaunchConfigServiceTest {
     void concurrencyDefaultsAndValidationMatchLaunchSettings() {
         CreateExecutorRequest request = new CreateExecutorRequest();
         request.setClientKind("QODER_CLI");
-        assertEquals(5, service.resolveForCreate(TENANT, request).maxConcurrentDispatches);
+        assertEquals(10, service.resolveForCreate(TENANT, request).maxConcurrentDispatches);
         request.setMaxConcurrentDispatches(1);
         assertEquals(1, service.resolveForCreate(TENANT, request).maxConcurrentDispatches);
-        request.setMaxConcurrentDispatches(10);
-        assertEquals(10, service.resolveForCreate(TENANT, request).maxConcurrentDispatches);
-        for (int invalid : new int[]{0, -1, 11, 50}) {
+        request.setMaxConcurrentDispatches(9999);
+        assertEquals(9999, service.resolveForCreate(TENANT, request).maxConcurrentDispatches);
+        for (int invalid : new int[]{0, -1, 10000}) {
             request.setMaxConcurrentDispatches(invalid);
             assertThrows(BizException.class, () -> service.resolveForCreate(TENANT, request));
         }
+    }
+
+    @Test
+    void managedCeilingUsesTheFrozenBindingCeilingWhenOffline() {
+        ExecutorDO executor = executor(9L, "QODER_CLI",
+                "{\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":9999,\"managedConcurrencyCeiling\":10}", 2);
+        executor.setManagementMode("managed");
+        executor.setRuntimeInstanceId(10L);
+        when(executorDao.findById(9L)).thenReturn(executor);
+        com.aliyun.autowonder.websocket.PresenceManager presence = mock(com.aliyun.autowonder.websocket.PresenceManager.class);
+        when(presence.presenceState(9L)).thenReturn(com.aliyun.autowonder.websocket.PresenceManager.ExecutorPresence.ABSENT);
+        ExecutorConcurrencyPolicy policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(presence);
+        service.setConcurrencyPolicy(policy);
+
+        assertEquals(10, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatchesCeiling());
+
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":9999,\"managedConcurrencyCeiling\":9999}");
+        assertEquals(9999, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatchesCeiling());
+
+        executor.setLaunchConfig("{\"memoryMode\":\"platform\",\"maxConcurrentDispatches\":9999}");
+        assertEquals(10, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatchesCeiling());
+    }
+
+    @Test
+    void managedConfigSaveFreezesTheCeilingOfTheCurrentVersion() {
+        ExecutorDO executor = executor(9L, "QODER_CLI", "{}", 2);
+        executor.setManagementMode("managed");
+        ExecutorConcurrencyPolicy policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(mock(com.aliyun.autowonder.websocket.PresenceManager.class));
+        service.setConcurrencyPolicy(policy);
+        var stored = new ExecutorLaunchConfigService.LaunchConfig();
+        var instance = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO();
+        instance.setObservedRelease("0.4.6");
+        service.freezeManagedCeiling(executor, instance, stored);
+        assertEquals(10, stored.managedConcurrencyCeiling);
+        instance.setObservedRelease("0.4.7");
+        service.freezeManagedCeiling(executor, instance, stored);
+        assertEquals(9999, stored.managedConcurrencyCeiling);
+
+        ExecutorDO legacy = executor(9L, "QODER_CLI", "{}", 2);
+        var legacyStored = new ExecutorLaunchConfigService.LaunchConfig();
+        service.freezeManagedCeiling(legacy, instance, legacyStored);
+        assertNull(legacyStored.managedConcurrencyCeiling);
+
+        ExecutorDO qca = executor(9L, "QODER_CLOUD_AGENT", "{}", 2);
+        qca.setManagementMode("managed");
+        qca.setProviderId("qca");
+        var qcaStored = new ExecutorLaunchConfigService.LaunchConfig();
+        instance.setObservedRelease("0.4.6");
+        service.freezeManagedCeiling(qca, instance, qcaStored);
+        assertEquals(9999, qcaStored.managedConcurrencyCeiling);
+
+        // Without a policy the previous frozen value is kept; a missing instance stays conservative.
+        service.setConcurrencyPolicy(null);
+        var noPolicy = new ExecutorLaunchConfigService.LaunchConfig();
+        service.freezeManagedCeiling(executor, instance, noPolicy);
+        assertNull(noPolicy.managedConcurrencyCeiling);
+        service.setConcurrencyPolicy(policy);
+        var noInstance = new ExecutorLaunchConfigService.LaunchConfig();
+        service.freezeManagedCeiling(executor, null, noInstance);
+        assertEquals(10, noInstance.managedConcurrencyCeiling);
+    }
+
+    @Test
+    void managedQcaReadReportsTheFullRangeCeiling() {
+        ExecutorDO executor = executor(9L, "QODER_CLOUD_AGENT",
+                "{\"model\":\"auto\",\"memoryMode\":\"none\",\"maxConcurrentDispatches\":9999}", 2);
+        executor.setManagementMode("managed");
+        executor.setProviderId("qca");
+        executor.setRuntimeInstanceId(10L);
+        when(executorDao.findById(9L)).thenReturn(executor);
+        com.aliyun.autowonder.websocket.PresenceManager presence = mock(com.aliyun.autowonder.websocket.PresenceManager.class);
+        when(presence.presenceState(9L)).thenReturn(com.aliyun.autowonder.websocket.PresenceManager.ExecutorPresence.ABSENT);
+        ExecutorConcurrencyPolicy policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(presence);
+        service.setConcurrencyPolicy(policy);
+
+        assertEquals(9999, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatchesCeiling());
+    }
+
+    @Test
+    void managedQcaConcurrencyAcceptsTheFullRange() {
+        CreateExecutorRequest qca = new CreateExecutorRequest();
+        qca.setClientKind("QODER_CLOUD_AGENT");
+        qca.setName("cloud");
+        qca.setMaxConcurrentDispatches(9999);
+        assertEquals(9999, ExecutorLaunchConfigService.resolveManagedQca(qca).maxConcurrentDispatches);
+        qca.setMaxConcurrentDispatches(10000);
+        assertThrows(BizException.class, () -> ExecutorLaunchConfigService.resolveManagedQca(qca));
+    }
+
+    @Test
+    void storedConfigReportsTheExecutorConcurrencyCeiling() {
+        ExecutorDO executor = executor(9L, "QODER_CLI",
+                "{\"memoryMode\":\"platform\",\"model\":\"auto\",\"reasoningEffort\":\"medium\","
+                        + "\"contextWindow\":\"260000\",\"maxConcurrentDispatches\":9999,"
+                        + "\"runtimeVersion\":\"0.3.48\",\"runtimeVersionPinned\":true}", 2);
+        when(executorDao.findById(9L)).thenReturn(executor);
+        com.aliyun.autowonder.websocket.PresenceManager presence = mock(com.aliyun.autowonder.websocket.PresenceManager.class);
+        when(presence.presenceState(9L)).thenReturn(com.aliyun.autowonder.websocket.PresenceManager.ExecutorPresence.ABSENT);
+        ExecutorConcurrencyPolicy policy = new ExecutorConcurrencyPolicy();
+        policy.setPresence(presence);
+        service.setConcurrencyPolicy(policy);
+
+        ExecutorLaunchConfigVO vo = service.readStoredConfig(9L, TENANT);
+
+        assertEquals(9999, vo.getMaxConcurrentDispatches());
+        assertEquals(10, vo.getMaxConcurrentDispatchesCeiling());
     }
 
     @Test
@@ -242,10 +381,10 @@ class ExecutorLaunchConfigServiceTest {
     }
 
     @Test
-    void legacySavedConcurrencyDefaultsToFiveWithoutWriting() {
+    void legacySavedConcurrencyDefaultsToTenWithoutWriting() {
         when(executorDao.findById(9L)).thenReturn(executor(9L, "CLAUDE_CODE", "{\"memoryMode\":\"platform\"}", 1));
-        assertEquals(5, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatches());
-        assertEquals(5, service.requireCompleteConfig(9L, TENANT).maxConcurrentDispatches);
+        assertEquals(10, service.readStoredConfig(9L, TENANT).getMaxConcurrentDispatches());
+        assertEquals(10, service.requireCompleteConfig(9L, TENANT).maxConcurrentDispatches);
         verify(executorDao, never()).updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong());
     }
 

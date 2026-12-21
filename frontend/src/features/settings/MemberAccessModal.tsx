@@ -2,7 +2,8 @@ import { workspaceRoleLabel } from './roles';
 import { useTranslation } from 'react-i18next';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useEffect, useRef, useState } from 'react';
-import { Form, Modal, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Form, Modal } from 'antd';
 import type { MemberVO, WorkspaceRoleVO } from './api';
 import './MemberAccessModal.css';
 

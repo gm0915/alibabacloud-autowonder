@@ -10,6 +10,12 @@ const css = readFileSync(
   resolve(dirname(fileURLToPath(import.meta.url)), 'PrdWorkitemEntry.css'),
   'utf8',
 );
+// Typography tokens are static in the shared stylesheet rather than injected per appearance.
+const crystalCss = readFileSync(
+  resolve(dirname(fileURLToPath(import.meta.url)), '../../../shared/theme/crystal.css'),
+  'utf8',
+);
+const TYPOGRAPHY = /^--aw-(?:fs-|lh-|control-height|login-control-height|tag-height|tag-line|font-boost|line-boost|height-boost|stat-font-boost)/;
 
 describe('PrdWorkitemEntry.css', () => {
   it('styles the entry with appearance tokens defined in both light and dark modes', () => {
@@ -20,6 +26,10 @@ describe('PrdWorkitemEntry.css', () => {
     for (const mode of ['light', 'dark'] as const) {
       const defined = getAppearanceVariables(mode, '#f97316');
       for (const name of used) {
+        if (TYPOGRAPHY.test(name)) {
+          expect(crystalCss, `crystal.css missing ${name}`).toMatch(new RegExp(`${name}\\s*:`));
+          continue;
+        }
         expect(defined, `${mode} missing ${name}`).toHaveProperty(name);
       }
     }

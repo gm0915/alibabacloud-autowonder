@@ -20,6 +20,7 @@ import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
 import com.aliyun.autowonder.skill.SkillDO;
 import com.aliyun.autowonder.skill.SkillDao;
@@ -57,6 +58,7 @@ class SquadCopyTargetServiceTest {
     AgentEnvironmentVariableRefDao environmentVariableRefDao;
     SdlcDao sdlcDao;
     SdlcStepDao stepDao;
+    SdlcVersionService sdlcVersionService;
     SkillDao skillDao;
     EnvironmentVariableDao environmentVariableDao;
     ExecutorDao executorDao;
@@ -79,6 +81,7 @@ class SquadCopyTargetServiceTest {
         environmentVariableRefDao = mock(AgentEnvironmentVariableRefDao.class);
         sdlcDao = mock(SdlcDao.class);
         stepDao = mock(SdlcStepDao.class);
+        sdlcVersionService = mock(SdlcVersionService.class);
         skillDao = mock(SkillDao.class);
         environmentVariableDao = mock(EnvironmentVariableDao.class);
         executorDao = mock(ExecutorDao.class);
@@ -86,7 +89,7 @@ class SquadCopyTargetServiceTest {
         objectStorage = mock(ObjectStorage.class);
         secretCrypto = mock(SecretCrypto.class);
         service = new SquadCopyTargetService(operationDao, squadDao, memberDao, agentDao, versionDao,
-                agentSkillDao, environmentVariableRefDao, sdlcDao, stepDao, skillDao,
+                agentSkillDao, environmentVariableRefDao, sdlcDao, stepDao, sdlcVersionService, skillDao,
                 environmentVariableDao, executorDao, tokenService, objectStorage, secretCrypto);
         ledger = new SquadCopyResourceLedger();
         operation = new SquadCopyOperationDO();
@@ -425,9 +428,10 @@ class SquadCopyTargetServiceTest {
 
     @Test
     void copyToTarget_withoutSecretCryptoFailsSecretInsteadOfCopyingPlaintext() {
-        SquadCopyTargetService noKeyCenterService = new SquadCopyTargetService(operationDao, squadDao,
+        SquadCopyTargetService noSecretCryptoService = new SquadCopyTargetService(operationDao, squadDao,
                 memberDao, agentDao, versionDao, agentSkillDao, environmentVariableRefDao, sdlcDao,
-                stepDao, skillDao, environmentVariableDao, executorDao, tokenService, objectStorage, null);
+                stepDao, sdlcVersionService, skillDao, environmentVariableDao, executorDao, tokenService,
+                objectStorage, null);
         String installSpec = "{\"headers\":{\"Authorization\":{\"kind\":\"secretRef\",\"ref\":\"kc:old\"}}}";
         CopySourceSnapshot.CapabilitySnapshot capability = new CopySourceSnapshot.CapabilitySnapshot(
                 4L, "MCP", "github-mcp", installSpec, null, null, null, null, null, null);
@@ -435,7 +439,7 @@ class SquadCopyTargetServiceTest {
                 List.of(capability), List.of(), List.of(), List.of());
 
         BizException ex = assertBizException(
-                () -> noKeyCenterService.copyToTarget(snapshot, TARGET, USER, operation, ledger));
+                () -> noSecretCryptoService.copyToTarget(snapshot, TARGET, USER, operation, ledger));
 
         assertKeyed(ex, ErrorCode.SQUAD_COPY_DEPENDENCY_UNRESOLVED.getCode(), "squad.copy.secret_unresolvable");
     }
@@ -462,6 +466,48 @@ class SquadCopyTargetServiceTest {
         assertNull(skillCaptor.getAllValues().get(2).getInstallSpec());
         verifyNoInteractions(secretCrypto);
         assertTrue(ledger.entries().isEmpty());
+    }
+
+    @Test
+    void copyToTarget_plainEnvVarCopiesPlaintextWithoutReencryptingOrLedger() {
+        CopySourceSnapshot.EnvVarSnapshot plainVar = new CopySourceSnapshot.EnvVarSnapshot(
+                11L, "PUBLIC_URL", "站点地址", "", "PLAIN", "https://example.test");
+        CopySourceSnapshot snapshot = snapshot(squadSource("开发小队", null), List.of(), List.of(),
+                List.of(), List.of(plainVar), List.of(), List.of());
+        doAnswer(invocation -> {
+            ((EnvironmentVariableDO) invocation.getArgument(0)).setId(111L);
+            return 1;
+        }).when(environmentVariableDao).insert(any(EnvironmentVariableDO.class));
+        stubSquadInsert(700L);
+        when(operationDao.markSuccess(OPERATION_ID, 700L)).thenReturn(1);
+
+        service.copyToTarget(snapshot, TARGET, USER, operation, ledger);
+
+        ArgumentCaptor<EnvironmentVariableDO> varCaptor = ArgumentCaptor.forClass(EnvironmentVariableDO.class);
+        verify(environmentVariableDao).insert(varCaptor.capture());
+        EnvironmentVariableDO copied = varCaptor.getValue();
+        assertEquals("PLAIN", copied.getValueType());
+        assertEquals("https://example.test", copied.getPlainValue());
+        assertEquals("", copied.getCredentialRef());
+        assertEquals(TARGET, copied.getTenantId());
+        verifyNoInteractions(secretCrypto);
+        assertTrue(ledger.entries().isEmpty(), "明文复制不产生密文引用账本记录");
+    }
+
+    @Test
+    void copyToTarget_plainEnvVarWithoutValueFailsBeforeCreate() {
+        CopySourceSnapshot.EnvVarSnapshot plainVar = new CopySourceSnapshot.EnvVarSnapshot(
+                11L, "PUBLIC_URL", null, "", "PLAIN", null);
+        CopySourceSnapshot snapshot = snapshot(squadSource("开发小队", null), List.of(), List.of(),
+                List.of(), List.of(plainVar), List.of(), List.of());
+
+        BizException ex = assertBizException(() -> service.copyToTarget(snapshot, TARGET, USER, operation, ledger));
+
+        assertKeyed(ex, ErrorCode.SQUAD_COPY_DEPENDENCY_UNRESOLVED.getCode(), "squad.copy.env_plain_value_missing");
+        assertTrue(ex.getMessage().contains("明文值缺失"), "缺值诊断不得复用私密值加密失败文案");
+        assertFalse(ex.getMessage().contains("无法重新加密"), "缺值诊断不得复用私密值加密失败文案");
+        verify(environmentVariableDao, never()).insert(any());
+        verifyNoInteractions(secretCrypto);
     }
 
     @Test
@@ -500,7 +546,11 @@ class SquadCopyTargetServiceTest {
         assertEquals("API_TOKEN", copiedSecret.getName());
         assertEquals("kc:env-new", copiedSecret.getCredentialRef());
         assertEquals(TARGET, copiedSecret.getTenantId());
+        assertEquals("SECRET", copiedSecret.getValueType());
+        assertNull(copiedSecret.getPlainValue());
         assertNull(varCaptor.getAllValues().get(1).getCredentialRef(), "空值源凭证保持为空");
+        assertEquals("SECRET", varCaptor.getAllValues().get(1).getValueType());
+        assertNull(varCaptor.getAllValues().get(1).getPlainValue());
         ArgumentCaptor<AgentEnvironmentVariableRefDO> refCaptor =
                 ArgumentCaptor.forClass(AgentEnvironmentVariableRefDO.class);
         verify(environmentVariableRefDao, times(2)).insert(refCaptor.capture());
@@ -883,6 +933,12 @@ class SquadCopyTargetServiceTest {
         assertEquals(List.of(0, 1), stepCaptor.getAllValues().stream()
                 .map(SdlcStepDO::getStepOrder).toList());
         verify(sdlcDao).updateStatus(600L, TARGET, "ENABLED", 701L, 0, USER);
+        ArgumentCaptor<SdlcDO> versionSdlcCaptor = ArgumentCaptor.forClass(SdlcDO.class);
+        verify(sdlcVersionService).record(versionSdlcCaptor.capture(), anyList(), eq("CREATE"),
+                eq("创建流程"), eq(TARGET), eq(USER));
+        assertEquals(600L, versionSdlcCaptor.getValue().getId());
+        assertEquals("标准流程", versionSdlcCaptor.getValue().getName());
+        assertEquals("ENABLED", versionSdlcCaptor.getValue().getStatus());
         ArgumentCaptor<AgentVersionDO> versionCaptor = ArgumentCaptor.forClass(AgentVersionDO.class);
         verify(versionDao).insert(versionCaptor.capture());
         assertEquals(600L, versionCaptor.getValue().getSdlcId(), "数字人必须绑定目标空间的新流程");
@@ -1119,6 +1175,7 @@ class SquadCopyTargetServiceTest {
 
         assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), ex.getCode());
         verify(sdlcDao).updateStatus(600L, TARGET, "DRAFT", null, 0, USER);
+        verifyNoInteractions(sdlcVersionService);
         verify(squadDao, never()).insert(any(SquadDO.class));
     }
 

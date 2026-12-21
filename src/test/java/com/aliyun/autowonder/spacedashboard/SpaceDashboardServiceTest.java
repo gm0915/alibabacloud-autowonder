@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
@@ -77,6 +78,34 @@ class SpaceDashboardServiceTest {
 
     private void givenScope(ScopedWorkspace... scope) {
         when(dao.listScopedWorkspaces(eq(USER), anyBoolean())).thenReturn(List.of(scope));
+    }
+
+    private static ScopedWorkspace[] manyWorkspaces(int count) {
+        ScopedWorkspace[] scope = new ScopedWorkspace[count];
+        for (int index = 0; index < count; index++) {
+            scope[index] = workspace(index + 1, "空间" + (index + 1));
+        }
+        return scope;
+    }
+
+    private static List<WorkspaceCount> completedCounts(int count) {
+        List<WorkspaceCount> rows = new ArrayList<>();
+        for (long id = 1; id <= count; id++) {
+            rows.add(count(id, count - id));
+        }
+        return rows;
+    }
+
+    private static List<Long> completedIds(long fromInclusive, long toInclusive) {
+        List<Long> ids = new ArrayList<>();
+        for (long id = fromInclusive; id <= toInclusive; id++) {
+            ids.add(id);
+        }
+        return ids;
+    }
+
+    private static List<Long> completedIds(List<SpaceDashboardVO.CompletedRankItem> items) {
+        return items.stream().map(SpaceDashboardVO.CompletedRankItem::workspaceId).toList();
     }
 
     private SpaceDashboardVO overview() {
@@ -272,29 +301,89 @@ class SpaceDashboardServiceTest {
         assertEquals(1, vo.getDelivery().getTopCompletedTotal());
         assertEquals(List.of(
                 new SpaceDashboardVO.CompletedRankItem(2L, "运维小组", 0),
-                new SpaceDashboardVO.CompletedRankItem(3L, "数据中台", 0)), vo.getDelivery().getBottomCompleted());
-        assertEquals(2, vo.getDelivery().getBottomCompletedTotal());
+                new SpaceDashboardVO.CompletedRankItem(3L, "数据中台", 0),
+                new SpaceDashboardVO.CompletedRankItem(1L, "交付一队", 5)), vo.getDelivery().getBottomCompleted());
+        assertEquals(3, vo.getDelivery().getBottomCompletedTotal());
     }
 
     @Test
-    void tiedRanksListEveryWorkspaceSoTheUiCanShowTheFullTooltip() {
+    void allZeroCompletionsLeaveTopBoardEmptyAndTruncateTheBottomBoard() {
         when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
-        ScopedWorkspace[] scope = new ScopedWorkspace[12];
-        for (int i = 0; i < scope.length; i++) {
-            scope[i] = workspace(i + 1, "空间" + (i + 1));
-        }
-        givenScope(scope);
+        givenScope(manyWorkspaces(12));
 
         SpaceDashboardVO vo = overview();
 
-        assertEquals(12, vo.getDelivery().getBottomCompleted().size());
+        assertTrue(vo.getDelivery().getTopCompleted().isEmpty());
+        assertEquals(0, vo.getDelivery().getTopCompletedTotal());
+        assertEquals(10, vo.getDelivery().getBottomCompleted().size());
+        assertEquals(completedIds(1, 10), completedIds(vo.getDelivery().getBottomCompleted()));
         assertEquals(12, vo.getDelivery().getBottomCompletedTotal());
-        assertEquals(12, vo.getDelivery().getTopCompleted().size());
+    }
+
+    @Test
+    void topCompletedReturnsTenDescendingAndCountsEveryWorkspaceWithCompletions() {
+        when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
+        givenScope(manyWorkspaces(20));
+        when(dao.countCompletedWorkitems(anyList(), any(), any(), anyList()))
+                .thenReturn(completedCounts(20));
+
+        SpaceDashboardVO vo = overview();
+
+        List<SpaceDashboardVO.CompletedRankItem> top = vo.getDelivery().getTopCompleted();
+        assertEquals(10, top.size());
+        assertEquals(completedIds(1, 10), completedIds(top));
+        assertEquals(19L, top.get(0).value());
+        assertEquals(10L, top.get(9).value());
+        assertEquals(19, vo.getDelivery().getTopCompletedTotal());
+        List<SpaceDashboardVO.CompletedRankItem> bottom = vo.getDelivery().getBottomCompleted();
+        assertEquals(10, bottom.size());
+        assertEquals(List.of(20L, 19L, 18L, 17L, 16L, 15L, 14L, 13L, 12L, 11L), completedIds(bottom));
+        assertEquals(0L, bottom.get(0).value());
+        assertEquals(20, vo.getDelivery().getBottomCompletedTotal());
+    }
+
+    @Test
+    void aTieAtTheTenthPlaceIsNotExpandedAndKeepsWorkspaceIdOrder() {
+        when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
+        givenScope(manyWorkspaces(12));
+        List<WorkspaceCount> rows = new ArrayList<>();
+        for (long id = 1; id <= 9; id++) {
+            rows.add(count(id, 21 - id));
+        }
+        rows.add(count(10L, 8));
+        rows.add(count(11L, 8));
+        rows.add(count(12L, 8));
+        when(dao.countCompletedWorkitems(anyList(), any(), any(), anyList())).thenReturn(rows);
+
+        SpaceDashboardVO vo = overview();
+
+        List<SpaceDashboardVO.CompletedRankItem> top = vo.getDelivery().getTopCompleted();
+        assertEquals(10, top.size());
+        assertEquals(completedIds(1, 10), completedIds(top));
+        assertEquals(8L, top.get(9).value());
         assertEquals(12, vo.getDelivery().getTopCompletedTotal());
     }
 
     @Test
-    void creditsRankSumsBothUsageSourcesAndListsTies() {
+    void bottomCompletedRanksZeroCompletionWorkspacesFirstById() {
+        when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
+        givenScope(manyWorkspaces(15));
+        when(dao.countCompletedWorkitems(anyList(), any(), any(), anyList()))
+                .thenReturn(List.of(count(1L, 5), count(2L, 4), count(3L, 3)));
+
+        SpaceDashboardVO vo = overview();
+
+        List<SpaceDashboardVO.CompletedRankItem> bottom = vo.getDelivery().getBottomCompleted();
+        assertEquals(10, bottom.size());
+        assertEquals(completedIds(4, 13), completedIds(bottom));
+        for (SpaceDashboardVO.CompletedRankItem item : bottom) {
+            assertEquals(0L, item.value());
+        }
+        assertEquals(15, vo.getDelivery().getBottomCompletedTotal());
+    }
+
+    @Test
+    void creditsRankSumsBothUsageSourcesAndFiltersZeroOnBothBoards() {
         when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
         givenScope(workspace(1L, "交付一队"), workspace(2L, "测试中台"), workspace(3L, "运维小组"));
         when(dao.sumCredits(anyList(), any(), any())).thenReturn(List.of(
@@ -303,13 +392,16 @@ class SpaceDashboardServiceTest {
         SpaceDashboardVO vo = overview();
 
         assertEquals(new BigDecimal("22.0000"), vo.getCost().getTotalCredits());
-        assertEquals(2, vo.getCost().getTopCreditsTotal());
         assertEquals(List.of(
                 new SpaceDashboardVO.CreditsRankItem(1L, "交付一队", new BigDecimal("11.0000")),
                 new SpaceDashboardVO.CreditsRankItem(2L, "测试中台", new BigDecimal("11.0000"))),
                 vo.getCost().getTopCredits());
-        assertEquals(List.of(new SpaceDashboardVO.CreditsRankItem(3L, "运维小组", BigDecimal.ZERO)),
+        assertEquals(2, vo.getCost().getTopCreditsTotal());
+        assertEquals(List.of(
+                new SpaceDashboardVO.CreditsRankItem(1L, "交付一队", new BigDecimal("11.0000")),
+                new SpaceDashboardVO.CreditsRankItem(2L, "测试中台", new BigDecimal("11.0000"))),
                 vo.getCost().getBottomCredits());
+        assertEquals(2, vo.getCost().getBottomCreditsTotal());
     }
 
     @Test
@@ -324,8 +416,30 @@ class SpaceDashboardServiceTest {
         assertEquals(new BigDecimal("21.0000"), vo.getCost().getTotalCredits());
         assertEquals(3, vo.getCost().getTopCreditsTotal());
         assertEquals(3, vo.getCost().getBottomCreditsTotal());
-        assertEquals(3, vo.getCost().getTopCredits().size());
-        assertEquals(3, vo.getCost().getBottomCredits().size());
+        assertEquals(List.of(1L, 2L, 3L), vo.getCost().getTopCredits().stream()
+                .map(SpaceDashboardVO.CreditsRankItem::workspaceId).toList());
+        assertEquals(List.of(1L, 2L, 3L), vo.getCost().getBottomCredits().stream()
+                .map(SpaceDashboardVO.CreditsRankItem::workspaceId).toList());
+    }
+
+    @Test
+    void creditsTiesAreTruncatedToTenInWorkspaceIdOrder() {
+        when(systemAdminService.isSystemAdmin(USER)).thenReturn(false);
+        givenScope(manyWorkspaces(12));
+        List<WorkspaceCredits> rows = new ArrayList<>();
+        for (long id = 1; id <= 12; id++) {
+            rows.add(credits(id, "2.5000"));
+        }
+        when(dao.sumCredits(anyList(), any(), any())).thenReturn(rows);
+
+        SpaceDashboardVO vo = overview();
+
+        assertEquals(10, vo.getCost().getTopCredits().size());
+        assertEquals(List.of(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L), vo.getCost().getTopCredits().stream()
+                .map(SpaceDashboardVO.CreditsRankItem::workspaceId).toList());
+        assertEquals(12, vo.getCost().getTopCreditsTotal());
+        assertEquals(10, vo.getCost().getBottomCredits().size());
+        assertEquals(12, vo.getCost().getBottomCreditsTotal());
     }
 
     @Test
@@ -336,8 +450,10 @@ class SpaceDashboardServiceTest {
         SpaceDashboardVO vo = overview();
 
         assertEquals(0, new BigDecimal("0.0000").compareTo(vo.getCost().getTotalCredits()));
-        assertEquals(1, vo.getCost().getTopCreditsTotal());
-        assertEquals(0, BigDecimal.ZERO.compareTo(vo.getCost().getTopCredits().get(0).value()));
+        assertEquals(0, vo.getCost().getTopCreditsTotal());
+        assertTrue(vo.getCost().getTopCredits().isEmpty());
+        assertEquals(0, vo.getCost().getBottomCreditsTotal());
+        assertTrue(vo.getCost().getBottomCredits().isEmpty());
     }
 
     @Test

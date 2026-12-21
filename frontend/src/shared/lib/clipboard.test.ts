@@ -36,6 +36,16 @@ describe('copyTextToClipboard', () => {
     expect(execCommand).toHaveBeenCalledWith('copy');
   });
 
+  it('leaves manual selection to the caller after permission denial', async () => {
+    const writeText = vi.fn().mockRejectedValue(new DOMException('Permission denied'));
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    Object.defineProperty(document, 'execCommand', { configurable: true, value: execCommand });
+    await expect(copyTextToClipboard('username', 'manual')).resolves.toBe(false);
+    expect(writeText).toHaveBeenCalledWith('username');
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+
   it('returns false instead of rejecting when every copy mechanism fails', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,

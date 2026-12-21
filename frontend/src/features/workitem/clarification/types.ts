@@ -1,6 +1,7 @@
 export interface ClarificationConversation {
   id: number;
   agentId: number;
+  squadId?: number | null;
   agentName: string | null;
   channelConversationId: string;
   status: string;
@@ -13,6 +14,8 @@ export interface ClarificationConversation {
   cliSessionRef: string | null;
   processingStatus: string | null;
   processingTurnId: number | null;
+  /** 仅详情返回，服务端确认可以在同一会话继续的失败入站轮次。 */
+  recoverableTurnId?: number | null;
   lastTurnAt: string | null;
   gmtCreate: string;
   turns: ClarificationTurn[];

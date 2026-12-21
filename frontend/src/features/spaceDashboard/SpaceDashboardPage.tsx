@@ -128,19 +128,15 @@ export function SpaceDashboardPage() {
 
   return (
     <div className="space-dashboard-page" aria-busy={isFetching} data-testid="space-dashboard-page">
-      <div className="space-dashboard-scope" data-testid="space-dashboard-scope">
-        <AwStrokeIcon name="info" size={14} className="space-dashboard-scope-icon" />
-        <div>
-          <strong>
-            {data.platformAdmin
-              ? t('scope.platform', { total: formatInteger(data.workspaceCount) })
-              : t('scope.managed', { total: formatInteger(data.workspaceCount) })}
-          </strong>
-          <span className="space-dashboard-scope-detail">
-            {data.platformAdmin ? t('scope.platformDetail') : t('scope.managedDetail')}
-          </span>
+      {!data.platformAdmin && (
+        <div className="space-dashboard-scope" data-testid="space-dashboard-scope">
+          <AwStrokeIcon name="info" size={14} className="space-dashboard-scope-icon" />
+          <div>
+            <strong>{t('scope.managed', { total: formatInteger(data.workspaceCount) })}</strong>
+            <span className="space-dashboard-scope-detail">{t('scope.managedDetail')}</span>
+          </div>
         </div>
-      </div>
+      )}
 
       <DashboardSection title={t('section.agents')} subtitle={t('section.agentsSubtitle')}>
         <div className="space-dashboard-grid space-dashboard-grid-four">
@@ -182,12 +178,14 @@ export function SpaceDashboardPage() {
         </div>
         <div className="space-dashboard-ranks">
           <WorkspaceRankCard testId="rank-top-completed" title={t('delivery.topCompleted')}
-            entries={completedEntries(data.delivery.topCompleted)} total={data.delivery.topCompletedTotal}
-            emptyText={t('rank.empty')} hint={t('delivery.rankHint')} tone="high"
+            entries={completedEntries(data.delivery.topCompleted)}
+            footer={t('delivery.topTotal', { total: data.delivery.topCompletedTotal })}
+            emptyText={t('delivery.rankEmpty')} hint={t('delivery.rankHighHint')} tone="high"
             onSelect={(id) => { void handleOpenWorkspace(id); }} />
           <WorkspaceRankCard testId="rank-bottom-completed" title={t('delivery.bottomCompleted')}
-            entries={completedEntries(data.delivery.bottomCompleted)} total={data.delivery.bottomCompletedTotal}
-            emptyText={t('rank.empty')} hint={t('delivery.rankZeroHint')} tone="low"
+            entries={completedEntries(data.delivery.bottomCompleted)}
+            footer={t('delivery.bottomTotal', { total: data.delivery.bottomCompletedTotal })}
+            emptyText={t('delivery.rankEmpty')} hint={t('delivery.rankLowHint')} tone="low"
             onSelect={(id) => { void handleOpenWorkspace(id); }} />
         </div>
       </DashboardSection>
@@ -218,12 +216,14 @@ export function SpaceDashboardPage() {
         </div>
         <div className="space-dashboard-ranks">
           <WorkspaceRankCard testId="rank-top-credits" title={t('cost.topCredits')}
-            entries={creditsEntries(data.cost.topCredits)} total={data.cost.topCreditsTotal}
-            emptyText={t('rank.empty')} hint={t('cost.rankHint')} tone="high"
+            entries={creditsEntries(data.cost.topCredits)}
+            footer={t('cost.creditsTotal', { total: data.cost.topCreditsTotal })}
+            emptyText={t('cost.rankEmpty')} hint={t('cost.rankHighHint')} tone="high"
             onSelect={(id) => { void handleOpenWorkspace(id); }} />
           <WorkspaceRankCard testId="rank-bottom-credits" title={t('cost.bottomCredits')}
-            entries={creditsEntries(data.cost.bottomCredits)} total={data.cost.bottomCreditsTotal}
-            emptyText={t('rank.empty')} hint={t('cost.rankZeroHint')} tone="low"
+            entries={creditsEntries(data.cost.bottomCredits)}
+            footer={t('cost.creditsTotal', { total: data.cost.bottomCreditsTotal })}
+            emptyText={t('cost.rankEmpty')} hint={t('cost.rankLowHint')} tone="low"
             onSelect={(id) => { void handleOpenWorkspace(id); }} />
         </div>
       </DashboardSection>

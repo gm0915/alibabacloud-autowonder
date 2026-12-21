@@ -7,3 +7,8 @@
   overflow: hidden;
 }
 .settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 20px 20px; }
+
+html[data-ui-layout='mobile'] .settings-shell { height: auto; }
+html[data-ui-layout='mobile'] .settings-body-card { overflow: visible; }
+html[data-ui-layout='mobile'] .settings-content { overflow: visible; padding: 14px; }
+html[data-ui-layout='mobile'] .settings-content .ant-space-horizontal { flex-wrap: wrap; max-width: 100%; }

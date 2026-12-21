@@ -3,7 +3,6 @@ import type { FormInstance } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { getSquadMembers, listSquads } from '@/features/squad/api';
-import type { SquadMember } from '@/features/squad/api';
 import './createFields.css';
 
 interface DeliveryTargetFieldsProps {
@@ -12,19 +11,35 @@ interface DeliveryTargetFieldsProps {
   required: boolean;
 }
 
+export function useDeliveryTargets(squadId?: number) {
+  const { t } = useTranslation('workitem');
+  const squads = useQuery({
+    queryKey: ['squads', 'delivery-start'],
+    queryFn: () => listSquads({ pageNum: 1, pageSize: 100 }),
+  });
+  const members = useQuery({
+    queryKey: ['squad-members', squadId],
+    queryFn: () => getSquadMembers(squadId!),
+    enabled: !!squadId,
+  });
+
+  const squadOptions = (squads.data?.list ?? []).map(s => ({ value: s.id, label: s.name }));
+  const memberOptions = (members.data ?? [])
+    .filter(member => member.agentKind !== 'PLATFORM')
+    .map(member => ({
+      value: member.agentId,
+      label: member.roleCode
+        ? t('start.memberLabel', { name: member.agentName, role: member.roleCode })
+        : member.agentName,
+    }));
+  return { squads, members, squadOptions, memberOptions };
+}
+
 /** 小队/数字员工选择联动，交付弹窗与工作台创建表单共用同一查询与校验来源。 */
 export function DeliveryTargetFields({ form, required }: DeliveryTargetFieldsProps) {
   const { t } = useTranslation('workitem');
   const squadId = Form.useWatch('squadId', form);
-  const { data: squads } = useQuery({
-    queryKey: ['squads', 'delivery-start'],
-    queryFn: () => listSquads({ pageNum: 1, pageSize: 100 }),
-  });
-  const { data: members = [], isFetching: membersLoading } = useQuery({
-    queryKey: ['squad-members', squadId],
-    queryFn: () => getSquadMembers(squadId),
-    enabled: !!squadId,
-  });
+  const { members, squadOptions, memberOptions } = useDeliveryTargets(squadId);
 
   return (
     <>
@@ -39,7 +54,7 @@ export function DeliveryTargetFields({ form, required }: DeliveryTargetFieldsPro
           <Select
             placeholder={t('start.squadPlaceholder')}
             allowClear={!required}
-            options={(squads?.list || []).map((s) => ({ value: s.id, label: s.name }))}
+            options={squadOptions}
             onChange={() => form.setFieldValue('agentId', undefined)}
           />
         </Form.Item>
@@ -54,15 +69,8 @@ export function DeliveryTargetFields({ form, required }: DeliveryTargetFieldsPro
             placeholder={squadId ? t('start.memberPlaceholder') : t('start.chooseSquadFirst')}
             disabled={!squadId}
             allowClear={!required}
-            loading={membersLoading}
-            options={members
-              .filter((member: SquadMember) => member.agentKind !== 'PLATFORM')
-              .map((member: SquadMember) => ({
-                value: member.agentId,
-                label: member.roleCode
-                  ? t('start.memberLabel', { name: member.agentName, role: member.roleCode })
-                  : member.agentName,
-              }))}
+            loading={members.isFetching}
+            options={memberOptions}
           />
         </Form.Item>
       </div>

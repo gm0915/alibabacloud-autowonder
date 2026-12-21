@@ -15,12 +15,25 @@ public class StatusTemplateService {
     private final StatusTemplateDao templateDao;
     private final StatusNodeDao nodeDao;
     private final StatusTransitionDao transitionDao;
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertService executionAlerts;
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob executionAlertWake;
 
     public StatusTemplateService(StatusTemplateDao templateDao, StatusNodeDao nodeDao,
                                  StatusTransitionDao transitionDao) {
         this.templateDao = templateDao;
         this.nodeDao = nodeDao;
         this.transitionDao = transitionDao;
+    }
+
+    // 分类变更影响异常判定口径：已提交事实与节点更新同事务，消费在提交后异步进行。
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlerts(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService value) {
+        executionAlerts = value;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlertWake(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob value) {
+        executionAlertWake = value;
     }
 
     // --- Template ---
@@ -151,6 +164,7 @@ public class StatusTemplateService {
         if (n == null) {
             throw new BizException(ErrorCode.STATUS_NODE_NOT_FOUND);
         }
+        String previousCategory = n.getCategory();
         String code = (req.getCode() != null) ? req.getCode().trim() : n.getCode();
         String name = (req.getName() != null) ? req.getName().trim() : n.getName();
         String category = (req.getCategory() != null) ? req.getCategory().trim() : n.getCategory();
@@ -164,7 +178,30 @@ public class StatusTemplateService {
             }
         }
         nodeDao.update(nodeId, code, name, systemLabelKey, category, sort);
+        captureCategoryChange(n, previousCategory, category);
         return toNodeVO(nodeDao.findById(nodeId));
+    }
+
+    /** 名称/排序无实质变更不产生告警；只有真实分类变化才写入不可变事实。 */
+    private void captureCategoryChange(StatusNodeDO node, String previousCategory, String category) {
+        if (executionAlerts == null || java.util.Objects.equals(previousCategory, category)) {
+            return;
+        }
+        executionAlerts.captureCategoryChange(node.getTenantId(), node.getId(), previousCategory, category);
+        if (executionAlertWake == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            executionAlertWake.wake();
+                        }
+                    });
+        } else {
+            executionAlertWake.wake();
+        }
     }
 
     public void deleteNode(long nodeId) {

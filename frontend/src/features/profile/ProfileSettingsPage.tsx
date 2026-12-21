@@ -3,11 +3,13 @@ import { i18n } from '@/shared/i18n';
 import { PageHead } from '@/shared/ui/PageHead';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileSettingsBack, MobileSettingsMenu } from '@/shared/ui/MobileSettingsMenu';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Form, Input, Tag, Tooltip, message } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { McpTokenSettingsPanel } from '@/features/open-platform/McpTokenSettingsPanel';
+import { McpTokenSettingsPanel, MCP_VIEW_GUIDE } from '@/features/open-platform/McpTokenSettingsPanel';
 import { BasicProfilePanel } from './BasicProfilePanel';
 import { ChangePasswordPanel } from './ChangePasswordPanel';
 import { DeactivationPanel } from './DeactivationPanel';
@@ -15,12 +17,15 @@ import { FederatedIdentitiesPanel } from './FederatedIdentitiesPanel';
 import {
   USER_IM_IDENTITIES_QUERY_KEY,
   USER_PROFILE_QUERY_KEY,
+  WECOM_PROVIDER,
   getMyProfile,
   listMyImIdentities,
   sendMyDingTalkIdentityTest,
   updateMyDingTalkIdentity,
   updateMyFeishuIdentity,
   sendMyFeishuIdentityTest,
+  updateMyWecomIdentity,
+  sendMyWecomIdentityTest,
   type UserImIdentity,
 } from './profileApi';
 import {
@@ -64,10 +69,21 @@ function getImTestStatusText(hasIdentityRow: boolean, hasSavedIdentity: boolean,
 export function ProfileSettingsPage() {
   const { t } = useTranslation('profile');
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const { isMobile } = useDisplayMode();
+  const hasWorkspace = useAuthStore((s) => !!s.currentWorkspace && !!s.accessToken);
   const requestedTab = searchParams.get('tab');
   const activeTab: ProfileTabKey = TAB_KEYS.includes(requestedTab as ProfileTabKey)
     ? requestedTab as ProfileTabKey
     : DEFAULT_TAB;
+  const showMenu = isMobile && activeTab !== requestedTab;
+  const mcpGuideRequested = activeTab === 'mcp' && searchParams.get('view') === 'guide';
+  const handleMcpViewChange = (view: number) => {
+    const next = new URLSearchParams(searchParams);
+    if (view === MCP_VIEW_GUIDE) next.set('view', 'guide');
+    else next.delete('view');
+    setSearchParams(next, { replace: true });
+  };
   const [visitedTabs, setVisitedTabs] = useState<Set<ProfileTabKey>>(() => new Set([activeTab]));
   const [form] = Form.useForm<ImIdentityFormValues>();
   const queryClient = useQueryClient();
@@ -95,7 +111,8 @@ export function ProfileSettingsPage() {
 
   const identityRow = identityQuery.data?.[0];
   const provider = identityRow?.provider ?? 'DINGTALK';
-  const providerLabel = provider === 'FEISHU' ? t('im.feishu') : provider === 'DINGTALK' ? t('im.dingtalk') : provider;
+  const isWecom = provider === WECOM_PROVIDER;
+  const providerLabel = provider === 'FEISHU' ? t('im.feishu') : isWecom ? t('im.wecom') : provider === 'DINGTALK' ? t('im.dingtalk') : provider;
   const isFeishu = provider === 'FEISHU';
   const hydratedProviderRef = useRef(provider);
   const hasIdentityRow = Boolean(identityRow);
@@ -125,7 +142,9 @@ export function ProfileSettingsPage() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       const values = await form.validateFields();
-      return (provider === 'FEISHU' ? updateMyFeishuIdentity : updateMyDingTalkIdentity)({ externalUserId: values.externalUserId?.trim() || '' });
+      const params = { externalUserId: values.externalUserId?.trim() || '' };
+      if (isWecom) return updateMyWecomIdentity(params);
+      return (provider === 'FEISHU' ? updateMyFeishuIdentity : updateMyDingTalkIdentity)(params);
     },
     onSuccess: async () => {
       message.success(i18n.t('profile:im.saved'));
@@ -137,7 +156,9 @@ export function ProfileSettingsPage() {
   });
 
   const testMutation = useMutation({
-    mutationFn: () => (provider === 'FEISHU' ? sendMyFeishuIdentityTest() : sendMyDingTalkIdentityTest()),
+    mutationFn: () => (isWecom
+      ? sendMyWecomIdentityTest()
+      : provider === 'FEISHU' ? sendMyFeishuIdentityTest() : sendMyDingTalkIdentityTest()),
     onSuccess: () => {
       message.success(i18n.t('profile:im.testSent'));
     },
@@ -159,15 +180,16 @@ export function ProfileSettingsPage() {
       : '';
   const testStatusText = getImTestStatusText(hasIdentityRow, hasSavedIdentity, identity);
 
-  const selectTab = (key: ProfileTabKey) => {
-    if (key === activeTab) return;
+  const selectTab = (key?: string) => {
+    if (!isMobile && key === activeTab) return;
     const next = new URLSearchParams(searchParams);
-    if (key === DEFAULT_TAB) {
+    if (!key || (!isMobile && key === DEFAULT_TAB)) {
       next.delete('tab');
     } else {
       next.set('tab', key);
     }
-    setSearchParams(next, { replace: true });
+    if (key !== 'mcp') next.delete('view');
+    setSearchParams(next, { replace: !isMobile || !key });
   };
 
   const profile = profileQuery.data;
@@ -191,10 +213,10 @@ export function ProfileSettingsPage() {
     <div
       key={key}
       className="prof-panel-slot"
-      role="tabpanel"
+      role={isMobile ? undefined : 'tabpanel'}
       id={`prof-panel-${key}`}
-      aria-labelledby={`prof-tab-${key}`}
-      hidden={activeTab !== key}
+      aria-labelledby={isMobile ? undefined : `prof-tab-${key}`}
+      hidden={showMenu || activeTab !== key}
     >
       {visitedTabs.has(key) ? content : null}
     </div>
@@ -226,8 +248,8 @@ export function ProfileSettingsPage() {
           >
             <div className="prof-channel">
               <div className="prof-channel-head">
-                <span className={isFeishu ? 'prof-provider-badge prof-provider-feishu' : 'prof-provider-badge prof-provider-dingtalk'} aria-hidden="true">
-                  {isFeishu ? t('im.feishuBadge') : t('im.dingtalkBadge')}
+                <span className={isFeishu ? 'prof-provider-badge prof-provider-feishu' : isWecom ? 'prof-provider-badge prof-provider-wecom' : 'prof-provider-badge prof-provider-dingtalk'} aria-hidden="true">
+                  {isFeishu ? t('im.feishuBadge') : isWecom ? t('im.wecomBadge') : t('im.dingtalkBadge')}
                 </span>
                 <div className="prof-channel-main">
                   <div className="prof-channel-name">{providerLabel}</div>
@@ -240,12 +262,12 @@ export function ProfileSettingsPage() {
               </div>
 
               <Form.Item
-                label={t('im.label', { provider: providerLabel })}
+                label={isFeishu ? t('im.feishuLabel') : isWecom ? t('im.wecomLabel') : t('im.label', { provider: providerLabel })}
                 name="externalUserId"
-                extra={isFeishu ? t('im.feishuHint') : t('im.dingtalkHint')}
+                extra={isFeishu ? t('im.feishuHint') : isWecom ? t('im.wecomHint') : t('im.dingtalkHint')}
                 style={{ marginTop: 14 }}
               >
-                <Input maxLength={256} placeholder={t('im.placeholder')} autoComplete="off" />
+                <Input maxLength={256} placeholder={isFeishu ? t('im.feishuPlaceholder') : t('im.placeholder')} autoComplete="off" />
               </Form.Item>
 
               {testDisabledReason ? (
@@ -286,14 +308,30 @@ export function ProfileSettingsPage() {
     renderSlot('basic', <BasicProfilePanel />),
     renderSlot('im', imPanel),
     renderSlot('federated', <FederatedIdentitiesPanel />),
-    renderSlot('mcp', <McpTokenSettingsPanel />),
+    renderSlot('mcp', <McpTokenSettingsPanel
+      createOnOpen={requestedTab === 'mcp' && searchParams.get('create') === '1'}
+      initialView={mcpGuideRequested ? MCP_VIEW_GUIDE : 0}
+      guideRequested={mcpGuideRequested}
+      onViewChange={handleMcpViewChange}
+    />),
     renderSlot('password', <ChangePasswordPanel />),
     renderSlot('deactivate', <DeactivationPanel />),
   ];
 
   return (
     <div data-testid="profile-settings-shell" className="aw-detail-canvas">
-      <section className="aw-detail-head-card prof-head-card">
+      {showMenu && (
+        <MobileSettingsMenu
+          title={t('title')}
+          items={navItems.map(({ key, icon, title, desc }) => ({ key, icon, label: title, description: desc }))}
+          onSelect={selectTab}
+          onBack={() => navigate(hasWorkspace ? '/settings' : '/workspaces')}
+        />
+      )}
+      {isMobile && !showMenu && (
+        <MobileSettingsBack title={navItems.find(item => item.key === activeTab)!.title} onBack={() => selectTab()} />
+      )}
+      {!isMobile && <section className="aw-detail-head-card prof-head-card">
         <PageHead
           title={t('title')}
           description={t('description')}
@@ -304,17 +342,17 @@ export function ProfileSettingsPage() {
                 <b>{displayName || t('account.unavailable')}</b>
                 <span>{usernameHandle}</span>
               </div>
-              {verificationEnabled ? (
+              {verificationEnabled && profile?.emailManagedByEnterprise!==true ? (
                 <Tag color={emailVerified ? 'green' : 'gold'}>{emailVerified ? t('basic.verified') : t('basic.pending')}</Tag>
               ) : null}
               <Tag color="green">{t('account.normal')}</Tag>
             </div>
           )}
         />
-      </section>
+      </section>}
 
-      <div className="prof-layout">
-        <aside className="aw-card prof-nav" role="tablist" aria-label={t('nav.label')} aria-orientation="vertical">
+      <div className="prof-layout" hidden={showMenu}>
+        {!isMobile && <aside className="aw-card prof-nav" role="tablist" aria-label={t('nav.label')} aria-orientation="vertical">
           <div className="prof-nav-head">{t('nav.heading')}</div>
           {navItems.map((item) => (
             <button
@@ -336,7 +374,7 @@ export function ProfileSettingsPage() {
             </button>
           ))}
           <div className="prof-nav-foot">{t('nav.foot')}</div>
-        </aside>
+        </aside>}
 
         <div className="prof-panels">{panelSlots}</div>
       </div>

@@ -1,22 +1,26 @@
 import { useTranslation } from 'react-i18next';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
+import { SkillReferencesModal } from './SkillReferencesModal';
+import { ApiError, ErrorCodes } from '@/shared/types/common';
 import { formatDateTime as formatSharedDateTime, formatNumber } from '@/shared/i18n/format';
 import { i18n } from '@/shared/i18n';
 import { PageHead } from '@/shared/ui/PageHead';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { usePageSizePreference } from '@/shared/lib/usePageSizePreference';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AriaAttributes, Key, ReactNode } from 'react';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
-  Collapse, Tag, Button, Space, Segmented, Modal, Form, Input, Select, Popconfirm, message,
+  Collapse, Tag, Button, Space, Segmented, Modal, Form, Input, Popconfirm, message,
   Radio, Alert, Typography, Descriptions, Divider, InputNumber, Checkbox, Tooltip, Tree, TreeSelect, Spin } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
-import { FolderOpenOutlined, CloseCircleFilled, MinusCircleOutlined } from '@ant-design/icons';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { FolderOpenOutlined, CloseCircleFilled, MinusCircleOutlined, FullscreenOutlined, FullscreenExitOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  listSkills, createSkill, updateSkill, deleteSkill, createSkillFromPackage, updateSkillPackage,
+  listSkills, createSkill, updateSkill, deleteSkill, createSkillFromPackage, updateSkillPackage, updateSkillDisplay,
   testSkillConnection, getSkillPackageFiles, getSkillPackageFile, downloadSkillPackage, inspectSkillPackage,
   listCategories, createCategory, updateCategory, deleteCategory, setSkillCategory,
   batchSetSkillCategory, listAllSkills,
@@ -66,6 +70,34 @@ const AUTHORIZATION_MASK = '********';
 const UNCATEGORIZED = 'none';
 const UNCATEGORIZED_GROUP_KEY = 'uncategorized';
 
+/** 列表、详情与编辑默认值：展示字段缺失时回退到技术名称/包解析描述（兼容旧响应）。 */
+function skillDisplayName(skill: Skill): string {
+  return skill.displayName ?? skill.name;
+}
+
+function skillDisplayDescription(skill: Skill): string {
+  return skill.displayDescription ?? skill.description ?? '';
+}
+
+function categoryTarget(value: unknown): number | null {
+  return value == null || value === UNCATEGORIZED ? null : Number(value);
+}
+
+const DISPLAY_NAME_MAX_LENGTH = 128;
+const DISPLAY_DESCRIPTION_MAX_LENGTH = 2048;
+
+/** 与后端 SkillDisplaySupport 一致，按 Unicode code point 计长度（emoji 算 1 个字符）。 */
+function displayCodePointLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function isValidDisplayDraft(displayName: string, displayDescription: string): boolean {
+  const trimmedName = displayName.trim();
+  return displayCodePointLength(trimmedName) >= 1
+    && displayCodePointLength(trimmedName) <= DISPLAY_NAME_MAX_LENGTH
+    && displayCodePointLength(displayDescription) <= DISPLAY_DESCRIPTION_MAX_LENGTH;
+}
+
 // useQuery 未决/失败时的兜底必须是稳定引用：若每次渲染都新建 []，
 // 依赖 categories 的 useEffect 会每轮都触发 setState，形成无限重渲染。
 const NO_CATEGORIES: Category[] = [];
@@ -95,6 +127,7 @@ function errorMessage(error: unknown): string {
 }
 
 export function SkillListPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('skill');
   const filterTypeOptions = [
     { value: '', label: t('all') },
@@ -119,6 +152,11 @@ export function SkillListPage() {
   const [editingSkill, setEditingSkill] = useState<Skill | null>(null);
   const [detailSkill, setDetailSkill] = useState<Skill | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null);
+  const [referenceTarget, setReferenceTarget] = useState<{
+    skill: { id: number; name: string };
+    workspaceId: number | null;
+    returnFocus: HTMLElement | null;
+  } | null>(null);
   const [connectionResults, setConnectionResults] = useState<Record<number, SkillConnectionTestResult>>({});
   const [toolListResult, setToolListResult] = useState<SkillConnectionTestResult | null>(null);
   const [testingSkillId, setTestingSkillId] = useState<number | null>(null);
@@ -126,6 +164,19 @@ export function SkillListPage() {
   const [testExecutorId, setTestExecutorId] = useState<number | undefined>();
   const [accessMode, setAccessMode] = useState<'manual' | 'package'>('manual');
   const [packageReading, setPackageReading] = useState(false);
+  const [packageStatus, setPackageStatus] = useState<'none' | 'reading' | 'ready' | 'failed'>('none');
+  const [packageError, setPackageError] = useState<string | null>(null);
+  const [inspectedMeta, setInspectedMeta] = useState<{ name: string; description: string } | null>(null);
+  const [selectionSnapshot, setSelectionSnapshot] = useState<{
+    displayName: string;
+    displayDescription: string;
+  } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const savedSignatureRef = useRef<string | null>(null);
+  const pendingSuccessRef = useRef<string | null>(null);
+  const followingDisplayRef = useRef({ name: true, description: true });
+  const displayDefaultsRef = useRef({ name: '', description: '' });
   const packageSelectionSeq = useRef(0);
   const [zipFile, setZipFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -134,6 +185,18 @@ export function SkillListPage() {
   useLocalizedValidation(form);
   const selectedType = Form.useWatch('type', form);
   const isRuntimeHook = selectedType === 'HOOK';
+  const editingPackageSkill = Boolean(
+    editingSkill && editingSkill.type === 'SKILL' && editingSkill.sourceType === 'OSS_ZIP',
+  );
+  const skillPackageForm = selectedType === 'SKILL' && accessMode === 'package';
+  const skillTypeSelected = selectedType === 'SKILL';
+  const packageStateReady = packageStatus === 'ready';
+  const packageStateFailed = packageStatus === 'failed';
+  const packageTechnicalName = packageStateReady && inspectedMeta
+    ? inspectedMeta.name
+    : editingPackageSkill && editingSkill
+      ? editingSkill.name
+      : inspectedMeta?.name ?? '';
 
   const [packageFiles, setPackageFiles] = useState<SkillPackageFile[]>([]);
   const [packageFilesLoading, setPackageFilesLoading] = useState(false);
@@ -142,6 +205,12 @@ export function SkillListPage() {
   const [packageFileContent, setPackageFileContent] = useState<SkillPackageFileContent | null>(null);
   const [packageFileLoading, setPackageFileLoading] = useState(false);
   const [downloadingPackage, setDownloadingPackage] = useState(false);
+  const [packageFullscreen, setPackageFullscreen] = useState(false);
+  const detailTreeRef = useRef<HTMLDivElement | null>(null);
+  const detailPreviewRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const fullscreenExitRef = useRef<HTMLButtonElement | null>(null);
+  const detailScrollMemory = useRef({ tree: 0, preview: 0 });
   // 单文件内容请求的自增序号：用于作废在途响应，避免跨技能同名文件（如 SKILL.md）乱序返回时渲染错内容
   const packageFileRequestSeq = useRef(0);
 
@@ -192,6 +261,11 @@ export function SkillListPage() {
   });
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['skills'] });
+  useEffect(() => {
+    if (referenceTarget && workspaceId !== referenceTarget.workspaceId) {
+      setReferenceTarget(null);
+    }
+  }, [workspaceId, referenceTarget]);
   const invalidateCategories = () => queryClient.invalidateQueries({ queryKey: ['categories'] });
 
   const categoryTreeData = useMemo(() => buildCategoryTree(categories), [categories]);
@@ -298,14 +372,14 @@ export function SkillListPage() {
 
   // 分组卡沿用数字员工列表：一组一个外框，组头白底无分割线，组间 20px。
   const groupSection = (key: string, name: string, count: number, body: ReactNode, depth = 0): ReactNode => {
-    const expanded = !collapsedGroupKeys.has(key);
+    const expanded = isMobile || !collapsedGroupKeys.has(key);
     return (
       <section
         key={key}
         className={`aw-skill-group${depth > 0 ? ' is-nested' : ''}${expanded ? '' : ' is-collapsed'}`}
       >
-        <header className="aw-skill-group-header" onClick={() => toggleGroup(key)}>
-          <button
+        <header className="aw-skill-group-header" onClick={isMobile ? undefined : () => toggleGroup(key)}>
+          {!isMobile && <button
             type="button"
             className="aw-skill-group-caret"
             aria-expanded={expanded}
@@ -313,7 +387,7 @@ export function SkillListPage() {
             onClick={(event) => { event.stopPropagation(); toggleGroup(key); }}
           >
             <AwStrokeIcon name={expanded ? 'chev-d' : 'chev-r'} size={14} />
-          </button>
+          </button>}
           <strong>{name}</strong>
           <span className="aw-skill-group-count">{t('items', { count })}</span>
         </header>
@@ -330,6 +404,7 @@ export function SkillListPage() {
       {group.direct.length > 0 && (
         <Table
           rowKey="id"
+          mobileOpen={record => setDetailSkill(record)}
           columns={columns}
           dataSource={group.direct}
           pagination={false}
@@ -361,6 +436,7 @@ export function SkillListPage() {
             categoryGrouping.uncategorized.length,
             <Table
               rowKey="id"
+              mobileOpen={record => setDetailSkill(record)}
               columns={columns}
               dataSource={categoryGrouping.uncategorized}
               pagination={false}
@@ -387,6 +463,7 @@ export function SkillListPage() {
   useEffect(() => {
     // 同时作废上一个技能仍在途的单文件内容请求，否则它返回后会写进新技能的预览面板
     packageFileRequestSeq.current += 1;
+    setPackageFullscreen(false);
     setPackageFiles([]);
     setPackageFilesError(null);
     setSelectedPackagePath(null);
@@ -493,12 +570,70 @@ export function SkillListPage() {
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-word',
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-        fontSize: 12,
+        fontSize: 'var(--aw-fs-table)',
       }}>
         {packageFileContent.content}
       </pre>
     );
   };
+
+  const openPackageFullscreen = () => {
+    detailScrollMemory.current = {
+      tree: detailTreeRef.current?.scrollTop ?? 0,
+      preview: detailPreviewRef.current?.scrollTop ?? 0,
+    };
+    setPackageFullscreen(true);
+  };
+
+  const closePackageFullscreen = () => setPackageFullscreen(false);
+
+  // 全屏打开期间详情内的包内容被卸载（避免双份 DOM 与重复 testid），关闭后重新挂载，
+  // 并在布局阶段恢复树与内容的滚动位置，避免首帧闪回顶部。
+  useLayoutEffect(() => {
+    if (packageFullscreen) return;
+    const memory = detailScrollMemory.current;
+    if (detailTreeRef.current) detailTreeRef.current.scrollTop = memory.tree;
+    if (detailPreviewRef.current) detailPreviewRef.current.scrollTop = memory.preview;
+  }, [packageFullscreen]);
+
+  const renderPackageTreePanel = (isFullscreen: boolean) => (
+    <div
+      ref={isFullscreen ? undefined : detailTreeRef}
+      data-testid={isFullscreen ? 'skill-package-fullscreen-tree' : 'skill-package-tree'}
+      className={`aw-skill-package-tree${isFullscreen ? ' is-fullscreen' : ''}`}
+    >
+      {packageTree.length > 0 ? (
+        <Tree
+          treeData={packageTree}
+          selectedKeys={selectedPackagePath ? [selectedPackagePath] : []}
+          onSelect={handlePackageSelect}
+          showLine
+          blockNode
+          defaultExpandAll
+        />
+      ) : packageFilesLoading || packageFilesError ? null : (
+        // 清单拉取失败时上方已有错误 Alert，再显示空态会被误读为包本身没内容
+        <Typography.Text type="secondary">{t('package.empty')}</Typography.Text>
+      )}
+    </div>
+  );
+
+  const renderPackagePreviewPanel = (isFullscreen: boolean) => (
+    <div
+      ref={isFullscreen ? undefined : detailPreviewRef}
+      data-testid={isFullscreen ? 'skill-package-fullscreen-preview' : 'skill-package-preview'}
+      className={`aw-skill-package-preview${isFullscreen ? ' is-fullscreen' : ''}`}
+    >
+      {renderPackagePreview()}
+    </div>
+  );
+
+  const fullscreenPackageName = detailSkill
+    ? detailSkill.packageFileName
+      || detailSkill.packageOssRef?.split('/').filter(Boolean).pop()
+      || detailSkill.name
+    : '';
+  const fullscreenTitle = `${t('package.contents')} · ${fullscreenPackageName}`;
 
   // 成功后的收尾（关表单、提示、刷新）统一放在 handleSubmit：保存能力后还要链式设置分类，
   // 若在各 mutation 的 onSuccess 里各自处理，无法保证两条请求的先后与失败提示；
@@ -515,6 +650,10 @@ export function SkillListPage() {
 
   const updatePackageMut = useMutation({
     mutationFn: ({ id, file, metadata }: { id: number; file: File; metadata: Parameters<typeof updateSkillPackage>[2] }) => updateSkillPackage(id, file, metadata),
+  });
+
+  const updateDisplayMut = useMutation({
+    mutationFn: ({ id, data }: { id: number; data: Parameters<typeof updateSkillDisplay>[1] }) => updateSkillDisplay(id, data),
   });
 
   const createCategoryMut = useMutation({
@@ -542,11 +681,29 @@ export function SkillListPage() {
   });
 
   const deleteMut = useMutation({
-    mutationFn: deleteSkill,
-    onSuccess: () => {
+    mutationFn: ({ skill }: { skill: Skill; workspaceId: number | null }) => deleteSkill(skill.id),
+    onSuccess: (_data, variables) => {
       invalidate();
-      setPendingDeleteId(null);
+      setPendingDeleteId((current) => (current === variables.skill.id ? null : current));
       message.success(i18n.t('skill:deleted'));
+    },
+    onError: (error, variables) => {
+      setPendingDeleteId((current) => (current === variables.skill.id ? null : current));
+      if (error instanceof ApiError && error.code === ErrorCodes.SKILL_DELETE_IN_USE) {
+        const currentWorkspaceId = useAuthStore.getState().currentWorkspace?.id ?? null;
+        if (currentWorkspaceId !== variables.workspaceId) return;
+        const trigger = document.querySelector<HTMLElement>(
+          `[data-skill-delete-id="${variables.skill.id}"]`,
+        );
+        setReferenceTarget({
+          skill: { id: variables.skill.id, name: variables.skill.name },
+          workspaceId: variables.workspaceId,
+          returnFocus: trigger,
+        });
+        return;
+      }
+      const serverMessage = error instanceof Error && error.message.trim() ? error.message.trim() : '';
+      message.error(serverMessage || i18n.t('skill:references.deleteFailed'));
     },
   });
 
@@ -570,15 +727,29 @@ export function SkillListPage() {
     onSettled: () => setTestingSkillId(null),
   });
 
+  const resetPackageSelection = () => {
+    packageSelectionSeq.current += 1;
+    setPackageReading(false);
+    setPackageStatus('none');
+    setPackageError(null);
+    setZipFile(null);
+    setInspectedMeta(null);
+    setSelectionSnapshot(null);
+  };
+
   const openCreate = () => {
     runWithAccess('READ_WRITE', i18n.t('skill:create'), () => {
       setEditingSkill(null);
       setAccessMode('manual');
-      packageSelectionSeq.current += 1;
-      setPackageReading(false);
-      setZipFile(null);
+      resetPackageSelection();
+      displayDefaultsRef.current = { name: '', description: '' };
+      followingDisplayRef.current = { name: true, description: true };
+      savedSignatureRef.current = null;
+      pendingSuccessRef.current = null;
+      submittingRef.current = false;
+      setSubmitting(false);
       form.resetFields();
-      form.setFieldsValue({ type: 'SKILL' });
+      form.setFieldsValue({ type: 'SKILL', displayName: '', displayDescription: '', categoryId: UNCATEGORIZED });
       setFormOpen(true);
     });
   };
@@ -587,9 +758,16 @@ export function SkillListPage() {
     runWithAccess('READ_WRITE', i18n.t('skill:edit'), () => {
       setEditingSkill(skill);
       setAccessMode(skill.sourceType === 'OSS_ZIP' ? 'package' : 'manual');
-      packageSelectionSeq.current += 1;
-      setPackageReading(false);
-      setZipFile(null);
+      resetPackageSelection();
+      displayDefaultsRef.current = { name: skill.name, description: skill.description ?? '' };
+      followingDisplayRef.current = {
+        name: skillDisplayName(skill).trim() === skill.name.trim(),
+        description: skillDisplayDescription(skill) === (skill.description ?? ''),
+      };
+      savedSignatureRef.current = null;
+      pendingSuccessRef.current = null;
+      submittingRef.current = false;
+      setSubmitting(false);
       let mcpConfig: Record<string, unknown> = {};
       if (skill.type === 'MCP') {
         try {
@@ -601,8 +779,10 @@ export function SkillListPage() {
       form.setFieldsValue({
         type: skill.type,
         name: skill.name,
+        displayName: skillDisplayName(skill),
+        displayDescription: skillDisplayDescription(skill),
         installSpec: skill.installSpec,
-        description: skill.description,
+        description: skill.description ?? '',
         categoryId: skill.categoryId == null ? UNCATEGORIZED : String(skill.categoryId),
         mcpTransport: mcpConfig.transport || 'http',
         mcpUrl: mcpConfig.url,
@@ -619,65 +799,106 @@ export function SkillListPage() {
     });
   };
 
-  // 保存能力后链式设置分类：值没变就不请求；新建且选「未分类」也跳过（默认即未分类）。
-  // 打标失败不影响已保存的能力内容，但要明确提示。
-  const applyCategoryTag = async (skillId: number, categoryValue: unknown) => {
-    const target = categoryValue == null || categoryValue === UNCATEGORIZED ? null : Number(categoryValue);
-    const before = editingSkill?.categoryId ?? null;
-    if (!editingSkill && target === null) return;
-    if (editingSkill && target === before) return;
-    try {
-      await setSkillCategory(skillId, target);
-      invalidate();
-    } catch (error) {
-      message.error(i18n.t('skill:category.savedTagFailed', { reason: errorMessage(error) }));
+  const closeForm = () => {
+    setFormOpen(false);
+    setEditingSkill(null);
+    resetPackageSelection();
+    savedSignatureRef.current = null;
+    pendingSuccessRef.current = null;
+    submittingRef.current = false;
+    setSubmitting(false);
+    form.resetFields();
+  };
+
+  const handleKeepCurrentPackage = () => {
+    const snapshot = selectionSnapshot;
+    resetPackageSelection();
+    const defaults = editingPackageSkill && editingSkill
+      ? { name: editingSkill.name, description: editingSkill.description ?? '' }
+      : { name: '', description: '' };
+    displayDefaultsRef.current = defaults;
+    followingDisplayRef.current = snapshot
+      ? {
+        name: snapshot.displayName.trim() === defaults.name.trim(),
+        description: snapshot.displayDescription === defaults.description,
+      }
+      : { name: true, description: true };
+    if (snapshot) {
+      // 只恢复选包前的展示草稿，保留选包后用户修改的分类选择（规格规则 5）
+      form.setFieldsValue({
+        displayName: snapshot.displayName,
+        displayDescription: snapshot.displayDescription,
+      });
     }
   };
 
-  const handleSubmit = async () => {
-    await runWithAccess('READ_WRITE', editingSkill ? i18n.t('skill:edit') : i18n.t('skill:create'), async () => {
-      if (accessMode === 'package') {
-        if (packageReading || !zipFile) {
-          message.error(i18n.t('skill:package.selectFirst'));
-          return;
-        }
-        const values = await form.validateFields().catch(() => null);
-        if (!values) return;
-        const metadata = { type: values.type, name: values.name, description: values.description, providers: values.providers };
-        try {
-          const skill = editingSkill
-            ? await updatePackageMut.mutateAsync({ id: editingSkill.id, file: zipFile, metadata })
-            : await createPackageMut.mutateAsync({ file: zipFile, metadata });
-          await invalidate();
-          await applyCategoryTag(skill.id, values.categoryId);
-          message.success(editingSkill ? i18n.t('skill:package.replaced') : i18n.t('skill:package.uploaded'));
-          closeForm();
-        } catch (error) {
-          message.error(errorMessage(error));
-        }
-        return;
+  // 主保存与分类分离：分类只走独立接口；主保存成功后分类失败保留弹窗并更新基线，重试只补分类。
+  const completeCategory = async (
+    skill: Skill,
+    targetCategory: number | null,
+    previousCategory: number | null,
+    isNew: boolean,
+    successMessage: string,
+    afterMainSave: boolean,
+  ): Promise<boolean> => {
+    const needsTag = isNew ? targetCategory !== null : targetCategory !== previousCategory;
+    if (!needsTag) {
+      await invalidate();
+      if (afterMainSave) {
+        message.success(successMessage);
       }
-      const values = await form.validateFields().catch(() => null);
-      if (!values) return;
-      if (values.type === 'MCP') {
-        const headers = serializeMcpValues(values.mcpHeaders);
-        const env = serializeMcpValues(values.mcpEnv);
-        values.installSpec = JSON.stringify(values.mcpTransport === 'stdio'
-          ? {
-            transport: 'stdio',
-            command: values.mcpCommand,
-            args: (values.mcpArgs || []).map((item: { value?: string }) => item.value?.trim()).filter(Boolean),
-            env,
-          }
-          : {
-            transport: values.mcpTransport || 'http',
-            url: values.mcpUrl,
-            headers,
-            timeoutSeconds: values.mcpTimeoutSeconds || 60,
-          });
-      }
+      return true;
+    }
+    try {
+      await setSkillCategory(skill.id, targetCategory);
+    } catch {
+      pendingSuccessRef.current = afterMainSave ? successMessage : null;
+      message.error(afterMainSave ? i18n.t('skill:category.tagFailed') : i18n.t('skill:category.retry'));
+      await invalidate();
+      return false;
+    }
+    await invalidate();
+    if (afterMainSave) {
+      message.success(successMessage);
+    } else {
+      message.success(pendingSuccessRef.current ?? i18n.t('skill:category.saved'));
+      pendingSuccessRef.current = null;
+    }
+    return true;
+  };
+
+  const submitManual = async () => {
+    const values = await form.validateFields().catch(() => null);
+    if (!values) return;
+    if (values.type === 'MCP') {
+      const headers = serializeMcpValues(values.mcpHeaders);
+      const env = serializeMcpValues(values.mcpEnv);
+      values.installSpec = JSON.stringify(values.mcpTransport === 'stdio'
+        ? {
+          transport: 'stdio',
+          command: values.mcpCommand,
+          args: (values.mcpArgs || []).map((item: { value?: string }) => item.value?.trim()).filter(Boolean),
+          env,
+        }
+        : {
+          transport: values.mcpTransport || 'http',
+          url: values.mcpUrl,
+          headers,
+          timeoutSeconds: values.mcpTimeoutSeconds || 60,
+        });
+    }
+    const signature = JSON.stringify({
+      type: values.type,
+      name: values.name ?? '',
+      description: values.description ?? '',
+      installSpec: values.installSpec ?? '',
+    });
+    const skipMain = Boolean(editingSkill) && savedSignatureRef.current === signature;
+    let savedSkill: Skill = editingSkill as Skill;
+    let created = false;
+    if (!skipMain) {
       try {
-        const skill = editingSkill
+        savedSkill = editingSkill
           ? await updateMut.mutateAsync({
             id: editingSkill.id,
             data: {
@@ -687,31 +908,288 @@ export function SkillListPage() {
             },
           })
           : await createMut.mutateAsync(values);
-        await invalidate();
-        await applyCategoryTag(skill.id, values.categoryId);
-        message.success(editingSkill ? i18n.t('skill:saved') : i18n.t('skill:created'));
-        closeForm();
+        created = !editingSkill;
       } catch (error) {
         message.error(errorMessage(error));
+        return;
       }
-    });
+      savedSignatureRef.current = signature;
+      setEditingSkill(savedSkill);
+    }
+    const ok = await completeCategory(
+      savedSkill,
+      categoryTarget(values.categoryId),
+      editingSkill?.categoryId ?? null,
+      created,
+      created ? i18n.t('skill:created') : i18n.t('skill:saved'),
+      !skipMain,
+    );
+    if (ok) {
+      pendingSuccessRef.current = null;
+      closeForm();
+    }
   };
 
-  const closeForm = () => {
-    setFormOpen(false);
-    setEditingSkill(null);
-    packageSelectionSeq.current += 1;
-    setPackageReading(false);
-    setZipFile(null);
-    form.resetFields();
+  const submitSkillPackage = async () => {
+    if (packageReading || packageStatus === 'reading') return;
+    if (editingPackageSkill) {
+      if (packageStatus === 'failed') {
+        message.error(i18n.t('skill:package.failed'));
+        return;
+      }
+    } else if (packageStatus !== 'ready' || !zipFile) {
+      message.error(i18n.t('skill:package.selectFirst'));
+      return;
+    }
+    // 规格规则 2：已有包仅改分类不依赖展示输入校验；展示草稿无效但仅改分类时只走独立分类接口。
+    if (editingPackageSkill && editingSkill && !(packageStatus === 'ready' && zipFile)) {
+      const raw = form.getFieldsValue(['displayName', 'displayDescription', 'categoryId']) as {
+        displayName?: string;
+        displayDescription?: string;
+        categoryId?: unknown;
+      };
+      const rawName = String(raw.displayName ?? '').trim();
+      const rawDescription = String(raw.displayDescription ?? '');
+      const originalName = skillDisplayName(editingSkill);
+      const originalDescription = skillDisplayDescription(editingSkill);
+      const originalCategory = editingSkill.categoryId ?? null;
+      const displayChanged = rawName !== originalName || rawDescription !== originalDescription;
+      const targetCategory = categoryTarget(raw.categoryId);
+      const categoryChanged = targetCategory !== originalCategory;
+      if (!displayChanged && !categoryChanged) {
+        closeForm();
+        return;
+      }
+      if (categoryChanged && (!displayChanged || !isValidDisplayDraft(rawName, rawDescription))) {
+        const ok = await completeCategory(
+          editingSkill,
+          targetCategory,
+          originalCategory,
+          false,
+          i18n.t('skill:saved'),
+          false,
+        );
+        if (ok) {
+          pendingSuccessRef.current = null;
+          closeForm();
+        }
+        return;
+      }
+    }
+    const values = await form.validateFields().catch(() => null);
+    if (!values) return;
+    const displayName = String(values.displayName ?? '').trim();
+    const displayDescription = String(values.displayDescription ?? '');
+    const targetCategory = categoryTarget(values.categoryId);
+    if (editingSkill) {
+      const originalName = skillDisplayName(editingSkill);
+      const originalDesc = skillDisplayDescription(editingSkill);
+      const originalCategory = editingSkill.categoryId ?? null;
+      const replacing = packageStatus === 'ready' && !!zipFile;
+      const displayChanged = displayName !== originalName || displayDescription !== originalDesc;
+      const categoryChanged = targetCategory !== originalCategory;
+      const signature = JSON.stringify({
+        displayName,
+        displayDescription,
+        file: replacing && zipFile ? `${zipFile.name}:${zipFile.size}:${zipFile.lastModified}` : '',
+      });
+      const skipMain = savedSignatureRef.current === signature;
+      if (!replacing && !displayChanged && !categoryChanged) {
+        closeForm();
+        return;
+      }
+      let savedSkill = editingSkill;
+      let mainAction: 'none' | 'display' | 'package' = 'none';
+      if (!skipMain) {
+        try {
+          if (replacing && zipFile) {
+            savedSkill = await updatePackageMut.mutateAsync({
+              id: editingSkill.id,
+              file: zipFile,
+              metadata: {
+                type: 'SKILL',
+                displayName,
+                displayDescription,
+                version: editingSkill.version,
+                displayVersion: editingSkill.displayVersion ?? 0,
+              },
+            });
+            mainAction = 'package';
+          } else if (displayChanged) {
+            savedSkill = await updateDisplayMut.mutateAsync({
+              id: editingSkill.id,
+              data: {
+                version: editingSkill.version,
+                displayVersion: editingSkill.displayVersion ?? 0,
+                displayName,
+                displayDescription,
+              },
+            });
+            mainAction = 'display';
+          }
+        } catch (error) {
+          message.error(errorMessage(error));
+          return;
+        }
+        if (mainAction !== 'none') {
+          savedSignatureRef.current = JSON.stringify({
+            displayName: skillDisplayName(savedSkill),
+            displayDescription: skillDisplayDescription(savedSkill),
+            file: '',
+          });
+          setEditingSkill(savedSkill);
+          resetPackageSelection();
+          form.setFieldsValue({
+            displayName: skillDisplayName(savedSkill),
+            displayDescription: skillDisplayDescription(savedSkill),
+          });
+        }
+      }
+      const ok = await completeCategory(
+        savedSkill,
+        targetCategory,
+        originalCategory,
+        false,
+        mainAction === 'package' ? i18n.t('skill:package.replaced') : i18n.t('skill:saved'),
+        mainAction !== 'none',
+      );
+      if (ok) {
+        pendingSuccessRef.current = null;
+        closeForm();
+      }
+      return;
+    }
+    const signature = JSON.stringify({
+      displayName,
+      displayDescription,
+      file: `${zipFile!.name}:${zipFile!.size}:${zipFile!.lastModified}`,
+    });
+    let savedSkill: Skill;
+    try {
+      savedSkill = await createPackageMut.mutateAsync({
+        file: zipFile!,
+        metadata: { type: 'SKILL', displayName, displayDescription },
+      });
+    } catch (error) {
+      message.error(errorMessage(error));
+      return;
+    }
+    savedSignatureRef.current = signature;
+    setEditingSkill(savedSkill);
+    setAccessMode('package');
+    resetPackageSelection();
+    form.setFieldsValue({
+      displayName: skillDisplayName(savedSkill),
+      displayDescription: skillDisplayDescription(savedSkill),
+    });
+    const ok = await completeCategory(
+      savedSkill,
+      targetCategory,
+      savedSkill.categoryId ?? null,
+      true,
+      i18n.t('skill:package.uploaded'),
+      true,
+    );
+    if (ok) {
+      pendingSuccessRef.current = null;
+      closeForm();
+    }
+  };
+
+  const submitOtherPackage = async () => {
+    if (packageReading || packageStatus === 'reading') return;
+    if (!zipFile) {
+      if (savedSignatureRef.current && editingSkill) {
+        const values = await form.validateFields().catch(() => null);
+        if (!values) return;
+        const ok = await completeCategory(
+          editingSkill,
+          categoryTarget(values.categoryId),
+          editingSkill.categoryId ?? null,
+          false,
+          i18n.t('skill:saved'),
+          false,
+        );
+        if (ok) {
+          pendingSuccessRef.current = null;
+          closeForm();
+        }
+        return;
+      }
+      message.error(i18n.t('skill:package.selectFirst'));
+      return;
+    }
+    const values = await form.validateFields().catch(() => null);
+    if (!values) return;
+    const metadata = { type: values.type, name: values.name, description: values.description, providers: values.providers };
+    const previousCategory = editingSkill ? editingSkill.categoryId ?? null : null;
+    const created = !editingSkill;
+    let savedSkill: Skill;
+    try {
+      savedSkill = editingSkill
+        ? await updatePackageMut.mutateAsync({ id: editingSkill.id, file: zipFile, metadata })
+        : await createPackageMut.mutateAsync({ file: zipFile, metadata });
+    } catch (error) {
+      message.error(errorMessage(error));
+      return;
+    }
+    savedSignatureRef.current = JSON.stringify({
+      name: values.name ?? '',
+      description: values.description ?? '',
+      providers: values.providers ?? null,
+    });
+    setEditingSkill(savedSkill);
+    resetPackageSelection();
+    const ok = await completeCategory(
+      savedSkill,
+      categoryTarget(values.categoryId),
+      previousCategory,
+      created,
+      created ? i18n.t('skill:package.uploaded') : i18n.t('skill:package.replaced'),
+      true,
+    );
+    if (ok) {
+      pendingSuccessRef.current = null;
+      closeForm();
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (submittingRef.current) return;
+    await runWithAccess('READ_WRITE', editingSkill ? i18n.t('skill:edit') : i18n.t('skill:create'), async () => {
+      if (submittingRef.current) return;
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        if (skillPackageForm) {
+          await submitSkillPackage();
+        } else if (accessMode === 'package') {
+          await submitOtherPackage();
+        } else {
+          await submitManual();
+        }
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+    });
   };
 
   const handlePackageSelectFiles = async (files: FileList | null, directory: boolean) => {
     if (!files?.length) return;
     const seq = ++packageSelectionSeq.current;
+    const previous = {
+      displayName: String(form.getFieldValue('displayName') ?? ''),
+      displayDescription: String(form.getFieldValue('displayDescription') ?? ''),
+    };
+    const followName = followingDisplayRef.current.name;
+    const followDescription = followingDisplayRef.current.description;
+    setSelectionSnapshot((existing) => existing ?? previous);
     setZipFile(null);
+    setInspectedMeta(null);
+    setPackageError(null);
     setPackageReading(true);
-    if (selectedType === 'SKILL') form.setFieldsValue({ name: '', description: '' });
+    setPackageStatus('reading');
     try {
       const file = directory ? await buildDirectoryZip(files) : files[0];
       if (!file.name.toLowerCase().endsWith('.zip')) throw new Error(i18n.t('skill:package.zipRequired'));
@@ -719,9 +1197,29 @@ export function SkillListPage() {
       const metadata = selectedType === 'SKILL' ? await inspectSkillPackage(file) : null;
       if (seq !== packageSelectionSeq.current) return;
       setZipFile(file);
-      if (metadata) form.setFieldsValue({ name: metadata.name, description: metadata.description });
+      setInspectedMeta(metadata);
+      setPackageStatus('ready');
+      if (metadata && selectedType === 'SKILL') {
+        const nextDefaults = { name: metadata.name, description: metadata.description ?? '' };
+        const nextName = followName ? metadata.name : previous.displayName;
+        const nextDescription = followDescription ? nextDefaults.description : previous.displayDescription;
+        displayDefaultsRef.current = nextDefaults;
+        followingDisplayRef.current = {
+          name: nextName.trim() === nextDefaults.name.trim(),
+          description: nextDescription === nextDefaults.description,
+        };
+        form.setFieldsValue({
+          displayName: nextName,
+          displayDescription: nextDescription,
+        });
+      }
     } catch (e) {
-      if (seq === packageSelectionSeq.current) message.error(errorMessage(e));
+      if (seq === packageSelectionSeq.current) {
+        setZipFile(null);
+        setInspectedMeta(null);
+        setPackageError(errorMessage(e));
+        setPackageStatus('failed');
+      }
     } finally {
       if (seq === packageSelectionSeq.current) setPackageReading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -820,19 +1318,28 @@ export function SkillListPage() {
   };
 
   const columns: ColumnsType<Skill> = [
-    { title: t('id'), dataIndex: 'id', width: 70 },
+    { title: t('id'), align: 'center', dataIndex: 'id', width: 70 },
     {
-      title: t('name'), dataIndex: 'name', align: 'left', width: 200,
-      render: (v: string, record) => {
+      title: t('name'), dataIndex: 'name', align: 'center', width: 200,
+      render: (_v: string, record) => {
+        const displayName = skillDisplayName(record);
+        const nameNode = (
+          <span className="aw-skill-name-text">
+            <EllipsisText tooltip={displayName}>{displayName}</EllipsisText>
+            {displayName !== record.name && (
+              <span className="aw-skill-real-name" title={record.name}>{record.name}</span>
+            )}
+          </span>
+        );
         const connectionResult = connectionResults[record.id];
         if (record.type !== 'MCP' || !connectionResult) {
-          return <EllipsisText tooltip={v}>{v}</EllipsisText>;
+          return nameNode;
         }
         const toolCount = connectionResult.tools?.length ?? 0;
         const connectionTitle = `${formatConnectionResult(connectionResult)} · ${t('connection.viewTools', { count: toolCount })}`;
         return (
           <span className="aw-skill-name-line">
-            <EllipsisText tooltip={v}>{v}</EllipsisText>
+            {nameNode}
             {connectionResult.success ? (
               <button
                 type="button"
@@ -853,11 +1360,11 @@ export function SkillListPage() {
     },
     {
       // 描述内容普遍很长，悬停提示意义不大：纯省略，不加 tooltip
-      title: t('description'), dataIndex: 'description', align: 'left', ellipsis: true,
-      render: (v: string) => v ?? '—',
+      title: t('description'), hidden: isMobile, key: 'description', align: 'left', ellipsis: true,
+      render: (_v: string, record) => skillDisplayDescription(record) || '—',
     },
     {
-      title: t('type'), dataIndex: 'type', width: 120,
+      title: t('type'), key: 'mobileStatus', align: 'center', dataIndex: 'type', width: 120,
       render: (type: Skill['type']) => <Tag color={Object.prototype.hasOwnProperty.call(typeColor, type) ? typeColor[type] : undefined}>{skillTypeLabel(type)}</Tag>,
     },
     {
@@ -911,7 +1418,7 @@ export function SkillListPage() {
       ),
     },
     {
-      title: t('actions'), width: 200,
+      title: t('actions'), className: 'aw-mobile-actions', align: 'center', width: 200,
       render: (_, record) => {
         const connectionResult = connectionResults[record.id];
         return (
@@ -938,16 +1445,21 @@ export function SkillListPage() {
               onOpenChange={(open) => {
                 if (!open) setPendingDeleteId(null);
               }}
-              onConfirm={() => runWithAccess(
-                'READ_WRITE',
-                t('deleteAction'),
-                () => deleteMut.mutate(record.id),
-              )}
+              okButtonProps={{ loading: deleteMut.isPending && pendingDeleteId === record.id }}
+              onConfirm={() => {
+                if (deleteMut.isPending) return;
+                runWithAccess(
+                  'READ_WRITE',
+                  t('deleteAction'),
+                  () => deleteMut.mutate({ skill: record, workspaceId }),
+                );
+              }}
             >
               <Button
                 type="link"
                 size="small"
                 danger
+                data-skill-delete-id={record.id}
                 className="aw-skill-op"
                 onClick={() => runWithAccess(
                   'READ_WRITE',
@@ -1018,12 +1530,13 @@ export function SkillListPage() {
           )}
           <Table
             rowKey="id"
+            mobileOpen={record => setDetailSkill(record)}
             columns={columns}
             dataSource={skills}
             loading={isLoading}
             locale={{ emptyText: <EmptyState icon={<AwStrokeIcon name="bulb" size={20} />} title={t('empty')} /> }}
             rowSelection={{
-              getCheckboxProps: (record): CheckboxProps & Pick<AriaAttributes, 'aria-label'> => ({ 'aria-label': t('selection.row', { name: record.name }) }),
+              getCheckboxProps: (record): CheckboxProps & Pick<AriaAttributes, 'aria-label'> => ({ 'aria-label': t('selection.row', { name: skillDisplayName(record) }) }),
               getTitleCheckboxProps: () => ({ 'aria-label': t('selection.all') }),
               selectedRowKeys,
               onChange: (keys) => setSelectedRowKeys(keys),
@@ -1039,6 +1552,15 @@ export function SkillListPage() {
         </>
       )}
       </div>
+
+      {referenceTarget && (
+        <SkillReferencesModal
+          open
+          skill={referenceTarget.skill}
+          onClose={() => setReferenceTarget(null)}
+          returnFocus={referenceTarget.returnFocus}
+        />
+      )}
 
       <Modal
         closable={{ 'aria-label': t('close') }}
@@ -1072,12 +1594,19 @@ export function SkillListPage() {
         open={!!detailSkill}
         onCancel={closeDetail}
         footer={<Button onClick={closeDetail}>{t('close')}</Button>}
-        width={720}
+        className="aw-skill-detail-modal"
+        keyboard={!packageFullscreen}
+        width={isPackageSkill(detailSkill) ? 1040 : 720}
       >
         {detailSkill && (
           <Space direction="vertical" size={16} style={{ width: '100%' }}>
             <Descriptions column={2} size="small" bordered>
-              <Descriptions.Item label={t('name')} span={2}>{detailSkill.name}</Descriptions.Item>
+              <Descriptions.Item label={t('name')} span={2}>
+                {skillDisplayName(detailSkill)}
+                {skillDisplayName(detailSkill) !== detailSkill.name && (
+                  <div className="aw-skill-real-name">{t('package.key', { name: detailSkill.name })}</div>
+                )}
+              </Descriptions.Item>
               <Descriptions.Item label={t('type')}>
                 <Tag color={Object.prototype.hasOwnProperty.call(typeColor, detailSkill.type) ? typeColor[detailSkill.type] : undefined}>{skillTypeLabel(detailSkill.type)}</Tag>
               </Descriptions.Item>
@@ -1099,7 +1628,7 @@ export function SkillListPage() {
                 borderRadius: 8,
                 whiteSpace: 'pre-wrap',
               }}>
-                {detailSkill.description || t('noDescription')}
+                {skillDisplayDescription(detailSkill) || t('noDescription')}
               </div>
             </div>
             <div>
@@ -1128,62 +1657,38 @@ export function SkillListPage() {
               <>
                 <Divider style={{ margin: 0 }} />
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div className="aw-skill-package-head">
                     <Typography.Text strong>{t('package.contents')}</Typography.Text>
-                    <Button
-                      size="small"
-                      icon={<AwStrokeIcon name="dl" />}
-                      loading={downloadingPackage}
-                      onClick={handleDownloadPackage}
-                    >
-                      {t('package.download')}</Button>
+                    <Space size={8}>
+                      <Button
+                        ref={fullscreenTriggerRef}
+                        size="small"
+                        icon={<FullscreenOutlined aria-hidden="true" />}
+                        title={t('package.fullscreen')}
+                        aria-label={t('package.fullscreen')}
+                        onClick={openPackageFullscreen}
+                      >
+                        {t('package.fullscreenLabel')}
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<AwStrokeIcon name="dl" />}
+                        loading={downloadingPackage}
+                        onClick={handleDownloadPackage}
+                      >
+                        {t('package.download')}</Button>
+                    </Space>
                   </div>
                   {packageFilesError && (
                     <Alert type="error" showIcon style={{ marginTop: 8 }} message={packageFilesError.message || t('errors.operation')} />
                   )}
                   <Spin spinning={packageFilesLoading}>
-                    <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
-                      <div
-                        data-testid="skill-package-tree"
-                        style={{
-                          width: 260,
-                          flexShrink: 0,
-                          maxHeight: 300,
-                          overflow: 'auto',
-                          border: '1px solid var(--aw-border)',
-                          borderRadius: 8,
-                          padding: 8,
-                        }}
-                      >
-                        {packageTree.length > 0 ? (
-                          <Tree
-                            treeData={packageTree}
-                            selectedKeys={selectedPackagePath ? [selectedPackagePath] : []}
-                            onSelect={handlePackageSelect}
-                            showLine
-                            blockNode
-                            defaultExpandAll
-                          />
-                        ) : packageFilesLoading || packageFilesError ? null : (
-                          // 清单拉取失败时上方已有错误 Alert，再显示空态会被误读为包本身没内容
-                          <Typography.Text type="secondary">{t('package.empty')}</Typography.Text>
-                        )}
+                    {!packageFullscreen && (
+                      <div className="aw-skill-package-viewer">
+                        {renderPackageTreePanel(false)}
+                        {renderPackagePreviewPanel(false)}
                       </div>
-                      <div
-                        data-testid="skill-package-preview"
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          maxHeight: 300,
-                          overflow: 'auto',
-                          border: '1px solid var(--aw-border)',
-                          borderRadius: 8,
-                          padding: 12,
-                        }}
-                      >
-                        {renderPackagePreview()}
-                      </div>
-                    </div>
+                    )}
                   </Spin>
                 </div>
               </>
@@ -1191,6 +1696,61 @@ export function SkillListPage() {
           </Space>
         )}
       </Modal>
+
+      {isPackageSkill(detailSkill) && (
+        <Modal
+          open={packageFullscreen}
+          title={fullscreenTitle}
+          footer={null}
+          closable={false}
+          maskClosable={false}
+          width="100vw"
+          onCancel={closePackageFullscreen}
+          rootClassName="aw-skill-package-fullscreen-modal"
+          destroyOnHidden
+          afterOpenChange={(open) => {
+            if (open) fullscreenExitRef.current?.focus();
+            else fullscreenTriggerRef.current?.focus();
+          }}
+          style={{ top: 0, maxWidth: '100vw', margin: 0, paddingBottom: 0 }}
+        >
+          <div className="aw-skill-package-fullscreen">
+            <header className="aw-skill-package-fullscreen-head">
+              <div className="aw-skill-package-fullscreen-head-main">
+                <span className="aw-skill-package-fullscreen-title">{fullscreenTitle}</span>
+                {selectedPackagePath && (
+                  <span className="aw-skill-package-fullscreen-path">{selectedPackagePath}</span>
+                )}
+              </div>
+              <Space size={8}>
+                <Button
+                  size="small"
+                  icon={<AwStrokeIcon name="dl" />}
+                  loading={downloadingPackage}
+                  onClick={handleDownloadPackage}
+                >
+                  {t('package.download')}
+                </Button>
+                <Button
+                  ref={fullscreenExitRef}
+                  size="small"
+                  icon={<FullscreenExitOutlined aria-hidden="true" />}
+                  onClick={closePackageFullscreen}
+                >
+                  {t('package.exitFullscreen')}
+                </Button>
+              </Space>
+            </header>
+            {packageFilesError && (
+              <Alert type="error" showIcon style={{ margin: '12px 12px 0' }} message={packageFilesError.message || t('errors.operation')} />
+            )}
+            <div className="aw-skill-package-fullscreen-body">
+              {renderPackageTreePanel(true)}
+              {renderPackagePreviewPanel(true)}
+            </div>
+          </div>
+        </Modal>
+      )}
 
       <Modal
         closable={{ 'aria-label': t('close') }}
@@ -1200,15 +1760,18 @@ export function SkillListPage() {
         forceRender
         onOk={handleSubmit}
         onCancel={closeForm}
-        confirmLoading={packageReading || createMut.isPending || updateMut.isPending || createPackageMut.isPending || updatePackageMut.isPending}
+        confirmLoading={submitting || packageReading || createMut.isPending || updateMut.isPending || updateDisplayMut.isPending || createPackageMut.isPending || updatePackageMut.isPending}
       >
         <Form name="skillEditor" form={form} layout="vertical">
           <Form.Item name="type" label={t('type')} rules={[{ required: true }]}>
 			<Select disabled={!!editingSkill} onChange={(value) => {
-              packageSelectionSeq.current += 1;
-              setPackageReading(false);
-              setZipFile(null);
+              resetPackageSelection();
+              savedSignatureRef.current = null;
+              pendingSuccessRef.current = null;
               setAccessMode(value === 'PLUGIN' || value === 'HOOK' ? 'package' : 'manual');
+              if (value === 'SKILL') {
+                form.setFieldsValue({ name: '', description: '', displayName: '', displayDescription: '' });
+              }
             }}
               options={creatableTypeOptions} />
           </Form.Item>
@@ -1234,10 +1797,24 @@ export function SkillListPage() {
               <Radio.Group
                 value={accessMode}
                 onChange={(e) => {
-                  setAccessMode(e.target.value);
-                  packageSelectionSeq.current += 1;
-                  setPackageReading(false);
-                  setZipFile(null);
+                  const nextMode = e.target.value as 'manual' | 'package';
+                  setAccessMode(nextMode);
+                  resetPackageSelection();
+                  savedSignatureRef.current = null;
+                  pendingSuccessRef.current = null;
+                  if (selectedType === 'SKILL' && editingSkill) {
+                    if (nextMode === 'package') {
+                      form.setFieldsValue({
+                        displayName: skillDisplayName(editingSkill),
+                        displayDescription: skillDisplayDescription(editingSkill),
+                      });
+                    } else {
+                      form.setFieldsValue({
+                        name: editingSkill.name,
+                        description: editingSkill.description ?? '',
+                      });
+                    }
+                  }
                 }}
                 options={selectedType === 'PLUGIN' || selectedType === 'HOOK'
                   ? [{ value: 'package', label: selectedType === 'HOOK' ? t('package.uploadHook') : t('package.uploadPlugin') }]
@@ -1246,9 +1823,16 @@ export function SkillListPage() {
             </Form.Item>
           )}
           {accessMode === 'package' && selectedType !== 'MCP' && (
-            <Form.Item label={t('package.label')} required>
+            <Form.Item label={t('package.label')} required={!editingPackageSkill}>
               <Space direction="vertical" style={{ width: '100%' }}>
                 <Alert type="info" showIcon message={t('package.limitsTitle')} description={t('package.limit')} />
+                {editingPackageSkill && editingSkill && (
+                  <Typography.Text type="secondary" className="aw-skill-package-current">
+                    {t('package.current', {
+                      name: editingSkill.packageFileName || editingSkill.packageOssRef || t('package.alreadyUploaded'),
+                    })}
+                  </Typography.Text>
+                )}
                 <Space>
                   <Button icon={<FolderOpenOutlined aria-hidden="true" />} onClick={() => fileInputRef.current?.click()}>
                     {t('package.chooseFolder')}</Button>
@@ -1275,15 +1859,34 @@ export function SkillListPage() {
                   style={{ display: 'none' }}
                   onChange={(e) => handlePackageSelectFiles(e.target.files, false)}
                 />
-                {packageReading ? <Spin /> : zipFile ? (
-                  <Alert type="success" showIcon message={t('package.selected', { name: zipFile.name })} description={formatBytes(zipFile.size)} />
+                {packageReading ? (
+                  <Alert type="info" showIcon message={<Space size={8}><Spin size="small" />{t('package.busy')}</Space>} />
+                ) : packageStateReady && zipFile ? (
+                  <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                    <Alert type="success" showIcon message={t('package.selected', { name: zipFile.name })} description={formatBytes(zipFile.size)} />
+                    <Button onClick={handleKeepCurrentPackage}>
+                      {editingPackageSkill ? t('package.useOld') : t('package.undo')}
+                    </Button>
+                  </Space>
+                ) : packageStateFailed ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    message={packageError || t('errors.operation')}
+                    description={selectedType === 'SKILL' ? t('package.failed') : undefined}
+                    action={editingPackageSkill ? (
+                      <Button size="small" onClick={handleKeepCurrentPackage}>{t('package.useOld')}</Button>
+                    ) : undefined}
+                  />
+                ) : editingPackageSkill ? (
+                  <Alert type="info" showIcon message={t('package.keep')} />
                 ) : (
-                  <Alert type="info" showIcon
+                  <Alert
+                    type="info"
+                    showIcon
                     message={selectedType === 'SKILL' ? t('package.skillRequired')
                       : selectedType === 'HOOK' ? t('package.hookRequired') : t('package.pluginRequired')}
-                    description={editingSkill?.sourceType === 'OSS_ZIP'
-                      ? t('package.current', { name: editingSkill.packageFileName || editingSkill.packageOssRef || t('package.alreadyUploaded') })
-                      : selectedType === 'SKILL' ? t('package.frontmatter') : undefined}
+                    description={selectedType === 'SKILL' ? t('package.newHint') : undefined}
                   />
                 )}
               </Space>
@@ -1294,10 +1897,42 @@ export function SkillListPage() {
               <Select mode="multiple" options={[{ value: 'claude' }, { value: 'qoder' }]} />
             </Form.Item>
           )}
-          <Form.Item name="name" label={t('name')}
-            rules={selectedType === 'HOOK' ? [] : [{ required: true, message: t('validation.name') }]}>
-            <Input disabled={accessMode === 'package' && selectedType === 'SKILL'} placeholder={t('placeholder.name')} />
-          </Form.Item>
+          {skillPackageForm ? (
+            <>
+              <Form.Item
+                name="displayName"
+                label={t('package.displayNameLabel')}
+                rules={[
+                  { required: true, whitespace: true, message: t('package.required') },
+                  {
+                    validator: (_, value) => (
+                      displayCodePointLength(String(value ?? '').trim()) > DISPLAY_NAME_MAX_LENGTH
+                        ? Promise.reject(new Error(t('package.displayNameMax')))
+                        : Promise.resolve()
+                    ),
+                  },
+                ]}
+                extra={t('package.info')}
+              >
+                <Input
+                  placeholder={t('placeholder.name')}
+                  onChange={(event) => {
+                    followingDisplayRef.current.name = event.target.value.trim() === displayDefaultsRef.current.name.trim();
+                  }}
+                />
+              </Form.Item>
+              {packageTechnicalName && (
+                <Typography.Text type="secondary" className="aw-skill-package-key" data-testid="skill-identifier">
+                  {t('package.key', { name: packageTechnicalName })}
+                </Typography.Text>
+              )}
+            </>
+          ) : (
+            <Form.Item name="name" label={t('name')}
+              rules={selectedType === 'HOOK' ? [] : [{ required: true, message: t('validation.name') }]}>
+              <Input placeholder={t('placeholder.name')} />
+            </Form.Item>
+          )}
           <Form.Item
             name="categoryId"
             label={t('category.optional')}
@@ -1318,6 +1953,7 @@ export function SkillListPage() {
               <Form.Item noStyle shouldUpdate={(prev, next) => prev.mcpTransport !== next.mcpTransport}>
                 {({ getFieldValue }) => getFieldValue('mcpTransport') === 'stdio' ? (
                   <>
+                    <Alert type="info" showIcon message={t('mcp.qcaStdioHint')} style={{ marginBottom: 16 }} />
                     <Form.Item name="mcpCommand" label={t('mcp.executable')} rules={[{ required: true }]}><Input placeholder={t('placeholder.command')} /></Form.Item>
                     <Form.List name="mcpArgs">
                       {(fields, { add, remove }) => <Form.Item label={t('mcp.args')}>
@@ -1390,15 +2026,37 @@ export function SkillListPage() {
               </Form.Item>
             </>
           )}
-          {accessMode === 'manual' && selectedType === 'SKILL' && (
+          {accessMode === 'manual' && skillTypeSelected && (
             <Form.Item name="installSpec" label={t('access.install')} rules={[{ required: true, message: t('validation.install') }]}
               tooltip={t('placeholder.installHint')}>
               <Input.TextArea rows={2} placeholder={t('placeholder.install')} />
             </Form.Item>
           )}
-          <Form.Item name="description" label={t('description')}>
-            <Input.TextArea disabled={accessMode === 'package' && selectedType === 'SKILL'} rows={2} placeholder={t('placeholder.description')} />
-          </Form.Item>
+          {skillPackageForm ? (
+            <Form.Item
+              name="displayDescription"
+              label={t('description')}
+              rules={[{
+                validator: (_, value) => (
+                  displayCodePointLength(String(value ?? '')) > DISPLAY_DESCRIPTION_MAX_LENGTH
+                    ? Promise.reject(new Error(t('package.descriptionMax')))
+                    : Promise.resolve()
+                ),
+              }]}
+            >
+              <Input.TextArea
+                rows={3}
+                placeholder={t('placeholder.description')}
+                onChange={(event) => {
+                  followingDisplayRef.current.description = event.target.value === displayDefaultsRef.current.description;
+                }}
+              />
+            </Form.Item>
+          ) : (
+            <Form.Item name="description" label={t('description')}>
+              <Input.TextArea rows={2} placeholder={t('placeholder.description')} />
+            </Form.Item>
+          )}
         </Form>
       </Modal>
       <Modal closable={{ 'aria-label': t('close') }} title={t('connection.tools', { count: toolListResult?.tools?.length || 0 })} open={toolListResult !== null}

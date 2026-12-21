@@ -2,7 +2,7 @@ import { Card, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 
-/** 排行卡最多展示的空间条数；完整并列清单放在「等 N 个空间」的 tooltip 里。 */
+/** 排行卡最多展示的空间条数；后端已截断，这里保留防御性上限。 */
 export const RANK_DISPLAY_LIMIT = 10;
 
 export interface RankEntry {
@@ -15,15 +15,15 @@ export interface RankEntry {
 }
 
 /**
- * 最多/最少空间排行卡：条形长度按本卡最大值等比缩放，数值并列的空间全部由后端返回，
- * 前端只截断展示；点击行触发下钻（切换空间并跳到该空间的洞察页）。
+ * 最多/最少空间排行卡：后端按指标排序并截断，前端展示 1–10 序号、等比条形与数值，
+ * 底部固定展示参与排序的空间总数；点击行触发下钻（切换空间并跳到该空间的洞察页）。
  */
-export function WorkspaceRankCard({ testId, title, entries, total, emptyText, hint, tooltip, tone = 'high', onSelect }: {
+export function WorkspaceRankCard({ testId, title, entries, footer, emptyText, hint, tooltip, tone = 'high', onSelect }: {
   testId: string;
   title: string;
   entries: RankEntry[];
-  /** 并列总数，可能大于 entries.length。 */
-  total: number;
+  /** 底部总数文案，由调用方按卡片口径生成。 */
+  footer: string;
   emptyText: string;
   hint?: string;
   tooltip?: string;
@@ -33,8 +33,6 @@ export function WorkspaceRankCard({ testId, title, entries, total, emptyText, hi
 }) {
   const { t } = useTranslation('spaceDashboard');
   const shown = entries.slice(0, RANK_DISPLAY_LIMIT);
-  const remaining = Math.max(total - shown.length, 0);
-  const allNames = entries.map((entry) => entry.name).join('、');
   const max = shown.reduce((acc, entry) => Math.max(acc, entry.num ?? 0), 0);
   const barWidth = (num: number) => (max > 0 && num > 0 ? `${Math.max((num / max) * 100, 4)}%` : '0%');
 
@@ -52,7 +50,7 @@ export function WorkspaceRankCard({ testId, title, entries, total, emptyText, hi
       <div className="space-dashboard-rank-list">
         {shown.length === 0 ? (
           <span className="space-dashboard-rank-empty">{emptyText}</span>
-        ) : shown.map((entry) => (
+        ) : shown.map((entry, index) => (
           <Tooltip key={entry.id} title={t('rank.drilldownWithValue', { name: entry.name, value: entry.value })}>
             <button
               type="button"
@@ -60,6 +58,7 @@ export function WorkspaceRankCard({ testId, title, entries, total, emptyText, hi
               data-testid={`${testId}-item-${entry.id}`}
               onClick={() => onSelect(entry.id)}
             >
+              <span className="space-dashboard-rank-index" aria-hidden="true">{index + 1}</span>
               <span className="space-dashboard-rank-name" title={entry.name}>{entry.name}</span>
               <span className="space-dashboard-rank-track" aria-hidden="true">
                 <span className="space-dashboard-rank-fill" style={{ width: barWidth(entry.num ?? 0) }} />
@@ -68,13 +67,7 @@ export function WorkspaceRankCard({ testId, title, entries, total, emptyText, hi
             </button>
           </Tooltip>
         ))}
-        {remaining > 0 && (
-          <Tooltip title={t('rank.moreTooltip', { total, shown: shown.length, names: allNames })}>
-            <span className="space-dashboard-rank-more" data-testid={`${testId}-more`}>
-              {t('rank.more', { total })}
-            </span>
-          </Tooltip>
-        )}
+        <span className="space-dashboard-rank-total" data-testid={`${testId}-total`}>{footer}</span>
       </div>
       {hint != null && <div className="space-dashboard-stat-hint">{hint}</div>}
     </Card>

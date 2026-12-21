@@ -1,6 +1,7 @@
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
-import { Modal, Form, Select, Input } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Modal, Form, Input } from 'antd';
 import type { StatusNode, StatusTransition } from '../types';
 
 interface Props {

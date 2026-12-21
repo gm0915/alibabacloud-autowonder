@@ -6,9 +6,9 @@
     <insert id="insert" parameterType="com.aliyun.autowonder.auth.federation.FederatedIdentityDO"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO federated_identity
-            (provider_id, issuer, subject, user_id, display_name, email, last_login_at)
+            (provider_id, issuer, subject, user_id, display_name, email, last_login_at, external_username)
         VALUES
-            (#{providerId}, #{issuer}, #{subject}, #{userId}, #{displayName}, #{email}, #{lastLoginAt})
+            (#{providerId}, #{issuer}, #{subject}, #{userId}, #{displayName}, #{email}, #{lastLoginAt}, #{externalUsername})
     </insert>
 
     <select id="findBinding" resultType="com.aliyun.autowonder.auth.federation.FederatedIdentityDO">
@@ -27,6 +27,12 @@
         SELECT * FROM federated_identity
         WHERE user_id = #{userId}
         ORDER BY id ASC
+    </select>
+
+    <select id="listByUsers" resultType="com.aliyun.autowonder.auth.federation.FederatedIdentityDO">
+        SELECT * FROM federated_identity WHERE user_id IN
+        <foreach collection="userIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY user_id, id
     </select>
 
     <select id="countByUser" resultType="long">
@@ -53,6 +59,7 @@
         SET last_login_at = NOW(),
             display_name = #{displayName},
             email = #{email},
+            external_username = COALESCE(#{externalUsername,jdbcType=VARCHAR}, external_username),
             gmt_modified = NOW()
         WHERE id = #{id}
     </update>

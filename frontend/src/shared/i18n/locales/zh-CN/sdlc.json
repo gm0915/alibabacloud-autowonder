@@ -26,6 +26,9 @@
     "backList": "返回列表",
     "new": "新建",
     "details": "详情",
+    "history": "历史版本",
+    "viewVersion": "查看版本",
+    "rollback": "回退",
     "enable": "启用",
     "disable": "禁用",
     "delete": "删除",
@@ -34,11 +37,14 @@
     "cancel": "取消",
     "moveUp": "上移",
     "moveDown": "下移",
+    "viewSteps": "查看步骤",
     "editInfo": "编辑信息",
     "addStep": "添加步骤",
     "editStep": "编辑步骤",
     "aiGenerate": "AI 生成",
-    "aiAssist": "AI 辅助"
+    "aiAssist": "AI 辅助",
+    "compare": "对比",
+    "import": "导入"
   },
   "commands": {
     "create": "新建 SDLC流程",
@@ -51,7 +57,9 @@
     "addStep": "添加 SDLC 步骤",
     "editStep": "编辑 SDLC 步骤",
     "deleteStep": "删除 SDLC 步骤",
-    "reorder": "调整 SDLC 步骤顺序"
+    "reorder": "调整 SDLC 步骤顺序",
+    "rollback": "回退SDLC流程",
+    "import": "导入 SDLC JSON"
   },
   "fields": {
     "stageTiming": "记录交付阶段耗时",
@@ -77,7 +85,15 @@
     "policyJson": "准入/准出策略 JSON",
     "timeout": "建议超时秒数",
     "retry": "建议重试预算",
-    "versionValue": "v{{version}}"
+    "versionValue": "v{{version}}",
+    "contentVersion": "内容版本",
+    "versionNo": "版本号",
+    "changeType": "变更类型",
+    "changeSource": "变更来源",
+    "parentVersion": "父版本",
+    "changeSummary": "变更摘要",
+    "operator": "操作人",
+    "createdAt": "创建时间"
   },
   "workType": {
     "general": "通用",
@@ -96,6 +112,7 @@
   },
   "messages": {
     "saveFailed": "保存流程设置失败",
+    "disableFailed": "禁用流程失败",
     "created": "创建成功",
     "deleted": "已删除",
     "deleteFailed": "删除失败",
@@ -108,6 +125,17 @@
     "invalidId": "无效的 ID",
     "loadFailed": "加载失败",
     "retry": "请稍后重试",
+    "versionEmpty": "暂无历史版本。该流程在启用版本记录后发生的配置修改会自动记录。",
+    "versionsLoadFailed": "版本记录加载失败",
+    "versionsHint": "每次保存（步骤增删改、排序、启停、AI 生成确认）都会生成版本；回退不会改变当前启用状态，也不影响已运行的工单。",
+    "rolledBack": "已回退到 v{{version}}",
+    "rollbackFailed": "回退失败",
+    "exported": "已导出 JSON",
+    "exportFailed": "导出失败",
+    "imported": "已导入流程「{{name}}」",
+    "importFailed": "导入失败",
+    "importInvalid": "JSON 解析失败，请检查内容",
+    "diffLoadFailed": "版本对比加载失败",
     "configured": "已配置",
     "unconfigured": "未配置",
     "yes": "是",
@@ -120,12 +148,16 @@
     "deleteStep": "确认删除该步骤？",
     "enableLock": "启用后步骤将不可编辑，确认启用？",
     "enableLockHint": "启用后步骤将不可编辑",
-    "disableDetail": "确认禁用该流程？"
+    "disableDetail": "确认禁用该流程？",
+    "rollbackTitle": "回退到 v{{version}}？",
+    "rollbackContent": "将使用该版本快照覆盖当前流程配置（名称、描述、工单类型、阶段耗时与全部步骤）。回退后会生成一条新的回退版本记录，历史版本不会被删除。",
+    "rollbackStatusHint": "该版本捕获时流程为「{{status}}」，回退不会改变当前启用状态。",
+    "rollbackRunningHint": "正在运行的工单不受影响。"
   },
   "list": {
     "title": "SDLC流程",
     "description": "工单的阶段流程模版；启用后步骤锁定不可编辑，新建与启停为读写（SDLC 域）操作",
-    "templates": "SDLC流程",
+    "templates": "数字人工作SOP",
     "gallery": "模版间",
     "empty": "暂无 SDLC流程",
     "expandGroup": "展开分组",
@@ -153,7 +185,7 @@
     "empty": "暂无步骤，添加后将在这里形成流程概览",
     "next": "下一步骤",
     "editor": "步骤编辑",
-    "locked": "流程已启用，如需编辑步骤请先禁用。",
+    "locked": "流程已启用，步骤当前只读；可打开步骤查看，具备写权限时可在弹窗内禁用流程后编辑。",
     "count_other": "共 {{count}} 个步骤",
     "hoverHint": "悬停查看步骤详情",
     "step": "步骤 {{index}}: {{name}}",
@@ -167,6 +199,81 @@
     "retry": "重试：{{retry}}",
     "seconds_other": "{{count}} 秒",
     "info": "信息"
+  },
+  "version": {
+    "current": "当前",
+    "drawerTitle": "版本记录 · {{name}}",
+    "detailTitle": "版本 v{{version}} 详情",
+    "detailSubtitle": "只读快照 · 不可编辑",
+    "rollbackToThisVersion": "回退到此版本",
+    "configuration": "流程配置",
+    "stepIndex": "{{index}}. {{name}}",
+    "stepsCount_other": "共 {{count}} 个步骤",
+    "stepsEmpty": "该版本没有步骤",
+    "total_other": "共 {{count}} 个版本",
+    "changeType": {
+      "CREATE": "创建流程",
+      "BASELINE": "初始配置",
+      "UPDATE_INFO": "更新信息",
+      "ADD_STEP": "新增步骤",
+      "UPDATE_STEP": "修改步骤",
+      "DELETE_STEP": "删除步骤",
+      "REORDER_STEPS": "调整顺序",
+      "ROLLBACK": "回退",
+      "ENABLE": "启用",
+      "DISABLE": "停用"
+    },
+    "source": {
+      "MANUAL": "人工",
+      "AI_GEN": "AI 生成"
+    },
+    "parentVersionValue": "流程 #{{sdlcId}} v{{version}}",
+    "parentVersionUnknownValue": "流程 #{{sdlcId}}（版本未知）",
+    "compareTitle": "版本对比 · {{name}}",
+    "compareSubtitle": "选择任意两个版本，按步骤顺序对齐展示差异。",
+    "baseVersion": "基准版本",
+    "targetVersion": "目标版本",
+    "metaChanges": "流程信息变化",
+    "stepChanges": "步骤变化",
+    "identical": "两个版本配置一致",
+    "diffSummary": "新增 {{added}} · 删除 {{removed}} · 修改 {{changed}} · 未变 {{unchanged}}",
+    "orderChanged": "顺序变化",
+    "stepStatus": {
+      "ADDED": "新增",
+      "REMOVED": "删除",
+      "CHANGED": "修改",
+      "UNCHANGED": "未变"
+    },
+    "diffField": {
+      "name": "名称",
+      "description": "描述",
+      "workType": "工单类型",
+      "stageTimingEnabled": "阶段耗时",
+      "status": "状态",
+      "kind": "类型",
+      "instructionMd": "执行说明",
+      "checklistJson": "检查项",
+      "gatePolicyJson": "准出策略",
+      "required": "必需",
+      "timeoutSeconds": "超时秒数",
+      "retryBudget": "重试预算",
+      "code": "步骤编码",
+      "handlerType": "处理类型",
+      "handlerRoleRef": "处理角色",
+      "statusOnEnterCode": "进入状态",
+      "onSuccess": "成功跳转",
+      "onFail": "失败跳转"
+    },
+    "export": "导出",
+    "importTitle": "导入 SDLC JSON",
+    "importHint": "粘贴导出的 SDLC JSON，将在当前空间创建一条新流程（草稿），不会覆盖现有流程。",
+    "importPlaceholder": "粘贴 SDLC JSON",
+    "stepOrderValue": "步骤 {{order}}",
+    "arrow": "→"
+  },
+  "detail": {
+    "tabConfig": "流程配置",
+    "tabVersions": "版本记录"
   },
   "ai": {
     "generateWarning": "AI 生成的流程会落库为草稿（DRAFT），需到 SDLC 列表显式启用后才会生效。",
@@ -219,7 +326,7 @@
     "applyCommand": "应用小队模版"
   },
   "workflow": {
-    "tab": "小队工作流",
+    "tab": "小队SDLC工作流",
     "selectSquad": "选择小队",
     "selectHint": "选择一个小队，查看由成员线上配置推导出的协作图。",
     "missingTitle": "尚未生成协作图",
@@ -282,5 +389,250 @@
     "nodeSteps_other": "SDLC · {{count}} 个步骤",
     "memberCount_other": "{{count}} 位成员",
     "transitionCount_other": "{{count}} 条交接"
+  },
+  "stepEditor": {
+    "title": {
+      "create": "新建步骤",
+      "edit": "编辑步骤"
+    },
+    "dirty": {
+      "unsaved": "未保存修改",
+      "jsonPending": "JSON 尚未应用",
+      "batchPending": "批量清单待添加"
+    },
+    "readOnlyTag": {
+      "enabled": "已启用 · 只读",
+      "member": "只读"
+    },
+    "disableFlow": {
+      "button": "禁用流程",
+      "confirmTitle": "禁用流程？",
+      "confirmContent": "禁用后流程将变为可配置状态，当前步骤编辑弹窗会就地解锁为可编辑，已填写内容会保留；保存步骤后修改才会生效。",
+      "confirmCancel": "取消",
+      "confirmOk": "禁用并继续编辑"
+    },
+    "expandEditor": {
+      "enter": "放大编辑器",
+      "exit": "还原编辑器"
+    },
+    "close": "关闭步骤编辑器",
+    "nav": {
+      "label": "定位编辑分区",
+      "tabsLabel": "编辑区切换",
+      "basic": "基本信息",
+      "checklist": "检查项",
+      "rules": "步骤规则",
+      "advanced": "高级设置",
+      "errorCount": "{{count}} 处"
+    },
+    "notices": {
+      "enabledReadOnly": "流程已启用，步骤不可编辑。可阅读检查项、规则与原始 JSON；有写权限的用户可在弹窗内直接「禁用流程」后就地解锁编辑。",
+      "memberReadOnly": "当前账号对 SDLC 为只读权限，无法编辑步骤；可阅读检查项、规则与原始 JSON。联系管理员授予写权限后再编辑。",
+      "unlocked": "流程已禁用，当前步骤编辑弹窗已就地解锁为可编辑；已填写内容保留，保存步骤后修改生效。"
+    },
+    "warnings": {
+      "legacyChecklist": "旧版纯文本检查项已转为可编辑条目，ID 按原数组下标生成（cl_0、cl_1）；原文保留，保存时写回对象数组格式。",
+      "invalidChecklistJson": "checklistJson 无法解析或结构不符合要求（存量非法 JSON）：已保留原文并自动展开「原始 JSON」编辑区。修正并点击「应用到表单」前不能保存，避免静默丢失原数据。",
+      "invalidPolicyJson": "gatePolicyJson 无法解析或结构不符合要求（存量非法 JSON）：已保留原文并自动展开「原始 JSON」编辑区。修正并点击「应用到表单」前不能保存，避免静默丢失原数据。",
+      "checklistRequiredEmpty": "已开启「完成检查项后才可通过」，但清单为空，步骤无法完成。",
+      "checklistNotRequired": "「完成检查项后才可通过」未开启，这份清单不阻止步骤完成。"
+    },
+    "errors": {
+      "nameRequired": "填写步骤名称",
+      "instructionRequired": "填写执行说明",
+      "itemTextRequired": "第 {{index}} 项：检查内容不能为空",
+      "itemIdRequired": "第 {{index}} 项：ID 不能为空",
+      "itemIdDuplicate": "第 {{index}} 项：ID 重复，请使用唯一 ID",
+      "itemConditionRequired": "第 {{index}} 项：填写例外条件，或移除例外",
+      "artifactsRequired": "至少填写一个必需产物路径，或关闭此规则",
+      "commandsRequired": "至少添加一条校验命令，或关闭此规则",
+      "commandRequired": "第 {{index}} 条命令：命令不能为空",
+      "commandTimeoutInvalid": "第 {{index}} 条命令：超时应为大于 0 的整数",
+      "commandWhenMissing": "第 {{index}} 条命令：所选检查项已不存在",
+      "gitRepositoriesRequired": "指定至少一个仓库，或改为「仅改动仓库」",
+      "timeoutInvalid": "超时应为大于 0 的整数",
+      "retryInvalid": "重试预算应为不小于 0 的整数"
+    },
+    "basic": {
+      "nameLabel": "步骤名称",
+      "namePlaceholder": "为这个步骤命名",
+      "kindLabel": "类型",
+      "kindUnspecified": "未指定",
+      "requiredLabel": "步骤必须执行",
+      "requiredHint": "关闭后本步可被跳过；与下面的完成校验无关",
+      "instructionLabel": "执行说明",
+      "instructionPlaceholder": "描述要做什么、输入、边界与交付要求"
+    },
+    "checklist": {
+      "title": "检查项",
+      "batchToggle": "批量粘贴",
+      "gateTitle": "完成检查项后才可通过",
+      "gateHint": "所有检查项完成才能提交完成；有例外条件的项，条件成立时可标为不适用，但必须写明原因。",
+      "empty": "还没有检查项。添加一项，或批量粘贴已有清单。",
+      "addItem": "＋ 添加检查项",
+      "itemHint": "点击文字编辑 · Enter 保存 · Esc 还原 · ID 自动生成可改",
+      "textPlaceholder": "填写检查内容",
+      "textEditAria": "第 {{index}} 项检查内容，点击编辑",
+      "idEditAria": "第 {{index}} 项 ID {{id}}，点击编辑",
+      "idPlaceholder": "唯一 ID",
+      "condLabel": "例外条件",
+      "condPlaceholder": "待填写例外条件",
+      "condInputPlaceholder": "满足什么条件时，本项可不执行",
+      "condEditAria": "第 {{index}} 项例外条件，点击编辑",
+      "addException": "＋ 例外",
+      "removeException": "移除",
+      "removeItemTitle": "删除第 {{index}} 项",
+      "removeExceptionTitle": "移除例外条件",
+      "expand": "展开多行编辑",
+      "collapse": "收起为单行",
+      "itemCount_other": "{{count}} 项",
+      "batchTitle": "粘贴检查清单",
+      "batchClose": "关闭批量粘贴",
+      "batchHint": "每行一项，忽略空行和行首列表符号；追加到现有清单，自动生成 ID。",
+      "batchPlaceholder": "- 相关测试全部通过\n- 测试日志已保存\n- 本地构建通过",
+      "batchCount_other": "{{count}} 项待添加",
+      "batchImport": "添加到清单",
+      "batchPendingHint": "清单尚未添加，请添加或取消后再保存"
+    },
+    "rules": {
+      "title": "步骤规则",
+      "note": "数字人提交完成时，系统会逐条检查这些规则；任意一条不满足，这一步就不能完成。",
+      "groupChecks": "完成前检查",
+      "groupApproval": "人工介入",
+      "artifacts": {
+        "title": "必须产出指定文件或目录",
+        "hint": "下面列出的路径必须全部存在，缺一个都不行。以 / 结尾表示目录（不能为空），其余按文件精确匹配，如 target/reports/、docs/design.md。",
+        "placeholder": "输入路径，按 Enter 添加",
+        "inputAria": "新增必需产物路径",
+        "removeAria": "移除产物路径 {{path}}"
+      },
+      "commands": {
+        "title": "完成前自动跑检查命令",
+        "hint": "完成时会逐条执行，全部成功才能完成；失败会退回继续修改。",
+        "detailHint": "按空格拆成程序和参数，不支持管道、重定向、&&。工作目录留空为代码目录根目录，超时默认 60 秒。最后一列选检查项：该项不适用时跳过这条命令。",
+        "add": "＋ 添加命令",
+        "commandPlaceholder": "命令，如 npm run test:run",
+        "commandAria": "第 {{index}} 条命令",
+        "cwdPlaceholder": "工作目录",
+        "cwdAria": "第 {{index}} 条命令的工作目录",
+        "timeoutPlaceholder": "60",
+        "timeoutAria": "第 {{index}} 条命令的超时秒数",
+        "whenAll": "任何情况",
+        "whenAria": "第 {{index}} 条命令跳过的检查项",
+        "whenMissing": "{{id}}（不存在）",
+        "removeAria": "删除第 {{index}} 条命令",
+        "removeTitle": "删除命令"
+      },
+      "git": {
+        "title": "代码要提交到正确分支",
+        "hint": "工作区必须干净，分支要符合要求，也可以要求已推送到远端。",
+        "scopeLabel": "检查范围",
+        "scopeAria": "交付检查范围",
+        "scopeRepositories": "指定仓库",
+        "scopeChanged": "仅改动仓库",
+        "scopeHint": "只检查本次派发准备好的代码仓库；「仅改动仓库」只检查本次实际改过的。",
+        "repoHint": "对接平台仓库列表（listRepos），可搜索多选；已存但不在列表中的仓库会保留显示并可移除，不静默丢失。",
+        "repoPlaceholder": "搜索仓库",
+        "repoSearchAria": "搜索仓库",
+        "repoOptionsHint": "平台仓库 · 勾选即加入，跨搜索保留选择",
+        "repoEmpty": "无匹配仓库。",
+        "repoNotInList": "（不在列表）",
+        "repoLoading": "正在加载仓库列表…",
+        "repoLoadFailed": "仓库列表加载失败",
+        "retry": "重试",
+        "removeRepoAria": "移除仓库 {{name}}",
+        "chooseRepos": "＋ 选择仓库",
+        "collapseRepos": "收起选择",
+        "continueChooseRepos": "＋ 继续选择",
+        "branchLabel": "分支要求",
+        "branchAria": "交付分支要求",
+        "branchPatternPlaceholder": "分支匹配，可选，如 release/*",
+        "branchPatternAria": "分支名匹配规则",
+        "branchHint": "源交付分支指上一环节交付的分支；返工时沿用它，避免覆盖历史。支持通配符，如 release/*。",
+        "branch": {
+          "CURRENT": "当前分支（不作要求）",
+          "SOURCE_DELIVERY": "必须沿用源交付分支",
+          "SOURCE_DELIVERY_OR_CURRENT": "有源交付分支则沿用"
+        },
+        "requireRemoteHead": "远端分支必须已推送"
+      },
+      "approval": {
+        "title": "完成后等人工批准",
+        "hint": "没人批准就不能完成，流程也不会往下走。",
+        "approversLabel": "审批人",
+        "hintEmpty": "留空默认工单创建人。",
+        "creator": "工单创建人",
+        "identityTag": "身份标签 · {{tag}}",
+        "searchPlaceholder": "搜索成员或身份标签",
+        "searchAria": "搜索审批人",
+        "optionsHint": "勾选即加入，跨搜索保留选择",
+        "empty": "无匹配项，请换个关键词。",
+        "removeAria": "移除审批人 {{name}}",
+        "choose": "＋ 选择成员 / 标签",
+        "collapse": "收起选择",
+        "continueChoose": "＋ 继续选择"
+      },
+      "ask": {
+        "title": "允许数字人提问",
+        "hint": "信息不足时可暂停问你，回答后继续；不影响能否完成。"
+      }
+    },
+    "advanced": {
+      "title": "高级设置",
+      "timeoutLabel": "超时（秒）",
+      "retryLabel": "重试预算",
+      "unconfigured": "未配置",
+      "rawJson": {
+        "summary": "原始 JSON",
+        "hint": "与表单实时同步；未展示的字段原样保留。直接编辑后需先应用，才会写回表单。",
+        "editingHint": "JSON 编辑中，结构化表单暂时只读；应用或取消后可继续编辑。",
+        "extraCount_other": "{{count}} 个未展示字段保留",
+        "edit": "直接编辑",
+        "apply": "应用到表单",
+        "cancel": "取消编辑",
+        "errors": {
+          "invalidJson": "{{block}} 解析失败，请修正语法后重新应用。",
+          "checklistMustBeArray": "checklistJson 必须是数组",
+          "checklistItemEmpty": "第 {{index}} 项不能为空",
+          "checklistItemInvalid": "第 {{index}} 项必须包含非空 id / text",
+          "allowNotApplicableType": "allowNotApplicable 必须是 boolean",
+          "notApplicableWhenType": "notApplicableWhen 必须是 string",
+          "conditionRequired": "第 {{index}} 项必须填写例外条件",
+          "duplicateId": "第 {{index}} 项 ID 重复：{{id}}",
+          "policyMustBeObject": "gatePolicyJson 必须是对象",
+          "booleanField": "{{field}} 必须是 boolean",
+          "requiredArtifactsType": "requiredArtifacts 必须是非空路径的 string[]",
+          "commandsType": "verificationCommands 必须是数组",
+          "commandArgvRequired": "第 {{index}} 条命令必须包含非空 argv string[]",
+          "commandCwdType": "第 {{index}} 条命令的 cwd 必须是 string",
+          "commandTimeoutType": "第 {{index}} 条命令的 timeoutSeconds 必须是正整数",
+          "commandWhenType": "第 {{index}} 条命令的 whenChecklistItem 必须是非空 string",
+          "gitMustBeObject": "gitDelivery 必须是对象",
+          "gitRepositoriesType": "gitDelivery.repositories 必须是非空仓库名数组",
+          "gitScopeExclusive": "gitDelivery 的 repositories 与 scope 只能二选一",
+          "gitNeedsTarget": "gitDelivery 需要 repositories 或 scope:\"CHANGED\"",
+          "gitBranchType": "gitDelivery.branch 必须是 CURRENT、SOURCE_DELIVERY 或 SOURCE_DELIVERY_OR_CURRENT",
+          "gitBranchPatternType": "gitDelivery.branchPattern 必须是 string",
+          "gitRemoteType": "gitDelivery.requireRemoteHead 必须是 boolean",
+          "approversMustBeObject": "humanApprovers 必须是对象",
+          "approversCreatorType": "includeCreator 必须是 boolean",
+          "approversUserIdsType": "userIds 必须是正整数数组",
+          "approversTagsType": "identityTags 必须是非空字符串数组",
+          "applyBeforeSave": "先应用或取消 JSON 编辑，再保存步骤。"
+        }
+      }
+    },
+    "footer": {
+      "ready": "编辑内容将在保存步骤后生效",
+      "readOnly": "当前为只读模式，无法修改步骤",
+      "errorSummary_other": "有 {{count}} 处需要修改 · 定位首个问题",
+      "save": "保存步骤"
+    },
+    "discard": {
+      "title": "放弃未保存的修改？",
+      "content": "关闭后会丢弃这次修改。",
+      "keepEditing": "继续编辑",
+      "discardChanges": "放弃修改"
+    }
   }
 }

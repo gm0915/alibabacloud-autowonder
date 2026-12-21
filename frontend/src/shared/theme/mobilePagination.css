@@ -1,0 +1,79 @@
+html[data-ui-layout=mobile] :is(.aw-table-footer,.aw-wb-card-f) {
+  flex-wrap: wrap;
+  padding: 2px 12px;
+  gap: 0;
+}
+html[data-ui-layout=mobile] .aw-table-card--flush > .aw-table-footer { padding-inline: 0; }
+.aw-mobile-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  width: 100%;
+  min-height: 48px;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: var(--aw-text-2);
+}
+.aw-mobile-pager .aw-count {
+  color: var(--aw-text-3);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-mobile-pager button.aw-size {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  height: 44px;
+  flex: none;
+  gap: 4px;
+  margin-inline-start: 10px;
+  color: var(--aw-text-2);
+  cursor: pointer;
+}
+.aw-size-drawer .ant-drawer-body { max-height:55dvh; padding:8px 14px max(14px,env(safe-area-inset-bottom)) }
+.aw-size-drawer .ant-drawer-body button { display:flex; width:100%; min-height:48px; align-items:center; justify-content:space-between; border:none; background:none; color:inherit; font:inherit; border-radius:11px; padding:10px 12px }
+.aw-size-drawer .ant-drawer-body button[aria-pressed=true] { color:var(--aw-accent-text); background:var(--aw-primary-weak); font-weight:600 }
+.aw-mobile-pager button {
+  display: grid;
+  place-items: center;
+  border: none;
+  padding: 0;
+  height: 44px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.aw-mobile-pager button:disabled { cursor: default; }
+.aw-mobile-pager :is(.aw-prev,.aw-next) { flex: 0 0 44px; font-size: 15px; color: var(--aw-text); }
+.aw-mobile-pager .aw-prev { margin-inline-start: auto; }
+.aw-mobile-pager :is(.aw-prev,.aw-next):disabled { opacity: .32; }
+.aw-mobile-pager .aw-scrubber {
+  flex: 1 0 max-content;
+  max-width: 128px;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  cursor: ew-resize;
+}
+.aw-scrubber > span, .aw-mobile-pager .aw-page-index {
+  width: 100%;
+  border-radius: 16px;
+  line-height: 28px;
+  text-align: center;
+  padding-inline: 8px;
+}
+.aw-scrubber b { font-weight: 600; color: var(--aw-accent-text); }
+.aw-scrubber:active > span { box-shadow: 0 0 0 2px var(--aw-primary-weak); }
+.aw-mobile-pager .aw-page-index { width: auto; background: var(--aw-primary-faint); min-width: 44px; color: var(--aw-accent-text); }
+@media (max-width: 360px) {
+  .aw-mobile-pager { font-size: 12px; }
+  html[data-ui-layout=mobile] :is(.aw-table-footer,.aw-wb-card-f) { padding-inline: 4px; }
+  .aw-mobile-pager button.aw-size { margin-inline-start: 5px; }
+
+  .aw-scrubber > span { padding-inline: 4px; }
+}

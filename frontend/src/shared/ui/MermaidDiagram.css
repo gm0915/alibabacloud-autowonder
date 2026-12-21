@@ -21,13 +21,15 @@
 
 .aw-mermaid-loading {
   color: var(--aw-muted);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-mermaid-error {
   margin-bottom: 8px;
   color: var(--aw-error-deep);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-mermaid-source {

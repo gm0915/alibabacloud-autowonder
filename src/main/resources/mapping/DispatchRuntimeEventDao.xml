@@ -2,11 +2,103 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.aliyun.autowonder.dispatch.DispatchRuntimeEventDao">
-    <select id="listWindow" resultMap="runtimeEventMap">
-        SELECT <include refid="cols"/> FROM dispatch_runtime_event
+    <select id="isQcaDispatch" resultType="java.lang.Boolean">
+        SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(provider_config_snapshot, '$.provider_id')) = 'qca', FALSE)
+        FROM dispatch
+        WHERE tenant_id = #{tenantId} AND id = #{dispatchId} AND is_deleted = 0
+    </select>
+
+    <select id="latestArrivalId" resultType="long">
+        SELECT id FROM dispatch_runtime_event
         WHERE tenant_id = #{tenantId} AND dispatch_id = #{dispatchId}
-        <if test="beforeId != null">AND id &lt; #{beforeId}</if>
-        ORDER BY id DESC LIMIT #{limit}
+        ORDER BY id DESC LIMIT 1
+    </select>
+
+    <!-- Both derived LIMITs keep the MySQL window sort on IDs and byte counts only. -->
+    <select id="selectTracePage" resultMap="tracePageMap">
+        <bind name="lookahead" value="limit + 1"/>
+        SELECT e.id, e.event_id, e.event_type, e.event_time, e.gmt_create, e.step_key, e.step_name,
+               p.older_id,
+               CASE WHEN p.payload_bytes &gt; #{maxBytes} THEN p.payload_bytes END AS omitted_payload_bytes,
+               CASE WHEN p.payload_bytes &lt;= #{maxBytes} THEN e.message END AS message,
+               CASE WHEN OCTET_LENGTH(e.error) &lt;= LEAST(4096, #{maxBytes}) OR p.payload_bytes &lt;= #{maxBytes} THEN e.error END AS error,
+               CASE WHEN p.payload_bytes &lt;= #{maxBytes} THEN e.detail_json END AS detail_json
+        FROM (
+            SELECT sizes.*, LEAD(id) OVER recent AS older_id, ROW_NUMBER() OVER recent AS position_in_page,
+                   SUM(LEAST(#{maxBytes}, GREATEST(1, payload_bytes))) OVER recent AS used_bytes
+            FROM (
+                SELECT keys_page.id, COALESCE(OCTET_LENGTH(v.detail_json), 0) + COALESCE(OCTET_LENGTH(v.message), 0)
+                         + COALESCE(OCTET_LENGTH(v.error), 0) AS payload_bytes
+                FROM (
+                    SELECT id FROM dispatch_runtime_event
+                    WHERE tenant_id = #{tenantId} AND dispatch_id = #{dispatchId}
+                    <if test="beforeId != null">AND id &lt; #{beforeId}</if>
+                    ORDER BY id DESC LIMIT #{lookahead}
+                ) keys_page JOIN dispatch_runtime_event v ON v.id = keys_page.id
+                LIMIT #{lookahead}
+            ) sizes
+            WINDOW recent AS (ORDER BY id DESC)
+        ) p JOIN dispatch_runtime_event e ON e.id = p.id
+        WHERE p.position_in_page &lt;= #{limit} AND p.used_bytes &lt;= #{maxBytes}
+    </select>
+
+    <!-- Bounded first page for live activity: newest arrival ids first, capped by row count and
+         cumulative payload bytes. A lookahead row marks whether an older page exists. -->
+    <select id="selectLiveActivityWindow" resultMap="tracePageMap">
+        <bind name="lookahead" value="limit + 1"/>
+        SELECT e.id, e.event_id, e.event_type, e.event_time, e.gmt_create, e.agent_id, e.step_id,
+               e.step_key, e.step_name,
+               p.older_id,
+               CASE WHEN p.payload_bytes &gt; #{maxBytes} THEN p.payload_bytes END AS omitted_payload_bytes,
+               CASE WHEN p.payload_bytes &lt;= #{maxBytes} THEN e.message END AS message,
+               CASE WHEN OCTET_LENGTH(e.error) &lt;= LEAST(4096, #{maxBytes}) OR p.payload_bytes &lt;= #{maxBytes} THEN e.error END AS error,
+               CASE WHEN p.payload_bytes &lt;= #{maxBytes} THEN e.detail_json END AS detail_json
+        FROM (
+            SELECT sizes.*, LEAD(id) OVER recent AS older_id, ROW_NUMBER() OVER recent AS position_in_page,
+                   SUM(LEAST(#{maxBytes}, GREATEST(1, payload_bytes))) OVER recent AS used_bytes
+            FROM (
+                SELECT keys_page.id, COALESCE(OCTET_LENGTH(v.detail_json), 0) + COALESCE(OCTET_LENGTH(v.message), 0)
+                         + COALESCE(OCTET_LENGTH(v.error), 0) AS payload_bytes
+                FROM (
+                    SELECT id FROM dispatch_runtime_event
+                    WHERE tenant_id = #{tenantId} AND dispatch_id = #{dispatchId}
+                    ORDER BY id DESC LIMIT #{lookahead}
+                ) keys_page JOIN dispatch_runtime_event v ON v.id = keys_page.id
+                LIMIT #{lookahead}
+            ) sizes
+            WINDOW recent AS (ORDER BY id DESC)
+        ) p JOIN dispatch_runtime_event e ON e.id = p.id
+        WHERE p.position_in_page &lt;= #{limit} AND p.used_bytes &lt;= #{maxBytes}
+    </select>
+
+    <!-- The path properties below are mapper constants. Exclude oversized or non-string identifiers. -->
+    <sql id="routingText">
+        CASE WHEN JSON_TYPE(JSON_EXTRACT(detail_json, '$.${field}')) = 'STRING'
+                   AND OCTET_LENGTH(JSON_EXTRACT(detail_json, '$.${field}')) &lt;= 512
+             THEN JSON_UNQUOTE(JSON_EXTRACT(detail_json, '$.${field}')) END
+    </sql>
+    <select id="selectOmittedTraceRouting" resultType="string">
+        SELECT JSON_OBJECT(
+            'sessionId', <include refid="routingText"><property name="field" value="sessionId"/></include>,
+            'turnId', <include refid="routingText"><property name="field" value="turnId"/></include>,
+            'spanId', <include refid="routingText"><property name="field" value="spanId"/></include>,
+            'parentSessionId', <include refid="routingText"><property name="field" value="parentSessionId"/></include>,
+            'parentSpanId', <include refid="routingText"><property name="field" value="parentSpanId"/></include>,
+            'reason', <include refid="routingText"><property name="field" value="reason"/></include>,
+            'status', <include refid="routingText"><property name="field" value="status"/></include>,
+            'errorCategory', <include refid="routingText"><property name="field" value="errorCategory"/></include>,
+            'tool', <include refid="routingText"><property name="field" value="tool"/></include>,
+            'runtimeId', <include refid="routingText"><property name="field" value="runtimeId"/></include>,
+            'provider', <include refid="routingText"><property name="field" value="provider"/></include>,
+            'stepId', <include refid="routingText"><property name="field" value="stepId"/></include>,
+            'stepName', <include refid="routingText"><property name="field" value="stepName"/></include>,
+            'durationMs', CASE WHEN JSON_TYPE(JSON_EXTRACT(detail_json, '$.durationMs')) = 'INTEGER'
+                               THEN JSON_EXTRACT(detail_json, '$.durationMs') END,
+            'providerEvent', CASE WHEN JSON_TYPE(JSON_EXTRACT(detail_json, '$.providerEvent')) = 'BOOLEAN'
+                                  THEN JSON_EXTRACT(detail_json, '$.providerEvent') END
+        )
+        FROM dispatch_runtime_event
+        WHERE tenant_id = #{tenantId} AND dispatch_id = #{dispatchId} AND id = #{id}
     </select>
 
     <resultMap id="runtimeEventMap" type="com.aliyun.autowonder.dispatch.DispatchRuntimeEventDO">
@@ -27,6 +119,11 @@
         <result column="detail_json" property="detailJson"/>
         <result column="event_time" property="eventTime"/>
         <result column="gmt_create" property="gmtCreate"/>
+    </resultMap>
+
+    <resultMap id="tracePageMap" type="com.aliyun.autowonder.dispatch.DispatchRuntimeEventDO" extends="runtimeEventMap">
+        <result column="older_id" property="olderId"/>
+        <result column="omitted_payload_bytes" property="omittedPayloadBytes"/>
     </resultMap>
 
     <sql id="cols">
@@ -87,35 +184,53 @@
         ORDER BY id ASC
     </select>
 
-    <select id="streamForProgress" resultSetType="FORWARD_ONLY" useCache="false" databaseId="autowonder-source-aware" resultMap="runtimeEventMap">
+    <!-- Telemetry is filtered in idx_dispatch_event_type so progress never streams a workitem's whole history. -->
+    <sql id="progressEventTypes">
+        (e.event_type LIKE 'step.%' OR e.event_type LIKE 'workflow.%' OR e.event_type LIKE 'dispatch.%'
+         OR e.event_type LIKE 'session.%'
+         OR e.event_type IN ('completion_requested', 'agent.progress', 'turn.failed', 'runtime.failed', 'task.failed'))
+    </sql>
+
+    <!-- Dispatch ids come from listByWorkitem, whose source fence already differs per databaseId mode. -->
+    <select id="streamForProgress" resultSetType="FORWARD_ONLY" useCache="false" resultMap="runtimeEventMap">
         SELECT id, dispatch_id, agent_id, event_type, step_id, step_key, step_order, step_name, message, error,
-            CASE WHEN event_type IN ('workflow.plan_applied', 'step.timing', 'step.started') THEN detail_json ELSE NULL END AS detail_json,
+            CASE WHEN event_type IN ('workflow.plan_applied', 'step.timing', 'step.started', 'dispatch.handoff_rejected') THEN detail_json ELSE NULL END AS detail_json,
             event_time, gmt_create FROM dispatch_runtime_event e
-        WHERE e.tenant_id = #{tenantId} AND e.workitem_id = #{workitemId} AND e.event_type &lt;&gt; 'operation.timing'
-          AND EXISTS (
-              SELECT 1 FROM dispatch d
-              WHERE d.id = e.dispatch_id
-                AND d.tenant_id = #{tenantId}
-                AND d.source_type = 'WORKITEM'
-                AND d.workitem_id = #{workitemId}
-                AND d.is_deleted = 0
-          )
+        WHERE e.tenant_id = #{tenantId} AND e.workitem_id = #{workitemId}
+          AND e.dispatch_id IN
+          <choose>
+              <when test="dispatchIds != null and dispatchIds.size() > 0">
+                  <foreach collection="dispatchIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+              </when>
+              <otherwise>(NULL)</otherwise>
+          </choose>
+          AND <include refid="progressEventTypes"/>
         ORDER BY id ASC
     </select>
 
-    <select id="streamForProgress" resultSetType="FORWARD_ONLY" useCache="false" databaseId="autowonder-legacy" resultMap="runtimeEventMap">
-        SELECT id, dispatch_id, agent_id, event_type, step_id, step_key, step_order, step_name, message, error,
-            CASE WHEN event_type IN ('workflow.plan_applied', 'step.timing', 'step.started') THEN detail_json ELSE NULL END AS detail_json,
-            event_time, gmt_create FROM dispatch_runtime_event e
-        WHERE e.tenant_id = #{tenantId} AND e.workitem_id = #{workitemId} AND e.event_type &lt;&gt; 'operation.timing'
-          AND EXISTS (
-              SELECT 1 FROM dispatch d
-              WHERE d.id = e.dispatch_id
-                AND d.tenant_id = #{tenantId}
-                AND d.workitem_id = #{workitemId}
-                AND d.is_deleted = 0
-          )
-        ORDER BY id ASC
+    <!-- Only the lifecycle rows that feed progress project a revision, so the poll cost stays flat. -->
+    <select id="latestProgressEventId" resultType="java.lang.Long">
+        SELECT /*+ INDEX(e idx_dispatch_event_type) */ MAX(e.id) FROM dispatch_runtime_event e
+        WHERE e.tenant_id = #{tenantId} AND e.workitem_id = #{workitemId}
+          AND e.dispatch_id IN
+          <choose>
+              <when test="dispatchIds != null and dispatchIds.size() > 0">
+                  <foreach collection="dispatchIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+              </when>
+              <otherwise>(NULL)</otherwise>
+          </choose>
+          AND <include refid="progressEventTypes"/>
+    </select>
+
+    <!-- Telemetry is not streamed, so a closed execution with an open stage reads its last activity the way insights does. -->
+    <select id="lastActivityTimes" resultType="com.aliyun.autowonder.dispatch.DispatchRuntimeEventDO">
+        SELECT dispatch_id, agent_id, MAX(COALESCE(event_time, gmt_create)) AS event_time
+        FROM dispatch_runtime_event
+        WHERE tenant_id = #{tenantId} AND dispatch_id IN
+        <foreach collection="dispatchIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+          AND event_type IN
+        <foreach collection="@com.aliyun.autowonder.workitem.DispatchStepTimings@ACTIVITY_EVENT_TYPES" item="eventType" open="(" separator="," close=")">#{eventType}</foreach>
+        GROUP BY dispatch_id, agent_id
     </select>
 
     <select id="listByDispatch" resultMap="runtimeEventMap">

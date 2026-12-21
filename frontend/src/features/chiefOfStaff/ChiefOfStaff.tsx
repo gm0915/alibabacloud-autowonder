@@ -1,5 +1,6 @@
-import { appendQuestionContext } from '@/features/workitem/clarification/continueQuestion';
+import { appendContextBlock, buildQuestionContext } from '@/features/workitem/clarification/continueQuestion';
 import { conversationNotice } from '@/features/workitem/clarification/conversationNotice';
+import { questionRefreshSignature } from '@/features/workitem/clarification/answerHistory';
 import { AnswerDeliveryStatus } from "@/features/workitem/clarification/cards/AnswerDeliveryStatus";
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
@@ -9,6 +10,8 @@ import { Alert, Button, Input, Spin, Switch, Tag, message } from 'antd';
 import { PictureOutlined, StopOutlined, HolderOutlined, FullscreenOutlined, CompressOutlined, LockOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useAuthStore } from '@/shared/auth/store';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { isChiefRoute } from '@/shared/layout/chiefRoute';
 import { useRealtime } from '@/shared/realtime/useRealtime';
 import { useLocale } from '@/shared/i18n/LocaleProvider';
 import { AutoConversationTurnContent, ConversationTurnCopyButton } from '@/shared/ui/AutoConversationTurnContent';
@@ -29,6 +32,7 @@ import { copyTextToClipboard } from '@/shared/lib/clipboard';
 import { filesFromClipboard } from '@/shared/lib/documentUpload';
 import { IMAGE_ACCEPT, validateImageSelection } from './imageUpload';
 import { createUuidV4 } from '@/shared/lib/uuid';
+import { chiefDraftCache, type DraftSnapshot, type PendingDraftMessage } from './chiefDrafts';
 import {
   emitGuideEvent,
   registerGuideSendPreparation,
@@ -104,13 +108,20 @@ export function ChiefOfStaff({ hideLauncher = false }: { hideLauncher?: boolean 
   const userId = useAuthStore(s => s.user?.id);
   const workspaceId = useAuthStore(s => s.currentWorkspace?.id);
   if (!userId || !workspaceId) return null;
-  return <Assistant key={`${userId}:${workspaceId}`} userId={userId} workspaceId={workspaceId} hideLauncher={hideLauncher} />;
+  return <Assistant key={`${userId}:${workspaceId}`} userId={userId} workspaceId={workspaceId} hideLauncher={hideLauncher} draftCache={chiefDraftCache(userId)} />;
 }
-function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; workspaceId: number; hideLauncher: boolean }) {
+function Assistant({ userId, workspaceId, hideLauncher, draftCache }: { userId: number; workspaceId: number; hideLauncher: boolean; draftCache: Map<number, DraftSnapshot> }) {
   const { t } = useTranslation('chiefOfStaff');
   const { t: workitemT } = useTranslation('workitem');
   const location = useLocation();
   const navigate = useNavigate();
+  const { isMobile } = useDisplayMode();
+  const fullPage = isChiefRoute(location.pathname);
+  const contextPathRef = useRef(draftCache.get(workspaceId)?.contextPath ?? location.pathname);
+  if (!fullPage) contextPathRef.current = location.pathname;
+  const contextPath = contextPathRef.current;
+  const presentation = useRef({ isMobile, fullPage, location, navigate });
+  presentation.current = { isMobile, fullPage, location, navigate };
   const queryClient = useQueryClient();
   const admin = useAuthStore(s => s.hasAccess('ADMIN'));
   const canWrite = useAuthStore(s => s.hasAccess('READ_WRITE'));
@@ -120,28 +131,44 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   const [prefs, setPrefs] = useState(() => preference(preferenceKey));
   // 入口策略 B：顶栏入口与右下浮标双入口常驻（原型 35 五节已选定）。
   const [narrow, setNarrow] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 600px)').matches);
-  const [images, setImages] = useState<api.ConversationImage[]>([]);
+  const [images, setImages] = useState<api.ConversationImage[]>(() => draftCache.get(workspaceId)?.images ?? []);
   const filePicker = useRef<HTMLInputElement>(null);
-  const [open, setOpen] = useState(false);
+  const [floatingOpen, setOpen] = useState(false);
+  const open = fullPage || (!isMobile && floatingOpen);
   // 顶栏入口的主色弱底只在面板打开时出现（原型 35 一节）。
   useEffect(() => { publishChiefPanelOpen(open); return () => publishChiefPanelOpen(false); }, [open]);
-  const [history, setHistory] = useState(false);
+  const [floatingHistory, setFloatingHistory] = useState(false);
+  const history = fullPage ? (location.state as { chiefHistory?: boolean } | null)?.chiefHistory === true : floatingHistory;
+  function setHistory(next: boolean) {
+    const current = presentation.current;
+    if (current.fullPage) {
+      if (!next && !(current.location.state as { chiefHistory?: boolean } | null)?.chiefHistory) return;
+      current.navigate({ pathname: current.location.pathname, search: current.location.search, hash: current.location.hash }, {
+        replace: !next, state: { ...current.location.state, chiefHistory: next },
+      });
+    } else setFloatingHistory(next);
+  }
   const [archived, setArchived] = useState(false);
   const [historyPage, setHistoryPage] = useState(1);
-  const [context, setContext] = useState(true);
-  const [draft, setDraft] = useState('');
+  const [context, setContext] = useState(draftCache.get(workspaceId)?.context ?? true);
+  const [draft, setDraft] = useState(() => draftCache.get(workspaceId)?.draft ?? '');
   const [rename, setRename] = useState<string | null>(null);
   const [clientKind, setClientKind] = useState('QODER_CLI');
   const [command, setCommand] = useState<string | null>(null);
   const [os, setOs] = useState<'posix' | 'windows'>('posix');
-  const pendingMessage = useRef<{ content: string; id: string; path: string | null; imageIds: string[] } | null>(null);
+  const pendingMessage = useRef<PendingDraftMessage | null>(draftCache.get(workspaceId)?.pendingMessage ?? null);
   const scenarioSending = useRef(false);
   // 引导发送前预留的去重标识；同一次发送的重试必须复用它，成功后清空。
-  const reservedClientMessageId = useRef<string | null>(null);
+  const reservedClientMessageId = useRef<string | null>(draftCache.get(workspaceId)?.reservedClientMessageId ?? null);
   // 引导已创建的会话：重复准备发送时复用，不新建第二个初始化对话。
-  const reservedConversationId = useRef<number | null>(null);
-  const draftRef = useRef('');
-  const imagesRef = useRef<api.ConversationImage[]>([]);
+  const reservedConversationId = useRef<number | null>(draftCache.get(workspaceId)?.reservedConversationId ?? null);
+  // Keep retry identity with the in-memory draft; restoring text alone could submit a second message.
+  useLayoutEffect(() => {
+    draftCache.set(workspaceId, { draft, images, pendingMessage: pendingMessage.current,
+      reservedClientMessageId: reservedClientMessageId.current, reservedConversationId: reservedConversationId.current, contextPath, context });
+  });
+  const draftRef = useRef(draft);
+  const imagesRef = useRef<api.ConversationImage[]>(images);
   const prefillRef = useRef<{ defaultText: string } | null>(null);
   const setupRef = useRef<api.SetupStatus | undefined>(undefined);
   const guideRuntime = useGuideRuntime();
@@ -189,9 +216,9 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   const [liveSettledQuestions, setLiveSettledQuestions] = useState(() => ({
     conversationId: prefs.conversationId, turns: new Map<number, ReadonlySet<string>>(),
   }));
-  if (liveSettledQuestions.conversationId !== prefs.conversationId) {
-    setLiveSettledQuestions({ conversationId: prefs.conversationId, turns: new Map() });
-  }
+  // 渲染期不写 state：换会话后旧轮次的结算集合直接按会话 id 作废，下一次上报会重建。
+  const liveSettledTurns = liveSettledQuestions.conversationId === prefs.conversationId
+    ? liveSettledQuestions.turns : null;
   const recordSettledQuestions = useCallback((conversationId: number, turnId: number, requestIds: readonly string[]) => {
     if (currentConversationId.current !== conversationId) return;
     setLiveSettledQuestions(previous => {
@@ -227,6 +254,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   useEffect(() => subscribeChiefOpenPanel(request => {
     // 引导期间忽略用户入口：顶栏/浮标打开的是同一个 Chief，但会与引导阶段面板抢表面。
     if (request.source === 'user' && guidedRef.current) return;
+    if (presentation.current.isMobile && !presentation.current.fullPage) presentation.current.navigate('/chief');
     setOpen(true);
     setHistory(false);
     // 引导不接管展开态：沿用用户自己的窗口位置与尺寸，需要全屏由用户自行切换。
@@ -324,15 +352,16 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
     return () => query.removeEventListener('change', update);
   }, []);
   useEffect(() => {
+    if (fullPage) return;
     const clamp = () => {
       pendingResize.current = false;
       suppressResizeUntil.current = Date.now() + 150;
       setPrefs(p => ({ ...p, ...clampPrefs(p.x, p.y, p.docked) }));
     };
     clamp(); window.addEventListener('resize', clamp); return () => window.removeEventListener('resize', clamp);
-  }, [clampPrefs]);
+  }, [clampPrefs, fullPage]);
   useEffect(() => {
-    if (!open || !panel.current || typeof ResizeObserver === 'undefined') return;
+    if (fullPage || !open || !panel.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(entries => {
       const rect = entries[0]?.target.getBoundingClientRect(); if (!rect) return;
       if (!prefs.expanded) {
@@ -352,9 +381,9 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
       pendingResize.current = true;
     });
     observer.observe(panel.current); return () => observer.disconnect();
-  }, [open, prefs.expanded, prefs.docked]);
+  }, [open, prefs.expanded, prefs.docked, fullPage]);
   useEffect(() => {
-    if (!open || !prefs.expanded) return;
+    if (fullPage || !open || !prefs.expanded) return;
     const finish = () => {
       if (!pendingResize.current || !panel.current) return;
       pendingResize.current = false;
@@ -367,16 +396,16 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
     window.addEventListener('pointerup', finish, true);
     window.addEventListener('pointercancel', finish, true);
     return () => { window.removeEventListener('pointerup', finish, true); window.removeEventListener('pointercancel', finish, true); };
-  }, [open, prefs.expanded, prefs.docked]);
+  }, [open, prefs.expanded, prefs.docked, fullPage]);
   useLayoutEffect(() => {
     pendingResize.current = false;
-    if (!open || !prefs.expanded || !panel.current) return;
+    if (fullPage || !open || !prefs.expanded || !panel.current) return;
     const rect = panel.current.getBoundingClientRect();
     wideBaseline.current = { width: Math.round(rect.width), height: Math.round(rect.height) };
     suppressResizeUntil.current = Date.now() + 200;
-  }, [open, prefs.expanded]);
+  }, [open, prefs.expanded, fullPage]);
   useEffect(() => {
-    if (!open || !prefs.expanded) return;
+    if (fullPage || !open || !prefs.expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       // 引导进行中时 Escape 由引导层处理，不能顺手退出 Chief 全屏。
@@ -387,7 +416,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, prefs.expanded]);
+  }, [open, prefs.expanded, fullPage]);
   // 引导面板是唯一表面：Tab 循环留在面板内，避免焦点跑到蒙版下的页面。
   useEffect(() => {
     if (!guided || !open) return;
@@ -424,19 +453,20 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   useEffect(() => { followLatest.current = true; }, [prefs.conversationId]);
   const perform = useMutation({ mutationFn: async (action: () => Promise<unknown>) => action(), onSuccess: refresh,
     onError: (error: Error) => { void message.error(error.message); } });
+  const canUseConversation = prefs.conversationId ? (conversation.data?.canContinue ?? setup.data?.ready ?? false) : !!setup.data?.ready;
   const submit = useMutation({ mutationFn: async (preset: string | void) => {
     const text = preset ?? draft;
-    if (!setup.data?.agentId || !setup.data.ready || (!text.trim() && !images.length)) return;
+    if (!canWrite || (!prefs.conversationId && !setup.data?.agentId) || !canUseConversation || (!text.trim() && !images.length)) return;
     if (preset !== undefined) setDraft(preset);
     let id = prefs.conversationId;
     if (id === null) {
-      id = (await api.createConversation(setup.data.agentId)).id;
+      id = (await api.createConversation(setup.data!.agentId!)).id;
       const current = useAuthStore.getState();
       if (current.user?.id !== userId || current.currentWorkspace?.id !== workspaceId) return;
       setPrefs(p => ({ ...p, conversationId: id }));
     }
     const content = text.trim() ? text : t('imageOnlyMessage');
-    if (!pendingMessage.current || pendingMessage.current.content !== content || JSON.stringify(pendingMessage.current.imageIds) !== JSON.stringify(images.map(image => image.id))) pendingMessage.current = { content, id: reservedClientMessageId.current ?? createUuidV4(), path: context ? location.pathname : null, imageIds: images.map(image => image.id) };
+    if (!pendingMessage.current || pendingMessage.current.content !== content || JSON.stringify(pendingMessage.current.imageIds) !== JSON.stringify(images.map(image => image.id))) pendingMessage.current = { content, id: reservedClientMessageId.current ?? createUuidV4(), path: context ? contextPath : null, imageIds: images.map(image => image.id) };
     followLatest.current = true;
     turnHistory.returnLatest();
     const pending = pendingMessage.current;
@@ -448,6 +478,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   }, onError: (error: Error) => { void message.error(error.message); emitGuideEvent({ type: 'send-failed' }); },
     onSettled: () => { scenarioSending.current = false; } });
   const upload = useMutation({ mutationFn: async (files: File[]) => {
+    if (!canWrite || !canUseConversation || conversation.data?.archivedAt || conversation.error) return;
     const verdict = validateImageSelection(files, { existingCount: images.length, existingTotalBytes: images.reduce((sum, image) => sum + image.size, 0) });
     if (!verdict.ok) throw new Error(verdict.message);
     let id = prefs.conversationId;
@@ -474,7 +505,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
     setOpen(value => !value);
   }
   function beginDrag(event: PointerEvent<HTMLElement>, axis: DragAxis) {
-    if (prefs.expanded || guidedRef.current) return;
+    if (fullPage || prefs.expanded || guidedRef.current) return;
     if (event.button !== 0 || dragPointer.current !== null) return;
     const button = (event.target as HTMLElement).closest('button');
     if (button && button !== event.currentTarget) return;
@@ -506,13 +537,13 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
     element.addEventListener('pointerup', stop);
     element.addEventListener('pointercancel', stop);
   }
-  const contextMatch = location.pathname.match(/^\/([^/]+)\/(\d+)/);
-  const routeKind = location.pathname.split('/')[1];
+  const contextMatch = contextPath.match(/^\/([^/]+)\/(\d+)/);
+  const routeKind = contextPath.split('/')[1];
   const pageKey = pageKeys[(routeKind === 'help' ? 'helpCenter' : routeKind) as keyof typeof pageKeys];
   const pageLabel = t(pageKey || 'pages.other');
   const contextLabel = contextMatch ? t('resourceContext', { resource: pageLabel, id: contextMatch[2] }) : pageLabel;
   const canContinue = canWrite && !processing && !submit.isPending && !upload.isPending && !perform.isPending
-    && !!setup.data?.ready && !conversation.data?.archivedAt && !conversation.error;
+    && canUseConversation && !conversation.data?.archivedAt && !conversation.error;
   const settledQuestions = new Set([...(conversation.data?.answerDeliveries ?? []), ...(conversation.data?.questionHistory ?? [])].map(card => card.requestId));
   const currentQuestionTurnId = conversation.data?.processingTurnId ?? [...(conversation.data?.turns ?? [])].reverse().find(turn => turn.direction === INBOUND)?.id;
   const turnNotices = new Map(turnHistory.turns.map(turn => [turn.id, [
@@ -550,18 +581,26 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   const composerVisible = !history && !guideConfiguring;
   // 轮询重取会短暂清空 error，导致输入区闪回可输入；按会话 id 锁存失败态，直到取到数据或换会话。
   const [failedConversation, setFailedConversation] = useState<{ id: number | null; failed: boolean }>({ id: null, failed: false });
-  if (conversation.error && (!failedConversation.failed || failedConversation.id !== prefs.conversationId)) {
-    setFailedConversation({ id: prefs.conversationId, failed: true });
-  } else if (conversation.data && failedConversation.failed) {
-    setFailedConversation({ id: prefs.conversationId, failed: false });
-  }
+  // 轮询会短暂清空 error；失败态锁存放到提交后执行，避免渲染期更新 state。
+  useEffect(() => {
+    setFailedConversation(previous => {
+      if (conversation.error) {
+        return previous.failed && previous.id === prefs.conversationId
+          ? previous : { id: prefs.conversationId, failed: true };
+      }
+      if (conversation.data && previous.failed) return { id: prefs.conversationId, failed: false };
+      return previous;
+    });
+  }, [conversation.error, conversation.data, prefs.conversationId]);
   const conversationFailed = !!conversation.error || (failedConversation.failed && failedConversation.id === prefs.conversationId);
   // 输入区两态（原型 35 ⑧）：不可输入时下沉底色并给出原因，不能只靠 antd 的 disabled 文字色区分。
   const inputDisabledReason = conversationFailed
     ? t('composerDisabledError')
     : conversation.data?.archivedAt
       ? t('composerDisabledArchived')
-      : !setup.data?.ready
+      : !canWrite
+        ? t('composerDisabledReadOnly')
+      : !canUseConversation
         ? t('composerDisabledSetup')
         : null;
   const inputDisabled = inputDisabledReason !== null;
@@ -609,17 +648,17 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
   const puckTitle = statusIssue
     ? `${t('open')} · ${t(statusIssue === 'NOT_CONFIGURED' ? 'statusNotConfigured' : 'statusOffline')}`
     : t('open');
-  return <div className={`aw-chief${open ? ' aw-chief-open' : ''}${guided ? ' aw-chief-guide' : ''}${guided && !guideRuntime.pending ? ' aw-chief-guide-focus' : ''}`} style={{ right: prefs.x, bottom: prefs.y }}>
-    {open && <div ref={panel} className={`aw-chief-panel${prefs.expanded ? ' aw-chief-expanded' : ''}${guided ? ' aw-chief-guide-panel' : ''}`} role="dialog" aria-label={t('name')}
-      style={prefs.expanded ? undefined : { width: prefs.width, height: prefs.height }}>
-      <header className="aw-chief-header" onPointerDown={event => { if (!prefs.expanded && !guided) beginDrag(event, prefs.docked ? 'vertical' : 'both'); }}>
+  return <div className={`aw-chief${fullPage ? ' aw-chief-page' : ''}${open ? ' aw-chief-open' : ''}${guided ? ' aw-chief-guide' : ''}${guided && !guideRuntime.pending ? ' aw-chief-guide-focus' : ''}`} style={fullPage ? undefined : { right: prefs.x, bottom: prefs.y }}>
+    {open && <div ref={panel} className={`aw-chief-panel${fullPage ? ' aw-chief-page-panel' : prefs.expanded ? ' aw-chief-expanded' : ''}${guided ? ' aw-chief-guide-panel' : ''}`} role={fullPage ? 'region' : 'dialog'} aria-label={t('name')}
+      style={fullPage || prefs.expanded ? undefined : { width: prefs.width, height: prefs.height }}>
+      <header className="aw-chief-header" onPointerDown={event => { if (!fullPage && !prefs.expanded && !guided) beginDrag(event, prefs.docked ? 'vertical' : 'both'); }}>
         <ChiefIcon size={24} /><div><strong>{t('name')}</strong><div className="aw-chief-secondary">{setup.data?.ready ? t('ready') : (statusIssue ? t(statusIssue === 'NOT_CONFIGURED' ? 'statusNotConfigured' : 'statusOffline') : t('notReady'))}</div></div>
         <div className="aw-chief-tools">
-          {!narrow && <Button type="text" icon={prefs.expanded ? <CompressOutlined aria-hidden="true" /> : <FullscreenOutlined aria-hidden="true" />} aria-label={prefs.expanded ? t('exitWide') : t('expandWide')} aria-pressed={prefs.expanded} onClick={() => setPrefs(p => ({ ...p, expanded: !p.expanded }))} />}
+          {!fullPage && !narrow && <Button type="text" icon={prefs.expanded ? <CompressOutlined aria-hidden="true" /> : <FullscreenOutlined aria-hidden="true" />} aria-label={prefs.expanded ? t('exitWide') : t('expandWide')} aria-pressed={prefs.expanded} onClick={() => setPrefs(p => ({ ...p, expanded: !p.expanded }))} />}
           {!guided && <>
-            <Button type="text" icon={<AwStrokeIcon name="history" />} aria-label={t('history')} disabled={submit.isPending || upload.isPending} onClick={() => setHistory(!history)} />
+            <Button type="text" icon={<AwStrokeIcon name="history" />} aria-label={t('history')} aria-pressed={history} disabled={submit.isPending || upload.isPending} onClick={() => fullPage && history ? navigate(-1) : setHistory(!history)} />
             <Button type="text" icon={<AwStrokeIcon name="plus" />} aria-label={t('newConversation')} disabled={submit.isPending || upload.isPending} onClick={() => { setPrefs(p => ({ ...p, conversationId: null })); setDraft(''); setImages([]); setRename(null); pendingMessage.current = null; setHistory(false); }} />
-            <Button type="text" icon={<AwStrokeIcon name="x" />} aria-label={t('collapse')} onClick={() => { setOpen(false); setCommand(null); }} />
+            <Button type="text" icon={<AwStrokeIcon name={fullPage ? 'chev-l' : 'x'} />} aria-label={fullPage ? history ? t('backToChat') : t('backToWorkbench') : t('collapse')} onClick={() => { if (fullPage) { if (history) navigate(-1); else navigate('/workbench'); } else { setOpen(false); setCommand(null); } }} />
           </>}
         </div>
       </header>
@@ -690,10 +729,12 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
             {turn.direction === INBOUND ? <><AutoConversationTurnContent base={`/api/platform/conversations/${prefs.conversationId}`} conversationId={prefs.conversationId!} turn={turn} enabled={open} /><ChiefTurnEvents key={`${prefs.conversationId}:${turn.id}`} onContentChange={followContent} onSettledQuestions={recordSettledQuestions} scope={scopedKey} conversationId={prefs.conversationId!} turnId={turn.id} processing={processing && turn.id === conversation.data?.processingTurnId}
                 questionHistory={conversation.data?.questionHistory ?? conversation.data?.answerDeliveries}
                 questionHistoryPaged={conversation.data?.questionHistoryPaged}
-                questionRefreshKey={[...(conversation.data?.pendingElicitations ?? []), ...(conversation.data?.answerDeliveries ?? [])].filter(card => card.turnId === turn.id).map(card => `${card.requestId}:${card.status}`).join('|')}
+                questionRefreshKey={questionRefreshSignature([...(conversation.data?.pendingElicitations ?? []), ...(conversation.data?.answerDeliveries ?? [])], turn.id)}
                 answerDeliveries={conversation.data?.answerDeliveries}
                 canContinue={canContinue} onContinue={entry => {
-                  if (canContinue) setDraft(current => appendQuestionContext(current, turn.content, entry));
+                  if (!canContinue) return;
+                  const { block } = buildQuestionContext(turn.content, entry);
+                  setDraft(current => appendContextBlock(current, block));
                 }} /></>
               : turnNotices.get(turn.id)?.[0] ?? <AutoConversationTurnContent base={`/api/platform/conversations/${prefs.conversationId}`} conversationId={prefs.conversationId!} turn={turn} enabled={open} copyCodeBlocks />}
             {!!turn.images?.length && <div className="aw-chief-images">{turn.images.map(image => <a key={image.id} href={image.url} target="_blank" rel="noreferrer"><img src={image.url} alt={image.name} /></a>)}</div>}
@@ -709,7 +750,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
           </div>}
           <AnswerDeliveryStatus cards={conversation.data?.answerDeliveries} currentTurnId={currentQuestionTurnId} />
           {conversation.data?.pendingElicitations?.filter(card => !settledQuestions.has(card.requestId)
-            && !(liveSettledQuestions.conversationId === prefs.conversationId && liveSettledQuestions.turns.get(card.turnId)?.has(card.requestId))).map(card => <ElicitationWizard key={card.requestId} requestId={card.requestId} message={card.message || undefined} schema={schema(card.requestedSchema)} submitting={perform.isPending} onReply={reply => perform.mutate(() => api.replyElicitation(prefs.conversationId!, card.requestId, reply.action, reply.content))} />)}
+            && !liveSettledTurns?.get(card.turnId)?.has(card.requestId)).map(card => <ElicitationWizard key={card.requestId} requestId={card.requestId} message={card.message || undefined} schema={schema(card.requestedSchema)} submitting={perform.isPending} onReply={reply => perform.mutate(() => api.replyElicitation(prefs.conversationId!, card.requestId, reply.action, reply.content))} />)}
         </>}
         {processing && conversation.data?.processingTurnId != null
           && (history || guideConfiguring || !turnHistory.turns.some(turn => turn.id === conversation.data?.processingTurnId && turn.direction === INBOUND))
@@ -719,7 +760,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
               onContentChange={followContent} onSettledQuestions={recordSettledQuestions}
               questionHistory={conversation.data.questionHistory ?? conversation.data.answerDeliveries}
               questionHistoryPaged={conversation.data.questionHistoryPaged}
-              questionRefreshKey={[...(conversation.data.pendingElicitations ?? []), ...(conversation.data.answerDeliveries ?? [])].filter(card => card.turnId === conversation.data?.processingTurnId).map(card => `${card.requestId}:${card.status}`).join('|')}
+              questionRefreshKey={questionRefreshSignature([...(conversation.data.pendingElicitations ?? []), ...(conversation.data.answerDeliveries ?? [])], conversation.data?.processingTurnId)}
               answerDeliveries={conversation.data.answerDeliveries}
               canContinue={false} />
           </div>}
@@ -749,7 +790,7 @@ function Assistant({ userId, workspaceId, hideLauncher }: { userId: number; work
         </div>
       </footer>}
     </div>}
-    {!hideLauncher && !(open && prefs.expanded) && <div className={`aw-chief-launch${prefs.docked && !open ? ' aw-chief-tucked' : ''}`}>
+    {!fullPage && !isMobile && !hideLauncher && !(open && prefs.expanded) && <div className={`aw-chief-launch${prefs.docked && !open ? ' aw-chief-tucked' : ''}`}>
       {!prefs.docked && <span onPointerDown={event => beginDrag(event, 'both')} className="aw-chief-grip" aria-hidden="true"><HolderOutlined /></span>}
       <button type="button" className="aw-chief-puck" aria-label={t('open')} title={puckTitle} onPointerDown={event => beginDrag(event, prefs.docked ? 'vertical' : 'both')} onClick={togglePuck}><ChiefIcon size={22} />{statusIssue && <span className="aw-chief-status-dot" aria-hidden="true" />}</button>
       <button type="button" className="aw-chief-dock" aria-label={prefs.docked ? t('undock') : t('dock')} title={prefs.docked ? t('undock') : t('dock')} aria-expanded={!prefs.docked} onPointerDown={prefs.docked ? event => beginDrag(event, 'vertical') : undefined} onClick={toggleDock}>{prefs.docked ? <AwStrokeIcon name="chev-r" /> : <AwStrokeIcon name="chev-l" />}</button>

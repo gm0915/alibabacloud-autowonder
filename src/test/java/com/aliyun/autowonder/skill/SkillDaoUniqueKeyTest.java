@@ -183,6 +183,27 @@ class SkillDaoUniqueKeyTest {
     }
 
     @Test
+    void count_soft_deleted_name_only_matches_legacy_placeholder_of_same_tenant_type_and_name() throws Exception {
+        // 历史数据：软删除行仍以原始名称占位
+        try (Connection c = DriverManager.getConnection(JDBC_URL, "sa", "");
+             Statement st = c.createStatement()) {
+            st.execute("INSERT INTO skill (tenant_id, type, name, is_deleted) "
+                    + "VALUES (" + TENANT + ", 'SKILL', 'legacy-skill', 1)");
+        }
+        SkillDO active = insertSkill("MCP", "active-name");
+        SkillDO tombstoned = insertSkill("SKILL", "tombstoned-name");
+        assertEquals(1, dao.softDelete(tombstoned.getId(), TENANT, 0, USER));
+
+        assertEquals(1, dao.countSoftDeletedName(TENANT, "SKILL", "legacy-skill"));
+        assertEquals(0, dao.countSoftDeletedName(TENANT, "MCP", "legacy-skill"));
+        assertEquals(0, dao.countSoftDeletedName(999L, "SKILL", "legacy-skill"));
+        assertEquals(0, dao.countSoftDeletedName(TENANT, "MCP", "active-name"));
+        assertEquals(0, dao.countSoftDeletedName(TENANT, "SKILL", "tombstoned-name"));
+        assertEquals(0, dao.countSoftDeletedName(TENANT, "SKILL", "missing"));
+        assertEquals("active-name", rawName(active.getId()));
+    }
+
+    @Test
     void release_soft_deleted_name_never_touches_active_rows() throws Exception {
         SkillDO active = insertSkill("SKILL", "in-use");
 
@@ -319,5 +340,91 @@ class SkillDaoUniqueKeyTest {
         assertEquals(keep.getId(), after.get(0).getId());
         // 软删除的记录（已被墓碑化改名）绝不出现在 list 结果里
         assertTrue(after.stream().noneMatch(s -> s.getId().equals(gone.getId())));
+    }
+
+
+    // ---- 展示字段持久化：独立于执行字段与包字段，双版本校验 ----
+
+    @Test
+    void displayUpdateLeavesExecutionFieldsIntact() throws Exception {
+        SkillDO skill = insertSkill("SKILL", "real-skill");
+        try (Connection c = DriverManager.getConnection(JDBC_URL, "sa", "");
+             Statement st = c.createStatement()) {
+            st.execute("UPDATE skill SET source_type='OSS_ZIP', description='pkg desc', "
+                    + "package_oss_ref='oss/ref', package_file_name='real-skill.zip', package_size=123, "
+                    + "package_md5='abc', version=3, modifier_id=9, "
+                    + "gmt_modified=TIMESTAMP '2026-12-01 10:00:00' WHERE id=" + skill.getId());
+        }
+        long modifiedBefore = dao.findById(skill.getId()).getGmtModified().getTime();
+
+        assertEquals(1, dao.updateDisplay(skill.getId(), TENANT, "中文展示名", "", 3, 0));
+
+        SkillDO updated = dao.findById(skill.getId());
+        assertEquals("中文展示名", updated.getDisplayName());
+        assertEquals("", updated.getDisplayDescription());
+        assertEquals(1, updated.getDisplayVersion());
+        // 技术字段、内容版本、包字段与审计字段保持不变
+        assertEquals("real-skill", updated.getName());
+        assertEquals("pkg desc", updated.getDescription());
+        assertEquals("OSS_ZIP", updated.getSourceType());
+        assertEquals("oss/ref", updated.getPackageOssRef());
+        assertEquals("real-skill.zip", updated.getPackageFileName());
+        assertEquals(123L, updated.getPackageSize());
+        assertEquals("abc", updated.getPackageMd5());
+        assertEquals(3, updated.getVersion());
+        assertEquals(9L, updated.getModifierId());
+        assertEquals(modifiedBefore, updated.getGmtModified().getTime());
+    }
+
+    @Test
+    void legacyRowDisplayColumnsAreNullAndVersionZero() {
+        SkillDO legacy = insertSkill("SKILL", "legacy-skill");
+
+        SkillDO loaded = dao.findById(legacy.getId());
+
+        assertNull(loaded.getDisplayName());
+        assertNull(loaded.getDisplayDescription());
+        assertEquals(0, loaded.getDisplayVersion());
+    }
+
+    @Test
+    void staleDisplayUpdateAffectsZeroRows() throws Exception {
+        SkillDO skill = insertSkill("SKILL", "guarded");
+        try (Connection c = DriverManager.getConnection(JDBC_URL, "sa", "");
+             Statement st = c.createStatement()) {
+            st.execute("UPDATE skill SET source_type='OSS_ZIP', version=3 WHERE id=" + skill.getId());
+        }
+
+        // 内容版本过期、展示版本过期、跨租户均不得写入
+        assertEquals(0, dao.updateDisplay(skill.getId(), TENANT, "name-a", "desc-a", 2, 0));
+        assertEquals(0, dao.updateDisplay(skill.getId(), TENANT, "name-a", "desc-a", 3, 1));
+        assertEquals(0, dao.updateDisplay(skill.getId(), 999L, "name-a", "desc-a", 3, 0));
+        // 类型与来源形式不在支持范围
+        SkillDO mcp = insertSkill("MCP", "mcp-skill");
+        assertEquals(0, dao.updateDisplay(mcp.getId(), TENANT, "name-a", "desc-a", 0, 0));
+        SkillDO manual = insertSkill("SKILL", "manual-skill");
+        assertEquals(0, dao.updateDisplay(manual.getId(), TENANT, "name-a", "desc-a", 0, 0));
+        // 软删除后不可写
+        SkillDO removed = insertSkill("SKILL", "removed-skill");
+        try (Connection c = DriverManager.getConnection(JDBC_URL, "sa", "");
+             Statement st = c.createStatement()) {
+            st.execute("UPDATE skill SET source_type='OSS_ZIP' WHERE id=" + removed.getId());
+        }
+        assertEquals(1, dao.softDelete(removed.getId(), TENANT, 0, USER));
+        assertEquals(0, dao.updateDisplay(removed.getId(), TENANT, "name-a", "desc-a", 1, 0));
+
+        // 原记录保持未改动
+        SkillDO untouched = dao.findById(skill.getId());
+        assertNull(untouched.getDisplayName());
+        assertNull(untouched.getDisplayDescription());
+        assertEquals(0, untouched.getDisplayVersion());
+
+        assertEquals(1, dao.updateDisplay(skill.getId(), TENANT, "name-a", "desc-a", 3, 0));
+        assertEquals(0, dao.updateDisplay(skill.getId(), TENANT, "name-b", "desc-b", 3, 0));
+        SkillDO updated = dao.findById(skill.getId());
+        assertEquals("name-a", updated.getDisplayName());
+        assertEquals("desc-a", updated.getDisplayDescription());
+        assertEquals(1, updated.getDisplayVersion());
+        assertEquals(3, updated.getVersion());
     }
 }

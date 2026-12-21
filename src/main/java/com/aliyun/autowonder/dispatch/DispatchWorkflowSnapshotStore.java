@@ -65,7 +65,18 @@ public class DispatchWorkflowSnapshotStore {
         if (intent != null) {
             if (!restarts.mayStart(dispatch.getTenantId(), dispatch.getWorkitemId(), dispatch.getIdempotencyKey())) throw superseded();
             dispatch.setAgentVersionId(intent.agentVersionId());
-            dispatch.setDeliverySourceDispatchId(intent.sourceDispatchId());
+            // The frozen source identifies the stopped round for auditing, while
+            // delivery inputs still belong to its last accepted predecessor.
+            DispatchDO source = intent.sourceDispatchId() == null ? null
+                    : dispatches.findById(intent.sourceDispatchId());
+            if (intent.sourceDispatchId() != null && (source == null
+                    || !Objects.equals(source.getId(), intent.sourceDispatchId())
+                    || !Objects.equals(source.getTenantId(), dispatch.getTenantId())
+                    || !Objects.equals(source.getWorkitemId(), dispatch.getWorkitemId())
+                    || source.executionSourceType() != ExecutionSourceType.WORKITEM
+                    || DispatchService.isInteractionDispatchValue(source))) throw unavailable();
+            dispatch.setDeliverySourceDispatchId(source == null ? null
+                    : DispatchService.effectiveDeliverySource(source));
             return intent;
         }
         if (dispatch.getResumeFromDispatchId() != null && isRecovery(dispatch)) {

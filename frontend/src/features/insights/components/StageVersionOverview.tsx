@@ -96,7 +96,7 @@ export function StageVersionOverview({ samples, snapshots, candidate, baseline, 
         })}
       </div>
     </>}
-    <Drawer open={!!detail} title={detail?.name} width={1100} onClose={() => setDetail(undefined)} destroyOnClose>
+    <Drawer rootClassName="stage-mobile-sheet" open={!!detail} title={detail?.name} width={1100} onClose={() => setDetail(undefined)} destroyOnClose>
       {detail && <StageDurationDetails samples={detail.rows} basis={basis} />}
     </Drawer>
   </section>;

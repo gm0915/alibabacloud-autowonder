@@ -188,9 +188,9 @@ class InteractionWaiterRecoveryMySqlTest {
                 firstEntered.countDown();
                 assertTrue(allowFirst.await(10, TimeUnit.SECONDS));
             }
-            return null;
-        }).when(fixture.workitemService).rebindForInteractionRework(
-                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+            return true;
+        }).when(fixture.workitemService).tryRebindForInteractionRework(
+                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
@@ -222,8 +222,8 @@ class InteractionWaiterRecoveryMySqlTest {
         fixture.service.reconcileWaitersForPredecessor(TENANT, PREDECESSOR);
 
         assertEquals(DispatchStatus.WAITING_FOR_PAUSE, fixture.status(WAITER));
-        verify(fixture.workitemService, never()).rebindForInteractionRework(
-                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+        verify(fixture.workitemService, never()).tryRebindForInteractionRework(
+                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
         verify(fixture.eventPublisher, never()).publishEvent(any());
     }
 
@@ -237,8 +237,8 @@ class InteractionWaiterRecoveryMySqlTest {
         fixture.registryReturns(Optional.of(snapshot(true, false, Set.of())));
         fixture.service.reconcileReleasedWaiters();
         assertEquals(DispatchStatus.WAITING_FOR_PAUSE, fixture.status(WAITER));
-        verify(fixture.workitemService, never()).rebindForInteractionRework(
-                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+        verify(fixture.workitemService, never()).tryRebindForInteractionRework(
+                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
     }
 
     @Test
@@ -251,8 +251,8 @@ class InteractionWaiterRecoveryMySqlTest {
         fixture.service.reconcileWaitersForPredecessor(TENANT, PREDECESSOR);
 
         assertEquals(DispatchStatus.WAITING_FOR_PAUSE, fixture.status(WAITER));
-        verify(fixture.workitemService, never()).rebindForInteractionRework(
-                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+        verify(fixture.workitemService, never()).tryRebindForInteractionRework(
+                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
     }
 
     @Test
@@ -266,8 +266,8 @@ class InteractionWaiterRecoveryMySqlTest {
 
         assertEquals(DispatchStatus.CANCELED, fixture.status(WAITER));
         assertEquals(DispatchFailureReason.COMMENT_REWORK, fixture.error(WAITER));
-        verify(fixture.workitemService, never()).rebindForInteractionRework(
-                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+        verify(fixture.workitemService, never()).tryRebindForInteractionRework(
+                anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
         verify(fixture.eventPublisher, never()).publishEvent(any());
     }
 
@@ -328,8 +328,8 @@ class InteractionWaiterRecoveryMySqlTest {
         fixture.insertWaiter(WAITER, "2026-10-13 07:52:20.419");
         fixture.registryReturns(snapshot(true, true, Set.of()));
         doThrow(new IllegalStateException("rebind failed"))
-                .when(fixture.workitemService).rebindForInteractionRework(
-                        anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
+                .when(fixture.workitemService).tryRebindForInteractionRework(
+                        anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
 
         assertThrows(IllegalStateException.class,
                 () -> fixture.service.reconcileWaitersForPredecessor(TENANT, PREDECESSOR));
@@ -368,6 +368,8 @@ class InteractionWaiterRecoveryMySqlTest {
             recovery.setRestartStore(new DeliveryRestartStore(jdbc));
             when(dispatchService.isInteractionDispatch(any(DispatchDO.class)))
                     .thenAnswer(invocation -> DispatchService.isInteractionDispatchValue(invocation.getArgument(0)));
+            when(workitemService.tryRebindForInteractionRework(
+                    anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong())).thenReturn(true);
             when(dispatchService.releaseInteractionRework(anyLong(), anyLong()))
                     .thenAnswer(invocation -> release(invocation.getArgument(0), invocation.getArgument(1)));
             when(dispatchService.cancelWaitingInteractionRework(anyLong(), anyLong()))

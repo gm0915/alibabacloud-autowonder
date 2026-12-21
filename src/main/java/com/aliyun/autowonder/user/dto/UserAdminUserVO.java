@@ -15,6 +15,10 @@ public class UserAdminUserVO {
     private Long id;
     /** 展示用用户名：已删除用户为删除前原名快照。 */
     private String username;
+    private String displayUsername;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.ALWAYS)
+    private String displayEmail;
+    private boolean enterpriseIdentity;
     private String nickname;
     /** 展示用邮箱：已删除用户为原邮箱快照，原值为空时保持 null。 */
     private String email;

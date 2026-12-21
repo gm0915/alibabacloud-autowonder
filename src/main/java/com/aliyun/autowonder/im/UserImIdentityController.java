@@ -55,4 +55,21 @@ public class UserImIdentityController {
                 ImProviderType.DINGTALK.getKey());
         return Result.ok(null);
     }
+
+    @PutMapping("/wecom")
+    public Result<UserImIdentityVO> updateWeCom(
+            @Valid @RequestBody UpdateUserImIdentityRequest request) {
+        return Result.ok(identityService.update(
+                AutoWonderContext.get().getUserId(),
+                ImProviderType.WECOM.getKey(),
+                request.getExternalUserId()));
+    }
+
+    @PostMapping("/wecom/test")
+    public Result<Void> testWeCom() {
+        identityService.sendTest(
+                AutoWonderContext.get().getUserId(),
+                ImProviderType.WECOM.getKey());
+        return Result.ok(null);
+    }
 }

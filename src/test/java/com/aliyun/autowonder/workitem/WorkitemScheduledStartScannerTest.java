@@ -108,6 +108,22 @@ class WorkitemScheduledStartScannerTest {
     }
 
     @Test
+    void revokedApprovalKeepsTheScheduleAndPublishesNoStartEvent() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(scanner, "executionApprovalGuard", guard);
+        when(guard.preflight(100L, 500L)).thenReturn(new com.aliyun.autowonder.approval.ApprovalService.ExecutionPreflight(
+                true, false, "APPROVAL_STALE", "discussion"));
+        WorkitemDO scheduled = scheduledWorkitem();
+        Date originalTime = scheduled.getScheduledStartAt();
+
+        scanner.dispatchDue(scheduled);
+
+        assertEquals(originalTime, scheduled.getScheduledStartAt());
+        verify(workitemDao, never()).fireScheduledStartAt(any(), any(), any());
+        verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
     void scanDueSkipsWorkitemWhenCasClearLosesRace() {
         WorkitemDO w = scheduledWorkitem();
         when(workitemDao.findScheduledDue(any(Date.class), anyInt())).thenReturn(List.of(w));
@@ -197,5 +213,19 @@ class WorkitemScheduledStartScannerTest {
 
         verify(workitemDao, never()).fireScheduledStartAt(anyLong(), anyLong(), anyInt());
         verify(eventPublisher, never()).publishEvent(any());
+    }
+
+    @Test
+    void lostLockResponsesNeverFireWithoutConfirmedOwnershipOrReplayWork() {
+        var timeout = new redis.clients.jedis.exceptions.JedisConnectionException(
+                new java.net.SocketTimeoutException());
+        when(redis.tryAcquireLock(anyString(), anyString(), anyLong())).thenThrow(timeout).thenReturn(true);
+        when(redis.releaseLock(anyString(), anyString())).thenThrow(timeout);
+        scanner.scan();
+        verify(workitemDao, never()).findScheduledDue(any(Date.class), anyInt());
+        verify(redis, never()).releaseLock(anyString(), anyString());
+        scanner.scan();
+        verify(workitemDao).findScheduledDue(any(Date.class), anyInt());
+        verify(redis).releaseLock(anyString(), anyString());
     }
 }

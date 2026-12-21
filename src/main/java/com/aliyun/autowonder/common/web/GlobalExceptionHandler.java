@@ -37,6 +37,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MultipartException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -187,6 +188,33 @@ public class GlobalExceptionHandler {
         return ResponseEntity.ok(result);
     }
 
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    public Result<Void> handleMaxUploadSize(
+            org.springframework.web.multipart.MaxUploadSizeExceededException ex) {
+        LOGGER.warn("multipart upload exceeded platform limit: {}", ex.getMessage());
+        boolean singleFile = hasCauseWithSimpleName(ex, "FileSizeLimitExceededException");
+        if (singleFile) {
+            return Result.failKeyed(ErrorCode.PARAM_INVALID.getCode(), "artifact.upload.file_too_large",
+                    new Object[]{100}, "单个文件超过平台上限 100MB", null);
+        }
+        return Result.failKeyed(ErrorCode.PARAM_INVALID.getCode(), "artifact.upload.request_too_large",
+                new Object[]{200}, "单次上传总大小超过平台上限 200MB，请分批上传", null);
+    }
+
+    private static boolean hasCauseWithSimpleName(Throwable failure, String simpleName) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current.getClass().getSimpleName().equals(simpleName)) {
+                return true;
+            }
+            if (current.getCause() == current) {
+                break;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public Result<Void> handleIllegalArg(IllegalArgumentException ex) {
         if (ex instanceof KeyedIllegalArgumentException keyed) {
@@ -234,6 +262,20 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
                 .body(Result.failKeyed(ErrorCode.PARAM_INVALID.getCode(), "request.method_not_supported",
                         new Object[]{ex.getMethod()}, ex.getMessage(), null));
+    }
+
+    /**
+     * A truncated or aborted multipart body is a client request failure. Keeping it
+     * out of the catch-all ERROR path prevents aborted uploads from being mistaken
+     * for unexpected server faults.
+     */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Result<Void>> handleMultipartAbort(
+            MultipartException ex, HttpServletRequest request) {
+        LOGGER.info("multipart request rejected uri={} requestId={} reason={}",
+                request == null ? null : request.getRequestURI(), MDC.get("requestId"), ex.getMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(Result.fail(ErrorCode.PARAM_INVALID));
     }
 
     @ExceptionHandler(DataIntegrityViolationException.class)

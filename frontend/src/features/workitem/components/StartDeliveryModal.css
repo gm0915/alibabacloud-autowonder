@@ -1,0 +1,47 @@
+.aw-start-delivery-content {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-top: 12px;
+}
+
+.aw-start-delivery-content .ant-alert {
+  align-items: flex-start;
+}
+
+.aw-start-delivery-content .ant-alert-content {
+  min-width: 0;
+}
+
+.aw-start-delivery-content .ant-alert-message,
+.aw-start-delivery-content .ant-alert-description {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.aw-start-delivery-saved-target .ant-alert-description {
+  margin-top: 12px;
+}
+
+.aw-start-delivery-saved-target .ant-btn {
+  max-width: 100%;
+  min-height: 32px;
+  height: auto;
+  white-space: normal;
+}
+
+.aw-start-delivery-content .ant-form-item:last-child {
+  margin-bottom: 0;
+}
+
+.aw-start-delivery-modal .ant-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.aw-start-delivery-modal .ant-modal-footer .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}

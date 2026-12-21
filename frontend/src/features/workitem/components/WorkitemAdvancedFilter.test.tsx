@@ -6,6 +6,8 @@ import dayjs from 'dayjs';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { i18n } from '@/shared/i18n';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
+import { displayModeStorageKey } from '@/shared/layout/displayMode';
 import { server } from '@/test/mocks/server';
 import { EMPTY_CREATED_TIME_RANGE, type CreatedTimeRangeDraft } from '../createdTimeFilter';
 import { TAG_CONDITION_LIMIT, type WorkitemTagConditionDraft } from '../tagConditionFilter';
@@ -78,6 +80,19 @@ function renderFilter(
       statusCategory={filters.statusCategory}
       onApply={onApply}
     />,
+  );
+  return onApply;
+}
+
+function renderMobileFilter(
+  applied: WorkitemAdvancedFilterState = EMPTY_ADVANCED_FILTER,
+  tag?: string,
+) {
+  const onApply = vi.fn();
+  renderWithProviders(
+    <DisplayModeProvider>
+      <WorkitemAdvancedFilter applied={applied} tag={tag} onApply={onApply} />
+    </DisplayModeProvider>,
   );
   return onApply;
 }
@@ -753,5 +768,48 @@ describe('WorkitemAdvancedFilter', () => {
 
     const applied = onApply.mock.calls[0][0] as WorkitemAdvancedFilterState;
     expect(applied.squadIds).toEqual([11]);
+  });
+
+  it('clears the applied mobile tag filter from its closable tag', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    localStorage.setItem(displayModeStorageKey(null), 'mobile');
+    try {
+      const onApply = renderMobileFilter({ ...EMPTY_ADVANCED_FILTER, creatorIds: [12] }, '前端');
+      expect(screen.getByText('前端')).toBeInTheDocument();
+
+      await userEvent.click(screen.getByLabelText(i18n.t('workitem:list.clearTag')));
+
+      expect(onApply).toHaveBeenCalledTimes(1);
+      const applied = onApply.mock.calls[0][0] as WorkitemAdvancedFilterDraft;
+      expect(applied.tag).toBeUndefined();
+      expect(applied.creatorIds).toEqual([12]);
+      expect(applied.workType).toBeUndefined();
+      expect(applied.statusCategory).toBeUndefined();
+    } finally {
+      agent.mockRestore();
+      localStorage.removeItem(displayModeStorageKey(null));
+      delete document.documentElement.dataset.uiLayout;
+    }
+  });
+
+  it('applies the tag typed into the mobile tag AutoComplete', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    localStorage.setItem(displayModeStorageKey(null), 'mobile');
+    try {
+      const onApply = renderMobileFilter();
+      const dialog = await openPanel();
+      const tagInput = within(dialog).getByRole('combobox', { name: '按标签筛选' });
+
+      await userEvent.type(tagInput, '前端');
+      await userEvent.click(within(dialog).getByRole('button', { name: '应用筛选' }));
+
+      expect(onApply).toHaveBeenCalledTimes(1);
+      const applied = onApply.mock.calls[0][0] as WorkitemAdvancedFilterDraft;
+      expect(applied.tag).toBe('前端');
+    } finally {
+      agent.mockRestore();
+      localStorage.removeItem(displayModeStorageKey(null));
+      delete document.documentElement.dataset.uiLayout;
+    }
   });
 });

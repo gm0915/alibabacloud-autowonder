@@ -118,7 +118,15 @@ public final class CopySourceSnapshot {
                                      String packageFileName, Long packageSize, String packageMd5) {
     }
 
-    public record EnvVarSnapshot(Long envVarId, String name, String description, String credentialRef) {
+    /**
+     * 环境变量复制快照。valueType 为 SECRET/PLAIN；PLAIN 只携带 plainValue，
+     * SECRET 只携带 credentialRef，两者互斥。四参构造保留给存量/私密快照（缺省 SECRET）。
+     */
+    public record EnvVarSnapshot(Long envVarId, String name, String description, String credentialRef,
+                                 String valueType, String plainValue) {
+        public EnvVarSnapshot(Long envVarId, String name, String description, String credentialRef) {
+            this(envVarId, name, description, credentialRef, null, null);
+        }
     }
 
     public record ExecutorSnapshot(Long executorId, Long agentId, String name, String clientKind,

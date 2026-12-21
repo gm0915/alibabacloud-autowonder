@@ -168,7 +168,7 @@ export function ElicitationField({
         />
         {field.rawSchema !== undefined ? (
           <details style={{ marginTop: 6 }}>
-            <summary style={{ cursor: 'pointer', fontSize: 12, color: 'var(--aw-text-3)' }}>{t('clarification.rawSchema')}</summary>
+            <summary style={{ cursor: 'pointer', fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)' }}>{t('clarification.rawSchema')}</summary>
             <pre data-testid={`elicitation-raw-schema-${field.name}`} className="aw-cl-pre" style={{ marginTop: 4 }}>
               {JSON.stringify(field.rawSchema, null, 2)}
             </pre>

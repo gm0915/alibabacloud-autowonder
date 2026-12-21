@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.im.ImChannelSettingsDao">
+    <select id="find" resultType="com.aliyun.autowonder.im.ImChannelSettingsDO">
+        SELECT provider, robot_mode, subscription_mode, version, explicit_saved,
+               gmt_create, gmt_modified
+        FROM platform_im_channel_settings
+        WHERE provider = #{provider}
+    </select>
+
+    <select id="findForUpdate" resultType="com.aliyun.autowonder.im.ImChannelSettingsDO">
+        SELECT provider, robot_mode, subscription_mode, version, explicit_saved,
+               gmt_create, gmt_modified
+        FROM platform_im_channel_settings
+        WHERE provider = #{provider}
+        FOR UPDATE
+    </select>
+
+    <insert id="insertIfAbsent">
+        INSERT IGNORE INTO platform_im_channel_settings
+            (provider, robot_mode, subscription_mode, version)
+        VALUES
+            (#{provider}, #{robotMode}, #{subscriptionMode}, 0)
+    </insert>
+
+    <update id="update">
+        UPDATE platform_im_channel_settings
+        SET robot_mode = #{robotMode},
+            subscription_mode = #{subscriptionMode},
+            explicit_saved = 1,
+            version = version + 1
+        WHERE provider = #{provider}
+    </update>
+
+    <update id="incrementVersion">
+        UPDATE platform_im_channel_settings
+        SET version = version + 1
+        WHERE provider = #{provider}
+    </update>
+</mapper>

@@ -5,7 +5,12 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,11 +49,67 @@ class AuditLogDaoMappingTest {
 
         assertTrue(search.contains("AS risk_level"));
         assertTrue(search.contains("<include refid=\"riskLevelCase\"/>"), "search must reuse the risk fragment");
-        assertTrue(condition.contains("<include refid=\"riskLevelCase\"/>"), "searchCondition must filter by the risk fragment");
+        assertTrue(condition.contains("al.action IN ('DELETE', 'FORCE_PUBLISH', 'ROLE_CHANGE')"),
+                "high risk filter must be an indexable action set");
+        assertTrue(condition.contains("al.action IN ('UPDATE', 'REJECT', 'RETRY')"),
+                "medium risk filter must be an indexable action set");
+        assertTrue(condition.contains("al.action NOT IN ('DELETE', 'FORCE_PUBLISH', 'ROLE_CHANGE', 'UPDATE', 'REJECT', 'RETRY')"),
+                "low risk filter must exclude every higher-risk action");
         assertTrue(condition.contains("COALESCE(JSON_UNQUOTE(JSON_EXTRACT"));
         assertTrue(condition.contains("'HUMAN'"));
         assertTrue(condition.contains("riskLevel"));
         assertFalse(condition.contains("LIKE '"));
+    }
+
+    @Test
+    void searchByCursorUsesKeysetOrderingWithoutOffset() throws IOException {
+        String cursor = sectionOf(auditXml(), "id=\"searchByCursor\"", "</select>");
+
+        assertTrue(cursor.contains("<include refid=\"searchCondition\"/>"));
+        assertTrue(cursor.contains("al.gmt_create &lt; #{cursorTime}"));
+        assertTrue(cursor.contains("al.gmt_create = #{cursorTime} AND al.id &lt; #{cursorId}"));
+        assertTrue(cursor.contains("ORDER BY al.gmt_create DESC, al.id DESC"));
+        assertTrue(cursor.contains("LIMIT #{limit}"));
+        assertFalse(cursor.contains("offset"));
+    }
+
+    @Test
+    void offsetSearchAlsoBreaksTiesById() throws IOException {
+        String search = sectionOf(auditXml(), "id=\"search\"", "</select>");
+        assertTrue(search.contains("ORDER BY al.gmt_create DESC, al.id DESC LIMIT #{offset}, #{limit}"));
+    }
+
+    @Test
+    void riskFilterActionSetsStayAlignedWithSharedRiskCase() throws IOException {
+        String xml = auditXml();
+        String caseFragment = sectionOf(xml, "id=\"riskLevelCase\"", "</sql>");
+        String condition = sectionOf(xml, "id=\"searchCondition\"", "</sql>");
+
+        String high = actionSetForRisk(caseFragment, "high");
+        String medium = actionSetForRisk(caseFragment, "medium");
+        List<String> filterSets = actionSets(condition);
+
+        assertEquals(3, filterSets.size(), "high/medium/low filters");
+        assertEquals(high, filterSets.get(0), "high filter must match the shared risk CASE");
+        assertEquals(medium, filterSets.get(1), "medium filter must match the shared risk CASE");
+        assertEquals(high + ", " + medium, filterSets.get(2),
+                "low filter must exclude exactly the high and medium actions");
+    }
+
+    private static String actionSetForRisk(String fragment, String risk) {
+        Matcher matcher = Pattern.compile("WHEN al\\.action IN \\(([^)]*)\\) THEN '" + risk + "'")
+                .matcher(fragment);
+        assertTrue(matcher.find(), risk);
+        return matcher.group(1);
+    }
+
+    private static List<String> actionSets(String condition) {
+        Matcher matcher = Pattern.compile("al\\.action (?:NOT )?IN \\(([^)]*)\\)").matcher(condition);
+        List<String> sets = new ArrayList<>();
+        while (matcher.find()) {
+            sets.add(matcher.group(1));
+        }
+        return sets;
     }
 
     private static String auditXml() throws IOException {

@@ -1,7 +1,7 @@
 .aw-roles-hint {
   color: var(--aw-text-3);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .aw-role-cell {
@@ -41,37 +41,39 @@
 
 .aw-role-name {
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
 }
 
 .aw-role-source {
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--aw-fs-micro);
+  line-height: calc(15px + var(--aw-line-boost));
 }
 
 .aw-role-perm-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
   gap: 4px;
 }
 
 .aw-role-chip-more {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   cursor: default;
 }
 
 .aw-role-members {
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-role-ops {
   display: flex;
+  justify-content: center;
   flex-wrap: nowrap;
   align-items: center;
   gap: 2px;
@@ -84,8 +86,8 @@
 .aw-roles-footer {
   margin-top: 10px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 /* ---- 角色弹窗 ---- */
@@ -112,8 +114,8 @@
   min-height: 0;
   margin-top: 4px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-role-notice {
@@ -123,8 +125,8 @@
 .aw-role-summary {
   margin-top: 12px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 /* ---- 权限矩阵（左侧分类导航） ---- */
@@ -155,15 +157,15 @@
   align-items: flex-start;
   justify-content: center;
   gap: 0;
-  min-height: 40px;
+  min-height: var(--aw-control-height-lg);
   padding: 5px 8px;
   border: 0;
   border-radius: var(--aw-r-ctrl);
   background: transparent;
   color: var(--aw-text-2);
   font: inherit;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-micro);
   text-align: left;
   cursor: pointer;
 }
@@ -182,9 +184,9 @@
 
 .aw-perm-nav-count {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 400;
-  line-height: 15px;
+  line-height: calc(15px + var(--aw-line-boost));
   white-space: nowrap;
 }
 
@@ -210,12 +212,12 @@
 
 .aw-perm-panel-title {
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
 }
 
 .aw-perm-panel-head .ant-checkbox-wrapper {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-2);
 }
 
@@ -245,16 +247,16 @@
 
 .aw-perm-name {
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
-  line-height: 17px;
+  line-height: calc(17px + var(--aw-line-boost));
 }
 
 .aw-perm-desc {
   margin-top: 1px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--aw-fs-micro);
+  line-height: calc(15px + var(--aw-line-boost));
 }
 
 .aw-perm-control {
@@ -281,8 +283,8 @@
 .aw-perm-hint {
   margin: 0;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--aw-fs-micro);
+  line-height: calc(15px + var(--aw-line-boost));
 }
 
 .aw-perm-panel > .aw-perm-hint:first-of-type {
@@ -319,3 +321,9 @@
     max-height: 280px;
   }
 }
+
+html[data-ui-layout='mobile'] .aw-role-modal .aw-role-form-row,
+html[data-ui-layout='mobile'] .aw-perm { grid-template-columns: minmax(0, 1fr); height: auto; }
+html[data-ui-layout='mobile'] .aw-perm-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-perm-nav button { flex-shrink: 0; min-height: 44px; }
+html[data-ui-layout='mobile'] .aw-perm-rows { max-height: none; }

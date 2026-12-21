@@ -7,7 +7,10 @@ import com.aliyun.autowonder.common.i18n.SystemMessages;
 import com.aliyun.autowonder.feature.PlatformFeatureSwitchService;
 import com.aliyun.autowonder.user.dto.RegisterRequest;
 import com.aliyun.autowonder.user.dto.RegisterResponse;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDO;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDao;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -51,6 +54,31 @@ class UserServiceRegisterTest {
                         && u.getPasswordHash() != null
                         && !"pw123456".equals(u.getPasswordHash())
                         && Integer.valueOf(UserAccountStates.STATUS_NORMAL).equals(u.getStatus())));
+    }
+
+    @Test
+    void registrationRecordsSelfRegistrationCreationEvidence() throws Exception {
+        UserDao dao = mock(UserDao.class);
+        when(dao.findByUsername("alice")).thenReturn(null);
+        doAnswer(inv -> { ((UserDO) inv.getArgument(0)).setId(11L); return null; })
+                .when(dao).insert(any());
+        UserCreationEvidenceDao evidenceDao = mock(UserCreationEvidenceDao.class);
+        UserService svc = newService(dao);
+        java.lang.reflect.Field field = UserService.class.getDeclaredField("userCreationEvidenceDao");
+        field.setAccessible(true);
+        field.set(svc, evidenceDao);
+
+        RegisterRequest req = new RegisterRequest();
+        req.setUsername("alice");
+        req.setPassword("pw123456");
+        req.setNickname("Alice");
+        svc.register(req);
+
+        ArgumentCaptor<UserCreationEvidenceDO> evidence = ArgumentCaptor.forClass(UserCreationEvidenceDO.class);
+        verify(evidenceDao).insert(evidence.capture());
+        assertEquals(11L, evidence.getValue().getUserId());
+        assertEquals("SELF_REGISTRATION", evidence.getValue().getCreationOrigin());
+        assertNull(evidence.getValue().getConnectionId());
     }
 
     @Test

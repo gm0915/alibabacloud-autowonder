@@ -25,6 +25,7 @@ class SdlcServiceTest {
     WorkitemDao workitemDao;
     AgentVersionDao agentVersionDao;
     AgentDao agentDao;
+    SdlcVersionService versionService;
     SdlcService service;
 
     @BeforeEach
@@ -35,8 +36,9 @@ class SdlcServiceTest {
         workitemDao = mock(WorkitemDao.class);
         agentVersionDao = mock(AgentVersionDao.class);
         agentDao = mock(AgentDao.class);
+        versionService = mock(SdlcVersionService.class);
         service = new SdlcService(sdlcDao, stepDao, statusNodeDao, workitemDao,
-                agentVersionDao, agentDao);
+                agentVersionDao, agentDao, versionService);
         // Existing content/VO fixtures are shared with the structural current-read variants.
         when(sdlcDao.findByIdForUpdate(anyLong(), anyLong()))
                 .thenAnswer(call -> sdlcDao.findById(call.getArgument(0)));
@@ -45,6 +47,57 @@ class SdlcServiceTest {
         when(stepDao.softDelete(anyLong(), anyLong(), anyLong(), anyInt(), anyLong())).thenReturn(1);
         when(stepDao.updateOrder(anyLong(), anyLong(), anyLong(), anyInt(), anyLong())).thenReturn(1);
 
+    }
+
+    @Test
+    void managedContentUpdatesRejectMissingGrantBeforeReadingOrRecordingVersions() {
+        var writes = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "managedWrites", writes);
+        var attributes = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        boolean active = org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(new org.springframework.mock.web.MockHttpServletRequest()));
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            writes.captureDaemon(99L, new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                    100L, 40L, 50L, 3L, "test-worker"));
+            assertThrows(SecurityException.class, () -> service.update(9L, new UpdateSdlcRequest(), 100L, 7L));
+            assertThrows(SecurityException.class, () -> service.updateStep(9L, 1L, new UpdateStepRequest(), 100L, 7L));
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(attributes);
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(active);
+        }
+        verifyNoInteractions(sdlcDao, stepDao, versionService);
+    }
+
+    @Test
+    void userContentUpdatesLockFlowBeforeRecordingVersionsWithManagedGuardInstalled() {
+        var writes = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "managedWrites", writes);
+        SdlcDO draft = sdlc(9L, "DRAFT");
+        draft.setTenantId(100L);
+        doReturn(draft).when(sdlcDao).findByIdForUpdate(9L, 100L);
+        when(sdlcDao.findById(9L)).thenReturn(draft);
+        when(sdlcDao.update(anyLong(), anyLong(), any(), any(), any(), any(), anyInt(), anyLong())).thenReturn(1);
+        UpdateSdlcRequest update = new UpdateSdlcRequest();
+        update.setName("renamed");
+        service.update(9L, update, 100L, 7L);
+        var infoOrder = inOrder(sdlcDao, versionService);
+        infoOrder.verify(sdlcDao).findByIdForUpdate(9L, 100L);
+        infoOrder.verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), anyString(), eq(100L), eq(7L));
+
+        clearInvocations(sdlcDao, versionService);
+        SdlcStepDO step = new SdlcStepDO();
+        step.setId(1L);
+        step.setSdlcId(9L);
+        step.setName("coding");
+        when(stepDao.findById(1L)).thenReturn(step);
+        UpdateStepRequest updateStep = new UpdateStepRequest();
+        updateStep.setName("coding-v2");
+        service.updateStep(9L, 1L, updateStep, 100L, 7L);
+        var stepOrder = inOrder(sdlcDao, versionService);
+        stepOrder.verify(sdlcDao).findByIdForUpdate(9L, 100L);
+        stepOrder.verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_STEP"), anyString(), eq(100L), eq(7L));
     }
 
     @Test
@@ -63,6 +116,54 @@ class SdlcServiceTest {
         assertEquals(1, normalized.getPageNum());
         assertEquals(100, normalized.getPageSize());
         assertEquals(20, service.listPage(100L, null, null, null, -1, 0).getPageSize());
+    }
+
+    @Test
+    void listWithDetailsBatchesStepsForTheWholePageAndKeepsTheSummaryLight() {
+        when(sdlcDao.list(null, null, 100L, null, 0, 20))
+                .thenReturn(List.of(sdlc(2L, "ENABLED"), sdlc(3L, "ENABLED")));
+        SdlcStepDO first = new SdlcStepDO();
+        first.setId(11L);
+        first.setSdlcId(2L);
+        first.setName("analysis");
+        first.setStepOrder(1);
+        SdlcStepDO second = new SdlcStepDO();
+        second.setId(12L);
+        second.setSdlcId(2L);
+        second.setName("coding");
+        second.setStepOrder(2);
+        SdlcStepDO third = new SdlcStepDO();
+        third.setId(13L);
+        third.setSdlcId(3L);
+        third.setName("review");
+        third.setStepOrder(1);
+        when(stepDao.listBySdlcIds(List.of(2L, 3L))).thenReturn(List.of(first, second, third));
+
+        List<SdlcVO> detailed = service.listWithDetails(100L, null, null, null, 1, 20);
+
+        assertEquals(2, detailed.size());
+        assertEquals(2, detailed.get(0).getSteps().size());
+        assertEquals("analysis", detailed.get(0).getSteps().get(0).getName());
+        assertEquals(2, detailed.get(0).getStepCount());
+        assertEquals(1, detailed.get(1).getSteps().size());
+        assertEquals("review", detailed.get(1).getSteps().get(0).getName());
+        assertEquals(1, detailed.get(1).getStepCount());
+        // One batch query for the whole page instead of one listBySdlc per flow.
+        verify(stepDao).listBySdlcIds(List.of(2L, 3L));
+        verify(stepDao, never()).listBySdlc(anyLong());
+
+        clearInvocations(stepDao);
+        List<SdlcVO> summary = service.list(100L, null, null, null, 1, 20);
+        assertNull(summary.get(0).getSteps());
+        verify(stepDao, never()).listBySdlcIds(anyList());
+    }
+
+    @Test
+    void listWithDetailsSkipsTheBatchQueryForAnEmptyPage() {
+        when(sdlcDao.list(null, null, 100L, null, 0, 20)).thenReturn(List.of());
+
+        assertTrue(service.listWithDetails(100L, null, null, null, 1, 20).isEmpty());
+        verify(stepDao, never()).listBySdlcIds(anyList());
     }
 
     private SdlcDO sdlc(long id, String status) {
@@ -113,6 +214,55 @@ class SdlcServiceTest {
     }
 
     @Test
+    void writeOperationsRecordTheirChangeType() {
+        SdlcDO draft = sdlc(9L, "DRAFT");
+        draft.setTenantId(100L);
+        when(sdlcDao.findById(9L)).thenReturn(draft);
+        when(sdlcDao.update(anyLong(), anyLong(), any(), any(), any(), any(), anyInt(), anyLong())).thenReturn(1);
+
+        CreateSdlcRequest create = new CreateSdlcRequest();
+        create.setName("Flow");
+        service.create(create, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("CREATE"), eq("创建流程"),
+                eq(100L), eq(7L));
+
+        UpdateSdlcRequest update = new UpdateSdlcRequest();
+        update.setName("renamed");
+        service.update(9L, update, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), anyString(),
+                eq(100L), eq(7L));
+
+        CreateStepRequest addStep = new CreateStepRequest();
+        addStep.setName("coding");
+        service.addStep(9L, addStep, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("ADD_STEP"),
+                contains("coding"), eq(100L), eq(7L));
+
+        SdlcStepDO step = new SdlcStepDO();
+        step.setId(1L);
+        step.setSdlcId(9L);
+        step.setStepOrder(1);
+        step.setName("coding");
+        when(stepDao.findById(1L)).thenReturn(step);
+        UpdateStepRequest updateStep = new UpdateStepRequest();
+        updateStep.setName("coding-v2");
+        service.updateStep(9L, 1L, updateStep, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_STEP"),
+                contains("coding-v2"), eq(100L), eq(7L));
+
+        when(stepDao.listBySdlcForUpdate(9L, 100L)).thenReturn(List.of(step));
+        service.deleteStep(9L, 1L, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("DELETE_STEP"),
+                contains("coding"), eq(100L), eq(7L));
+
+        ReorderRequest reorder = new ReorderRequest();
+        reorder.setStepIds(List.of(1L));
+        service.reorderSteps(9L, reorder, 100L, 7L);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("REORDER_STEPS"),
+                eq("调整步骤顺序"), eq(100L), eq(7L));
+    }
+
+    @Test
     void get_returns_vo_with_steps() {
         SdlcDO s = sdlc(9L, "DRAFT");
         when(sdlcDao.findById(9L)).thenReturn(s);
@@ -130,6 +280,130 @@ class SdlcServiceTest {
         assertEquals("coding", vo.getSteps().get(0).getName());
         // 详情接口带 steps 明细，stepCount 必须与之等长，两个页面口径一致
         assertEquals(1, vo.getStepCount());
+    }
+
+    @Test
+    void update_recordsVersionWithTruncatedFieldSummary() {
+        SdlcDO s = sdlc(9L, "DRAFT");
+        s.setTenantId(100L);
+        s.setDescription("desc");
+        s.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(sdlcDao.update(eq(9L), eq(100L), eq("new"), eq("new desc"), eq("TASK"), eq(true), eq(0), eq(7L)))
+                .thenReturn(1);
+        UpdateSdlcRequest req = new UpdateSdlcRequest();
+        req.setName("new");
+        req.setDescription("new desc");
+        req.setWorkType("TASK");
+        req.setStageTimingEnabled(true);
+
+        service.update(9L, req, 100L, 7L);
+
+        verify(versionService).ensureBaseline(eq(s), anyList(), eq(100L), eq(7L));
+        org.mockito.ArgumentCaptor<String> summary = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), summary.capture(),
+                eq(100L), eq(7L));
+        // 一次改 4 个字段时摘要最多列 3 个
+        assertEquals("更新流程信息：流程名称、描述、工单类型", summary.getValue());
+    }
+
+    @Test
+    void update_withoutFieldChanges_recordsNoVersionAndNoBaseline() {
+        SdlcDO s = sdlc(9L, "DRAFT");
+        s.setTenantId(100L);
+        s.setDescription("desc");
+        s.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(sdlcDao.update(eq(9L), eq(100L), eq("flow"), eq("desc"), eq("REQ"), isNull(), eq(0), eq(7L)))
+                .thenReturn(1);
+        UpdateSdlcRequest req = new UpdateSdlcRequest();
+
+        service.update(9L, req, 100L, 7L);
+
+        // 提交与当前完全相同的配置：不补 BASELINE、不产生变更版本（AC-07）
+        verify(versionService, never()).ensureBaseline(any(SdlcDO.class), anyList(), anyLong(), anyLong());
+        verify(versionService, never()).record(any(SdlcDO.class), anyList(), anyString(), anyString(),
+                anyLong(), anyLong());
+    }
+
+    @Test
+    void update_descriptionOnlyChangeStillRecordsVersion() {
+        SdlcDO s = sdlc(9L, "DRAFT");
+        s.setTenantId(100L);
+        s.setDescription("desc");
+        s.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(sdlcDao.update(eq(9L), eq(100L), eq("flow"), eq("new desc"), eq("REQ"), isNull(), eq(0), eq(7L)))
+                .thenReturn(1);
+        UpdateSdlcRequest req = new UpdateSdlcRequest();
+        req.setDescription("new desc");
+
+        service.update(9L, req, 100L, 7L);
+
+        org.mockito.ArgumentCaptor<String> summary = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), summary.capture(),
+                eq(100L), eq(7L));
+        assertEquals("更新流程信息：描述", summary.getValue());
+    }
+
+    @Test
+    void update_workTypeOnlyChangeStillRecordsVersion() {
+        SdlcDO s = sdlc(9L, "DRAFT");
+        s.setTenantId(100L);
+        s.setDescription("desc");
+        s.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(sdlcDao.update(eq(9L), eq(100L), eq("flow"), eq("desc"), eq("TASK"), isNull(), eq(0), eq(7L)))
+                .thenReturn(1);
+        UpdateSdlcRequest req = new UpdateSdlcRequest();
+        req.setWorkType("TASK");
+
+        service.update(9L, req, 100L, 7L);
+
+        org.mockito.ArgumentCaptor<String> summary = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), summary.capture(),
+                eq(100L), eq(7L));
+        assertEquals("更新流程信息：工单类型", summary.getValue());
+    }
+
+    @Test
+    void update_stageTimingOnlyChangeStillRecordsVersion() {
+        SdlcDO s = sdlc(9L, "DRAFT");
+        s.setTenantId(100L);
+        s.setDescription("desc");
+        s.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(sdlcDao.update(eq(9L), eq(100L), eq("flow"), eq("desc"), eq("REQ"), eq(true), eq(0), eq(7L)))
+                .thenReturn(1);
+        UpdateSdlcRequest req = new UpdateSdlcRequest();
+        req.setStageTimingEnabled(true);
+
+        service.update(9L, req, 100L, 7L);
+
+        org.mockito.ArgumentCaptor<String> summary = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("UPDATE_INFO"), summary.capture(),
+                eq(100L), eq(7L));
+        assertEquals("更新流程信息：阶段耗时", summary.getValue());
+    }
+
+    @Test
+    void get_fills_contentVersionNo_fromLatestVersion() {
+        SdlcDO s = sdlc(9L, "ENABLED");
+        s.setTenantId(100L);
+        when(sdlcDao.findById(9L)).thenReturn(s);
+        when(versionService.latestVersionNo(9L, 100L)).thenReturn(4);
+
+        SdlcVO vo = service.get(9L);
+
+        assertEquals(4, vo.getContentVersionNo());
+    }
+
+    @Test
+    void get_skips_contentVersionLookupWithoutTenant() {
+        when(sdlcDao.findById(9L)).thenReturn(sdlc(9L, "DRAFT"));
+
+        assertNull(service.get(9L).getContentVersionNo());
+        verify(versionService, never()).latestVersionNo(anyLong(), anyLong());
     }
 
     @Test
@@ -869,6 +1143,9 @@ class SdlcServiceTest {
 
         SdlcVO vo = service.enable(9L, null, 100L, 7L);
         verify(sdlcDao).updateStatus(9L, 100L, "ENABLED", 1L, 0, 7L);
+        // 启用状态同样纳入版本记录，便于回滚到启用前的草稿配置
+        verify(versionService).ensureBaseline(any(SdlcDO.class), anyList(), eq(100L), eq(7L));
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("ENABLE"), eq("启用流程"), eq(100L), eq(7L));
     }
 
     @Test
@@ -886,6 +1163,8 @@ class SdlcServiceTest {
         when(sdlcDao.updateStatus(eq(9L), eq(100L), eq("DISABLED"), isNull(), eq(0), eq(7L))).thenReturn(1);
         service.disable(9L, 100L, 7L);
         verify(sdlcDao).updateStatus(9L, 100L, "DISABLED", null, 0, 7L);
+        // 停用状态同样纳入版本记录
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("DISABLE"), eq("停用流程"), eq(100L), eq(7L));
     }
 
     @Test
@@ -1312,6 +1591,223 @@ class SdlcServiceTest {
         assertEquals("没有可用的步骤序号。", com.aliyun.autowonder.common.i18n.SystemMessages.render(
                 error.getMessageKey(), error.getMessageArgs(), error.getMessage(), java.util.Locale.SIMPLIFIED_CHINESE));
         assertEquals("没有可用的步骤序号。", error.getLocalizedMessage());
+    }
+
+    @Test
+    void enable_recordsSnapshotWithEnabledStatus() {
+        SdlcDO draft = sdlc(9L, "DRAFT");
+        draft.setTenantId(100L);
+        when(sdlcDao.findById(9L)).thenReturn(draft);
+        SdlcStepDO only = new SdlcStepDO();
+        only.setId(1L); only.setSdlcId(9L); only.setStepOrder(1); only.setName("coding");
+        when(stepDao.listBySdlc(9L)).thenReturn(List.of(only));
+        when(sdlcDao.updateStatus(eq(9L), eq(100L), eq("ENABLED"), eq(1L), eq(0), eq(7L))).thenReturn(1);
+        SdlcDO enabled = sdlc(9L, "ENABLED");
+        when(sdlcDao.findById(9L)).thenReturn(draft).thenReturn(enabled);
+
+        service.enable(9L, null, 100L, 7L);
+
+        org.mockito.ArgumentCaptor<SdlcDO> captured = org.mockito.ArgumentCaptor.forClass(SdlcDO.class);
+        verify(versionService).record(captured.capture(), anyList(), eq("ENABLE"), eq("启用流程"), eq(100L), eq(7L));
+        assertEquals("ENABLED", captured.getValue().getStatus());
+        assertEquals(Long.valueOf(1L), captured.getValue().getEntryStepId());
+    }
+
+    @Test
+    void importSdlcCreatesDraftWithValidatedStepsAndRecordsCreateVersion() {
+        ImportSdlcRequest req = importEnvelope();
+        SdlcConfigurationSnapshot configuration = new SdlcConfigurationSnapshot();
+        configuration.setName("  Imported Flow  ");
+        configuration.setDescription("desc");
+        configuration.setWorkType("TASK");
+        configuration.setStageTimingEnabled(true);
+        configuration.setStatus("ENABLED");
+        configuration.setSteps(new java.util.ArrayList<>(List.of(
+                importStep(2, "verify", "[\"done\"]", "{\"evidenceRequired\":true}"),
+                importStep(1, "code", null, "  "))));
+        req.setConfiguration(configuration);
+        doAnswer(call -> {
+            SdlcDO inserted = call.getArgument(0);
+            inserted.setId(55L);
+            return null;
+        }).when(sdlcDao).insert(any(SdlcDO.class));
+        List<SdlcStepDO> insertedSteps = new java.util.ArrayList<>();
+        doAnswer(call -> {
+            SdlcStepDO step = call.getArgument(0);
+            step.setId(900L + insertedSteps.size());
+            insertedSteps.add(step);
+            return null;
+        }).when(stepDao).insert(any(SdlcStepDO.class));
+        when(stepDao.listBySdlc(55L)).thenAnswer(call -> insertedSteps);
+        SdlcDO imported = new SdlcDO();
+        imported.setId(55L);
+        imported.setName("Imported Flow");
+        imported.setStatus("DRAFT");
+        when(sdlcDao.findById(55L)).thenReturn(imported);
+
+        SdlcVO vo = service.importSdlc(req, 100L, 7L);
+
+        assertEquals("Imported Flow", vo.getName());
+        assertEquals(2, insertedSteps.size());
+        assertEquals(1, insertedSteps.get(0).getStepOrder());
+        assertEquals("code", insertedSteps.get(0).getName());
+        assertNull(insertedSteps.get(0).getChecklistJson(), "空白 JSON 输入归一化为 null");
+        assertEquals(2, insertedSteps.get(1).getStepOrder());
+        assertEquals("[\"done\"]", insertedSteps.get(1).getChecklistJson());
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("CREATE"), eq("导入流程"), eq(100L), eq(7L));
+    }
+
+    @Test
+    void importSdlcRejectsMissingConfigurationBlankNameAndBlankStepName() {
+        BizException missing = assertThrows(BizException.class,
+                () -> service.importSdlc(new ImportSdlcRequest(), 100L, 7L));
+        assertEquals("10001", missing.getCode());
+
+        ImportSdlcRequest blankName = importEnvelope();
+        blankName.setConfiguration(new SdlcConfigurationSnapshot());
+        assertEquals("16002", assertThrows(BizException.class,
+                () -> service.importSdlc(blankName, 100L, 7L)).getCode());
+
+        ImportSdlcRequest blankStep = importEnvelope();
+        SdlcConfigurationSnapshot configuration = new SdlcConfigurationSnapshot();
+        configuration.setName("flow");
+        configuration.setSteps(new java.util.ArrayList<>(List.of(importStep(1, "  ", null, null))));
+        blankStep.setConfiguration(configuration);
+        BizException error = assertThrows(BizException.class,
+                () -> service.importSdlc(blankStep, 100L, 7L));
+        assertEquals("10001", error.getCode());
+        assertTrue(error.getMessage().contains("1"));
+        verify(sdlcDao, never()).insert(any(SdlcDO.class));
+    }
+
+    @Test
+    void exportConfigurationReturnsPortableSnapshotAndRejectsForeignTenant() {
+        SdlcDO own = sdlc(9L, "ENABLED");
+        own.setTenantId(100L);
+        own.setDescription("desc");
+        own.setWorkType("REQ");
+        when(sdlcDao.findById(9L)).thenReturn(own);
+        SdlcStepDO step = new SdlcStepDO();
+        step.setId(1L); step.setSdlcId(9L); step.setStepOrder(1); step.setName("coding");
+        when(stepDao.listBySdlc(9L)).thenReturn(List.of(step));
+
+        SdlcExportVO export = service.exportConfiguration(9L, 100L);
+
+        assertEquals(SdlcExportVO.FORMAT, export.getFormat());
+        assertEquals(1, export.getFormatVersion());
+        assertEquals("flow", export.getConfiguration().getName());
+        assertEquals(1, export.getConfiguration().getSteps().size());
+        assertEquals("coding", export.getConfiguration().getSteps().get(0).getName());
+
+        own.setTenantId(999L);
+        assertEquals("16001", assertThrows(BizException.class,
+                () -> service.exportConfiguration(9L, 100L)).getCode());
+    }
+
+    @Test
+    void exportRejectsUnknownFlowAndFlowWithoutTenant() {
+        when(sdlcDao.findById(77L)).thenReturn(null);
+        assertEquals("16001", assertThrows(BizException.class,
+                () -> service.exportConfiguration(77L, 100L)).getCode());
+
+        SdlcDO tenantless = sdlc(9L, "ENABLED");
+        tenantless.setTenantId(null);
+        when(sdlcDao.findById(9L)).thenReturn(tenantless);
+        assertEquals("16001", assertThrows(BizException.class,
+                () -> service.exportConfiguration(9L, 100L)).getCode());
+    }
+
+    @Test
+    void importRejectsNullRequestNullNameAndNullStepName() {
+        assertEquals("10001", assertThrows(BizException.class,
+                () -> service.importSdlc(null, 100L, 7L)).getCode());
+
+        ImportSdlcRequest nullName = importEnvelope();
+        SdlcConfigurationSnapshot noName = new SdlcConfigurationSnapshot();
+        nullName.setConfiguration(noName);
+        assertEquals("16002", assertThrows(BizException.class,
+                () -> service.importSdlc(nullName, 100L, 7L)).getCode());
+
+        ImportSdlcRequest nullStepName = importEnvelope();
+        SdlcConfigurationSnapshot configuration = new SdlcConfigurationSnapshot();
+        configuration.setName("flow");
+        configuration.setSteps(new java.util.ArrayList<>(List.of(importStep(1, null, null, null))));
+        nullStepName.setConfiguration(configuration);
+        assertEquals("10001", assertThrows(BizException.class,
+                () -> service.importSdlc(nullStepName, 100L, 7L)).getCode());
+        verify(sdlcDao, never()).insert(any(SdlcDO.class));
+    }
+
+    @Test
+    void importRunsThroughTheManagedWriteGuardWhenInstalled() {
+        com.aliyun.autowonder.dispatch.ManagedWriteGuard writes =
+                new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "managedWrites", writes);
+        ImportSdlcRequest req = importEnvelope();
+        SdlcConfigurationSnapshot configuration = new SdlcConfigurationSnapshot();
+        configuration.setName("guarded");
+        req.setConfiguration(configuration);
+        doAnswer(call -> {
+            SdlcDO inserted = call.getArgument(0);
+            inserted.setId(66L);
+            return null;
+        }).when(sdlcDao).insert(any(SdlcDO.class));
+        SdlcDO created = new SdlcDO();
+        created.setId(66L);
+        created.setName("guarded");
+        when(sdlcDao.findById(66L)).thenReturn(created);
+
+        service.importSdlc(req, 100L, 7L);
+
+        verify(sdlcDao).insert(any(SdlcDO.class));
+        verify(versionService).record(any(SdlcDO.class), anyList(), eq("CREATE"), eq("导入流程"), eq(100L), eq(7L));
+    }
+
+    @Test
+    void importRejectsUnknownEnvelopeFormat() {
+        SdlcConfigurationSnapshot configuration = new SdlcConfigurationSnapshot();
+        configuration.setName("flow");
+
+        ImportSdlcRequest wrongFormat = importEnvelope();
+        wrongFormat.setConfiguration(configuration);
+        wrongFormat.setFormat("autowonder.sdlc.backup");
+        BizException formatError = assertThrows(BizException.class,
+                () -> service.importSdlc(wrongFormat, 100L, 7L));
+        assertEquals("10001", formatError.getCode());
+        assertEquals("sdlc.import.format_unsupported", formatError.getMessageKey());
+
+        ImportSdlcRequest wrongVersion = importEnvelope();
+        wrongVersion.setConfiguration(configuration);
+        wrongVersion.setFormatVersion(2);
+        assertEquals("10001", assertThrows(BizException.class,
+                () -> service.importSdlc(wrongVersion, 100L, 7L)).getCode());
+
+        ImportSdlcRequest missingVersion = importEnvelope();
+        missingVersion.setConfiguration(configuration);
+        missingVersion.setFormatVersion(null);
+        assertEquals("10001", assertThrows(BizException.class,
+                () -> service.importSdlc(missingVersion, 100L, 7L)).getCode());
+
+        verify(sdlcDao, never()).insert(any(SdlcDO.class));
+    }
+
+    private ImportSdlcRequest importEnvelope() {
+        ImportSdlcRequest req = new ImportSdlcRequest();
+        req.setFormat(SdlcExportVO.FORMAT);
+        req.setFormatVersion(SdlcExportVO.FORMAT_VERSION);
+        return req;
+    }
+
+    private SdlcConfigurationSnapshot.Step importStep(int order, String name, String checklist, String gatePolicy) {
+        SdlcConfigurationSnapshot.Step step = new SdlcConfigurationSnapshot.Step();
+        step.setStepOrder(order);
+        step.setName(name);
+        step.setKind("analysis");
+        step.setInstructionMd("do " + name);
+        step.setChecklistJson(checklist);
+        step.setGatePolicyJson(gatePolicy);
+        step.setRequired(Boolean.TRUE);
+        return step;
     }
 
 }

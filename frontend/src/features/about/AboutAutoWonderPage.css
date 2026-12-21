@@ -47,7 +47,7 @@
   display: block;
   margin-bottom: 12px;
   color: var(--aw-muted);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 .about-aw-version-number {
   display: block;
@@ -112,7 +112,7 @@
   padding: 2px 14px;
   background: var(--aw-panel);
   color: var(--aw-muted);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   letter-spacing: .12em;
 }
 @keyframes about-aw-delivery-travel { from { stroke-dashoffset: 100; } to { stroke-dashoffset: 0; } }
@@ -128,9 +128,21 @@
   .about-aw-delivery { aspect-ratio: auto; padding-bottom: 24px; }
   .about-aw-delivery-lines { display: none; }
   .about-aw-delivery-steps { position: static; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 0; }
-  .about-aw-delivery-label { position: static; margin-top: 8px; font-size: 11px; }
+  .about-aw-delivery-label { position: static; margin-top: 8px; font-size: var(--aw-fs-micro); }
   .about-aw-delivery figcaption { top: auto; bottom: 0; transform: translateX(-50%); }
 }
 @media (prefers-reduced-motion: reduce) {
   .about-aw-delivery-flow { animation: none; stroke-dasharray: none; opacity: .25; }
 }
+
+html[data-ui-layout='mobile'] .about-aw-page { padding: 0; height: auto; justify-content: flex-start; gap: 16px; overflow-wrap: anywhere; }
+.about-aw-support { display: flex; align-items: center; min-height: 48px; gap: 10px; border-top: 1px solid var(--aw-border); color: var(--aw-text); }
+.about-aw-support svg:last-child { margin-inline-start: auto; }
+html[data-ui-layout='mobile'] .about-aw-header { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+html[data-ui-layout='mobile'] .about-aw-intro { padding-right: 0; }
+html[data-ui-layout='mobile'] .about-aw-version { padding: 20px 0 0; border-left: 0; border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .about-aw-delivery { aspect-ratio: auto; padding-bottom: 24px; }
+html[data-ui-layout='mobile'] .about-aw-delivery-lines { display: none; }
+html[data-ui-layout='mobile'] .about-aw-delivery-steps { position: static; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 32px 0; }
+html[data-ui-layout='mobile'] .about-aw-delivery-label { position: static; margin-top: 8px; }
+html[data-ui-layout='mobile'] .about-aw-delivery figcaption { top: auto; bottom: 0; transform: translateX(-50%); }

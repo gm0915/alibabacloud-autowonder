@@ -1,3 +1,5 @@
+import { MobileSettingsSections } from './MobileSettingsSections';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useTranslation } from 'react-i18next';
 import { formatNumber } from '@/shared/i18n/format';
 import { PageHead } from '@/shared/ui/PageHead';
@@ -8,15 +10,21 @@ import { TimeCell } from '@/shared/ui/TimeCell';
 import { humanAvatarColor } from '@/shared/ui/AiIdentity';
 import { useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Avatar,
+  Drawer,
+  Descriptions,
   Button,
+  Input,
   Popconfirm,
-  Select,
   Space,
   Tabs,
-  Tooltip} from 'antd';
+  Tooltip } from 'antd';
+import { CloseCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
+import { EmptyState } from '@/shared/ui/EmptyState';
 import { Table } from '@/shared/theme/ThemedTable';
 import type { ColumnsType } from 'antd/es/table';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
@@ -25,6 +33,7 @@ import {
   useAddMember,
   useCurrentMembership,
   useMembers,
+  useAccessRequests,
   useRemoveMember,
   useTransferOwner,
   useUpdateMemberRole,
@@ -60,6 +69,7 @@ export function resolveMembersTab(tabParam: string | null): string {
 export function MembersPage() {
   useTranslation('shared');
   const { t } = useTranslation('settings');
+  const { isMobile } = useDisplayMode();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = resolveMembersTab(searchParams.get('tab'));
   const accessCommand = useAccessCommand();
@@ -67,6 +77,7 @@ export function MembersPage() {
   const { data: roles = [] } = useWorkspaceRoles();
   const { data: membership } = useCurrentMembership();
   const isAdmin = membership?.accessLevel === 'ADMIN';
+  const { data: pending } = useAccessRequests('PENDING', isMobile && isAdmin);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const addMemberMutation = useAddMember();
   const removeMemberMutation = useRemoveMember();
@@ -75,9 +86,12 @@ export function MembersPage() {
   const transferOwnerMutation = useTransferOwner();
 
   const [roleFilter, setRoleFilter] = useState<number | 'ALL'>('ALL');
+  const [memberKeyword, setMemberKeyword] = useState('');
   const [memberPage, setMemberPage] = useState(1);
   const [memberPageSize, setMemberPageSize] = usePageSizePreference(
     'autowonder.members.pageSize', [10, 20, 50, 100], 10);
+  const [detailsId, setDetailsId] = useState<number>();
+  const selected = members.find(member => member.userId === detailsId);
   const [editTarget, setEditTarget] = useState<MemberVO | null>(null);
   const [removeConfirmUserId, setRemoveConfirmUserId] = useState<number>();
   const [ownerTransferOpen, setOwnerTransferOpen] = useState(false);
@@ -94,9 +108,15 @@ export function MembersPage() {
     );
   };
 
-  const filteredMembers = roleFilter === 'ALL'
-    ? members
-    : members.filter((member) => member.roleId === roleFilter);
+  const normalizedKeyword = memberKeyword.trim().toLowerCase();
+  const isSearching = normalizedKeyword.length > 0;
+  const filteredMembers = members.filter((member) => {
+    if (roleFilter !== 'ALL' && member.roleId !== roleFilter) return false;
+    if (!normalizedKeyword) return true;
+    return [member.nickname, member.username, member.email].some(
+      (value) => Boolean(value) && value.toLowerCase().includes(normalizedKeyword),
+    );
+  });
 
   const handleAddMember = (userId: number, roleId?: number) => {
     accessCommand('ADMIN', t('addMember'), () => {
@@ -142,12 +162,58 @@ export function MembersPage() {
     });
   };
 
+  const memberActions = (member: MemberVO) => (
+    <Space size={6}>
+      {adminOnlyTip(
+        <Button
+          type="text"
+          size="small"
+          className="aw-op-btn"
+          title={t('editMember')}
+          aria-label={t('editMember')}
+          disabled={!isAdmin}
+          icon={<AwStrokeIcon name="edit" />}
+          onClick={() => accessCommand('ADMIN', t('editMember'), () => { setDetailsId(undefined); setEditTarget(member); })}
+        />,
+      )}
+      {!member.owner && adminOnlyTip(
+        <Popconfirm
+          title={t('removeConfirm')}
+          open={removeConfirmUserId === member.userId}
+          onOpenChange={(open) => {
+            if (!open) {
+              setRemoveConfirmUserId(undefined);
+              return;
+            }
+            accessCommand('ADMIN', t('removeMember'), () => setRemoveConfirmUserId(member.userId));
+          }}
+          onConfirm={() => accessCommand('ADMIN', t('removeMember'), () =>
+            removeMemberMutation.mutate(member.userId, {
+              onSettled: () => setRemoveConfirmUserId(undefined),
+            }))}
+        >
+          <Button
+            type="text"
+            size="small"
+            className="aw-op-btn aw-op-btn--del"
+            title={t('removeMember')}
+            aria-label={t('removeMember')}
+            disabled={!isAdmin}
+            icon={<AwStrokeIcon name="trash" />}
+          />
+        </Popconfirm>,
+      )}
+    </Space>
+  );
+
   const columns: ColumnsType<MemberVO> = [
     {
       title: t('user'),
+      width: '30%',
       key: 'user',
       render: (_, member) => {
         const displayName = member.nickname || member.username;
+        if (isMobile) return <button className="aw-settings-name" onClick={() => setDetailsId(member.userId)}>{displayName}</button>;
         return (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Avatar
@@ -159,7 +225,7 @@ export function MembersPage() {
             </Avatar>
             <div style={{ minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontWeight: 600 }}>{displayName}</span>
+                <EllipsisText tooltip={displayName} style={{ fontWeight: 600 }}>{displayName}</EllipsisText>
                 {member.owner && (
                   <Tooltip title={t('workspaceOwner')}>
                     <span
@@ -176,7 +242,7 @@ export function MembersPage() {
                   </Tooltip>
                 )}
               </div>
-              <div style={{ fontSize: 11, color: 'var(--aw-text-3)' }}>{member.email || MISSING}</div>
+              <EllipsisText tooltip={member.email || MISSING} style={{ fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)' }}>{member.email || MISSING}</EllipsisText>
             </div>
           </div>
         );
@@ -184,11 +250,13 @@ export function MembersPage() {
     },
     {
       title: t('role'),
-      key: 'role',
-      width: 110,
+      align: 'center',
+      key: 'mobileStatus',
+      width: '16%',
       render: (_, member) => (
         <StatusTag
           size="sm"
+          style={isMobile ? { height: 'auto', whiteSpace: 'normal' } : undefined}
           label={workspaceRoleLabel({ id: member.roleId, code: member.roleCode, name: member.roleName })}
           colorKey={ROLE_TAG_COLOR[member.accessLevel] ?? 'plain'}
           dot={member.accessLevel === 'ADMIN'}
@@ -197,9 +265,11 @@ export function MembersPage() {
     },
     {
       title: t('tags'),
-      dataIndex: 'identityTags',
-      width: 220,
-      render: (tags: string[]) => (
+      dataIndex: 'identityTags', className: 'aw-mobile-meta',
+      width: '24%',
+      render: (tags: string[], member) => isMobile
+        ? [member.owner ? t('workspaceOwner') : '', ...tags].filter(Boolean).join(t('listSeparator')) || member.email
+        : (
         <Space size={4} wrap>
           {tags.length
             ? tags.map((tag) => <StatusTag key={tag} size="sm" label={tag} colorKey="gray" />)
@@ -209,57 +279,18 @@ export function MembersPage() {
     },
     {
       title: t('joinedAt'),
-      dataIndex: 'joinedAt',
-      width: 150,
+      align: 'center',
+      dataIndex: 'joinedAt', hidden: isMobile,
+      width: '17%',
       render: (value: string) => <TimeCell value={value} />,
     },
     {
       title: t('actions'),
+      align: 'center',
       key: 'action',
-      width: 104,
-      render: (_, member) => (
-        <Space size={6}>
-          {adminOnlyTip(
-            <Button
-              type="text"
-              size="small"
-              className="aw-op-btn"
-              title={t('editMember')}
-              aria-label={t('editMember')}
-              disabled={!isAdmin}
-              icon={<AwStrokeIcon name="edit" />}
-              onClick={() => accessCommand('ADMIN', t('editMember'), () => setEditTarget(member))}
-            />,
-          )}
-          {!member.owner && adminOnlyTip(
-            <Popconfirm
-              title={t('removeConfirm')}
-              open={removeConfirmUserId === member.userId}
-              onOpenChange={(open) => {
-                if (!open) {
-                  setRemoveConfirmUserId(undefined);
-                  return;
-                }
-                accessCommand('ADMIN', t('removeMember'), () => setRemoveConfirmUserId(member.userId));
-              }}
-              onConfirm={() => accessCommand('ADMIN', t('removeMember'), () =>
-                removeMemberMutation.mutate(member.userId, {
-                  onSettled: () => setRemoveConfirmUserId(undefined),
-                }))}
-            >
-              <Button
-                type="text"
-                size="small"
-                className="aw-op-btn aw-op-btn--del"
-                title={t('removeMember')}
-                aria-label={t('removeMember')}
-                disabled={!isAdmin}
-                icon={<AwStrokeIcon name="trash" />}
-              />
-            </Popconfirm>,
-          )}
-        </Space>
-      ),
+      width: '13%',
+      hidden: isMobile,
+      render: (_, member) => memberActions(member),
     },
   ];
 
@@ -268,19 +299,51 @@ export function MembersPage() {
     memberPage * memberPageSize,
   );
 
+  const noMatchEmpty = isSearching ? (
+    <EmptyState
+      icon={<AwStrokeIcon name="search" size={20} />}
+      title={t('noMatchingMembers')}
+      subtext={t('noMatchingMembersHint')}
+      action={(
+        <Button
+          onClick={() => {
+            setMemberKeyword('');
+            setMemberPage(1);
+          }}
+        >
+          {t('clearSearch')}
+        </Button>
+      )}
+    />
+  ) : undefined;
+
   const membersPane = (
     <>
       <Toolbar
         left={(
-          <Select
-            aria-label={t('filterRole')} style={{ width: 180 }}
-            options={[
-              { label: t('allMembers', { count: members.length, total: formatNumber(members.length) }), value: 'ALL' as const },
-              ...roles.map((role) => ({ label: workspaceRoleLabel(role), value: role.id })),
-            ]}
-            value={roleFilter}
-            onChange={(value) => { setRoleFilter(value); setMemberPage(1); }}
-          />
+          <>
+            <Input
+              aria-label={t('searchMembers')}
+              placeholder={t(isMobile ? 'searchMembers' : 'searchMembersPlaceholder')}
+              prefix={<AwStrokeIcon name="search" />}
+              allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('clearSearch')} /> }}
+              style={{ width: 260, maxWidth: '100%' }}
+              value={memberKeyword}
+              onChange={(event) => {
+                setMemberKeyword(event.target.value);
+                setMemberPage(1);
+              }}
+            />
+            <Select
+              aria-label={t('filterRole')} style={{ width: 180 }}
+              options={[
+                { label: isMobile ? t('mobileAll') : t('allMembers', { count: members.length, total: formatNumber(members.length) }), value: 'ALL' as const },
+                ...roles.map((role) => ({ label: workspaceRoleLabel(role), value: role.id })),
+              ]}
+              value={roleFilter}
+              onChange={(value) => { setRoleFilter(value); setMemberPage(1); }}
+            />
+          </>
         )}
         right={adminOnlyTip(
           <Button
@@ -296,17 +359,20 @@ export function MembersPage() {
       />
       <Table
         rowKey="userId"
+        mobileOpen={(member) => setDetailsId(member.userId)}
         columns={columns}
         dataSource={pagedMembers}
         loading={isLoading}
         pagination={false}
         scroll={{ x: 880 }}
+        tableLayout="fixed"
+        locale={noMatchEmpty ? { emptyText: noMatchEmpty } : undefined}
       />
       <TableFooter
         total={filteredMembers.length}
         page={memberPage}
         pageSize={memberPageSize}
-        totalText={t('totalMembers', { count: filteredMembers.length, total: formatNumber(filteredMembers.length) })}
+        totalText={isMobile ? undefined : t('totalMembers', { count: filteredMembers.length, total: formatNumber(filteredMembers.length) })}
         onPageChange={(nextPage, nextSize) => {
           setMemberPage(nextPage);
           if (nextSize !== memberPageSize) setMemberPageSize(nextSize);
@@ -321,6 +387,11 @@ export function MembersPage() {
 
   return (
     <>
+      {isMobile ? <MobileSettingsSections title={t('members')} items={[
+        { key: 'members', icon: 'team', label: t('membersTab'), description: t('mobileMembers'), children: membersPane },
+        { key: 'roles', icon: 'shield', label: t('rolesTab'), description: t('mobileRoles'), children: back => <WorkspaceRolesPanel isAdmin={isAdmin} onBack={back} /> },
+        { key: 'requests', icon: 'audit', count: isAdmin ? pending?.length : undefined, label: t('accessRequestsTab'), description: t('mobileRequests'), children: <AccessRequestsPanel /> },
+      ]} /> : <>
       <PageHead
         title={t('members')}
         description={t('membersDescription')}
@@ -331,7 +402,7 @@ export function MembersPage() {
                 icon={<AwStrokeIcon name="crown" />}
                 disabled={!isAdmin}
                 onClick={() =>
-                  accessCommand('ADMIN', t('transferOwner'), () => setOwnerTransferOpen(true))}
+                  accessCommand('ADMIN', t('transferOwner'), () => { setDetailsId(undefined); setOwnerTransferOpen(true); })}
               >
                 {t('transferOwner')}
               </Button>,
@@ -365,6 +436,21 @@ export function MembersPage() {
           },
         ]}
       />
+      </>}
+      {isMobile && selected && <Drawer rootClassName="aw-drawer-record" open placement="bottom" height="auto" title={selected.nickname || selected.username}
+        onClose={() => setDetailsId(undefined)} closable={{ 'aria-label': t('close') }}>
+        <Descriptions column={1} size="small" items={[
+          { key: 'user', label: t('user'), children: selected.username },
+          { key: 'email', label: t('requesterEmail'), children: selected.email || MISSING },
+          { key: 'role', label: t('role'), children: workspaceRoleLabel({ id: selected.roleId, name: selected.roleName, code: selected.roleCode }) },
+          { key: 'tags', label: t('tags'), children: selected.identityTags.join(t('listSeparator')) || MISSING },
+          { key: 'joined', label: t('joinedAt'), children: <TimeCell value={selected.joinedAt} /> },
+        ]} />
+        {isAdmin && <Space wrap>
+          {selected.owner && <Button icon={<AwStrokeIcon name="crown" />} onClick={() => accessCommand('ADMIN', t('transferOwner'), () => { setDetailsId(undefined); setOwnerTransferOpen(true); })}>{t('transferOwner')}</Button>}
+          {memberActions(selected)}
+        </Space>}
+      </Drawer>}
       <AddMemberModal
         open={addMemberOpen}
         roles={roles}

@@ -97,6 +97,39 @@ class DispatchResultCoordinatorTest {
         verifyNoInteractions(checkpoints,dispatches,handoffs);
         verify(store).insert(eq(100L),eq(2L),eq(input),anyString(),any(),isNull());
     }
+
+    @ParameterizedTest @ValueSource(strings = {DispatchStatus.CANCELED, DispatchStatus.SUCCEEDED, DispatchStatus.FAILED})
+    void acceptedDecisionReplaysOnlyForItsOwnerAcrossTerminalStates(String status) {
+        dispatch.setStatus(status);
+        JSONObject stored = JSON.parseObject("{\"type\":\"TASK_RESULT_ACK\",\"disposition\":\"ACCEPTED\","
+                + "\"accepted\":true,\"retryable\":false,\"resultProtocolVersion\":2,\"resultId\":\"" + RESULT_ID + "\","
+                + "\"reasonCode\":null}");
+        when(store.find(100,55,RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input),stored,null));
+        JSONObject foreign = coordinator.handle(100,2,input).ack();
+        assertEquals("RETRYABLE",foreign.getString("disposition"));
+        assertEquals("RESULT_OWNER_MISMATCH",foreign.getString("reasonCode"));
+        assertEquals(RESULT_ID,foreign.getString("resultId"));
+        assertFalse(foreign.getBoolean("accepted"));
+        assertTrue(foreign.getBoolean("retryable"));
+        // The original identity and payload still receive the committed decision.
+        assertSame(stored,coordinator.handle(100,1,input).ack());
+        // A cross-identity replay must not mint a new durable decision.
+        verify(store,never()).insert(anyLong(),anyLong(),any(),anyString(),any(),any());
+        verifyNoInteractions(checkpoints,dispatches,handoffs);
+    }
+
+    @ParameterizedTest @ValueSource(strings = {DispatchStatus.CANCELED, DispatchStatus.SUCCEEDED, DispatchStatus.FAILED})
+    void foreignExecutorWithoutPreviousDecisionGetsTerminalStaleRejection(String status) {
+        dispatch.setStatus(status);
+        JSONObject ack = coordinator.handle(100,2,input).ack();
+        assertEquals("REJECTED",ack.getString("disposition"));
+        assertEquals("STALE_EXECUTOR",ack.getString("reasonCode"));
+        assertFalse(ack.getBoolean("accepted"));
+        assertFalse(ack.getBoolean("retryable"));
+        verify(store).insert(eq(100L),eq(2L),eq(input),anyString(),eq(ack),isNull());
+        verifyNoInteractions(checkpoints,dispatches,handoffs,recovery);
+    }
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void delayedSuccessPreservesReleasedPauseAndDoesNotReplayOldHandoff(boolean legacy) {
         if (legacy) { input.remove("resultProtocolVersion"); input.remove("resultId"); }
@@ -147,7 +180,7 @@ class DispatchResultCoordinatorTest {
         input.put("error","workflow routing preflight failed: qoder semantic inactivity timeout after 10m0s");
         when(dispatches.onResult(100L,1L,55,false,null,input.getString("error"),false,false,"tool_hook_blocked")).thenReturn(true);
         assertEquals("ACCEPTED",coordinator.handle(100,1,input).ack().getString("disposition"));
-        verify(dispatches,never()).onExecutorUnavailableResult(anyLong(),anyLong(),anyLong(),any(),any(),anyLong());
+        verify(dispatches,never()).onExecutorUnavailableResult(anyLong(),anyLong(),anyLong(),any(),any(),anyLong(),anyLong());
         verify(store).insert(eq(100L),eq(1L),eq(input),eq(DispatchResultCoordinator.payloadHash(input)),any(),isNull());
     }
     @Test void failedResultPreservesCategoryWithoutCheckpointOrHandoff() {
@@ -156,16 +189,210 @@ class DispatchResultCoordinatorTest {
         when(dispatches.onResult(100L,1L,55,false,null,input.getString("error"),false,false,"tool_hook_blocked")).thenReturn(true);
         assertEquals("ACCEPTED",coordinator.handle(100,1,input).ack().getString("disposition"));
         verifyNoInteractions(checkpoints,handoffs);
-        verify(dispatches,never()).onExecutorUnavailableResult(anyLong(),anyLong(),anyLong(),any(),any(),anyLong());
+        verify(dispatches,never()).onExecutorUnavailableResult(anyLong(),anyLong(),anyLong(),any(),any(),anyLong(),anyLong());
     }
     @Test void failoverUsesOnlyCommittedDecisionBudget() {
         input.put("success",false); input.put("failureCategory","runtime_recovery");
         when(store.countSessionRecoveryDecisions(100,55)).thenReturn(1L);
-        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1)).thenReturn(true);
+        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1,0L)).thenReturn(true);
         assertEquals("ACCEPTED",coordinator.handle(100,1,input).ack().getString("disposition"));
-        verify(dispatches).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1);
+        verify(dispatches).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1,0L);
         verify(guidance).requeueForExecutorFailover(100,55);
         verifyNoInteractions(checkpoints,handoffs);
+    }
+    @Test void modelCredentialFailureWithinBudgetFailsOverOnce() {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        input.put("success", false);
+        input.put("error", error);
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(0L);
+        when(store.countSessionRecoveryDecisions(100, 55)).thenReturn(0L);
+        when(dispatches.onExecutorUnavailableResult(100, 1, 55,
+                "agent_error.provider_auth_or_access", error, 0L, 0L)).thenReturn(true);
+
+        assertEquals("ACCEPTED", coordinator.handle(100, 1, input).ack().getString("disposition"));
+
+        verify(dispatches).onExecutorUnavailableResult(100, 1, 55,
+                "agent_error.provider_auth_or_access", error, 0L, 0L);
+        verify(guidance).requeueForExecutorFailover(100, 55);
+        verify(dispatches).runPending(55);
+        verify(guidance, never()).failForDispatch(anyLong(), anyLong(), any());
+    }
+
+    @Test void modelCredentialFailureBeyondBudgetTerminatesWithModelError() {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        input.put("success", false);
+        input.put("error", error);
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(1L);
+        when(dispatches.onResult(100L, 1L, 55, false, null, error, false, false,
+                "agent_error.provider_auth_or_access")).thenReturn(true);
+
+        assertEquals("ACCEPTED", coordinator.handle(100, 1, input).ack().getString("disposition"));
+
+        verify(dispatches).onResult(100L, 1L, 55, false, null, error, false, false,
+                "agent_error.provider_auth_or_access");
+        verify(dispatches, never()).onExecutorUnavailableResult(anyLong(), anyLong(), anyLong(),
+                any(), any(), anyLong(), anyLong());
+        verify(guidance).failForDispatch(100, 55, error);
+        verify(guidance, never()).requeueForExecutorFailover(anyLong(), anyLong());
+        verify(dispatches, never()).runPending(anyLong());
+    }
+
+    @Test void nonModelExecutorFailureIgnoresTheModelCredentialBudget() {
+        input.put("success", false);
+        input.put("failureCategory", "agent_error.provider_server_error");
+        input.put("error", "got HTTP 503 from provider");
+        when(store.countSessionRecoveryDecisions(100, 55)).thenReturn(0L);
+        when(dispatches.onExecutorUnavailableResult(100, 1, 55,
+                "agent_error.provider_server_error", "got HTTP 503 from provider", 0L, 0L)).thenReturn(true);
+
+        coordinator.handle(100, 1, input);
+
+        verify(store, never()).countModelCredentialFailovers(anyLong(), anyLong());
+        verify(dispatches).onExecutorUnavailableResult(100, 1, 55,
+                "agent_error.provider_server_error", "got HTTP 503 from provider", 0L, 0L);
+    }
+
+    @Test void replayedModelFailoverWhilePendingFinalizesFailed() {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        JSONObject ack = JSON.parseObject("{\"disposition\":\"ACCEPTED\",\"accepted\":true,\"retryable\":false}");
+        input.put("success", false);
+        input.put("error", error);
+        // returnOwnedActiveToPending clears both status and executor ownership.
+        dispatch.setStatus("PENDING");
+        dispatch.setExecutorId(null);
+        when(store.find(100, 55, RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input), ack, null));
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(1L);
+        when(dispatches.onResult(eq(100L), isNull(), eq(55L), eq(false), isNull(), eq(error),
+                eq(false), eq(false), eq("agent_error.provider_auth_or_access"))).thenReturn(true);
+
+        DispatchResultCoordinator.Outcome outcome = coordinator.handle(100, 1, input);
+
+        assertSame(ack, outcome.ack());
+        // PENDING has no executor owner to compare, so finalization must not re-check ownership.
+        verify(dispatches).onResult(eq(100L), isNull(), eq(55L), eq(false), isNull(), eq(error),
+                eq(false), eq(false), eq("agent_error.provider_auth_or_access"));
+        verify(dispatches, never()).onExecutorUnavailableResult(anyLong(), anyLong(), anyLong(),
+                any(), any(), anyLong(), anyLong());
+        verify(guidance).failForDispatch(100, 55, error);
+        verify(store, never()).insert(anyLong(), anyLong(), any(), any(), any(), any());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"PACKAGING", "DISPATCHED", "ACKED", "RUNNING"})
+    void replayedModelFailoverOnSameExecutorRedispatchFinalizesFailed(String status) {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        JSONObject ack = JSON.parseObject("{\"disposition\":\"ACCEPTED\",\"accepted\":true,\"retryable\":false}");
+        input.put("success", false);
+        input.put("error", error);
+        dispatch.setStatus(status);
+        dispatch.setExecutorId(1L);
+        when(store.find(100, 55, RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input), ack, null));
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(1L);
+        when(dispatches.onResult(eq(100L), isNull(), eq(55L), eq(false), isNull(), eq(error),
+                eq(false), eq(false), eq("agent_error.provider_auth_or_access"))).thenReturn(true);
+
+        DispatchResultCoordinator.Outcome outcome = coordinator.handle(100, 1, input);
+
+        assertSame(ack, outcome.ack());
+        verify(dispatches).onResult(eq(100L), isNull(), eq(55L), eq(false), isNull(), eq(error),
+                eq(false), eq(false), eq("agent_error.provider_auth_or_access"));
+        verify(guidance).failForDispatch(100, 55, error);
+    }
+
+    @Test void replayedModelFailoverOnAnotherExecutorsAttemptStaysReplayOnly() {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        JSONObject ack = JSON.parseObject("{\"disposition\":\"ACCEPTED\",\"accepted\":true,\"retryable\":false}");
+        input.put("success", false);
+        input.put("error", error);
+        dispatch.setStatus("RUNNING");
+        dispatch.setExecutorId(2L);
+        when(store.find(100, 55, RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input), ack, null));
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(1L);
+
+        DispatchResultCoordinator.Outcome outcome = coordinator.handle(100, 1, input);
+
+        assertSame(ack, outcome.ack());
+        verify(dispatches, never()).onResult(anyLong(), any(), anyLong(), anyBoolean(), any(), any(),
+                anyBoolean(), anyBoolean(), any());
+        verify(guidance, never()).failForDispatch(anyLong(), anyLong(), any());
+    }
+
+    @Test void replayedModelFailoverWithoutSpentBudgetStaysReplayOnly() {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        JSONObject ack = JSON.parseObject("{\"disposition\":\"ACCEPTED\",\"accepted\":true,\"retryable\":false}");
+        input.put("success", false);
+        input.put("error", error);
+        dispatch.setStatus("PENDING");
+        when(store.find(100, 55, RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input), ack, null));
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(0L);
+
+        DispatchResultCoordinator.Outcome outcome = coordinator.handle(100, 1, input);
+
+        assertSame(ack, outcome.ack());
+        verify(dispatches, never()).onResult(anyLong(), any(), anyLong(), anyBoolean(), any(), any(),
+                anyBoolean(), anyBoolean(), any());
+        verify(guidance, never()).failForDispatch(anyLong(), anyLong(), any());
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"FAILED", "SUCCEEDED", "CANCELED", "PAUSED"})
+    void replayedModelFailoverOnTerminalOrPausedDispatchStaysReplayOnly(String status) {
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+        JSONObject ack = JSON.parseObject("{\"disposition\":\"ACCEPTED\",\"accepted\":true,\"retryable\":false}");
+        input.put("success", false);
+        input.put("error", error);
+        dispatch.setStatus(status);
+        when(store.find(100, 55, RESULT_ID)).thenReturn(new DispatchResultStore.Decision(1,
+                DispatchResultCoordinator.payloadHash(input), ack, null));
+        when(store.countModelCredentialFailovers(100, 55)).thenReturn(1L);
+
+        DispatchResultCoordinator.Outcome outcome = coordinator.handle(100, 1, input);
+
+        assertSame(ack, outcome.ack());
+        verify(dispatches, never()).onResult(anyLong(), any(), anyLong(), anyBoolean(), any(), any(),
+                anyBoolean(), anyBoolean(), any());
+        verify(guidance, never()).failForDispatch(anyLong(), anyLong(), any());
+    }
+
+    @Test void legacyProvider5xxWithRelocationSignatureUsesBoundedSessionRecovery() {
+        String error="qoder session relocation incomplete: open /Users/dev/.qoder/projects/-workspace/"
+                +"0518c0cd-d556-47c1-b7db-a7e6c048d0ad.jsonl: operation not permitted";
+        input.put("success",false); input.put("failureCategory","agent_error.provider_server_error"); input.put("error",error);
+        when(store.countSessionRecoveryDecisions(100,55)).thenReturn(0L);
+        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",error,0L,0L)).thenReturn(true);
+        assertEquals("ACCEPTED",coordinator.handle(100,1,input).ack().getString("disposition"));
+        ArgumentCaptor<JSONObject> stored=ArgumentCaptor.forClass(JSONObject.class);
+        verify(store).insert(eq(100L),eq(1L),stored.capture(),eq(DispatchResultCoordinator.payloadHash(input)),any(),isNull());
+        assertEquals("runtime_recovery",stored.getValue().getString("failureCategory"));
+        verify(dispatches).onExecutorUnavailableResult(100,1,55,"runtime_recovery",error,0L,0L);
+        verify(dispatches,never()).onResult(anyLong(),anyLong(),anyLong(),anyBoolean(),any(),any(),anyBoolean(),anyBoolean(),any());
+        verify(guidance).requeueForExecutorFailover(100,55);
+    }
+    @Test void realProvider5xxKeepsProviderFailoverCategory() {
+        input.put("success",false); input.put("failureCategory","agent_error.provider_server_error");
+        input.put("error","got HTTP 503 from provider");
+        when(store.countSessionRecoveryDecisions(100,55)).thenReturn(0L);
+        when(dispatches.onExecutorUnavailableResult(100,1,55,"agent_error.provider_server_error","got HTTP 503 from provider",0L,0L)).thenReturn(true);
+        coordinator.handle(100,1,input);
+        verify(dispatches).onExecutorUnavailableResult(100,1,55,"agent_error.provider_server_error","got HTTP 503 from provider",0L,0L);
+        verify(dispatches,never()).onExecutorUnavailableResult(anyLong(),anyLong(),anyLong(),eq("runtime_recovery"),any(),anyLong(),anyLong());
+    }
+    @Test void replayedTerminalResultIdReturnsCommittedDecisionWithoutNewStateChange() {
+        JSONObject priorAck=JSON.parseObject("{\"type\":\"TASK_RESULT_ACK\",\"disposition\":\"ACCEPTED\",\"accepted\":true}");
+        when(store.findLocked(100,55,RESULT_ID))
+                .thenReturn(new DispatchResultStore.Decision(1,DispatchResultCoordinator.payloadHash(input),priorAck,null));
+        assertSame(priorAck,coordinator.handle(100,1,input).ack());
+        verify(store,never()).insert(anyLong(),anyLong(),any(),any(),any(),any());
+        verifyNoInteractions(dispatches,guidance,handoffs);
     }
     @Test void completionWhilePausingCommitsReworkWithoutOrdinaryResult() {
         allowCompletion();
@@ -267,7 +494,7 @@ class DispatchResultCoordinatorTest {
             return null;
         }).when(store).insert(anyLong(),anyLong(),any(),anyString(),any(),any());
         JSONObject failure=JSON.parseObject("{\"dispatchId\":55,\"success\":false,\"failureCategory\":\"runtime_recovery\"}");
-        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0)).thenReturn(true);
+        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0,0L)).thenReturn(true);
         assertTrue(coordinator.handle(100,1,failure).ack().getBooleanValue("accepted"));
         JSONObject completed=JSON.parseObject("{\"dispatchId\":55,\"success\":true}");
         when(dispatches.onResult(100L,1L,55,true,null,null,false,false,null)).thenReturn(true);
@@ -286,6 +513,41 @@ class DispatchResultCoordinatorTest {
         assertEquals("RETRYABLE",result.ack().getString("disposition"));
         assertEquals("INVALID_RESULT_IDENTITY",result.ack().getString("reasonCode"));
         verifyNoInteractions(store,dao,dispatches,checkpoints,handoffs);
+    }
+
+    @Test void rejectedHandoffPersistsStructuredDetailForTheProgressView() {
+        allowCompletion();
+        input.put("handoff", JSON.parseObject("{\"to\":\"fs_dev\",\"toType\":\"AGENT\"}"));
+        when(dispatches.onResult(100L,1L,55,true,null,null,false,true,null)).thenReturn(true);
+        when(dispatches.mayRouteHandoff(100,1,55)).thenReturn(true);
+        when(dispatches.rejectProtocolResult(100,1,55,"HANDOFF_TARGET_AGENT_HAS_NO_SDLC")).thenReturn(true);
+        HandoffFailureDetail detail = new HandoffFailureDetail("TARGET_AGENT_HAS_NO_SDLC", "AGENT", 12L,
+                "FS开发数字人", "FS_DEV", java.util.List.of("AGENT_SDLC_BINDING"),
+                "handoff.suggestion.bind_agent_sdlc", 1);
+        when(handoffs.handle(100,200,55,"fs_dev","AGENT"))
+                .thenReturn(HandoffResult.rejected("TARGET_AGENT_HAS_NO_SDLC", "target agent has no SDLC", detail));
+
+        var result = coordinator.handle(100,1,input);
+
+        assertEquals("REJECTED", result.ack().getString("disposition"));
+        assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", result.ack().getString("reasonCode"));
+        verify(dispatches).recordHandoffRejection(100,55,detail);
+        verify(store).insert(eq(100L),eq(1L),eq(input),anyString(),eq(result.ack()),isNull());
+    }
+
+    @Test void rejectedHandoffWithoutStructuredDetailSkipsTheDetailEvent() {
+        allowCompletion();
+        input.put("handoff", JSON.parseObject("{\"to\":\"fs_dev\",\"toType\":\"AGENT\"}"));
+        when(dispatches.onResult(100L,1L,55,true,null,null,false,true,null)).thenReturn(true);
+        when(dispatches.mayRouteHandoff(100,1,55)).thenReturn(true);
+        when(dispatches.rejectProtocolResult(100,1,55,"HANDOFF_SOURCE_SUPERSEDED")).thenReturn(true);
+        when(handoffs.handle(100,200,55,"fs_dev","AGENT"))
+                .thenReturn(HandoffResult.rejected("SOURCE_SUPERSEDED", "source dispatch was fenced before handoff"));
+
+        var result = coordinator.handle(100,1,input);
+
+        assertEquals("REJECTED", result.ack().getString("disposition"));
+        verify(dispatches, never()).recordHandoffRejection(anyLong(), anyLong(), any());
     }
 
     private void allowCompletion() {

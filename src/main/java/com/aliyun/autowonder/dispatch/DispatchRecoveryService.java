@@ -2,8 +2,10 @@ package com.aliyun.autowonder.dispatch;
 
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.common.i18n.SystemMessages;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
 import com.aliyun.autowonder.json.JSON;
+import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.workitem.WorkitemControlEventWriter;
 import com.aliyun.autowonder.workitem.WorkitemDao;
 import org.slf4j.Logger;
@@ -69,6 +71,17 @@ public class DispatchRecoveryService {
     private WorkitemControlEventWriter controlEvents;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setControlEvents(WorkitemControlEventWriter value) { controlEvents = value; }
+    // 普通工单执行异常通知：终态事实与状态写入同事务，提交后再异步唤醒消费。
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertService executionAlerts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlerts(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService value) {
+        executionAlerts = value;
+    }
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob executionAlertWake;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlertWake(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob value) {
+        executionAlertWake = value;
+    }
     private void audit(long tenantId, long subjectId, long userId, String action, String targetType) {
         if (audit == null) return;
         var record = new com.aliyun.autowonder.audit.AuditLogRecord();
@@ -207,9 +220,33 @@ public class DispatchRecoveryService {
                     recordTimeoutStopIntent(d, error);
                 }
                 audit(d.getTenantId(), d.getId(), 0, "DISPATCH_" + status, "DISPATCH");
+                captureExecutionAlert(d, status);
             }
             return changed;
         });
+    }
+
+    /** 正式失败的不可变事实先落库；唤醒放在最外层提交之后，派发 ACK 不等待告警处理。 */
+    private void captureExecutionAlert(DispatchDO d, String status) {
+        if (executionAlerts == null
+                || (!DispatchStatus.FAILED.equals(status) && !DispatchStatus.TIMEOUT.equals(status))) {
+            return;
+        }
+        executionAlerts.captureDispatchTerminal(d, status, new java.util.Date());
+        if (executionAlertWake == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            executionAlertWake.wake();
+                        }
+                    });
+        } else {
+            executionAlertWake.wake();
+        }
     }
 
     /**
@@ -445,18 +482,27 @@ public class DispatchRecoveryService {
     }
 
     /** Both existing TASK_PAUSED and TASK_RESULT prove that this owned execution stopped. */
+    private ExecutionOwnershipService executionOwnership;
+    @org.springframework.beans.factory.annotation.Autowired public void setExecutionOwnership(ExecutionOwnershipService value) { executionOwnership=value; }
     public boolean onStopped(long tenantId, long executorId, long dispatchId) {
         long[] stoppedWorkitem = new long[1];
         boolean stopped = tx.execute(s -> {
             DispatchDO d = dispatches.findById(dispatchId);
             if (d == null || !Objects.equals(d.getTenantId(), tenantId) || !Objects.equals(d.getExecutorId(), executorId)) return false;
             lockSubject(d);
+            boolean stopProven=executionOwnership==null || !executionOwnership.isManagedBinding(tenantId,executorId)
+                    || executionOwnership.lockAcceptedStopForCommit(tenantId,dispatchId,null);
             if (!cancelRequested(tenantId, dispatchId)) return false;
             d = dispatches.findById(dispatchId);
             String terminalStatus = d.getStatus();
             boolean timeout = DispatchStatus.TIMEOUT.equals(terminalStatus);
             if ((!DispatchStatus.isTerminal(d.getStatus()) || (DispatchStatus.CANCELED.equals(d.getStatus()) && !"USER_CANCELED".equals(d.getError()))) && dispatches.updateStatus(dispatchId, tenantId, DispatchStatus.CANCELED,
                     null, null, null, null, "USER_CANCELED", d.getVersion(), 0L) != 1) return false;
+            if(!stopProven) {
+                // Keep the business cancellation acknowledgement, but retain resource quarantine.
+                projectTerminal(d,timeout?terminalStatus:DispatchStatus.CANCELED,timeout?d.getError():"USER_CANCELED");
+                return true;
+            }
             int cleared = jdbc.update("UPDATE dispatch_recovery SET stop_pending=0"
                     + (timeout ? "" : ",reason='USER_CANCELED'")
                     + ",gmt_modified=NOW() WHERE tenant_id=? AND dispatch_id=? AND stop_pending=1", tenantId, dispatchId);
@@ -501,6 +547,8 @@ public class DispatchRecoveryService {
      */
     public boolean canReleasePauseWaiter(DispatchDO predecessor) {
         if (predecessor == null || predecessor.getId() == null) return false;
+        if(executionOwnership!=null && predecessor.getExecutorId()!=null && executionOwnership.isManagedBinding(predecessor.getTenantId(),predecessor.getExecutorId()))
+            return executionOwnership.hasAcceptedStop(predecessor.getTenantId(),predecessor.getId(),null);
         String status = predecessor.getStatus();
         if (DispatchStatus.PAUSED.equals(status)) return true;
         if (DispatchStatus.CANCELED.equals(status) && predecessor.getError() != null
@@ -654,6 +702,9 @@ public class DispatchRecoveryService {
 
     public Map<String, Object> state(long tenantId, long workitemId) {
         validateWorkitem(tenantId, workitemId);
+        var outcomes = controlEvents == null
+                ? Map.<WorkitemControlEventWriter.ControlRequest, WorkitemControlEventWriter.ControlOutcome>of()
+                : controlEvents.latestOutcomes(tenantId, workitemId);
         var executions = dispatches.listByWorkitem(tenantId, workitemId).stream().map(d -> {
             var details = jdbc.queryForList("SELECT cancel_requested,stop_pending,forced,retry_count,next_retry_at,phase,reason,requested_at,control_event_id FROM dispatch_recovery WHERE tenant_id=? AND dispatch_id=?", tenantId, d.getId());
             Map<String, Object> row = new java.util.LinkedHashMap<>();
@@ -667,6 +718,11 @@ public class DispatchRecoveryService {
             String reason = d.getError() != null ? d.getError() : (String) detail.get("reason");
             row.put("errorCode", reason == null ? null : reason.split(":", 2)[0]);
             row.put("retryable", Set.of("FAILED", "TIMEOUT", "CANCELED", "PAUSED").contains(d.getStatus()));
+            Map<String, Object> delivery = deliveryDiagnostic(tenantId, d);
+            if (delivery != null) {
+                // Optional artifact-delivery state; status/phase/error/retryable keep their meaning.
+                row.put("delivery", delivery);
+            }
             long controlEventId = detail.get("control_event_id") instanceof Number number ? number.longValue() : 0L;
             if (controlEventId > 0 && controlEvents != null) {
                 controlEvents.findIntent(tenantId, controlEventId).ifPresent(intent -> {
@@ -678,6 +734,8 @@ public class DispatchRecoveryService {
                     control.put("requestedByName", intent.requestedByName());
                     control.put("stopPending", intent.stopPending());
                     control.put("forced", intent.forced());
+                    var outcome = outcomes.get(new WorkitemControlEventWriter.ControlRequest(d.getId(), controlEventId));
+                    if (outcome != null) control.put("outcome", outcome);
                     row.put("control", control);
                 });
             }
@@ -708,6 +766,59 @@ public class DispatchRecoveryService {
         result.put("canReopen", closed && allTerminal);
         result.put("reopenReasonKey", allTerminal ? null : "dispatch.recovery.cancel_pending");
         return result;
+    }
+
+    /** Optional artifact-delivery projection for the current dispatch attempt only. */
+    private Map<String, Object> deliveryDiagnostic(long tenantId, DispatchDO dispatch) {
+        if (runtimeEvents == null || DispatchStatus.isTerminal(dispatch.getStatus())) {
+            return null;
+        }
+        DispatchRuntimeEventDO event;
+        try {
+            event = runtimeEvents.findLatestByDispatchAndType(tenantId, dispatch.getId(), "upload.delivery_failed");
+            if (event == null) {
+                return null;
+            }
+            // A later successful upload for the same dispatch supersedes an older terminal diagnostic.
+            DispatchRuntimeEventDO delivered = runtimeEvents.findLatestByDispatchAndType(tenantId, dispatch.getId(), "upload.completed");
+            if (delivered != null && delivered.getId() != null && event.getId() != null
+                    && delivered.getId() > event.getId()) {
+                return null;
+            }
+        } catch (RuntimeException e) {
+            return null;
+        }
+        JSONObject detail = new JSONObject();
+        if (event.getDetailJson() != null && !event.getDetailJson().isBlank()) {
+            try {
+                JSONObject parsed = JSON.parseObject(event.getDetailJson());
+                if (parsed != null) {
+                    detail = parsed;
+                }
+            } catch (RuntimeException ignored) {
+                // A malformed optional detail must not hide the rest of the recovery state.
+            }
+        }
+        Object reportedAttempt = detail.get("attempt");
+        if (reportedAttempt instanceof Number number && dispatch.getAttempt() != null
+                && number.intValue() != dispatch.getAttempt()) {
+            // A previous attempt's failure must not be projected onto a new delivery round.
+            return null;
+        }
+        int attempts = detail.get("attempts") instanceof Number n ? n.intValue() : 0;
+        int maxAttempts = detail.get("maxAttempts") instanceof Number n ? n.intValue() : 0;
+        String reason = detail.get("reason") == null ? "UNKNOWN" : detail.get("reason").toString();
+        String code = detail.get("code") == null ? "ARTIFACT_RECEIPT_RETRY_EXHAUSTED" : detail.get("code").toString();
+        Map<String, Object> delivery = new java.util.LinkedHashMap<>();
+        delivery.put("state", "FAILED");
+        delivery.put("code", code);
+        delivery.put("message", SystemMessages.render("dispatch.delivery.failed_message",
+                new Object[]{attempts, maxAttempts, reason}, "artifact delivery failed"));
+        delivery.put("attempts", attempts);
+        delivery.put("maxAttempts", maxAttempts);
+        delivery.put("lastFailureAt", event.getEventTime() == null ? null : event.getEventTime().toInstant().toString());
+        delivery.put("autoRetryStopped", true);
+        return delivery;
     }
 
     public boolean ready(DispatchDO d) {
@@ -796,6 +907,14 @@ public class DispatchRecoveryService {
             var workitem = workitems.findByIdForUpdate(candidate.getWorkitemId(), candidate.getTenantId());
             if (workitem == null) return null;
             lockSubject(candidate);
+            Long successorGeneration = null;
+            if (executionOwnership != null && executionOwnership.isManagedBinding(candidate.getTenantId(),candidate.getExecutorId())) {
+                successorGeneration = executorRegistry.currentDispatchSnapshot(candidate.getExecutorId())
+                        .filter(value -> Objects.equals(expectedSessionId, value.sessionId()))
+                        .map(value -> value.workerGeneration()).orElse(null);
+                if (successorGeneration == null || !executionOwnership.lockStoppedPredecessor(candidate.getTenantId(),
+                        candidate.getExecutorId(), candidate.getId(), successorGeneration)) return null;
+            }
             var modified = jdbc.query("SELECT gmt_modified FROM dispatch WHERE id=? AND tenant_id=? FOR UPDATE",
                     (rs, index) -> rs.getTimestamp("gmt_modified"), candidate.getId(), candidate.getTenantId());
             if (modified.isEmpty() || modified.get(0) == null) return null;
@@ -808,6 +927,7 @@ public class DispatchRecoveryService {
                     .filter(value -> !value.ownedDispatchIds().contains(current.getId()))
                     .filter(value -> !value.runningDispatchIds().contains(current.getId()))
                     .orElse(null);
+            if (successorGeneration != null && (snapshot == null || !successorGeneration.equals(snapshot.workerGeneration()))) return null;
             // Require evidence reported after the claim/dispatch grace, not a cached pre-claim inventory.
             if (snapshot == null || modified.get(0).getTime() > snapshot.reportedAt() - STOP_SELF_HEAL_GRACE_MS) return null;
             // Never restart an older worker step after a newer formal execution has taken over.
@@ -906,6 +1026,11 @@ public class DispatchRecoveryService {
             // because a late TASK_RESULT is rejected once the row is PAUSED.
             if (evidenceAt > Math.min(System.currentTimeMillis(), snapshot.reportedAt())
                     - UNDELIVERED_COMPLETION_HOLD_MS) {
+                return false;
+            }
+            if (executionOwnership != null && executionOwnership.isManagedBinding(current.getTenantId(), current.getExecutorId())
+                    && (!snapshot.ownedDispatchIds().contains(current.getId())
+                        || !executionOwnership.lockAcceptedStopForCommit(current.getTenantId(), current.getId(), null))) {
                 return false;
             }
             if (dispatches.updateStatus(current.getId(), current.getTenantId(), DispatchStatus.PAUSED,
@@ -1079,6 +1204,8 @@ public class DispatchRecoveryService {
      * proves its session already ended and only result delivery remains.
      */
     private boolean runtimeProvesStopped(DispatchDO d, Timestamp requestedAt) {
+        if(executionOwnership!=null && d!=null && d.getExecutorId()!=null && executionOwnership.isManagedBinding(d.getTenantId(),d.getExecutorId()))
+            return executionOwnership.hasAcceptedStop(d.getTenantId(),d.getId(),null);
         if (executorRegistry == null || d == null || d.getExecutorId() == null) return false;
         if (requestedAt != null
                 && requestedAt.getTime() > System.currentTimeMillis() - STOP_SELF_HEAL_GRACE_MS) {

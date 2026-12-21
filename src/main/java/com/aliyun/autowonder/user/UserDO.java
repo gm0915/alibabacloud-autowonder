@@ -15,6 +15,11 @@ public class UserDO {
     private Date verifiedAt;
     /** 首次验证成功时间；用于区分新账号首次验证与存量账号。 */
     private Date firstVerifiedAt;
+    /**
+     * IdP/目录维护的企业邮箱投影；只用于企业会话展示，不参与本地密码找回资格，
+     * 也不写回 {@link #email} 或本地验证快照。
+     */
+    private String enterpriseEmail;
     /** 0 有效 / 1 被后缀策略等置为需重新验证；重新加入后缀不自动恢复。 */
     private Integer verificationInvalidated;
     private String passwordHash;

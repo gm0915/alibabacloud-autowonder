@@ -91,6 +91,13 @@ class SystemSettingServiceTest {
     }
 
     @Test
+    void insightsWorkHoursGroupIsValidForSettingsPage() {
+        when(settingDao.listByGroup(1L, "INSIGHTS_WORK_HOURS")).thenReturn(List.of());
+
+        assertDoesNotThrow(() -> service.listByGroup("INSIGHTS_WORK_HOURS", 1L));
+    }
+
+    @Test
     void systemGroupIsValidForSettingsPage() {
         when(settingDao.listByGroup(1L, "SYSTEM")).thenReturn(List.of());
 
@@ -261,4 +268,83 @@ class SystemSettingServiceTest {
         }} finally {org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();}
     }
 
+
+    @Test
+    void workHoursValuesAreStoredAsJsonStringsAndReturnedRaw() {
+        when(settingDao.findByUk(1L, "INSIGHTS_WORK_HOURS", "work_start")).thenReturn(null);
+        UpdateSettingsRequest.SettingItem startItem = new UpdateSettingsRequest.SettingItem();
+        startItem.setKey("work_start");
+        startItem.setValueJson("10:00");
+        startItem.setSecret(false);
+        UpdateSettingsRequest insertReq = new UpdateSettingsRequest();
+        insertReq.setItems(List.of(startItem));
+        service.updateGroup("INSIGHTS_WORK_HOURS", insertReq, 1L, 2L);
+        verify(settingDao).insert(argThat(s ->
+                "INSIGHTS_WORK_HOURS".equals(s.getSettingGroup())
+                        && "work_start".equals(s.getSettingKey())
+                        && "\"10:00\"".equals(s.getValueJson())
+                        && s.getIsSecret() == 0));
+
+        SystemSettingDO existing = new SystemSettingDO();
+        existing.setId(5L);
+        existing.setSettingGroup("INSIGHTS_WORK_HOURS");
+        existing.setSettingKey("work_end");
+        existing.setIsSecret(0);
+        when(settingDao.findByUk(1L, "INSIGHTS_WORK_HOURS", "work_end")).thenReturn(existing);
+        UpdateSettingsRequest.SettingItem endItem = new UpdateSettingsRequest.SettingItem();
+        endItem.setKey("work_end");
+        endItem.setValueJson("16:00");
+        endItem.setSecret(false);
+        UpdateSettingsRequest updateReq = new UpdateSettingsRequest();
+        updateReq.setItems(List.of(endItem));
+        service.updateGroup("INSIGHTS_WORK_HOURS", updateReq, 1L, 2L);
+        verify(settingDao).update(5L, 1L, "\"16:00\"", 0, null, 2L);
+
+        assertEquals("\"10:00\"", SystemSettingService.encodeSettingValue("INSIGHTS_WORK_HOURS", "10:00"));
+        assertEquals("\"10:00\"", SystemSettingService.encodeSettingValue("INSIGHTS_WORK_HOURS", "\"10:00\""));
+        assertNull(SystemSettingService.encodeSettingValue("INSIGHTS_WORK_HOURS", null));
+        assertEquals("10:00", SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", "\"10:00\""));
+        assertEquals("10:00", SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", "10:00"));
+        assertNull(SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", null));
+        assertEquals("\"\\x\"", SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", "\"\\x\""));
+        assertEquals("\"", SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", "\""));
+        assertEquals("\"10:00", SystemSettingService.decodeSettingValue("INSIGHTS_WORK_HOURS", "\"10:00"));
+        assertEquals("raw", SystemSettingService.encodeSettingValue("AI", "raw"));
+        assertEquals("\"raw\"", SystemSettingService.decodeSettingValue("AI", "\"raw\""));
+    }
+
+    @Test
+    void workHoursReadsDecodeJsonStringsAndKeepOtherGroupsUnchanged() {
+        SystemSettingDO start = new SystemSettingDO();
+        start.setId(1L);
+        start.setSettingGroup("INSIGHTS_WORK_HOURS");
+        start.setSettingKey("work_start");
+        start.setIsSecret(0);
+        start.setValueJson("\"10:00\"");
+        SystemSettingDO end = new SystemSettingDO();
+        end.setId(2L);
+        end.setSettingGroup("INSIGHTS_WORK_HOURS");
+        end.setSettingKey("work_end");
+        end.setIsSecret(0);
+        end.setValueJson("\"16:00\"");
+        when(settingDao.listByGroup(1L, "INSIGHTS_WORK_HOURS")).thenReturn(List.of(start, end));
+
+        List<SettingVO> rows = service.listByGroup("INSIGHTS_WORK_HOURS", 1L);
+        assertEquals("10:00", rows.get(0).getValueJson());
+        assertEquals("16:00", rows.get(1).getValueJson());
+
+        when(settingDao.findByUk(1L, "INSIGHTS_WORK_HOURS", "work_start")).thenReturn(start);
+        assertEquals("10:00", service.getDecryptedValue("INSIGHTS_WORK_HOURS", "work_start", 1L));
+        start.setValueJson("09:30");
+        assertEquals("09:30", service.getDecryptedValue("INSIGHTS_WORK_HOURS", "work_start", 1L));
+
+        SystemSettingDO ai = new SystemSettingDO();
+        ai.setId(3L);
+        ai.setSettingGroup("AI");
+        ai.setSettingKey("default_model");
+        ai.setIsSecret(0);
+        ai.setValueJson("\"claude-sonnet-4-6\"");
+        when(settingDao.listByGroup(1L, "AI")).thenReturn(List.of(ai));
+        assertEquals("\"claude-sonnet-4-6\"", service.listByGroup("AI", 1L).get(0).getValueJson());
+    }
 }

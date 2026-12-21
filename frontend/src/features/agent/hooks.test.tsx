@@ -9,6 +9,7 @@ import {
   PENDING_REVIEW_COUNT_QUERY_KEY,
   useAgentPendingReviewCount,
   useAgentSdlcOptions,
+  useAgentVersions,
   usePendingReviews,
 } from './hooks';
 
@@ -360,5 +361,30 @@ describe('数字员工流程选项', () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.options).toEqual([]);
+  });
+});
+
+describe('数字员工版本分页查询', () => {
+  it('defaults to page 1 size 10 and carries pagination in the cache key', async () => {
+    const requests: Array<{ page: string | null; size: string | null }> = [];
+    server.use(http.get('/api/agents/:id/versions', ({ request }) => {
+      const url = new URL(request.url);
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const size = Number(url.searchParams.get('size') ?? '10');
+      requests.push({ page: String(page), size: String(size) });
+      return jsonOk({ list: [], total: 0, pageNum: page, pageSize: size });
+    }));
+    const client = makeClient();
+    const wrapper = makeWrapper(client);
+
+    const first = renderHook(() => useAgentVersions(1), { wrapper });
+    await waitFor(() => expect(first.result.current.data?.pageNum).toBe(1));
+    expect(requests).toEqual([{ page: '1', size: '10' }]);
+    expect(client.getQueryCache().find({ queryKey: ['agent', 1, 'versions', 1, 10] })).toBeTruthy();
+
+    const second = renderHook(() => useAgentVersions(1, 2, 20), { wrapper });
+    await waitFor(() => expect(second.result.current.data?.pageNum).toBe(2));
+    expect(requests).toContainEqual({ page: '2', size: '20' });
+    expect(client.getQueryCache().find({ queryKey: ['agent', 1, 'versions', 2, 20] })).toBeTruthy();
   });
 });

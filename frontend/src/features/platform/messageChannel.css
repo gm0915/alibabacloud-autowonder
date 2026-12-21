@@ -2,9 +2,9 @@
 .aw-im-form .ant-input,
 .aw-im-form .ant-input-affix-wrapper,
 .aw-im-form .ant-select-single .ant-select-selector {
-  min-height: 40px;
-  font-size: 14px;
-  line-height: 22px;
+  min-height: var(--aw-control-height-lg);
+  font-size: var(--aw-fs-card);
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .aw-im-form .ant-input {
@@ -13,7 +13,7 @@
 
 /* The affix wrapper owns the whole 40px box so a password toggle cannot make it taller. */
 .aw-im-form .ant-input-affix-wrapper {
-  height: 40px;
+  height: var(--aw-control-height-lg);
   padding: 0 12px;
   align-items: center;
 }
@@ -23,7 +23,7 @@
   height: 100%;
   min-height: 0;
   padding: 0;
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
   border: 0;
   box-shadow: none;
   background: transparent;
@@ -37,14 +37,14 @@
 }
 
 .aw-im-form .ant-input-affix-wrapper .ant-input-suffix > .ant-btn {
-  height: 22px;
+  height: calc(22px + var(--aw-height-boost));
   min-height: 0;
   padding: 0 4px;
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .aw-im-form .ant-select-single {
-  height: 40px;
+  height: var(--aw-control-height-lg);
 }
 
 .aw-im-form .ant-select-single .ant-select-selector {
@@ -100,15 +100,15 @@
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text);
 }
 
 .aw-config-check-row .aw-config-help {
   margin: 4px 0 0;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   color: var(--aw-text-3);
 }
 

@@ -3,10 +3,28 @@
   min-width: 0;
 }
 
+.sso-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.aw-sso-panel .sso-toolbar > .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  height: var(--aw-control-height);
+  padding-block: 0;
+}
+
 .sso-hint {
   margin: 10px 0 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -25,29 +43,20 @@
   flex-shrink: 0;
 }
 
-/* 原型 42 卡片头与空态使用 .btn.sm：26px 高、0 8px、12px 字、4px 圆角。 */
-html .aw-sso-panel .sso-head-action.ant-btn,
-html .aw-sso-panel .sso-empty .ant-btn {
-  height: 26px;
-  padding: 0 8px;
-  font-size: 12px;
-  border-radius: 4px;
-}
-
 .sso-toggle-copy b,
 .sso-switch-copy b {
   display: block;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
   color: var(--aw-text);
 }
 
 .sso-toggle-copy p,
 .sso-switch-copy p {
   margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -56,21 +65,21 @@ html .aw-sso-panel .sso-empty .ant-btn {
 }
 
 .aw-sso-panel .sso-table {
-  min-width: 720px;
+  min-width: 920px;
 }
 
 html .aw-sso-panel .sso-table.ant-table-wrapper .ant-table.ant-table-small .ant-table-thead > tr > th {
   padding: 8px 12px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 500;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
   background: var(--aw-header-bg);
 }
 
 html .aw-sso-panel .sso-table.ant-table-wrapper .ant-table.ant-table-small .ant-table-tbody > tr > td {
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 html .aw-sso-panel .sso-table.ant-table-wrapper .ant-table .ant-table-placeholder > td {
@@ -89,10 +98,28 @@ html .aw-sso-panel .sso-table.ant-table-wrapper .ant-table .ant-table-placeholde
   color: var(--aw-text-3);
 }
 
+.sso-stacked {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
 .sso-cell {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.sso-status-column .sso-cell {
+  display: flex;
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+
+.sso-status-column .ant-switch {
+  flex-shrink: 0;
 }
 
 .sso-actions {
@@ -104,10 +131,10 @@ html .aw-sso-panel .sso-table.ant-table-wrapper .ant-table .ant-table-placeholde
 
 /* 原型表格 .btn.link 为 auto 高、0 4px；收紧 antd 小链接按钮，避免撑高 45px 行。 */
 html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
-  height: 24px;
+  height: calc(24px + var(--aw-height-boost));
   padding: 0 4px;
-  font-size: 12px;
-  line-height: 22px;
+  font-size: var(--aw-fs-table);
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .sso-empty {
@@ -117,19 +144,15 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 
 .sso-empty b {
   display: block;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
 }
 
 .sso-empty p {
   margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
-}
-
-.sso-empty .ant-btn {
-  margin-top: 12px;
 }
 
 .aw-sso-panel .sso-preview-frame {
@@ -154,16 +177,16 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 
 .aw-sso-panel .sso-preview-card h4 {
   margin: 0;
-  font-size: 17px;
+  font-size: calc(17px + var(--aw-font-boost));
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--aw-lh-page);
   color: var(--aw-text);
 }
 
 .aw-sso-panel .sso-preview-sub {
   margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
@@ -175,7 +198,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 
 .aw-sso-panel .sso-preview-sso-btn {
   width: 100%;
-  height: 34px;
+  height: calc(34px + var(--aw-height-boost));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -184,7 +207,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
   background: var(--aw-primary-weak);
   color: var(--aw-primary);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
 }
 
@@ -194,7 +217,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
   gap: 12px;
   margin-top: 16px;
   color: var(--aw-text-disabled);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 .aw-sso-panel .sso-preview-divider::before,
@@ -207,7 +230,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 
 .aw-sso-panel .sso-preview-local {
   margin: 14px 0 0;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
 }
 
@@ -218,7 +241,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 .aw-sso-panel .sso-preview-input {
   display: block;
   width: 100%;
-  height: 30px;
+  height: calc(30px + var(--aw-height-boost));
   margin-bottom: 8px;
   padding: 0 10px;
   border: 1px solid var(--aw-border);
@@ -226,7 +249,7 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
   background: var(--aw-panel);
   color: var(--aw-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-sso-panel .sso-preview-input::placeholder {
@@ -240,14 +263,14 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 
 .aw-sso-panel .sso-preview-login {
   width: 100%;
-  height: 32px;
+  height: var(--aw-control-height);
   margin-top: 4px;
   border: 0;
   border-radius: 6px;
   background: var(--aw-primary);
   color: #fff;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   opacity: .5;
 }
@@ -258,31 +281,31 @@ html .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
 }
 
 .sso-modal .ant-form-item-label > label {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
 }
 
 .sso-modal .ant-form-item-extra {
   min-height: 0;
   margin-top: 4px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
 .sso-modal .ant-input,
 .sso-modal .ant-input-affix-wrapper,
 .sso-modal .ant-select-single .ant-select-selector {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .sso-section-title {
   margin: 18px 0 12px;
   padding-top: 14px;
   border-top: 1px solid var(--aw-border);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
   color: var(--aw-text);
 }
 
@@ -324,7 +347,7 @@ html[data-appearance=dark] .sso-switch-row + .sso-switch-row {
 }
 
 .sso-callback-name {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .sso-code-line {
@@ -337,8 +360,8 @@ html[data-appearance=dark] .sso-switch-row + .sso-switch-row {
   border-radius: 6px;
   background: var(--aw-header-bg);
   font-family: var(--aw-font-mono);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   overflow-wrap: anywhere;
 }
 
@@ -351,4 +374,29 @@ html[data-appearance=dark] .sso-switch-row + .sso-switch-row {
   .sso-form-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-table { min-width: 0; }
+html[data-ui-layout='mobile'] .sso-directory-layout { grid-template-columns: minmax(0, 1fr) !important; }
+html[data-ui-layout='mobile'] .sso-directory-layout > [aria-hidden='true'] { display: none; }
+html[data-ui-layout='mobile'] .sso-preview-grid { grid-template-columns: minmax(0, 1fr); }
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-toggle-row { flex-wrap: wrap; gap: 10px; }
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-head-action.ant-btn,
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-empty .ant-btn { min-height: 44px; }
+
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-table.ant-table-wrapper .ant-table.ant-table-small .ant-table-tbody > tr > td {
+  padding: 0;
+}
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-stacked {
+  align-items: flex-start;
+}
+html[data-ui-layout='mobile'] .aw-sso-panel :is(.sso-cell, .sso-actions) {
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+html[data-ui-layout='mobile'] .aw-sso-panel .sso-actions .ant-btn.ant-btn-link {
+  height: auto;
+  min-height: 44px;
+  white-space: normal;
 }

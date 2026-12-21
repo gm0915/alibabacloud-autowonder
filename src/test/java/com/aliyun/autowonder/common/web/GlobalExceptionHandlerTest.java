@@ -25,6 +25,7 @@ import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.multipart.MultipartException;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -107,9 +108,27 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    void handlesUnexpectedAsSystemError() {
-        Result<Void> r = handler.handleThrowable(new IllegalStateException("boom"));
-        assertEquals("10000", r.getCode());
+    void handlesAbortedMultipartAsClientParameterFailure() {
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getRequestURI()).thenReturn("/api/daemon/dispatches/1/artifacts");
+
+        ResponseEntity<Result<Void>> response = handler.handleMultipartAbort(
+                new MultipartException("Failed to parse multipart servlet request"), request);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertFalse(response.getBody().isSuccess());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), response.getBody().getCode());
+    }
+
+    @Test
+    void handlesAbortedMultipartWithoutRequestContext() {
+        ResponseEntity<Result<Void>> response = handler.handleMultipartAbort(
+                new MultipartException("truncated body"), null);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertNotNull(response.getBody());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), response.getBody().getCode());
     }
 
     @Test
@@ -255,6 +274,50 @@ class GlobalExceptionHandlerTest {
         assertEquals("NOTIFY_GROUP_IDENTITY_CONFLICT", data.getReason());
         assertTrue(data.getWorkspaces().isEmpty());
         assertFalse(data.isRestricted());
+    }
+
+    @Test
+    void handlesSingleFileUploadLimitAsStructuredParamError() {
+        Result<Void> result = handler.handleMaxUploadSize(
+                new org.springframework.web.multipart.MaxUploadSizeExceededException(100L * 1024 * 1024,
+                        new FileSizeLimitExceededException()));
+
+        assertFalse(result.isSuccess());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), result.getCode());
+        assertTrue(result.getMessage().contains("100MB"), result.getMessage());
+    }
+
+    @Test
+    void handlesRequestUploadLimitAsStructuredParamError() {
+        Result<Void> result = handler.handleMaxUploadSize(
+                new org.springframework.web.multipart.MaxUploadSizeExceededException(200L * 1024 * 1024,
+                        new RequestLimitExceededException()));
+
+        assertFalse(result.isSuccess());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), result.getCode());
+        assertTrue(result.getMessage().contains("200MB"), result.getMessage());
+    }
+
+    @Test
+    void handlesSelfReferentialCauseChainWithoutLooping() {
+        RuntimeException loop = new RuntimeException("loop") {
+            @Override
+            public synchronized Throwable getCause() {
+                return this;
+            }
+        };
+        Result<Void> result = handler.handleMaxUploadSize(
+                new org.springframework.web.multipart.MaxUploadSizeExceededException(100L, loop));
+
+        assertFalse(result.isSuccess());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), result.getCode());
+    }
+
+    /** Name-matched cause mirroring Tomcat's per-file multipart limit exception. */
+    private static class FileSizeLimitExceededException extends RuntimeException {
+    }
+
+    private static class RequestLimitExceededException extends RuntimeException {
     }
 
     private void assertBizResponse(ErrorCode errorCode, HttpStatus expectedStatus) {

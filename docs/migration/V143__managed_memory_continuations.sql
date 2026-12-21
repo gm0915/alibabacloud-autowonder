@@ -1,0 +1,21 @@
+-- Immutable authority on existing memory business leases; legacy rows remain NULL.
+SET @aw_p4_exists = (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='memory_store' AND column_name='maintenance_managed_owner');
+SET @aw_p4_sql = IF(@aw_p4_exists=0,'ALTER TABLE memory_store ADD COLUMN maintenance_managed_owner JSON NULL, ALGORITHM=INSTANT','SELECT 1');
+PREPARE aw_p4_stmt FROM @aw_p4_sql;
+EXECUTE aw_p4_stmt;
+DEALLOCATE PREPARE aw_p4_stmt;
+SET @aw_p4_exists = (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='memory_import_snapshot' AND column_name='managed_claim_owner');
+SET @aw_p4_sql = IF(@aw_p4_exists=0,'ALTER TABLE memory_import_snapshot ADD COLUMN managed_claim_owner JSON NULL, ALGORITHM=INSTANT','SELECT 1');
+PREPARE aw_p4_stmt FROM @aw_p4_sql;
+EXECUTE aw_p4_stmt;
+DEALLOCATE PREPARE aw_p4_stmt;
+SET @aw_p4_exists = (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='memory_import_snapshot' AND column_name='managed_claim_dispatch_id');
+SET @aw_p4_sql = IF(@aw_p4_exists=0,'ALTER TABLE memory_import_snapshot ADD COLUMN managed_claim_dispatch_id BIGINT UNSIGNED GENERATED ALWAYS AS (CAST(JSON_UNQUOTE(JSON_EXTRACT(managed_claim_owner, _utf8mb4''$.identity.fence.dispatchId'')) AS UNSIGNED)) VIRTUAL, ALGORITHM=INPLACE, LOCK=NONE','SELECT 1');
+PREPARE aw_p4_stmt FROM @aw_p4_sql;
+EXECUTE aw_p4_stmt;
+DEALLOCATE PREPARE aw_p4_stmt;
+SET @aw_p4_exists = (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='memory_import_snapshot' AND index_name='idx_memory_import_managed_claim');
+SET @aw_p4_sql = IF(@aw_p4_exists=0,'ALTER TABLE memory_import_snapshot ADD INDEX idx_memory_import_managed_claim(tenant_id,managed_claim_dispatch_id), ALGORITHM=INPLACE, LOCK=NONE','SELECT 1');
+PREPARE aw_p4_stmt FROM @aw_p4_sql;
+EXECUTE aw_p4_stmt;
+DEALLOCATE PREPARE aw_p4_stmt;

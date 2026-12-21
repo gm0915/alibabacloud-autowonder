@@ -21,6 +21,7 @@ public class DeliveryStepVO {
     private Long executorId;
     private String executorName;
     private String error;
+    private HandoffFailureVO failureDetail;
     private List<SubStepVO> subSteps;
     private Long durationMs;
     private List<DispatchAttemptVO> attempts;

@@ -641,6 +641,7 @@ class ScheduledTaskSpringMybatisIntegrationTest {
         ScheduledTaskRunService runService = new ScheduledTaskRunService(runDao);
         dispatchService.setScheduledTaskRunService(runService);
         ScheduledTaskRunOrchestrator orchestrator = new ScheduledTaskRunOrchestrator(runDao, dispatchService);
+        orchestrator.setTransactionManager(transactionManager);
         orchestrator.setDocumentDependencies(artifactDao, new EmptyObjectStorage());
         orchestrator.setRunService(runService);
         dispatchService.setScheduledTaskRunOrchestrator(orchestrator);
@@ -729,6 +730,7 @@ class ScheduledTaskSpringMybatisIntegrationTest {
         ScheduledTaskRunService runService = new ScheduledTaskRunService(runDao);
         dispatchService.setScheduledTaskRunService(runService);
         ScheduledTaskRunOrchestrator target = new ScheduledTaskRunOrchestrator(runDao, dispatchService);
+        target.setTransactionManager(transactionManager);
         target.setDocumentDependencies(artifactDao, new EmptyObjectStorage());
         target.setRunService(runService);
         target.setTransactionManager(transactionManager);
@@ -780,6 +782,7 @@ class ScheduledTaskSpringMybatisIntegrationTest {
         ScheduledTaskRunService runService = new ScheduledTaskRunService(runDao);
         dispatchService.setScheduledTaskRunService(runService);
         ScheduledTaskRunOrchestrator target = new ScheduledTaskRunOrchestrator(runDao, dispatchService);
+        target.setTransactionManager(transactionManager);
         target.setDocumentDependencies(artifactDao, new EmptyObjectStorage()); target.setRunService(runService);
         target.setTransactionManager(transactionManager);
         ProxyFactory orchestratorProxy = new ProxyFactory(target);
@@ -968,6 +971,7 @@ class ScheduledTaskSpringMybatisIntegrationTest {
         ScheduledTaskRunService runService = new ScheduledTaskRunService(runDao);
         dispatchService.setScheduledTaskRunService(runService);
         ScheduledTaskRunOrchestrator orchestrator = new ScheduledTaskRunOrchestrator(runDao, dispatchService);
+        orchestrator.setTransactionManager(transactionManager);
         orchestrator.setDocumentDependencies(artifactDao, new EmptyObjectStorage());
         orchestrator.setRunService(runService);
         orchestrator.setTransactionManager(transactionManager);
@@ -1202,6 +1206,9 @@ class ScheduledTaskSpringMybatisIntegrationTest {
                                                                       OssProperties oss) {
         RequirementDocumentService target = new RequirementDocumentService(artifactDao,
                 session.getMapper(WorkitemDao.class), taskDao, documentStorage, audit, oss);
+        var guard = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        guard.configureTransactions(transactionManager);
+        org.springframework.test.util.ReflectionTestUtils.setField(target, "managedWrites", guard);
         ProxyFactory proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
         return (RequirementDocumentService) proxy.getProxy();
@@ -1426,6 +1433,14 @@ class ScheduledTaskSpringMybatisIntegrationTest {
         private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
         @Override public StoredObject put(String bucket, String key, byte[] data) {
             String ref = bucket + "/" + key; objects.put(ref, data.clone()); return new StoredObject(ref, "test", data.length);
+        }
+        @Override public StoredObject putFile(String bucket, String key, java.nio.file.Path file) {
+            try { return put(bucket, key, java.nio.file.Files.readAllBytes(file)); }
+            catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
+        }
+        @Override public java.io.InputStream openStream(String ossRef) {
+            byte[] value = objects.get(ossRef);
+            return value == null ? null : new java.io.ByteArrayInputStream(value);
         }
         @Override public byte[] get(String ossRef) { return objects.get(ossRef); }
         @Override public String presignGet(String ossRef, int ttlSeconds) { return ossRef; }

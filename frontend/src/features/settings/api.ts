@@ -1,4 +1,6 @@
 import { apiClient } from '@/shared/api/client';
+import { getInsightsWorkHours } from '@/features/insights/api';
+export { getInsightsWorkHours };
 import type { WorkspaceAccessLevel, WorkspaceDomain } from '@/shared/types/common';
 
 // --- System Settings ---
@@ -160,6 +162,7 @@ export interface AccessRequestVO {
   tenantId: number;
   requesterId: number;
   requesterName: string | null;
+  requesterEmail?: string | null;
   requestedLevel: WorkspaceAccessLevel;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   reviewerId: number | null;

@@ -6,6 +6,7 @@ import { listAllSdlcTemplatesFlat, type SdlcTemplate } from '@/features/sdlc/api
 import { listWorkitems } from '@/features/workitem/api';
 
 import { useAuthStore } from '@/shared/auth/store';
+import { environmentVariablesQueryKey } from '@/features/environmentVariables/hooks';
 
 /** 审核角标与审核列表是两份独立缓存，键在此统一定义，避免两处漂移后再次出现不一致 */
 export const PENDING_REVIEW_COUNT_QUERY_KEY = ['agents', 'reviews', 'count'] as const;
@@ -27,11 +28,36 @@ export function useAgent(id: number) {
   });
 }
 
-export function useAgentVersions(agentId: number) {
+export function useAgentVersions(agentId: number, page = 1, size = 10) {
   return useQuery({
-    queryKey: ['agent', agentId, 'versions'],
-    queryFn: () => api.listVersions(agentId),
+    queryKey: ['agent', agentId, 'versions', page, size],
+    queryFn: () => api.listVersions(agentId, { page, size }),
     enabled: agentId > 0,
+  });
+}
+
+export function useWorkspaceAgentVersionNo(
+  agentId: number,
+  workspaceId: number | undefined,
+  versionId: number | null,
+) {
+  return useQuery({
+    queryKey: ['agent', agentId, 'versions', 'workspace', workspaceId, versionId],
+    queryFn: async ({ signal }) => {
+      // The editing or online pointer can refer to an older page. Never substitute the latest version.
+      let page = 1;
+      for (;;) {
+        const result = await api.listVersions(agentId, { page, size: 50 }, signal);
+        const match = result.list.find((version) => version.id === versionId);
+        if (match) return match.versionNo;
+        if (result.list.length === 0 || result.pageNum !== page || page * result.pageSize >= result.total) {
+          return null;
+        }
+        page += 1;
+      }
+    },
+    enabled: versionId != null && agentId > 0 && Boolean(workspaceId),
+    staleTime: 0,
   });
 }
 
@@ -46,9 +72,14 @@ export function useAgentVersion(agentId: number, versionNo: number) {
 
 export function useCreateAgent() {
   const queryClient = useQueryClient();
+  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id);
   return useMutation({
     mutationFn: api.createAgent,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['agents'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['agents'] });
+      // Mounted initial bindings change the library's mount counters.
+      queryClient.invalidateQueries({ queryKey: environmentVariablesQueryKey(workspaceId) });
+    },
   });
 }
 

@@ -1,7 +1,7 @@
 import { apiClient } from '@/shared/api/client';
 import { useAuthStore } from '@/shared/auth/store';
 import type { PageResult } from '@/shared/types/common';
-import type { Workitem, WorkitemDetail, TimelineEvent, Comment, Participant, DeliveryProgress, TimelineItem, Clarification, Artifact, RuntimeActivityTimeline, DispatchLiveActivity, RuntimeTrace, RuntimeTraceObservation, RuntimeTraceTurn } from '@/shared/types/workitem';
+import type { Workitem, WorkitemDetail, TimelineEvent, Comment, Participant, DeliveryProgress, DeliveryProgressSummary, TimelineItem, Clarification, Artifact, RuntimeActivityTimeline, DispatchLiveActivity, RuntimeTrace, RuntimeTraceObservation, RuntimeTraceTurn } from '@/shared/types/workitem';
 
 export type WorkitemStatusCategory = 'NEW' | 'IN_PROGRESS' | 'PENDING_DECISION' | 'DONE' | 'CANCELED';
 
@@ -92,6 +92,14 @@ export async function assignWorkitem(
     ...(scheduledStartAt ? { scheduledStartAt } : {}),
     ...(restartToken ? { restartToken } : {}),
   });
+  return resp.data;
+}
+
+export async function configureWorkitemDelivery(
+  id: number | string,
+  target: { agentId: number; sdlcId?: number; squadId?: number },
+): Promise<Workitem> {
+  const resp = await apiClient.put<Workitem>(`/api/workitems/${id}/execution-config`, target);
   return resp.data;
 }
 
@@ -242,18 +250,25 @@ export async function getDeliveryProgress(workitemId: number | string): Promise<
   return resp.data;
 }
 
-export async function getRuntimeTrace(dispatchId: number | string, afterSeq?: number | null): Promise<RuntimeTrace> {
-  const resp = await apiClient.get<RuntimeTrace>(`/api/dispatches/${dispatchId}/runtime-trace`, {
-    params: afterSeq == null ? undefined : { afterSeq },
-  });
+export async function getDeliveryProgressSummary(workitemId: number | string): Promise<DeliveryProgressSummary> {
+  const resp = await apiClient.get<DeliveryProgressSummary>(`/api/workitems/${workitemId}/delivery-progress/summary`);
   return resp.data;
 }
 
-export async function getRuntimeActivities(dispatchId: number | string, signal?: AbortSignal): Promise<RuntimeActivityTimeline> {
-  const resp = await apiClient.get<RuntimeActivityTimeline>(
-    `/api/dispatches/${dispatchId}/runtime-trace/activities`,
-    signal ? { signal } : undefined,
-  );
+export async function getRuntimeTrace(dispatchId: number | string, afterSeq?: number | null, signal?: AbortSignal, beforeId?: number): Promise<RuntimeTrace> {
+  let params: { beforeId: number } | { afterSeq: number } | undefined;
+  // Historical pages use an exclusive row ID. afterSeq only polls the latest page.
+  if (beforeId !== undefined) params = { beforeId };
+  else if (afterSeq !== null && afterSeq !== undefined) params = { afterSeq };
+  const resp = await apiClient.get<RuntimeTrace>(`/api/dispatches/${dispatchId}/runtime-trace`, { params, signal });
+  return resp.data;
+}
+
+export async function getRuntimeActivities(dispatchId: number | string, signal?: AbortSignal, beforeId?: number): Promise<RuntimeActivityTimeline> {
+  let config: { signal?: AbortSignal; params?: { beforeId: number } } | undefined;
+  if (beforeId !== undefined) config = { signal, params: { beforeId } };
+  else if (signal) config = { signal };
+  const resp = await apiClient.get<RuntimeActivityTimeline>(`/api/dispatches/${dispatchId}/runtime-trace/activities`, config);
   return resp.data;
 }
 
@@ -432,8 +447,8 @@ export async function getDispatchLiveActivity(
   return resp.data;
 }
 
-export async function getRuntimeLog(dispatchId: number, afterSeq?: number | null, signal?: AbortSignal, beforeId?: number): Promise<RuntimeTrace & { nextBeforeId?: number }> {
-  const resp = await apiClient.get<RuntimeTrace & { nextBeforeId?: number }>(`/api/dispatches/${dispatchId}/runtime-trace/events/window`, {
+export async function getRuntimeLog(dispatchId: number, afterSeq?: number | null, signal?: AbortSignal, beforeId?: number): Promise<RuntimeTrace> {
+  const resp = await apiClient.get<RuntimeTrace>(`/api/dispatches/${dispatchId}/runtime-trace/events/window`, {
     params: { afterSeq, beforeId }, signal,
   });
   return resp.data;

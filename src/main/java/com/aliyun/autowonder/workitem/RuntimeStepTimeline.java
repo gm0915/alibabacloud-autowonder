@@ -2,6 +2,8 @@ package com.aliyun.autowonder.workitem;
 
 import com.aliyun.autowonder.common.i18n.SystemMessages;
 import com.aliyun.autowonder.dispatch.DispatchRuntimeEventDO;
+import com.aliyun.autowonder.dispatch.HandoffFailureDetail;
+import com.aliyun.autowonder.dispatch.HandoffFailureMessages;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.util.MojibakeDetector;
@@ -201,9 +203,9 @@ class RuntimeStepTimeline {
         return duration == null ? null : duration.total;
     }
 
-    long otherWaitOf(SdlcStepDO step) {
+    long pauseResumeWaitOf(SdlcStepDO step) {
         StepDuration duration = durationByOrder.get(step.getStepOrder());
-        return duration == null ? 0 : duration.otherWait;
+        return duration == null ? 0 : duration.pauseResumeWait;
     }
 
     boolean isOpen(SdlcStepDO step) {
@@ -299,7 +301,7 @@ class RuntimeStepTimeline {
 
     private static final class StepDuration {
         private long total;
-        private long otherWait;
+        private long pauseResumeWait;
         private Date openStart;
         private Date stoppedAt;
         private Integer attempt;
@@ -309,7 +311,7 @@ class RuntimeStepTimeline {
             if (stoppedAt == null) return;
             long wait = positiveDelta(stoppedAt, time);
             total += wait;
-            otherWait += wait;
+            pauseResumeWait += wait;
             openStart = time;
             stoppedAt = null;
         }
@@ -385,6 +387,10 @@ class RuntimeStepTimeline {
     }
 
     private static String labelOf(DispatchRuntimeEventDO event) {
+        String handoffLabel = handoffRejectionLabel(event);
+        if (handoffLabel != null) {
+            return handoffLabel;
+        }
         if (event.getMessage() != null && !event.getMessage().isBlank()
                 && !MojibakeDetector.looksLikeMojibake(event.getMessage())) {
             return event.getMessage();
@@ -397,6 +403,22 @@ class RuntimeStepTimeline {
             return event.getEventType();
         }
         return SystemMessages.render("workitem.substep.runtime_progress", new Object[0], "运行进度");
+    }
+
+    /**
+     * Re-render a persisted handoff-rejection label in the viewer's language instead of the
+     * language captured when the event was written.
+     */
+    private static String handoffRejectionLabel(DispatchRuntimeEventDO event) {
+        if (!HandoffFailureDetail.EVENT_TYPE.equals(event.getEventType())) {
+            return null;
+        }
+        HandoffFailureDetail detail = HandoffFailureDetail.fromJson(event.getDetailJson());
+        if (detail == null) {
+            return null;
+        }
+        String rendered = HandoffFailureMessages.render(detail);
+        return rendered == null || rendered.isBlank() ? null : rendered;
     }
 
     private static String fallbackCodeOf(DispatchRuntimeEventDO event) {

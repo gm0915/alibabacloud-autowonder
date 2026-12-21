@@ -23,6 +23,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AgentServiceTagFillTest {
@@ -32,6 +33,7 @@ class AgentServiceTagFillTest {
     AgentDao agentDao;
     AgentVersionDao versionDao;
     AgentTagService tagService;
+    ExecutorDao executorDao;
     AgentService service;
 
     @BeforeEach
@@ -39,8 +41,9 @@ class AgentServiceTagFillTest {
         agentDao = mock(AgentDao.class);
         versionDao = mock(AgentVersionDao.class);
         tagService = mock(AgentTagService.class);
+        executorDao = mock(ExecutorDao.class);
         service = new AgentService(agentDao, versionDao, mock(AgentRepoPermDao.class), mock(AgentSkillDao.class),
-                mock(AgentMemoryRefDao.class), mock(WorkspaceDao.class), mock(ExecutorDao.class),
+                mock(AgentMemoryRefDao.class), mock(WorkspaceDao.class), executorDao,
                 mock(ExecutorRegistry.class), mock(SkillDao.class));
         service.setAgentTagService(tagService);
     }
@@ -87,6 +90,21 @@ class AgentServiceTagFillTest {
 
         service.list(null, null, null, null, 1, 20);
 
+        verify(tagService, never()).fillTags(anyList(), anyLong());
+    }
+
+    @Test
+    void listWithNullTenantSkipsExecutorLookupAndTagFillWithoutUnboxing() {
+        AgentDO orphan = agent(1L);
+        orphan.setTenantId(null);
+        when(agentDao.list(any(), any(), any(), any(), eq(0), eq(20))).thenReturn(List.of(orphan));
+
+        List<AgentVO> vos = service.list(null, null, null, null, 1, 20);
+
+        assertEquals(1, vos.size());
+        assertEquals(0, vos.get(0).getExecutorTotalCount());
+        assertEquals(0, vos.get(0).getExecutorOnlineCount());
+        verifyNoInteractions(executorDao);
         verify(tagService, never()).fillTags(anyList(), anyLong());
     }
 

@@ -10,6 +10,10 @@ public interface ExecutorDao {
     List<ExecutorDO> listByIds(@Param("tenantId") Long tenantId, @Param("ids") Collection<Long> ids);
     void insert(ExecutorDO executor);
     ExecutorDO findById(@Param("id") Long id);
+    ExecutorDO findDeletedQcaForCancellation(@Param("id") Long id);
+    ExecutorDO lockById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    ExecutorDO findDeletedManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    ExecutorDO lockDeletedManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
     List<ExecutorDO> listAll(@Param("tenantId") Long tenantId, @Param("squadIds") Collection<Long> squadIds);
     List<ExecutorDO> listByAgent(@Param("tenantId") Long tenantId, @Param("agentId") Long agentId);
     List<ExecutorDO> listByAgentIds(@Param("tenantId") Long tenantId, @Param("agentIds") Collection<Long> agentIds);
@@ -52,4 +56,18 @@ public interface ExecutorDao {
      * Explicit command version pins are filtered in SQL without returning the launch config.
      */
     List<ExecutorDO> listForVersionScan();
+
+    /** Full authoritative rows, using only V081 columns in predicates; includes managed pins. */
+    List<ExecutorDO> listForManagementScan(@Param("afterId") long afterId, @Param("limit") int limit);
+
+    /** Managed-only persistence contract; call the local schema/protocol gate first. Legacy callers keep existing methods. */
+    ExecutorDO findManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    int updateManagedFields(@Param("row") ExecutorDO row, @Param("expectedGeneration") Long expectedGeneration);
+    List<ExecutorDO> listManagedSnapshotByInstance(
+            @Param("tenantId") Long tenantId,
+            @Param("runtimeInstanceId") Long runtimeInstanceId,
+            @Param("afterId") long afterId,
+            @Param("limit") int limit);
+
+    List<ExecutorDO> listManagedByInstance(@Param("tenantId") Long tenantId, @Param("runtimeInstanceId") Long runtimeInstanceId, @Param("afterId") long afterId, @Param("limit") int limit);
 }

@@ -22,6 +22,10 @@ class WorkitemTimelineTest {
     StatusTransitionDao transitionDao;
     com.aliyun.autowonder.user.UserDao userDao;
     com.aliyun.autowonder.agent.AgentDao agentDao;
+    com.aliyun.autowonder.dispatch.DispatchDao dispatchDao;
+    com.aliyun.autowonder.squad.SquadMemberDao squadMemberDao;
+    com.aliyun.autowonder.executor.ExecutorDao executorDao;
+    com.aliyun.autowonder.websocket.PresenceManager presenceManager;
     WorkitemService service;
 
     @BeforeEach
@@ -34,18 +38,22 @@ class WorkitemTimelineTest {
         transitionDao = mock(StatusTransitionDao.class);
         userDao = mock(com.aliyun.autowonder.user.UserDao.class);
         agentDao = mock(com.aliyun.autowonder.agent.AgentDao.class);
+        dispatchDao = mock(com.aliyun.autowonder.dispatch.DispatchDao.class);
+        squadMemberDao = mock(com.aliyun.autowonder.squad.SquadMemberDao.class);
+        executorDao = mock(com.aliyun.autowonder.executor.ExecutorDao.class);
+        presenceManager = mock(com.aliyun.autowonder.websocket.PresenceManager.class);
         service = new WorkitemService(workitemDao, commentDao, eventDao,
                 templateDao, nodeDao, transitionDao,
                 mock(com.aliyun.autowonder.sdlc.SdlcDao.class), mock(com.aliyun.autowonder.sdlc.SdlcStepDao.class),
-                mock(com.aliyun.autowonder.dispatch.DispatchDao.class),
+                dispatchDao,
                 mock(com.aliyun.autowonder.dispatch.DispatchRuntimeEventDao.class),
                 agentDao,
                 mock(com.aliyun.autowonder.dispatch.AgentSdlcResolver.class),
-                mock(com.aliyun.autowonder.squad.SquadMemberDao.class),
-                mock(com.aliyun.autowonder.executor.ExecutorDao.class),
+                squadMemberDao,
+                executorDao,
                 userDao,
                 mock(com.aliyun.autowonder.guidance.GuidanceDao.class),
-                mock(com.aliyun.autowonder.websocket.PresenceManager.class),
+                presenceManager,
                 mock(com.aliyun.autowonder.integration.common.ExternalWorkitemLinkDao.class),
                 mock(org.springframework.context.ApplicationEventPublisher.class));
     }
@@ -273,6 +281,69 @@ class WorkitemTimelineTest {
     }
 
     @Test
+    void unifiedTimelineProjectsCreateAndCommentWithEmptyInteractionsForInteractionAssembly() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        WorkitemEventDO create = new WorkitemEventDO();
+        create.setId(1L); create.setEventType("CREATE"); create.setToVal("new");
+        create.setActorType("SYSTEM"); create.setActorRef(0L);
+        WorkitemCommentDO comment = new WorkitemCommentDO();
+        comment.setId(2L); comment.setAuthorType("HUMAN"); comment.setAuthorRef(7L);
+        comment.setContentMd("plain comment");
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of(create));
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of(comment));
+
+        var rows = service.getUnifiedTimeline(5L);
+
+        assertEquals(2, rows.size());
+        assertEquals("system", rowById(rows, 1L).getType());
+        assertEquals("comment", rowById(rows, 2L).getType());
+        assertNotNull(rowById(rows, 1L).getInteractions());
+        assertTrue(rowById(rows, 1L).getInteractions().isEmpty());
+        assertNotNull(rowById(rows, 2L).getInteractions());
+        assertTrue(rowById(rows, 2L).getInteractions().isEmpty());
+        assertNotSame(rowById(rows, 1L).getInteractions(), rowById(rows, 2L).getInteractions());
+    }
+
+    @Test
+    void unifiedTimelineWithoutRecordsReturnsEmptyList() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of());
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of());
+
+        assertTrue(service.getUnifiedTimeline(5L).isEmpty());
+    }
+
+    @Test
+    void historicalDispatchDeletedAgentKeepsParticipantIdentityWithUnsetName() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        var dispatch = new com.aliyun.autowonder.dispatch.DispatchDO();
+        dispatch.setId(31L);
+        dispatch.setTenantId(100L);
+        dispatch.setWorkitemId(5L);
+        dispatch.setAgentId(42L);
+        when(dispatchDao.listByWorkitem(100L, 5L)).thenReturn(List.of(dispatch));
+        when(squadMemberDao.listByAgent(42L)).thenReturn(List.of());
+        when(agentDao.findById(42L)).thenReturn(null);
+        when(executorDao.listByAgent(100L, 42L)).thenReturn(List.of());
+
+        var participants = service.getParticipants(5L, 100L);
+
+        assertEquals(1, participants.size());
+        var participant = participants.get(0);
+        assertEquals(42L, participant.getUserId());
+        assertEquals("42", participant.getDisplayId());
+        assertTrue(participant.isAgent());
+        assertNull(participant.getName());
+        assertEquals("OFFLINE", participant.getExecutorStatus());
+        assertFalse(participant.isOnline());
+        when(agentDao.listByTenant(100L)).thenReturn(List.of());
+        assertTrue(service.getMentionCandidates(5L, 100L).isEmpty());
+    }
+
+    @Test
     void externalNameFallbackHasSourceIdentityWhileRawNamesAndHistoryRemainUntouched() {
         var links = mock(com.aliyun.autowonder.integration.common.ExternalWorkitemLinkDao.class);
         var principals = mock(com.aliyun.autowonder.integration.common.ExternalPrincipalDao.class);
@@ -327,6 +398,127 @@ class WorkitemTimelineTest {
         }
         assertEquals("raw", event.getFromVal()); assertEquals("raw2", unified.getToValDisplay());
         assertNull(principal.getSubjectId()); assertEquals(branch.equals("authored") ? authored : null, principal.getDisplayName());
+    }
+
+    @Test
+    void unifiedTimelineSystemEventsExposeEmptyInteractionList() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of());
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of(createEvent(1L)));
+
+        var rows = service.getUnifiedTimeline(5L);
+
+        assertEquals(1, rows.size());
+        assertNotNull(rows.get(0).getInteractions());
+        assertTrue(rows.get(0).getInteractions().isEmpty());
+    }
+
+    @Test
+    void timelineWindowSystemEventsExposeEmptyInteractionList() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        var key = new com.aliyun.autowonder.workitem.dto.TimelineItemVO();
+        key.setId(1L); key.setType("system");
+        when(eventDao.listWindowKeys(100L, 5L, 0L)).thenReturn(List.of(key));
+        when(eventDao.findById(100L, 1L)).thenReturn(createEvent(1L));
+
+        var rows = service.getTimelineWindow(5L, 0);
+
+        assertEquals(1, rows.size());
+        assertNotNull(rows.get(0).getInteractions());
+        assertTrue(rows.get(0).getInteractions().isEmpty());
+        verify(eventDao, never()).listByWorkitem(anyLong());
+        verify(commentDao, never()).listByWorkitem(anyLong(), anyLong());
+    }
+
+    @Test
+    void commentWithoutGuidanceExposesEmptyInteractionList() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        var comment = new WorkitemCommentDO();
+        comment.setId(600L); comment.setTenantId(100L); comment.setWorkitemId(5L);
+        comment.setAuthorType("HUMAN"); comment.setAuthorRef(7L); comment.setContentMd("plain comment");
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of(comment));
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of());
+
+        var rows = service.getUnifiedTimeline(5L);
+
+        assertEquals(1, rows.size());
+        assertEquals("comment", rows.get(0).getType());
+        assertNotNull(rows.get(0).getInteractions());
+        assertTrue(rows.get(0).getInteractions().isEmpty());
+    }
+
+    @Test
+    void mixedTimelineRowsExposeIndependentEmptyInteractionLists() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        var comment = new WorkitemCommentDO();
+        comment.setId(600L); comment.setTenantId(100L); comment.setWorkitemId(5L);
+        comment.setAuthorType("HUMAN"); comment.setAuthorRef(7L); comment.setContentMd("plain comment");
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of(comment));
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of(createEvent(1L)));
+
+        var rows = service.getUnifiedTimeline(5L);
+
+        assertEquals(2, rows.size());
+        var system = rowById(rows, 1L);
+        var commentRow = rowById(rows, 600L);
+        assertNotNull(system.getInteractions());
+        assertNotNull(commentRow.getInteractions());
+        assertTrue(system.getInteractions().isEmpty());
+        assertTrue(commentRow.getInteractions().isEmpty());
+        assertNotSame(system.getInteractions(), commentRow.getInteractions());
+        commentRow.getInteractions().add(new com.aliyun.autowonder.workitem.dto.CommentInteractionVO());
+        assertTrue(system.getInteractions().isEmpty());
+    }
+
+    @Test
+    void emptyUnifiedTimelineAndEmptyWindowReturnEmptyLists() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        when(commentDao.listByWorkitem(100L, 5L)).thenReturn(List.of());
+        when(eventDao.listByWorkitem(5L)).thenReturn(List.of());
+        when(eventDao.listWindowKeys(100L, 5L, 0L)).thenReturn(List.of());
+
+        var full = service.getUnifiedTimeline(5L);
+        var window = service.getTimelineWindow(5L, 0);
+
+        assertNotNull(full);
+        assertTrue(full.isEmpty());
+        assertNotNull(window);
+        assertTrue(window.isEmpty());
+    }
+
+    @Test
+    void timelineWindowReadsNextPageAtRawOffsetFifty() {
+        WorkitemDO owner = new WorkitemDO(); owner.setId(5L); owner.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(owner);
+        var key = new com.aliyun.autowonder.workitem.dto.TimelineItemVO();
+        key.setId(51L); key.setType("system");
+        when(eventDao.listWindowKeys(100L, 5L, 50L)).thenReturn(List.of(key));
+        when(eventDao.findById(100L, 51L)).thenReturn(createEvent(51L));
+
+        var rows = service.getTimelineWindow(5L, 1);
+
+        assertEquals(1, rows.size());
+        assertNotNull(rows.get(0).getInteractions());
+        assertTrue(rows.get(0).getInteractions().isEmpty());
+        verify(eventDao).listWindowKeys(100L, 5L, 50L);
+        verify(eventDao, never()).listByWorkitem(anyLong());
+    }
+
+    private static WorkitemEventDO createEvent(long id) {
+        var event = new WorkitemEventDO();
+        event.setId(id);
+        event.setTenantId(100L);
+        event.setWorkitemId(5L);
+        event.setEventType("CREATE");
+        event.setActorType("SYSTEM");
+        event.setActorRef(0L);
+        event.setToVal("new");
+        return event;
     }
 
 }

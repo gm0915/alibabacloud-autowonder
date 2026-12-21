@@ -1,6 +1,10 @@
 package com.aliyun.autowonder.insights.participation;
 
 import com.aliyun.autowonder.insights.InsightsDao;
+import com.aliyun.autowonder.insights.delivery.MainlandWorkCalendar;
+import com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService;
+import com.aliyun.autowonder.insights.workhours.WorkHoursWindow;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.stream.Collectors;
 import com.aliyun.autowonder.redis.RedisManager;
 import org.slf4j.Logger;
@@ -25,17 +29,31 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
     private final HumanAgentParticipationCalculator calculator;
     private final RedisManager redisManager;
     private final HumanAgentParticipationProperties properties;
+    private final InsightsWorkHoursService workHoursService;
+    private final MainlandWorkCalendar calendar;
     private final ThreadPoolExecutor executor;
 
     public HumanAgentParticipationRefreshService(InsightsDao insightsDao,
                                                    HumanAgentParticipationSnapshotStore store,
                                                    RedisManager redisManager,
                                                    HumanAgentParticipationProperties properties) {
+        this(insightsDao, store, redisManager, properties, null, new MainlandWorkCalendar());
+    }
+
+    @Autowired
+    public HumanAgentParticipationRefreshService(InsightsDao insightsDao,
+                                                   HumanAgentParticipationSnapshotStore store,
+                                                   RedisManager redisManager,
+                                                   HumanAgentParticipationProperties properties,
+                                                   InsightsWorkHoursService workHoursService,
+                                                   MainlandWorkCalendar calendar) {
         this.insightsDao = insightsDao;
         this.store = store;
         this.calculator = new HumanAgentParticipationCalculator();
         this.redisManager = redisManager;
         this.properties = properties;
+        this.workHoursService = workHoursService;
+        this.calendar = calendar == null ? new MainlandWorkCalendar() : calendar;
         BlockingQueue<Runnable> queue = new ArrayBlockingQueue<>(properties.getRefreshQueueCapacity());
         this.executor = new ThreadPoolExecutor(
                 properties.getRefreshCorePoolSize(),
@@ -68,7 +86,7 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
         try {
             executor.submit(() -> {
                 try {
-                    refresh(tenantId, computeDataThrough(), ownerToken);
+                    refresh(tenantId, computeDataThrough(tenantId), ownerToken);
                 } catch (Exception e) {
                     log.warn("Async participation refresh failed tenantId={}", tenantId, e);
                 } finally {
@@ -106,8 +124,31 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
         return read(tenantId).isPresent();
     }
 
+    ZoneId zoneFor(long tenantId) {
+        if (workHoursService != null) {
+            return workHoursService.effectiveZone(tenantId);
+        }
+        String timezone = properties.getTimezone();
+        return ZoneId.of(timezone == null || timezone.isBlank()
+                ? InsightsWorkHoursService.DEFAULT_TIMEZONE : timezone.trim());
+    }
+
+    WorkHoursWindow windowFor(long tenantId) {
+        if (workHoursService != null) {
+            return workHoursService.windowFor(tenantId);
+        }
+        return new WorkHoursWindow(WorkHoursWindow.DEFAULT_START, WorkHoursWindow.DEFAULT_END,
+                zoneFor(tenantId), calendar);
+    }
+
+    public void invalidateTenant(long tenantId) {
+        store.delete(tenantId);
+        store.deleteTail(tenantId);
+        forceRefresh(tenantId);
+    }
+
     void refresh(long tenantId, LocalDate dataThrough, String ownerToken) {
-        ZoneId zone = ZoneId.of(properties.getTimezone());
+        ZoneId zone = zoneFor(tenantId);
         Instant cutoff = dataThrough.plusDays(1).atStartOfDay(zone).toInstant();
         Date cutoffDate = Date.from(cutoff);
         int pageSize = properties.getRefreshPageSize();
@@ -125,7 +166,7 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
             }
             offset += pageSize;
         }
-        List<HumanAgentParticipationFact> facts = calculator.reconstructWithQuality(allRows, cutoff);
+        List<HumanAgentParticipationFact> facts = calculator.reconstructWithQuality(allRows, cutoff, windowFor(tenantId));
         List<HumanAgentParticipationFact> eligible = facts.stream()
                 .filter(f -> f.exclusionReason() == null).collect(Collectors.toList());
         markDispatchParticipants(tenantId, eligible, cutoffDate);
@@ -140,7 +181,7 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
         if (cached.isPresent()) {
             return cached.get().items();
         }
-        ZoneId zone = ZoneId.of(properties.getTimezone());
+        ZoneId zone = zoneFor(tenantId);
         LocalDate today = LocalDate.now(zone);
         Instant now = Instant.now();
         Date cutoffDate = Date.from(now);
@@ -151,7 +192,7 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
             List<HumanAgentParticipationRawEventRow> rows = insightsDao
                     .listParticipationLifecycleEventsByWorkitemIds(tenantId, workitemIds, cutoffDate);
             if (rows != null && !rows.isEmpty()) {
-                facts = calculator.reconstructWithQuality(rows, now);
+                facts = calculator.reconstructWithQuality(rows, now, windowFor(tenantId));
                 markDispatchParticipants(tenantId, facts, cutoffDate);
             }
         }
@@ -247,7 +288,7 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
         try {
             executor.submit(() -> {
                 try {
-                    refresh(tenantId, computeDataThrough(), lockToken);
+                    refresh(tenantId, computeDataThrough(tenantId), lockToken);
                 } catch (Exception e) {
                     log.warn("Force participation refresh failed tenantId={}", tenantId, e);
                 } finally {
@@ -264,8 +305,8 @@ public class HumanAgentParticipationRefreshService implements DisposableBean {
         }
     }
 
-    LocalDate computeDataThrough() {
-        ZoneId zone = ZoneId.of(properties.getTimezone());
+    LocalDate computeDataThrough(long tenantId) {
+        ZoneId zone = zoneFor(tenantId);
         return LocalDate.now(zone).minusDays(1);
     }
 

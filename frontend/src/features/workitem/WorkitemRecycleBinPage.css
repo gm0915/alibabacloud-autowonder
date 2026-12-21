@@ -1,7 +1,7 @@
 /* 工单回收站（原型 20）：ID 列等宽微字；删除时间两行由共享 TimeCell 承载，列密度走 ThemedTable 全局。 */
 .aw-recycle-bin-id {
   font-family: var(--aw-font-mono);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 

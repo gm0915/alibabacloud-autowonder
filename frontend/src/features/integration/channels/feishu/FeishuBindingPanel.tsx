@@ -5,7 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useState } from 'react';
-import { Alert, Button, Checkbox, Drawer, Form, Input, Popconfirm, Select, Space, Tag, Tooltip, Typography, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Checkbox, Drawer, Form, Input, Popconfirm, Space, Tag, Tooltip, Typography, message } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { SectionCard } from '@/shared/ui/SectionCard';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -164,11 +165,11 @@ export function FeishuBindingPanel({ platformReady = true }: { platformReady?: b
           const label = agentLabel(id);
           return <EllipsisText tooltip={label}>{label}</EllipsisText>;
         } },
-        { title: t('status'), dataIndex: 'status', width: 100, render: (status: FeishuBinding['status']) => {
+        { title: t('status'), align: 'center', dataIndex: 'status', width: 100, render: (status: FeishuBinding['status']) => {
           const key = statusLabelKeys.get(status);
           return <Tag color={status === 'ENABLED' ? 'green' : 'default'}>{key ? t(key) : status}</Tag>;
         } },
-        { title: t('actions'), key: 'actions', width: 180, fixed: 'right', render: (_, row) => <Space size={4}>
+        { title: t('actions'), align: 'center', key: 'actions', width: 180, fixed: 'right', render: (_, row) => <Space size={4}>
           <Button type="link" size="small" onClick={() => setDetail(row)}>{t('detail')}</Button>
           <Button type="link" size="small" onClick={() => edit(row)}>{t('edit')}</Button>
           <Popconfirm

@@ -121,6 +121,22 @@ class FeishuChannelSinkSharedTest {
     }
 
     @Test
+    void rejectsSharedDeliveryWhenTheBindingNeedsReconfirmation() throws Exception {
+        var f = new FeishuTestSupport();
+        var binding = sharedBinding(f);
+        f.jdbc.update("UPDATE feishu_robot_binding SET needs_rebind=1 WHERE id=?", binding.getId());
+        var imConfigs = mock(PlatformImChannelConfigService.class);
+        when(imConfigs.findGroupChatById(50L)).thenReturn(config());
+        var api = mock(FeishuApiClient.class);
+        var source = source(binding, snapshot(binding.getId(), 2, 4));
+        var sink = new FeishuChannelSink(turns(f, source), f.dao, api, f.json, imConfigs);
+
+        assertTargetChanged(sink, conversation(source), source, "共享群聊绑定需重新确认");
+
+        verify(api, never()).replyForConfig(any(), anyString(), anyString(), anyString());
+    }
+
+    @Test
     void failsClosedWhenASharedBindingHasNoRouteSnapshot() throws Exception {
         var f = new FeishuTestSupport();
         var binding = sharedBinding(f);

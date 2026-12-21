@@ -8,7 +8,9 @@ import com.aliyun.autowonder.user.UserDao;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -100,6 +102,25 @@ public class WorkitemControlEventWriter {
         return Optional.of(new ControlIntent(event.getAction(), event.getPhase(), event.getOrigin(),
                 event.getAgentName(), event.getRequestedById(), event.getRequestedByName(),
                 event.getStopPending(), Boolean.TRUE.equals(event.getForced())));
+    }
+
+    public record ControlRequest(long dispatchId, long requestEventId) {}
+    public record ControlOutcome(long eventId, long requestEventId, long dispatchId, String action,
+                                 String phase, Boolean stopPending) {}
+
+    /** Outcome events link back to the immutable request. A retry on the same dispatch is a new request. */
+    public Map<ControlRequest, ControlOutcome> latestOutcomes(long tenantId, long workitemId) {
+        Map<ControlRequest, ControlOutcome> outcomes = new HashMap<>();
+        for (WorkitemEventDO row : eventDao.listExecutionControls(tenantId, workitemId)) {
+            if (row.getDetailJson() == null) continue;
+            ExecutionControlEvent event = ExecutionControlEvent.fromDetailJson(row.getDetailJson());
+            Long request = event.getRequestEventId();
+            Long dispatch = event.getDispatchId();
+            if (request == null || dispatch == null || request <= 0 || dispatch <= 0 || row.getId() <= request) continue;
+            outcomes.put(new ControlRequest(dispatch, request), new ControlOutcome(row.getId(), request, dispatch,
+                    event.getAction(), event.getPhase(), event.getStopPending()));
+        }
+        return outcomes;
     }
 
     public record ControlIntent(String action, String phase, String origin, String agentName,

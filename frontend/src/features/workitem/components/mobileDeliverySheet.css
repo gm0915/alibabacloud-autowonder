@@ -1,0 +1,121 @@
+.aw-wi-delivery-sheet .ant-drawer-content-wrapper {
+  max-height: min(94dvh, calc(var(--aw-mobile-viewport-height, 100dvh) - 12px));
+}
+.aw-wi-delivery-sheet .ant-drawer-content { max-height: inherit; overflow: hidden; border-radius: 21px 21px 0 0; }
+.aw-wi-delivery-sheet .ant-drawer-header-title { flex-direction: row-reverse; }
+.aw-wi-delivery-sheet .ant-drawer-title { flex: 1; font-size: calc(17px + var(--aw-font-boost)); }
+.aw-wi-delivery-sheet .ant-drawer-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.aw-wi-delivery-sheet :is(label, h3) {
+  display: block;
+  font-size: var(--aw-fs-table);
+  line-height: 24px;
+  font-weight: 550;
+  margin: 16px 0 7px;
+}
+.aw-wi-delivery-sheet label:first-child { margin-top: 0; }
+.aw-delivery-select { position: relative; display: flex; align-items: center; }
+.aw-delivery-select svg { position: absolute; right: 12px; pointer-events: none; color: var(--aw-muted); }
+.aw-wi-delivery-sheet select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 46px;
+  border-radius: 11px;
+  padding: 0 36px 0 12px;
+  border: 1px solid var(--aw-border);
+  background: var(--aw-field);
+  color: var(--aw-text);
+  appearance: none;
+  font: inherit;
+  font-size: max(16px, var(--aw-fs-body));
+  text-overflow: ellipsis;
+}
+.aw-wi-delivery-sheet .aw-delivery-date { width: 100%; margin-top: 10px; }
+.aw-wi-delivery-sheet select:invalid { color: var(--aw-muted); }
+.aw-wi-delivery-sheet select:disabled { background: var(--aw-gray-bg); opacity: .75; }
+.aw-wi-delivery-sheet [role=alert] { margin-top: 8px; font-size: var(--aw-fs-table); color: var(--aw-error-deep); }
+.aw-delivery-time, .aw-wi-delivery-sheet .ant-drawer-footer { display: flex; gap: 8px; }
+.aw-delivery-time { border-radius: 12px; padding: 3px; background: var(--aw-gray-bg); }
+.aw-delivery-time button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  border: none;
+  border-radius: 9px;
+  background: none;
+  color: var(--aw-text-2);
+  font: inherit;
+  font-size: var(--aw-fs-table);
+  cursor: pointer;
+}
+.aw-delivery-time svg { flex: none; }
+.aw-delivery-time [aria-pressed=true] {
+  background: var(--aw-panel);
+  color: var(--aw-accent-text);
+  font-weight: 600;
+  box-shadow: var(--aw-shadow-card);
+}
+.aw-wi-delivery-sheet .ant-drawer-footer .ant-btn { flex: 1; border-radius: 11px; }
+.aw-wi-delivery-sheet .ant-drawer-footer .ant-btn-primary { flex: 1.6; }
+
+/* Keep the picker independent of the field near the bottom of the drawer. */
+html[data-ui-layout=mobile] .ant-picker-dropdown.aw-delivery-calendar {
+  --calendar-height: calc(min(100dvh, var(--aw-mobile-viewport-height, 100dvh)) - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+  max-height: var(--calendar-height);
+  width: min(360px, calc(100vw - 24px));
+  margin-inline: auto;
+  padding: 0;
+}
+html[data-ui-layout=mobile] .aw-delivery-calendar .ant-picker-panel-container {
+  width: 100%;
+  max-height: var(--calendar-height);
+  border-radius: 16px;
+  overscroll-behavior: contain;
+}
+/* Only the month grid scrolls on short screens. Time wheels and confirmation stay in view. */
+.aw-delivery-calendar .ant-picker-panel-layout > div {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(var(--calendar-height) - 2px);
+}
+.aw-delivery-calendar .ant-picker-panel { min-height: 0; overflow: auto; }
+.aw-delivery-calendar :is(.ant-picker-panel, .ant-picker-date-panel, .ant-picker-content) { width: 100%; }
+.aw-delivery-calendar .ant-picker-datetime-panel {
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+}
+.aw-delivery-calendar .ant-picker-date-panel { min-height: 0; }
+.aw-delivery-calendar .ant-picker-date-panel .ant-picker-body {
+  padding: 0 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.aw-delivery-calendar .ant-picker-date-panel .ant-picker-content th { height: 32px; }
+.aw-delivery-calendar .ant-picker-time-panel { flex: none; border-top: 1px solid var(--aw-border); }
+.aw-delivery-calendar .ant-picker-time-panel .ant-picker-content { height: clamp(92px, 20dvh, 140px); }
+.aw-delivery-calendar .ant-picker-time-panel .ant-picker-time-panel-column {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+html[data-ui-layout=mobile] .aw-delivery-calendar .ant-picker-time-panel-column .ant-picker-time-panel-cell .ant-picker-time-panel-cell-inner {
+  width: auto;
+  text-align: center;
+  padding: 0;
+  height: 40px;
+  line-height: 40px;
+}
+.aw-delivery-calendar .ant-picker-footer { flex: none; }
+.aw-delivery-calendar .ant-picker-ranges { padding: 8px 12px; }
+.aw-delivery-calendar .ant-picker-ok, .aw-delivery-calendar .ant-picker-ok button { width: 100%; }
+@media (min-width: 520px) and (max-height: 550px) {
+  html[data-ui-layout=mobile] .ant-picker-dropdown.aw-delivery-calendar { width: min(540px, calc(100vw - 24px)); }
+  .aw-delivery-calendar .ant-picker-datetime-panel { flex-direction: row; }
+  .aw-delivery-calendar .ant-picker-time-panel { width: 36%; border-top: 0; }
+  .aw-delivery-calendar .ant-picker-time-panel .ant-picker-content { height: auto; min-height: 0; }
+}

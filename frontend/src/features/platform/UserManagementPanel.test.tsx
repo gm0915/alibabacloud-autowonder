@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { message } from 'antd';
 import { MemoryRouter } from 'react-router-dom';
 import { useAuthStore } from '@/shared/auth/store';
+import * as displayMode from '@/shared/layout/DisplayModeProvider';
 import { i18n } from '@/shared/i18n';
 import { ApiError } from '@/shared/types/common';
 import { UserManagementPanel } from './UserManagementPanel';
@@ -89,13 +90,72 @@ describe('UserManagementPanel', () => {
   beforeEach(async () => {
     document.body.innerHTML = '';
     vi.restoreAllMocks();
+    // antd 静态 message 会挂独立 root；本文件逐条重建 body，覆盖仪表化下 rc-motion 的
+    // 移除与清理存在竞态。统一替换为无副作用桩，断言仍通过同一个 spy 观察调用。
+    const messageStub = () => ({} as unknown as ReturnType<typeof message.success>);
+    vi.spyOn(message, 'success').mockImplementation(messageStub);
+    vi.spyOn(message, 'error').mockImplementation(messageStub);
+    vi.spyOn(message, 'warning').mockImplementation(messageStub);
+    vi.spyOn(message, 'info').mockImplementation(messageStub);
     await i18n.changeLanguage('zh-CN');
     useAuthStore.getState().clear();
     useAuthStore.getState().setTokens('test-access', 'test-refresh');
     useAuthStore.getState().setUser({ id: 1, username: 'alice', nickname: '爱丽丝', email: 'alice@example.com', isAdmin: true });
   });
   afterEach(async () => {
+    message.destroy();
     await i18n.changeLanguage('zh-CN');
+  });
+
+  it('uses enterprise identity display fields in all users while retaining the platform id for detail actions', async () => {
+    const enterprise = { ...user(), username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([enterprise]));
+    stubRelatedReads();
+    const detail = vi.mocked(userAdminApi.getUserAdminDetail).mockResolvedValue(enterprise);
+    renderPanel();
+    const row = (await screen.findByText('陶飞')).closest('tr')!;
+    expect(within(row).getByText('taofei')).toBeInTheDocument();
+    expect(within(row).getByText('taofei@example.test')).toBeInTheDocument();
+    expect(within(row).queryByText('dir_uuid')).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: '详情' }));
+    await waitFor(() => expect(detail).toHaveBeenCalledWith(8));
+  });
+
+  it('keeps an explicit enterprise identity display email empty and falls back only for the username', async () => {
+    const enterprise = { ...user(), username: 'dir_uuid', nickname: '陶飞', email: 'recovery@example.test',
+      displayUsername: null, displayEmail: null, enterpriseIdentity: true };
+    vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([enterprise]));
+    renderPanel();
+    const row = (await screen.findByText('陶飞')).closest('tr')!;
+    expect(within(row).getByText('dir_uuid')).toBeInTheDocument();
+    expect(within(row).queryByText('recovery@example.test')).not.toBeInTheDocument();
+    const emailColumn = Array.from(screen.getAllByRole('columnheader')).findIndex((cell) => cell.textContent === '邮箱');
+    expect(row.children[emailColumn]).toHaveTextContent('—');
+  });
+
+  it('sends an enterprise identity display email search unchanged to the management API', async () => {
+    const enterprise = { ...user(), username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    const list = vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([enterprise]));
+    renderPanel();
+    await screen.findByText('taofei');
+    await userEvent.type(screen.getByLabelText('搜索'), 'taofei@example.test{enter}');
+    await waitFor(() => expect(list.mock.calls.at(-1)![0]).toMatchObject({ keyword: 'taofei@example.test', page: 1 }));
+  });
+
+  it('uses enterprise identity display username for review titles while reviewing by platform id', async () => {
+    const target = { ...user(), username: 'dir_uuid', nickname: '陶飞', status: 'PENDING_REVIEW' as const,
+      editable: false, displayUsername: 'taofei', displayEmail: null };
+    vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([target]));
+    const review = vi.spyOn(userAdminApi, 'reviewUserRegistration').mockResolvedValue(user());
+    renderPanel();
+    const row = (await screen.findByText('陶飞')).closest('tr')!;
+    await userEvent.click(within(row).getByRole('button', { name: '审核' }));
+    const dialog = await screen.findByRole('dialog', { name: '审核 taofei' });
+    expect(within(dialog).queryByText(/dir_uuid/)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: /通\s*过/ }));
+    await waitFor(() => expect(review).toHaveBeenCalledWith(8, 'APPROVE'));
   });
 
   it('lists every user with its status, type and only the actions its state allows', async () => {
@@ -104,7 +164,7 @@ describe('UserManagementPanel', () => {
 
     expect(await screen.findByText('鲍勃')).toBeInTheDocument();
     expect(list.mock.calls[0][0]).toEqual({ keyword: '', status: 'ALL', type: 'ALL', permission: 'ALL', page: 1, size: 20 });
-    expect(screen.getByText('全部用户 9 人')).toBeInTheDocument();
+    expect(screen.queryByText(/^全部用户 \d+ 人$/)).not.toBeInTheDocument();
     expect(screen.getByText('筛选结果 3 条')).toBeInTheDocument();
 
     const normalRow = screen.getByText('鲍勃').closest('tr')!;
@@ -336,10 +396,82 @@ describe('UserManagementPanel', () => {
 
   it('renders the dedicated empty copy when no user matches the filters', async () => {
     vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([], { total: 0 }));
+    const { queryClient } = renderPanel();
+
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByText('暂无用户')).toBeInTheDocument();
+  });
+
+  it('defaults to the all-users view and shows the three-way segmented control', async () => {
+    const list = vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload(ROSTER));
     renderPanel();
 
-    // The table shows its empty copy while the query is pending; wait for the settled totals first.
-    expect(await screen.findByText('全部用户 9 人')).toBeInTheDocument();
-    expect(screen.getByText('暂无用户')).toBeInTheDocument();
+    expect(await screen.findByText('鲍勃')).toBeInTheDocument();
+    const segments = screen.getByRole('radiogroup', { name: '用户视图' });
+    expect(within(segments).getByText('全部用户')).toBeInTheDocument();
+    expect(within(segments).getByText('IdP 同步用户')).toBeInTheDocument();
+    expect(within(segments).getByText('平台注册用户')).toBeInTheDocument();
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches to the IdP view and resets the all-users filters when coming back', async () => {
+    const list = vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload(ROSTER));
+    const sources = vi.spyOn(userAdminApi, 'fetchDirectorySources').mockResolvedValue([]);
+    renderPanel();
+
+    await screen.findByText('鲍勃');
+    await userEvent.type(screen.getByLabelText('搜索'), 'bob{enter}');
+    await waitFor(() => expect(list.mock.calls.at(-1)![0]).toMatchObject({ keyword: 'bob' }));
+
+    await userEvent.click(screen.getByText('IdP 同步用户', { selector: '.ant-segmented-item-label' }));
+    expect(await screen.findByText('暂无可用的同步来源')).toBeInTheDocument();
+    expect(sources).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByText('全部用户', { selector: '.ant-segmented-item-label' }));
+    expect(await screen.findByText('鲍勃')).toBeInTheDocument();
+    // A fresh all-users view starts from the defaults instead of the previous keyword.
+    await waitFor(() => expect(list.mock.calls.at(-1)![0]).toEqual(
+      { keyword: '', status: 'ALL', type: 'ALL', permission: 'ALL', page: 1, size: 20 },
+    ));
+  });
+
+  it('switches to the registered view without refetching the all-users list', async () => {
+    const list = vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload(ROSTER));
+    const registered = vi.spyOn(userAdminApi, 'getRegisteredUsers').mockResolvedValue({
+      pageNum: 1,
+      pageSize: 20,
+      total: 0,
+      list: [],
+    });
+    renderPanel();
+
+    await screen.findByText('鲍勃');
+    await userEvent.click(screen.getByText('平台注册用户', { selector: '.ant-segmented-item-label' }));
+
+    expect(await screen.findByText('暂无平台注册用户')).toBeInTheDocument();
+    expect(registered).toHaveBeenCalledTimes(1);
+    expect(registered.mock.calls[0][0]).toEqual({ keyword: '', status: 'ALL', page: 1, size: 20 });
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the detail drawer when a mobile row is tapped outside its action buttons', async () => {
+    vi.spyOn(userAdminApi, 'getUserAdminList').mockResolvedValue(payload([user()]));
+    vi.spyOn(userAdminApi, 'listUserAdminWorkspaces').mockResolvedValue([]);
+    vi.spyOn(userAdminApi, 'listUserAdminImIdentities').mockResolvedValue([]);
+    const detail = vi.spyOn(userAdminApi, 'getUserAdminDetail').mockResolvedValue(user());
+    vi.spyOn(displayMode, 'useDisplayMode').mockReturnValue({
+      mode: 'mobile', isMobile: true, isMobileBrowser: true, setMode: vi.fn(),
+    });
+    const { container } = renderPanel();
+
+    expect(await screen.findByText('鲍勃')).toBeInTheDocument();
+    expect(container.querySelector('.aw-mobile-table')).not.toBeNull();
+    const row = screen.getByText('鲍勃').closest('tr')!;
+    expect(row).toHaveAttribute('data-mobile-open', 'true');
+
+    await userEvent.click(screen.getByText('鲍勃'));
+
+    expect(await screen.findByText('用户详情')).toBeInTheDocument();
+    await waitFor(() => expect(detail).toHaveBeenCalledWith(8));
   });
 });

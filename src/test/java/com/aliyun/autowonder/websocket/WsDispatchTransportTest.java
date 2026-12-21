@@ -83,6 +83,65 @@ class WsDispatchTransportTest {
     }
 
     @Test
+    void managedAssignmentCarriesSignedGrantUsingDecimalStrings() throws Exception {
+        var ownership=mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L,5L)).thenReturn(true);
+        var fence=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence(
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(5),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(2),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(3),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(99),null,com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1));
+        var grant=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionGrant(fence,"2026-11-11T00:00:30Z","proof-fixture");
+        when(ownership.currentGrant(100L,5L,99L,null)).thenReturn(new com.aliyun.autowonder.dispatch.ManagedExecutionGrant.Verified(null,grant,"reservation","admitted-origin-fixture"));
+        transport.setExecutionOwnership(ownership);
+        transport.dispatch(dispatch(99,5),pkg());
+        var sent=ArgumentCaptor.forClass(String.class); verify(redisManager).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL),sent.capture());
+        var frame=new ObjectMapper().readTree(sent.getValue());
+        assertEquals("managed",frame.path("mode").asText());
+        assertEquals("3",frame.path("executionGrant").path("fence").path("executionEpoch").textValue());
+        assertEquals("proof-fixture",frame.path("executionGrant").path("credentialRef").asText());
+        assertEquals("admitted-origin-fixture",frame.path("resultOriginCapsule").asText());
+        when(ownership.currentGrant(100L,5L,99L,null)).thenReturn(new com.aliyun.autowonder.dispatch.ManagedExecutionGrant.Verified(null,grant,"reservation"));
+        clearInvocations(redisManager);
+        assertThrows(IllegalStateException.class, () -> transport.dispatch(dispatch(99,5),pkg()));
+        verifyNoInteractions(redisManager);
+    }
+    @Test
+    void repositoryTokensAreSentOnlyToManagedQcaForPackagedRepositories() throws Exception {
+        var repoDao = mock(com.aliyun.autowonder.repo.RepoDao.class);
+        var executorDao = mock(com.aliyun.autowonder.executor.ExecutorDao.class);
+        var keys = mock(com.aliyun.autowonder.security.crypto.SecretCrypto.class);
+        transport = new WsDispatchTransport(sessionRegistry, redisManager, nodeIdentity, null, null, null, keys, null);
+        for (var field : WsDispatchTransport.class.getDeclaredFields()) {
+            if (field.getType() == com.aliyun.autowonder.repo.RepoDao.class) { field.setAccessible(true); field.set(transport, repoDao); }
+            if (field.getType() == com.aliyun.autowonder.executor.ExecutorDao.class) { field.setAccessible(true); field.set(transport, executorDao); }
+        }
+        var executor = new com.aliyun.autowonder.executor.ExecutorDO();
+        executor.setTenantId(100L); executor.setManagementMode("managed"); executor.setClientKind("QODER_CLOUD_AGENT");
+        when(executorDao.findById(5L)).thenReturn(executor);
+        var repo = new com.aliyun.autowonder.repo.RepoDO(); repo.setId(31L); repo.setTenantId(100L);
+        repo.setUrl("https://github.com/example/repo.git");
+        repo.setAccessTokenRef("kc:fake-ciphertext");
+        when(repoDao.findById(31L)).thenReturn(repo);
+        when(keys.decrypt("kc:fake-ciphertext")).thenReturn("synthetic-repo-token");
+        var pack = pkg();
+        pack.setRepoUrls(Map.of("31", repo.getUrl()));
+        var method = WsDispatchTransport.class.getDeclaredMethod("buildFrame", DispatchDO.class, TaskPackageResult.class);
+        method.setAccessible(true);
+        var frame = new ObjectMapper().valueToTree(method.invoke(transport, dispatch(99, 5), pack));
+        assertEquals("synthetic-repo-token", frame.path("repoCredentials").path("31").asText());
+        verify(repoDao, never()).findById(32L);
+        repo.setUrl("https://other.example/repo.git");
+        clearInvocations(keys);
+        var rejected = assertThrows(java.lang.reflect.InvocationTargetException.class,
+                () -> method.invoke(transport, dispatch(99, 5), pack));
+        assertEquals("QCA repository identity changed", rejected.getCause().getMessage());
+        verifyNoInteractions(keys);
+        executor.setClientKind("QODER_CLI"); executor.setManagementMode("local");
+        clearInvocations(keys);
+        frame = new ObjectMapper().valueToTree(method.invoke(transport, dispatch(99, 5), pack));
+        assertFalse(frame.path("repoCredentials").toString().contains("synthetic-repo-token"));
+        verifyNoInteractions(keys);
+    }
+
+    @Test
     void sendsLocallyWhenSessionOpenExists() throws IOException {
 		DispatchMcpTokenService tokens = mock(DispatchMcpTokenService.class);
 		when(tokens.issue(any())).thenReturn("awdispatch_signed");
@@ -223,13 +282,18 @@ class WsDispatchTransportTest {
         DispatchCheckpointService checkpoints = mock(DispatchCheckpointService.class);
         DispatchDO dispatch = dispatch(99L, 5L);
         when(checkpoints.descriptor(dispatch)).thenReturn(new ResumeDescriptor(
-                "RECOVERY", 88L, "codex", "thread-88", "https://oss/checkpoint",
+                "RECOVERY", null, 88L, "codex", "thread-88", "https://oss/checkpoint",
                 "sha256:abc", 7L, java.util.List.of(
                         new ResumeCheckpointCandidate("https://oss/checkpoint", "sha256:abc", 7L),
-                        new ResumeCheckpointCandidate("https://oss/previous", "sha256:def", 6L))));
-        transport = new WsDispatchTransport(sessionRegistry, redisManager, nodeIdentity, checkpoints);
+                        new ResumeCheckpointCandidate("https://oss/previous", "sha256:def", 6L)), true));
+        var recoveryPresence = mock(PresenceManager.class);
+        transport = new WsDispatchTransport(sessionRegistry, redisManager, nodeIdentity, checkpoints, null, recoveryPresence);
         when(sessionRegistry.findByExecutorId(5L)).thenReturn(null);
 
+        assertThrows(com.aliyun.autowonder.dispatch.ExecutorProtocolCompatibilityException.class,
+                () -> transport.dispatch(dispatch, pkg()));
+        verify(redisManager, never()).publish(anyString(), anyString());
+        when(recoveryPresence.supportsProtocolFeature(5L, WsDispatchTransport.REQUIRED_CHECKPOINT_RECOVERY_V1)).thenReturn(true);
         transport.dispatch(dispatch, pkg());
 
         ArgumentCaptor<String> cap = ArgumentCaptor.forClass(String.class);
@@ -239,6 +303,7 @@ class WsDispatchTransportTest {
         assertTrue(sent.contains("\"resumeFromDispatchId\":88"));
         assertTrue(sent.contains("\"resumeSessionId\":\"thread-88\""));
         assertTrue(sent.contains("\"resumeCheckpointSeq\":7"));
+        assertTrue(sent.contains("\"resumeCheckpointRequired\":true"));
         assertTrue(sent.contains("\"resumeCheckpointCandidates\""));
         assertTrue(sent.contains("\"checkpointSeq\":6"));
     }

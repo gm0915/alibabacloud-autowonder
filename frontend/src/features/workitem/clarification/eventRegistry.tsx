@@ -30,6 +30,27 @@ function StepSummary({ icon, label }: { icon: string; label: ReactNode }) {
   );
 }
 
+function ModelProgressNode({ node }: { node: TimelineNode }) {
+  const { t } = useTranslation('workitem');
+  const phase = node.modelPhase;
+  const isUsage = node.kind === 'usage';
+  if (!isUsage && phase !== 'started' && phase !== 'completed' && phase !== 'failed') {
+    return renderUnknownNode(node);
+  }
+  const label = isUsage ? t('clarification.modelUsage')
+    : phase === 'started' ? t('clarification.modelStarted')
+      : phase === 'completed' ? t('clarification.modelCompleted') : t('clarification.modelFailed');
+  return (
+    <PersistentFold className="aw-cl-step" foldKey={node.id}
+      summary={<StepSummary icon="info" label={<span className={phase === 'failed' ? 'aw-cl-st-fail' : undefined}>{label}</span>} />}>
+      <div className="aw-cl-step-body">
+        <div>{isUsage ? t('clarification.modelUsageNote') : t('clarification.modelCallNote')}</div>
+        {node.text && <pre className="aw-cl-pre">{node.text}</pre>}
+      </div>
+    </PersistentFold>
+  );
+}
+
 export const timelineRenderers: Readonly<Record<string, TimelineNodeRenderer>> = {
   text: (node, artifactContext) => (node.text ? (
     <WindowedConversationText
@@ -51,6 +72,10 @@ export const timelineRenderers: Readonly<Record<string, TimelineNodeRenderer>> =
   tool: (node) => (node.tool ? <ToolCallNode tool={node.tool} foldKey={node.id} /> : null),
 
   displaySummary: (node) => <EventAvailabilityNode node={node} />,
+
+  model: (node) => <ModelProgressNode node={node} />,
+
+  usage: (node) => <ModelProgressNode node={node} />,
 
   plan: (node) => (node.plan ? <PlanCard entries={node.plan.entries} /> : null),
 

@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { Button, Select, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { SetupStatus } from './api';
@@ -37,7 +38,9 @@ export function ChiefSetupPanel({
   onNavigateAgent,
   onNavigateExecutors,
 }: ChiefSetupPanelProps) {
-  const { t } = useTranslation('chiefOfStaff');
+  const { t } = useTranslation(['chiefOfStaff', 'runtime']);
+  const managed = setup.managementMode === 'managed';
+  const readinessMessage = setup.readinessReason === 'EXECUTOR_OFFLINE' ? t('runtime:readiness.offline') : setup.readinessReason === 'NEW_WORK_UNAVAILABLE' ? t('runtime:readiness.newWork') : t('runtime:readiness.configuration');
   return <section className="aw-chief-setup">
     <h3>{t('setupTitle')}</h3>
     <p>{t('setupDescription')}</p>
@@ -45,13 +48,15 @@ export function ChiefSetupPanel({
       <span>{t(field)}</span>
       <Tag>{setup[field] ? t('configured') : t('missing')}</Tag>
     </div>)}
+    {setup.readinessReason && <p role="status">{readinessMessage}</p>}
     {!admin ? <p>{t('contactAdmin')}</p> : <>
       {!setup.executorConfigured && <Select aria-label={t('provider')} value={clientKind} onChange={onClientKindChange}
         options={[{ value: 'QODER_CLI', label: t('qoder') }, { value: 'QODER_CN_CLI', label: t('qoderCn') }]} />}
       {(!setup.skillsConfigured || !setup.executorConfigured || !setup.launchConfigured)
         && <Button type="primary" loading={busy} onClick={onComplete}>{t('completeSetup')}</Button>}
       {setup.agentId && <Button onClick={onNavigateAgent}>{t('agentConfiguration')}</Button>}
-      {setup.executorConfigured && <>
+      {setup.executorConfigured && managed && setup.runtimeInstanceId && <Link to={`/runtimes/${setup.runtimeInstanceId}`}>{t('runtime:maintenance.title')}</Link>}
+      {setup.executorConfigured && !managed && <>
         <p>{t('startHint')}</p>
         <Select aria-label={t('os')} value={os} onChange={onOsChange}
           options={[{ value: 'posix', label: t('posix') }, { value: 'windows', label: t('windows') }]} />

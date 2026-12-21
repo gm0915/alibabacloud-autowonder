@@ -14,10 +14,17 @@
 /* 原型 06 Tab 徽标 = aw-badge 胶囊（11px 字 / 16px 高）；antd 默认 19px 圆形偏大。 */
 html .hub-tab-label .ant-badge-count {
   min-width: 16px;
-  height: 16px;
+  height: calc(16px + var(--aw-height-boost));
   padding: 0 5px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   border-radius: 8px;
   box-shadow: none;
 }
+
+html[data-ui-layout=mobile] .hub-page { gap:10px; min-width:0 }
+html[data-ui-layout=mobile] .hub-page .repo-map-toolbar { flex-wrap:wrap }
+html[data-ui-layout=mobile] .repo-map-toolbar>span { flex-basis:100% }
+.ms-repo-links { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0; margin-bottom:14px }
+.ms-repo-links button { background:var(--aw-panel); border:none; border-bottom:1px solid var(--aw-border); min-height:48px; color:var(--aw-text); text-align:start; font:inherit; overflow-wrap:anywhere }
+.ms-repo-links small { display:block; color:var(--aw-text-3) }

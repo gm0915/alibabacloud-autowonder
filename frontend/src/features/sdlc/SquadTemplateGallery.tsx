@@ -117,7 +117,7 @@ export function SquadTemplateGallery() {
                     style={{ backgroundColor: 'rgba(var(--aw-accent-rgb), .10)', color: 'var(--aw-accent-text)' }}
                   />
                   <div>
-                    <Text strong style={{ fontSize: 16 }}>{template.name}</Text>
+                    <Text strong style={{ fontSize: 'var(--aw-fs-page)' }}>{template.name}</Text>
                     <br />
                     <Text type="secondary">{t('gallery.squadSize', { count: template.squadSize })}</Text>
                   </div>
@@ -205,7 +205,7 @@ function TemplatePreview({ detail }: { detail: SquadTemplateDetail }) {
       <div style={{ padding: '20px 24px', borderBottom: '1px solid var(--aw-border)', background: 'var(--aw-raised)' }}>
         <Space align="start" style={{ width: '100%', justifyContent: 'space-between' }}>
           <div>
-            <div style={{ fontSize: 20, fontWeight: 700 }}>{detail.name}</div>
+            <div style={{ fontSize: 'calc(20px + var(--aw-font-boost))', fontWeight: 700 }}>{detail.name}</div>
             <div style={{ color: 'var(--aw-muted)', marginTop: 4 }}>{detail.description}</div>
           </div>
           <Space>
@@ -217,11 +217,11 @@ function TemplatePreview({ detail }: { detail: SquadTemplateDetail }) {
 
       {/* Workflow flow */}
       <div style={{ padding: '16px 24px', borderBottom: '1px solid var(--aw-border)' }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 10 }}>{t('gallery.workflow')}</div>
+        <div style={{ fontSize: 'var(--aw-fs-body)', fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 10 }}>{t('gallery.workflow')}</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {detail.agents.map((agent, idx) => (
             <span key={agent.roleCode} style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-              <Tag color="geekblue" style={{ margin: 0, fontSize: 13, padding: '2px 10px' }}>
+              <Tag color="geekblue" style={{ margin: 0, fontSize: 'var(--aw-fs-body)', padding: '2px 10px' }}>
                 {getAgentRoleLabel(agent.roleCode, agent.roleName)}
               </Tag>
               {idx < detail.agents.length - 1 && (
@@ -234,7 +234,7 @@ function TemplatePreview({ detail }: { detail: SquadTemplateDetail }) {
 
       {/* Agent details */}
       <div style={{ padding: 24 }}>
-        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 14 }}>{t('gallery.members')}</div>
+        <div style={{ fontSize: 'var(--aw-fs-body)', fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 14 }}>{t('gallery.members')}</div>
         <div style={{ display: 'grid', gap: 16 }}>
           {detail.agents.map((agent, idx) => (
             <AgentCard key={agent.roleCode} agent={agent} index={idx} />
@@ -261,7 +261,7 @@ function AgentCard({ agent }: { agent: SquadTemplateAgent; index: number }) {
           </div>
           <div>
             <span style={{ fontWeight: 600 }}>{agent.name}</span>
-            <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>{getAgentRoleLabel(agent.roleCode, agent.roleName)}</Text>
+            <Text type="secondary" style={{ marginLeft: 8, fontSize: 'var(--aw-fs-table)' }}>{getAgentRoleLabel(agent.roleCode, agent.roleName)}</Text>
           </div>
         </Space>
       </div>
@@ -269,11 +269,11 @@ function AgentCard({ agent }: { agent: SquadTemplateAgent; index: number }) {
         <Paragraph
           type="secondary"
           ellipsis={{ rows: 3, expandable: true, symbol: t('gallery.expand') }}
-          style={{ marginBottom: 12, fontSize: 13, whiteSpace: 'pre-wrap' }}
+          style={{ marginBottom: 12, fontSize: 'var(--aw-fs-body)', whiteSpace: 'pre-wrap' }}
         >
           {agent.responsibilities}
         </Paragraph>
-        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 8 }}>
+        <div style={{ fontSize: 'var(--aw-fs-table)', fontWeight: 600, color: 'var(--aw-muted)', marginBottom: 8 }}>
           {t('gallery.sdlcSteps', { name: agent.sdlc.name })}
         </div>
         <Steps
@@ -281,8 +281,8 @@ function AgentCard({ agent }: { agent: SquadTemplateAgent; index: number }) {
           size="small"
           current={-1}
           items={agent.sdlc.steps.map((step) => ({
-            title: <span style={{ fontSize: 13 }}>{step.name}</span>,
-            description: <Tag color={Object.prototype.hasOwnProperty.call(kindColors, step.kind) ? kindColors[step.kind] : 'default'} style={{ fontSize: 11 }}>{step.kind}</Tag>,
+            title: <span style={{ fontSize: 'var(--aw-fs-body)' }}>{step.name}</span>,
+            description: <Tag color={Object.prototype.hasOwnProperty.call(kindColors, step.kind) ? kindColors[step.kind] : 'default'} style={{ fontSize: 'var(--aw-fs-micro)' }}>{step.kind}</Tag>,
           }))}
         />
       </div>

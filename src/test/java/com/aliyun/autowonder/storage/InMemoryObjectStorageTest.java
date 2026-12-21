@@ -68,6 +68,34 @@ class InMemoryObjectStorageTest {
     }
 
     @Test
+    void openStreamReturnsStoredBytesOrNull() throws Exception {
+        InMemoryObjectStorage s = new InMemoryObjectStorage();
+        assertNull(s.openStream("nope/x"));
+        byte[] data = "streamed".getBytes(StandardCharsets.UTF_8);
+        StoredObject obj = s.put("bkt", "a/stream.txt", data);
+        try (var in = s.openStream(obj.getOssRef())) {
+            assertNotNull(in);
+            assertArrayEquals(data, in.readAllBytes());
+        }
+    }
+
+    @Test
+    void putFileAcceptsPlatformSingleFileLimitAfterRaise() throws Exception {
+        var storage = new InMemoryObjectStorage();
+        assertEquals(128L << 20, storage.maxPutFileBytes());
+        var file = java.nio.file.Files.createTempFile("memory-store-128-", ".bin");
+        try {
+            byte[] payload = new byte[1024];
+            java.nio.file.Files.write(file, payload);
+            StoredObject stored = storage.putFile("bucket", "key", file);
+            assertEquals(1024L, stored.getSize());
+            assertTrue(storage.exists("bucket/key"));
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
     void presignPutReturnsRecognizableFakeUrl() {
         InMemoryObjectStorage storage = new InMemoryObjectStorage();
 

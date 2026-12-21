@@ -55,17 +55,35 @@ class ConversationElicitationSchemaContractTest {
     void schemaFileStaysInSyncWithMigration() throws Exception {
         String current = tableDefinition(read(SCHEMA));
         String addition = read("docs/migration/V098__conversation_answer_delivery.sql");
-        for (String column : java.util.List.of("answer_protocol_version", "dispatch_attempt", "executor_id",
-                "answer_id", "delivery_status", "delivery_deadline", "next_delivery_at")) {
-            assertTrue(addition.contains("ADD COLUMN `" + column + "`"));
-            assertTrue(current.contains("`" + column + "`"));
-            current = current.replaceAll("(?m)^  `" + column + "`[^\\n]*\\n", "");
+        for (String declaration : java.util.List.of(
+                "`answer_protocol_version` INT NULL", "`dispatch_attempt` INT NULL",
+                "`executor_id` BIGINT NULL", "`answer_id` VARCHAR(64) NULL",
+                "`delivery_status` VARCHAR(16) NULL", "`delivery_deadline` DATETIME NULL",
+                "`next_delivery_at` DATETIME NULL")) {
+            assertTrue(addition.contains("ADD COLUMN " + declaration),
+                    "V072 must add optional metadata: " + declaration);
+            String line = "  " + declaration + ",\n";
+            assertTrue(current.contains(line), "canonical schema must declare " + declaration);
+            current = current.replace(line, "");
         }
-        assertTrue(addition.contains("ADD KEY `idx_answer_delivery_due`"));
-        current = current.replace(",\n  KEY `idx_answer_delivery_due` (`delivery_status`, `next_delivery_at`, `id`)", "");
-        current = current.replace(",\n  KEY `idx_answer_conversation_recent` (`tenant_id`, `conversation_id`, `id`)", "");
+        for (String index : java.util.List.of(
+                "`idx_answer_delivery_due` (`delivery_status`, `next_delivery_at`, `id`)",
+                "`idx_answer_conversation_recent` (`tenant_id`, `conversation_id`, `id`)")) {
+            assertTrue(addition.contains("ADD KEY " + index), "V072 must add " + index);
+            String line = ",\n  KEY " + index;
+            assertTrue(current.contains(line), "canonical schema must declare " + index);
+            current = current.replace(line, "");
+        }
+        String managedMigration = read("docs/migration/V155__managed_conversation_receipt.sql");
+        assertTrue(managedMigration.contains(
+                "ALTER TABLE agent_conversation_elicitation ADD COLUMN managed_origin_sha256 CHAR(64) NULL"),
+                "V102 origin digest must remain optional for legacy elicitation rows");
+        String managedColumn = "  `managed_origin_sha256` CHAR(64) NULL COMMENT 'original managed admission capsule digest',\n";
+        assertTrue(current.contains(managedColumn),
+                "canonical schema must declare the nullable V102 origin digest");
+        current = current.replace(managedColumn, "");
         assertEquals(tableDefinition(read(MIGRATION)), current,
-                "autowonder-schema.sql 的建表语句必须与 migration 逐字一致");
+                "除明确验证的 V072/V102 可选新增外，必须完整保留 V045 列及约束");
     }
 
     private String tableDefinition(String sql) {

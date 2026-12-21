@@ -164,6 +164,21 @@
         ORDER BY gmt_create ASC
     </select>
 
+    <select id="listByWorkitemForUpdate" databaseId="autowonder-source-aware" resultMap="dispatchMap">
+        SELECT <include refid="cols"/> FROM dispatch
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId}
+          AND source_type = 'WORKITEM'
+          AND is_deleted = 0
+        ORDER BY id FOR UPDATE
+    </select>
+
+    <select id="listByWorkitemForUpdate" databaseId="autowonder-legacy" resultMap="dispatchMap">
+        SELECT <include refid="cols"/> FROM dispatch
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId}
+          AND is_deleted = 0
+        ORDER BY id FOR UPDATE
+    </select>
+
     <select id="listBySource" databaseId="autowonder-source-aware" resultMap="dispatchMap">
         SELECT <include refid="cols"/> FROM dispatch
         WHERE tenant_id = #{tenantId}
@@ -526,4 +541,18 @@
           AND is_deleted = 0
     </update>
 
+
+    <!-- P1 managed-only entry points. Never use on an unupgraded schema. -->
+    <resultMap id="managedMap" type="com.aliyun.autowonder.dispatch.DispatchDO" extends="dispatchMap">
+        <result column="execution_epoch" property="executionEpoch"/>
+        <result column="owner_worker_generation" property="ownerWorkerGeneration"/>
+        <result column="lease_expires_at" property="leaseExpiresAt"/>
+        <result column="provider_config_snapshot" property="providerConfigSnapshot"/>
+    </resultMap>
+    <select id="findManagedById" resultMap="managedMap">SELECT * FROM dispatch WHERE tenant_id=#{tenantId} AND id=#{id} AND is_deleted=0</select>
+    <update id="compareAndSetManagedOwner">UPDATE dispatch SET executor_id=#{row.executorId}, execution_epoch=COALESCE(execution_epoch,0)+1, owner_worker_generation=#{row.ownerWorkerGeneration}, lease_expires_at=#{row.leaseExpiresAt}, provider_config_snapshot=#{row.providerConfigSnapshot} WHERE tenant_id=#{row.tenantId} AND id=#{row.id} AND status=#{expectedStatus} AND attempt=#{expectedAttempt} AND execution_epoch &lt;=&gt; #{expectedEpoch} AND executor_id &lt;=&gt; #{expectedExecutorId} AND is_deleted=0 AND (execution_epoch IS NULL OR execution_epoch &lt; 9223372036854775807)
+AND #{row.executorId} &gt; 0 AND #{row.ownerWorkerGeneration} &gt; 0 AND #{row.leaseExpiresAt} IS NOT NULL
+AND EXISTS (SELECT 1 FROM executor e WHERE e.tenant_id=#{row.tenantId} AND e.id=#{row.executorId} AND e.is_deleted=0 AND e.management_mode='managed' AND e.worker_generation=#{row.ownerWorkerGeneration})
+</update>
+    <select id="listManagedActive" resultMap="managedMap">SELECT * FROM dispatch WHERE tenant_id=#{tenantId} AND executor_id=#{executorId} AND status=#{status} AND lease_expires_at &lt; #{before} <if test="afterLease != null">AND (lease_expires_at &gt; #{afterLease} OR (lease_expires_at=#{afterLease} AND id &gt; #{afterId}))</if> ORDER BY lease_expires_at,id LIMIT #{limit}</select>
 </mapper>

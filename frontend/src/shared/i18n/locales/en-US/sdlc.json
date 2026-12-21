@@ -26,6 +26,9 @@
     "backList": "Back to list",
     "new": "New",
     "details": "Details",
+    "history": "Version history",
+    "viewVersion": "View version",
+    "rollback": "Roll back",
     "enable": "Enable",
     "disable": "Disable",
     "delete": "Delete",
@@ -34,11 +37,14 @@
     "cancel": "Cancel",
     "moveUp": "Move up",
     "moveDown": "Move down",
+    "viewSteps": "View steps",
     "editInfo": "Edit information",
     "addStep": "Add step",
     "editStep": "Edit step",
     "aiGenerate": "Generate with AI",
-    "aiAssist": "AI assistance"
+    "aiAssist": "AI assistance",
+    "compare": "Compare",
+    "import": "Import"
   },
   "commands": {
     "create": "New SDLC workflow",
@@ -51,7 +57,9 @@
     "addStep": "Add SDLC step",
     "editStep": "Edit SDLC step",
     "deleteStep": "Delete SDLC step",
-    "reorder": "Reorder SDLC steps"
+    "reorder": "Reorder SDLC steps",
+    "rollback": "Roll back an SDLC workflow",
+    "import": "Import SDLC JSON"
   },
   "fields": {
     "stageTiming": "Record delivery stage timing",
@@ -77,7 +85,15 @@
     "policyJson": "Entry/exit policy JSON",
     "timeout": "Suggested timeout in seconds",
     "retry": "Suggested retry budget",
-    "versionValue": "v{{version}}"
+    "versionValue": "v{{version}}",
+    "contentVersion": "Content version",
+    "versionNo": "Version",
+    "changeType": "Change type",
+    "changeSource": "Change source",
+    "parentVersion": "Parent version",
+    "changeSummary": "Change summary",
+    "operator": "Operator",
+    "createdAt": "Created at"
   },
   "workType": {
     "general": "General",
@@ -96,6 +112,7 @@
   },
   "messages": {
     "saveFailed": "Could not save workflow settings",
+    "disableFailed": "Could not disable workflow",
     "created": "Created successfully",
     "deleted": "Deleted",
     "deleteFailed": "Could not delete",
@@ -108,6 +125,17 @@
     "invalidId": "Invalid ID",
     "loadFailed": "Could not load",
     "retry": "Try again later",
+    "versionEmpty": "No version history yet. Configuration changes after version recording was enabled are recorded automatically.",
+    "versionsLoadFailed": "Could not load version history",
+    "versionsHint": "Every save (step add/update/delete, reorder, enable/disable, confirmed AI generation) creates a version. Rolling back keeps the current enabled state and does not affect running work items.",
+    "rolledBack": "Rolled back to v{{version}}",
+    "rollbackFailed": "Could not roll back",
+    "exported": "JSON exported",
+    "exportFailed": "Export failed",
+    "imported": "Imported workflow \"{{name}}\"",
+    "importFailed": "Import failed",
+    "importInvalid": "Invalid JSON. Check the content and try again.",
+    "diffLoadFailed": "Could not load the version diff",
     "configured": "Configured",
     "unconfigured": "Not configured",
     "yes": "Yes",
@@ -120,12 +148,16 @@
     "deleteStep": "Delete this step?",
     "enableLock": "Steps cannot be edited while enabled. Enable this workflow?",
     "enableLockHint": "Steps cannot be edited once enabled.",
-    "disableDetail": "Disable this workflow?"
+    "disableDetail": "Disable this workflow?",
+    "rollbackTitle": "Roll back to v{{version}}?",
+    "rollbackContent": "The snapshot will overwrite the current name, description, work item type, stage timing and all steps. Rolling back creates a new rollback version record and keeps the existing history.",
+    "rollbackStatusHint": "This version was captured while the workflow was \"{{status}}\". Rolling back does not change the current enabled state.",
+    "rollbackRunningHint": "Running work items are not affected."
   },
   "list": {
     "title": "SDLC workflows",
     "description": "Stage workflow templates for work items. Steps lock once a workflow is enabled; creating and enabling or disabling require read-write access (SDLC domain).",
-    "templates": "Workflows",
+    "templates": "Digital Worker SOP",
     "gallery": "Template gallery",
     "empty": "No SDLC workflows",
     "expandGroup": "Expand group",
@@ -155,7 +187,7 @@
     "empty": "No steps yet. Add steps to see the workflow overview.",
     "next": "Next step",
     "editor": "Step editing",
-    "locked": "This workflow is enabled. Disable it before editing steps.",
+    "locked": "This workflow is enabled, so its steps are read-only. You can open a step to view it; users with write access can disable the workflow from the step editor to edit it.",
     "count_other": "{{count}} steps",
     "step": "Step {{index}}: {{name}}",
     "kind": "Kind: {{kind}}",
@@ -171,6 +203,83 @@
     "hoverHint": "Hover a step for details",
     "seconds_one": "{{count}} second",
     "info": "Information"
+  },
+  "version": {
+    "current": "Current",
+    "drawerTitle": "Version history · {{name}}",
+    "detailTitle": "Version v{{version}} details",
+    "detailSubtitle": "Read-only snapshot · Not editable",
+    "rollbackToThisVersion": "Roll back to this version",
+    "configuration": "Workflow configuration",
+    "stepIndex": "{{index}}. {{name}}",
+    "stepsCount_other": "{{count}} steps",
+    "stepsCount_one": "{{count}} step",
+    "stepsEmpty": "This version has no steps",
+    "total_other": "{{count}} versions",
+    "total_one": "{{count}} version",
+    "changeType": {
+      "CREATE": "Created",
+      "BASELINE": "Initial configuration",
+      "UPDATE_INFO": "Updated information",
+      "ADD_STEP": "Added step",
+      "UPDATE_STEP": "Updated step",
+      "DELETE_STEP": "Deleted step",
+      "REORDER_STEPS": "Reordered steps",
+      "ROLLBACK": "Rolled back",
+      "ENABLE": "Enabled",
+      "DISABLE": "Disabled"
+    },
+    "source": {
+      "MANUAL": "Manual",
+      "AI_GEN": "AI generated"
+    },
+    "parentVersionValue": "Workflow #{{sdlcId}} v{{version}}",
+    "parentVersionUnknownValue": "Workflow #{{sdlcId}} (version unknown)",
+    "compareTitle": "Version comparison · {{name}}",
+    "compareSubtitle": "Pick any two versions to compare them step by step.",
+    "baseVersion": "Base version",
+    "targetVersion": "Target version",
+    "metaChanges": "Workflow information changes",
+    "stepChanges": "Step changes",
+    "identical": "The two versions are identical",
+    "diffSummary": "{{added}} added · {{removed}} removed · {{changed}} changed · {{unchanged}} unchanged",
+    "orderChanged": "Order changed",
+    "stepStatus": {
+      "ADDED": "Added",
+      "REMOVED": "Removed",
+      "CHANGED": "Changed",
+      "UNCHANGED": "Unchanged"
+    },
+    "diffField": {
+      "name": "Name",
+      "description": "Description",
+      "workType": "Work item type",
+      "stageTimingEnabled": "Stage timing",
+      "status": "Status",
+      "kind": "Kind",
+      "instructionMd": "Instruction",
+      "checklistJson": "Checklist",
+      "gatePolicyJson": "Gate policy",
+      "required": "Required",
+      "timeoutSeconds": "Timeout seconds",
+      "retryBudget": "Retry budget",
+      "code": "Step code",
+      "handlerType": "Handler type",
+      "handlerRoleRef": "Handler role",
+      "statusOnEnterCode": "Status on enter",
+      "onSuccess": "On success",
+      "onFail": "On failure"
+    },
+    "export": "Export",
+    "importTitle": "Import SDLC JSON",
+    "importHint": "Paste exported SDLC JSON to create a new draft workflow in this workspace. Existing workflows are not overwritten.",
+    "importPlaceholder": "Paste SDLC JSON",
+    "stepOrderValue": "Step {{order}}",
+    "arrow": "→"
+  },
+  "detail": {
+    "tabConfig": "Workflow configuration",
+    "tabVersions": "Version history"
   },
   "ai": {
     "generateWarning": "AI-generated workflows are saved as drafts (DRAFT). Enable them explicitly in the SDLC list before use.",
@@ -224,7 +333,7 @@
     "applyCommand": "Apply Squad template"
   },
   "workflow": {
-    "tab": "Squad workflow",
+    "tab": "Squad SDLC Workflow",
     "selectSquad": "Select a squad",
     "selectHint": "Select a squad to view the collaboration graph derived from its online configuration.",
     "missingTitle": "No collaboration graph yet",
@@ -290,5 +399,254 @@
     "nodeSteps_one": "SDLC · {{count}} step",
     "memberCount_one": "{{count}} member",
     "transitionCount_one": "{{count}} transition"
+  },
+  "stepEditor": {
+    "title": {
+      "create": "Add step",
+      "edit": "Edit step"
+    },
+    "dirty": {
+      "unsaved": "Unsaved changes",
+      "jsonPending": "JSON not applied",
+      "batchPending": "Batch checklist pending"
+    },
+    "readOnlyTag": {
+      "enabled": "Enabled · Read-only",
+      "member": "Read-only"
+    },
+    "disableFlow": {
+      "button": "Disable workflow",
+      "confirmTitle": "Disable workflow?",
+      "confirmContent": "Once disabled, the workflow becomes configurable and this step editor will unlock for editing in place. Entered content is kept; the changes take effect after you save the step.",
+      "confirmCancel": "Cancel",
+      "confirmOk": "Disable and continue editing"
+    },
+    "expandEditor": {
+      "enter": "Expand editor",
+      "exit": "Restore editor"
+    },
+    "close": "Close step editor",
+    "nav": {
+      "label": "Jump to section",
+      "tabsLabel": "Editor sections",
+      "basic": "Basic information",
+      "checklist": "Checklist",
+      "rules": "Step rules",
+      "advanced": "Advanced",
+      "errorCount": "{{count}} issues"
+    },
+    "notices": {
+      "enabledReadOnly": "This workflow is enabled, so the step is read-only. You can read the checklist, rules and raw JSON; users with write access can disable the workflow from this editor to unlock editing in place.",
+      "memberReadOnly": "Your account has read-only access to SDLC, so steps cannot be edited. You can read the checklist, rules and raw JSON. Ask an administrator for write access before editing.",
+      "unlocked": "The workflow is disabled and this step editor is now unlocked for editing in place. Entered content is kept; changes take effect after you save the step."
+    },
+    "warnings": {
+      "legacyChecklist": "Legacy plain-text checklist items were converted into editable entries with IDs derived from the original array index (cl_0, cl_1). The original text is kept and will be saved as object entries.",
+      "invalidChecklistJson": "checklistJson cannot be parsed or does not match the expected structure (invalid legacy JSON). The original text is preserved and the Raw JSON editor is expanded automatically. You must fix it and click Apply to form before saving so existing data is not silently overwritten.",
+      "invalidPolicyJson": "gatePolicyJson cannot be parsed or does not match the expected structure (invalid legacy JSON). The original text is preserved and the Raw JSON editor is expanded automatically. You must fix it and click Apply to form before saving so existing data is not silently overwritten.",
+      "checklistRequiredEmpty": "Require all checklist items to pass is on, but the checklist is empty, so this step cannot be completed.",
+      "checklistNotRequired": "Require all checklist items to pass is off, so this checklist does not block step completion."
+    },
+    "errors": {
+      "nameRequired": "Enter a step name",
+      "instructionRequired": "Enter execution instructions",
+      "itemTextRequired": "Item {{index}}: checklist content is required",
+      "itemIdRequired": "Item {{index}}: ID is required",
+      "itemIdDuplicate": "Item {{index}}: duplicate ID, use a unique ID",
+      "itemConditionRequired": "Item {{index}}: enter a not-applicable condition or remove the exception",
+      "artifactsRequired": "Add at least one required artifact path, or turn off this rule",
+      "commandsRequired": "Add at least one verification command, or turn off this rule",
+      "commandRequired": "Command {{index}}: command is required",
+      "commandTimeoutInvalid": "Command {{index}}: timeout must be an integer greater than 0",
+      "commandWhenMissing": "Command {{index}}: the selected checklist item no longer exists",
+      "gitRepositoriesRequired": "Select at least one repository, or switch to Changed repositories only",
+      "timeoutInvalid": "Timeout must be an integer greater than 0",
+      "retryInvalid": "Retry budget must be an integer greater than or equal to 0"
+    },
+    "basic": {
+      "nameLabel": "Step name",
+      "namePlaceholder": "Name this step",
+      "kindLabel": "Kind",
+      "kindUnspecified": "Unspecified",
+      "requiredLabel": "Step must run",
+      "requiredHint": "When off, this step can be skipped; it does not affect the completion checks below",
+      "instructionLabel": "Execution instructions",
+      "instructionPlaceholder": "Describe what to do, inputs, boundaries and delivery requirements"
+    },
+    "checklist": {
+      "title": "Checklist",
+      "batchToggle": "Batch paste",
+      "gateTitle": "Require all checklist items to pass",
+      "gateHint": "All checklist items must be completed before submitting completion. Items with an exception can be marked not applicable when the condition holds, but a reason is required.",
+      "empty": "No checklist items yet. Add one or batch paste an existing checklist.",
+      "addItem": "+ Add checklist item",
+      "itemHint": "Click text to edit · Enter to save · Esc to revert · IDs are generated and editable",
+      "textPlaceholder": "Enter checklist content",
+      "textEditAria": "Item {{index}} checklist content, click to edit",
+      "idEditAria": "Item {{index}} ID {{id}}, click to edit",
+      "idPlaceholder": "Unique ID",
+      "condLabel": "Exception",
+      "condPlaceholder": "Not-applicable condition",
+      "condInputPlaceholder": "When does this item not need to run?",
+      "condEditAria": "Item {{index}} exception condition, click to edit",
+      "addException": "+ Exception",
+      "removeException": "Remove",
+      "removeItemTitle": "Delete item {{index}}",
+      "removeExceptionTitle": "Remove exception",
+      "expand": "Expand to multiple lines",
+      "collapse": "Collapse to one line",
+      "itemCount_other": "{{count}} items",
+      "itemCount_one": "{{count}} item",
+      "batchTitle": "Paste checklist",
+      "batchClose": "Close batch paste",
+      "batchHint": "One item per line; blank lines and leading list markers are ignored. Items are appended to the current checklist with generated IDs.",
+      "batchPlaceholder": "- All related tests pass\n- Test logs are saved\n- Local build passes",
+      "batchCount_other": "{{count}} items to add",
+      "batchCount_one": "{{count}} item to add",
+      "batchImport": "Add to checklist",
+      "batchPendingHint": "The checklist has not been added yet; add or cancel it before saving"
+    },
+    "rules": {
+      "title": "Step rules",
+      "note": "When the digital employee submits completion, each rule below is checked; if any rule is not satisfied, the step cannot be completed.",
+      "groupChecks": "Checks before completion",
+      "groupApproval": "Human involvement",
+      "artifacts": {
+        "title": "Require specified files or directories",
+        "hint": "Every path listed below must exist; missing even one fails the check. A trailing / means a directory (must not be empty); otherwise files are matched exactly, e.g. target/reports/, docs/design.md.",
+        "placeholder": "Enter a path and press Enter",
+        "inputAria": "Add required artifact path",
+        "removeAria": "Remove artifact path {{path}}"
+      },
+      "commands": {
+        "title": "Run verification commands before completion",
+        "hint": "Commands run one by one on completion and must all succeed; failures send the step back for more work.",
+        "detailHint": "Split by spaces into program and arguments; pipes, redirection and && are not supported. Leave working directory empty for the repository root; timeout defaults to 60 seconds. The last column selects a checklist item: the command is skipped when that item is not applicable.",
+        "add": "+ Add command",
+        "commandPlaceholder": "Command, e.g. npm run test:run",
+        "commandAria": "Command {{index}}",
+        "cwdPlaceholder": "Working directory",
+        "cwdAria": "Working directory for command {{index}}",
+        "timeoutPlaceholder": "60",
+        "timeoutAria": "Timeout seconds for command {{index}}",
+        "whenAll": "Any condition",
+        "whenAria": "Checklist item skipped by command {{index}}",
+        "whenMissing": "{{id}} (missing)",
+        "removeAria": "Delete command {{index}}",
+        "removeTitle": "Delete command"
+      },
+      "git": {
+        "title": "Commit code to the correct branch",
+        "hint": "The workspace must be clean, the branch must meet requirements, and you can also require it to be pushed to the remote.",
+        "scopeLabel": "Check scope",
+        "scopeAria": "Delivery check scope",
+        "scopeRepositories": "Specified repositories",
+        "scopeChanged": "Changed repositories only",
+        "scopeHint": "Only repositories prepared for this dispatch are checked; Changed repositories only checks those actually changed.",
+        "repoHint": "Uses the platform repository list (listRepos) with searchable multi-select; stored repositories missing from the list stay visible and removable instead of being silently dropped.",
+        "repoPlaceholder": "Search repositories",
+        "repoSearchAria": "Search repositories",
+        "repoOptionsHint": "Platform repositories · check to add, selection kept across searches",
+        "repoEmpty": "No matching repositories.",
+        "repoNotInList": "(not in list)",
+        "repoLoading": "Loading repositories…",
+        "repoLoadFailed": "Failed to load repositories",
+        "retry": "Retry",
+        "removeRepoAria": "Remove repository {{name}}",
+        "chooseRepos": "+ Choose repositories",
+        "collapseRepos": "Collapse",
+        "continueChooseRepos": "+ Choose more",
+        "branchLabel": "Branch requirement",
+        "branchAria": "Delivery branch requirement",
+        "branchPatternPlaceholder": "Branch pattern, optional, e.g. release/*",
+        "branchPatternAria": "Branch name pattern",
+        "branchHint": "The source delivery branch is the branch delivered by the previous step; reuse it on rework to avoid overwriting history. Wildcards are supported, e.g. release/*.",
+        "branch": {
+          "CURRENT": "Current branch (no requirement)",
+          "SOURCE_DELIVERY": "Must reuse source delivery branch",
+          "SOURCE_DELIVERY_OR_CURRENT": "Reuse source delivery branch when present"
+        },
+        "requireRemoteHead": "Remote branch must be pushed"
+      },
+      "approval": {
+        "title": "Wait for human approval after completion",
+        "hint": "Without approval the step cannot complete, and the workflow will not move on.",
+        "approversLabel": "Approvers",
+        "hintEmpty": "Leave empty to default to the work item creator.",
+        "creator": "Work item creator",
+        "identityTag": "Identity tag · {{tag}}",
+        "searchPlaceholder": "Search members or identity tags",
+        "searchAria": "Search approvers",
+        "optionsHint": "Check to add; selection is kept across searches",
+        "empty": "No matches. Try another keyword.",
+        "removeAria": "Remove approver {{name}}",
+        "choose": "+ Choose members / tags",
+        "collapse": "Collapse",
+        "continueChoose": "+ Choose more"
+      },
+      "ask": {
+        "title": "Allow the digital employee to ask questions",
+        "hint": "When information is insufficient it can pause to ask you and continue after your answer; this does not affect completion."
+      }
+    },
+    "advanced": {
+      "title": "Advanced",
+      "timeoutLabel": "Timeout (seconds)",
+      "retryLabel": "Retry budget",
+      "unconfigured": "Not configured",
+      "rawJson": {
+        "summary": "Raw JSON",
+        "hint": "Kept in sync with the form; fields not shown here are preserved as-is. After editing directly, apply the changes before they are written back to the form.",
+        "editingHint": "JSON editing is active; the structured form is temporarily read-only. Apply or cancel to continue editing.",
+        "extraCount_other": "{{count}} hidden fields preserved",
+        "extraCount_one": "{{count}} hidden field preserved",
+        "edit": "Edit directly",
+        "apply": "Apply to form",
+        "cancel": "Cancel editing",
+        "errors": {
+          "invalidJson": "{{block}} failed to parse. Fix the syntax and apply again.",
+          "checklistMustBeArray": "checklistJson must be an array",
+          "checklistItemEmpty": "Item {{index}} must not be empty",
+          "checklistItemInvalid": "Item {{index}} must contain non-empty id and text",
+          "allowNotApplicableType": "allowNotApplicable must be a boolean",
+          "notApplicableWhenType": "notApplicableWhen must be a string",
+          "conditionRequired": "Item {{index}} must provide an exception condition",
+          "duplicateId": "Item {{index}} has a duplicate ID: {{id}}",
+          "policyMustBeObject": "gatePolicyJson must be an object",
+          "booleanField": "{{field}} must be a boolean",
+          "requiredArtifactsType": "requiredArtifacts must be an array of non-empty paths",
+          "commandsType": "verificationCommands must be an array",
+          "commandArgvRequired": "Command {{index}} must contain a non-empty argv string array",
+          "commandCwdType": "Command {{index}} cwd must be a string",
+          "commandTimeoutType": "Command {{index}} timeoutSeconds must be a positive integer",
+          "commandWhenType": "Command {{index}} whenChecklistItem must be a non-empty string",
+          "gitMustBeObject": "gitDelivery must be an object",
+          "gitRepositoriesType": "gitDelivery.repositories must be an array of non-empty repository names",
+          "gitScopeExclusive": "gitDelivery cannot contain both repositories and scope",
+          "gitNeedsTarget": "gitDelivery requires repositories or scope:\"CHANGED\"",
+          "gitBranchType": "gitDelivery.branch must be CURRENT, SOURCE_DELIVERY or SOURCE_DELIVERY_OR_CURRENT",
+          "gitBranchPatternType": "gitDelivery.branchPattern must be a string",
+          "gitRemoteType": "gitDelivery.requireRemoteHead must be a boolean",
+          "approversMustBeObject": "humanApprovers must be an object",
+          "approversCreatorType": "includeCreator must be a boolean",
+          "approversUserIdsType": "userIds must be an array of positive integers",
+          "approversTagsType": "identityTags must be an array of non-empty strings",
+          "applyBeforeSave": "Apply or cancel JSON editing before saving the step."
+        }
+      }
+    },
+    "footer": {
+      "ready": "Changes take effect after you save the step",
+      "readOnly": "Read-only mode; the step cannot be modified",
+      "errorSummary_other": "{{count}} issues need attention · Go to the first issue",
+      "errorSummary_one": "{{count}} issue needs attention · Go to the first issue",
+      "save": "Save step"
+    },
+    "discard": {
+      "title": "Discard unsaved changes?",
+      "content": "Closing will discard these changes.",
+      "keepEditing": "Keep editing",
+      "discardChanges": "Discard changes"
+    }
   }
 }

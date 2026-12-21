@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Button, Segmented, Select, Spin, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Segmented, Spin, message } from 'antd';
 import { AimOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useTranslation } from 'react-i18next';

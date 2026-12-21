@@ -58,10 +58,12 @@ public class TaskDispatchFrame extends OutboundFrame {
     private String resumeCheckpointUrl;
     private String resumeCheckpointSha256;
     private Long resumeCheckpointSeq;
+    private boolean resumeCheckpointRequired;
     private List<ResumeCheckpointCandidate> resumeCheckpointCandidates;
     private String dispatchMcpToken;
     /** Task-scoped MCP values, keyed by opaque secret references. Never persisted in task packages. */
     private Map<String, String> mcpSecrets;
+    private Map<String, String> repoCredentials;
     /** Complete platform-managed environment snapshot for this send. */
     private Map<String, String> environmentVariables;
 

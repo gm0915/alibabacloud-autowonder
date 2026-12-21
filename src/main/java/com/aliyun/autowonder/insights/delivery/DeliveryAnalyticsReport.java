@@ -13,5 +13,6 @@ public record DeliveryAnalyticsReport(int days, LocalDateTime start,LocalDateTim
         long autonomous,long autonomousRequirements,Double duration,long durationSamples,long durationMissing,
         Double resolution,long resolutionEligible,long resolutionSolved,long resolutionObserving,
         long night,long holiday,double workhours,double offhours,double regularhours,
-        long skill,long versions,Map<String,Long> versionTypes) {}
+        long skill,long versions,Map<String,Long> versionTypes,
+        java.math.BigDecimal credits,Long creditsWorkitems,java.math.BigDecimal creditsPerTask) {}
 }

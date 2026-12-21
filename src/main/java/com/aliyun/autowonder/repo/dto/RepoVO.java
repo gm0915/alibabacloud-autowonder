@@ -11,8 +11,11 @@ public class RepoVO {
     private String name;
     private String url;
     private String defaultBranch;
+    private String designBaseBranch;
     private String description;
     private String scanStatus;
     private Integer version;
     private Date gmtCreate;
+    private boolean hasAccessToken;
+    private Date accessTokenUpdatedAt;
 }

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.*;
 import javax.servlet.http.HttpServletRequest;
 import java.util.Map;
 
+@lombok.extern.slf4j.Slf4j
 @RestController
 @RequestMapping("/api/daemon")
 public class DaemonTaskUsageController {
@@ -26,27 +27,13 @@ public class DaemonTaskUsageController {
     public ResponseEntity<?> reportUsage(@PathVariable String taskId,
                                          @RequestParam(value = "dispatchId", required = false) String dispatchIdParam,
                                          @RequestParam(value = "token", required = false) String token,
-                                         @RequestBody TaskUsageReportRequest request,
+                                         @RequestBody(required = false) TaskUsageReportRequest request,
                                          HttpServletRequest httpRequest) {
         Long dispatchId = parseDispatchId(dispatchIdParam != null && !dispatchIdParam.isBlank() ? dispatchIdParam : taskId);
         if (dispatchId == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid dispatch id"));
         }
-        String authToken = resolveToken(token, httpRequest);
-        if (authToken == null) {
-            return ResponseEntity.status(401).build();
-        }
-        DaemonUploadAuthenticator.AuthResult auth = authenticator.authenticate(dispatchId, authToken);
-        if (!auth.isSuccess()) {
-            return ResponseEntity.status(401).build();
-        }
-        ResponseEntity<?> oversized = rejectOversized(request);
-        if (oversized != null) {
-            return oversized;
-        }
-        int recorded = usageService.recordUsage(auth.getTenantId(), dispatchId,
-                request != null ? request.getUsage() : null);
-        return ResponseEntity.ok(Map.of("status", "accepted", "entries", recorded));
+        return recordUsageResponse(dispatchId, resolveToken(token, httpRequest), request);
     }
 
     /**
@@ -63,21 +50,48 @@ public class DaemonTaskUsageController {
                                                  @RequestParam(value = "token", required = false) String token,
                                                  @RequestBody(required = false) TaskUsageReportRequest request,
                                                  HttpServletRequest httpRequest) {
-        String authToken = resolveToken(token, httpRequest);
+        return recordUsageResponse(dispatchId, resolveToken(token, httpRequest), request);
+    }
+
+    private ResponseEntity<?> recordUsageResponse(long dispatchId, String authToken, TaskUsageReportRequest request) {
         if (authToken == null) {
             return ResponseEntity.status(401).build();
         }
-        DaemonUploadAuthenticator.AuthResult auth = authenticator.authenticate(dispatchId, authToken);
-        if (!auth.isSuccess()) {
-            return ResponseEntity.status(401).build();
+        try {
+            DaemonUploadAuthenticator.AuthResult auth = authenticator.authenticate(dispatchId, authToken);
+            if (!auth.isSuccess()) {
+                return ResponseEntity.status(401).build();
+            }
+            ResponseEntity<?> oversized = rejectOversized(request);
+            if (oversized != null) {
+                return oversized;
+            }
+            int recorded = recordUsage(auth, dispatchId, request);
+            return ResponseEntity.ok(Map.of("status", "accepted", "entries", recorded));
+        } catch (SecurityException denied) {
+            // Usage reporters interpret HTTP 2xx as delivered; a rejected Managed
+            // receipt must not be converted by the general global-200 handler.
+            return ResponseEntity.status(403).build();
+        } catch (org.springframework.dao.DataIntegrityViolationException conflict) {
+            throw conflict; // Keep the global HTTP 409 contract for integrity violations.
+        } catch (RuntimeException failure) {
+            log.error("usage report failed dispatchId={}", dispatchId, failure);
+            return ResponseEntity.status(500).build();
         }
-        ResponseEntity<?> oversized = rejectOversized(request);
-        if (oversized != null) {
-            return oversized;
+    }
+
+    private int recordUsage(DaemonUploadAuthenticator.AuthResult auth, long dispatchId,
+                            TaskUsageReportRequest request) {
+        if (auth.getManagedPrincipal() != null) {
+            if (request != null && request.getNativeUsageScopes() != null)
+                return usageService.recordManagedNativeTaskUsage(auth.getManagedPrincipal(), dispatchId,
+                        request.getResultOriginCapsule(), request.getNativeUsageScopes(), request.getUsage());
+            return usageService.recordManagedTaskUsage(auth.getManagedPrincipal(), dispatchId,
+                    request != null ? request.getResultOriginCapsule() : null,
+                    request != null ? request.getUsage() : null);
         }
-        int recorded = usageService.recordUsage(auth.getTenantId(), dispatchId,
+        return usageService.recordUsage(auth.getTenantId(), dispatchId,
                 request != null ? request.getUsage() : null);
-        return ResponseEntity.ok(Map.of("status", "accepted", "entries", recorded));
     }
 
     private ResponseEntity<?> rejectOversized(TaskUsageReportRequest request) {

@@ -136,10 +136,11 @@ class DaemonArtifactControllerTest {
         var realStorage = new com.aliyun.autowonder.storage.InMemoryObjectStorage();
         ReflectionTestUtils.setField(controller, "storage", realStorage);
         when(authenticator.authenticate(99L,"tok")).thenReturn(DaemonUploadAuthenticator.AuthResult.success(10L,20L,30L));
-        assertEquals(Long.toString(64L << 20), controller.logArchiveCapability(99L,"tok")
+        long maxDecoded = 128L << 20;
+        assertEquals(Long.toString(maxDecoded), controller.logArchiveCapability(99L,"tok")
                 .getHeaders().getFirst("X-AutoWonder-Log-Archive-Max-Decoded-Bytes"));
         when(artifactService.record(any(ReportArtifactRequest.class), eq(10L))).thenReturn(123L);
-        for (long originalSize : new long[]{1, (64L << 20) + 1}) {
+        for (long originalSize : new long[]{1, maxDecoded + 1}) {
             String digest = "sha256:" + "a".repeat(64);
             String key = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
                     .digest(("observability/events.jsonl\0" + digest).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
@@ -154,7 +155,7 @@ class DaemonArtifactControllerTest {
             assertEquals(200, response.getStatusCode().value());
             var receipts = (List<?>) ((Map<?,?>) response.getBody()).get("files");
             assertEquals(originalSize == 1 ? "LOG_ARCHIVE_PART_MISSING" : "LOG_ARCHIVE_TOO_LARGE", ((Map<?,?>)receipts.getFirst()).get("code"));
-            if (originalSize > 1) assertEquals(64L << 20, ((Map<?,?>)receipts.getFirst()).get("maxBytes"));
+            if (originalSize > 1) assertEquals(maxDecoded, ((Map<?,?>)receipts.getFirst()).get("maxBytes"));
             assertEquals("ACCEPTED", ((Map<?,?>)receipts.get(1)).get("status"));
         }
     }

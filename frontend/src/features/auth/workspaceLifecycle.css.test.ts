@@ -55,7 +55,7 @@ describe('workspaceLifecycle.css', () => {
     expect(rule('.ws-workspace-form .ant-form-item-label')).toContain('padding-bottom: 6px');
     expect(rule('.ws-workspace-form .ant-form-item-margin-offset')).toContain('display: none');
     expect(rule('.ws-workspace-form .ant-form-item-with-help .ant-form-item-explain')).toContain('margin-top: 6px');
-    expect(rule('.ws-workspace-form .ant-form-item-explain-error')).toContain('line-height: 20px');
+    expect(rule('.ws-workspace-form .ant-form-item-explain-error')).toContain('line-height: var(--aw-lh-body)');
     expect(rule('.ws-modal .ant-modal-footer')).toContain('gap: 8px');
   });
 
@@ -65,7 +65,7 @@ describe('workspaceLifecycle.css', () => {
     expect(rule('.ws-cur, .ws-membership')).toContain('font-weight: 600');
     expect(rule('.ws-card-enter')).toContain('margin-bottom: auto');
     expect(rule('.ws-count')).toContain('gap: 3px');
-    expect(rule('.ws-background')).toContain('line-height: 24px');
+    expect(rule('.ws-background')).toContain('line-height: var(--aw-lh-page)');
   });
 
   it('keeps centered modals within 16px edges and prevents header/footer shrinking', () => {
@@ -87,7 +87,7 @@ describe('workspaceLifecycle.css', () => {
     expect(base).toContain('cursor: pointer');
     expect(base).not.toContain('cursor: not-allowed');
     expect(base).toContain('font-weight: 400');
-    expect(base).toContain('height: 26px');
+    expect(base).toContain('height: var(--aw-control-height-sm)');
     expect(base).toContain('padding: 0 8px');
   });
 
@@ -121,7 +121,7 @@ describe('workspaceLifecycle.css', () => {
     expectInteractiveStates('.aw-recycle-bin-entry');
     const base = rule('.aw-recycle-bin-entry');
     expect(base).toContain('color: var(--aw-text-2)');
-    expect(base).toContain('height: 26px');
+    expect(base).toContain('height: var(--aw-control-height-sm)');
     expect(base).toContain('background: transparent');
     expect(base).toContain('border-radius: 4px');
   });

@@ -867,6 +867,100 @@ class SkillPackageReadTest {
     }
 
     // ------------------------------------------------------------------
+    // 下载前单次解压扫描：复用已取回字节，不再逐文件回源对象存储
+    // ------------------------------------------------------------------
+
+    @Test
+    void forEachTextEntryScansProvidedZipBytesWithoutTouchingStorage() throws Exception {
+        byte[] bytes = zip(Map.of(
+                "SKILL.md", text("# skill"),
+                "notes", text("no extension text"),
+                "assets/logo.png", binary(),
+                "bin/tool", new byte[]{0x7f, 'E', 'L', 'F', 0x00, 0x01}));
+        Map<String, String> seen = new LinkedHashMap<>();
+
+        service.forEachTextEntry(new SkillPackageService.PackageDownload("custom-skill.zip", "zip", bytes),
+                seen::put);
+
+        assertEquals(Set.of("SKILL.md", "notes"), seen.keySet());
+        assertEquals("# skill", seen.get("SKILL.md"));
+        assertEquals("no extension text", seen.get("notes"));
+        verify(storage, never()).get(any());
+    }
+
+    @Test
+    void forEachTextEntryScansProvidedTarGzBytes() throws Exception {
+        byte[] bytes = tarGz(Map.of(
+                "SKILL.md", "# skill",
+                "assets/logo.png", "\u0000binary"));
+        Map<String, String> seen = new LinkedHashMap<>();
+
+        service.forEachTextEntry(new SkillPackageService.PackageDownload("custom-skill.tar.gz", "tar.gz", bytes),
+                seen::put);
+
+        assertEquals(Map.of("SKILL.md", "# skill"), seen);
+        verify(storage, never()).get(any());
+    }
+
+    @Test
+    void forEachTextEntryPropagatesConsumerRejectionsAndRefusesBrokenInput() throws Exception {
+        byte[] bytes = zip(Map.of("SKILL.md", text("# skill")));
+
+        BizException rejected = assertThrows(BizException.class, () -> service.forEachTextEntry(
+                new SkillPackageService.PackageDownload("custom-skill.zip", "zip", bytes),
+                (path, text) -> {
+                    throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.package_secret",
+                            new Object[]{path}, "secret");
+                }));
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), rejected.getCode());
+
+        for (SkillPackageService.PackageDownload broken : new SkillPackageService.PackageDownload[]{
+                null,
+                new SkillPackageService.PackageDownload("custom-skill.zip", "zip", new byte[0]),
+                new SkillPackageService.PackageDownload("custom-skill.tar.gz", "tar.gz", new byte[]{1, 2, 3})}) {
+            assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                    () -> service.forEachTextEntry(broken, (path, text) -> { })).getCode());
+        }
+        // 短于本地文件头的 zip 字节流按 ZipInputStream 语义视为空包（与 listPackageFiles 一致），不返回任何条目。
+        Map<String, String> none = new LinkedHashMap<>();
+        service.forEachTextEntry(new SkillPackageService.PackageDownload("custom-skill.zip", "zip",
+                new byte[]{1, 2, 3}), none::put);
+        assertTrue(none.isEmpty());
+    }
+
+    @Test
+    void forEachTextEntrySkipsDirectoriesRejectsEntryOverflowAndNullBytes() throws Exception {
+        byte[] withDirectory = zip(Map.of("assets/", new byte[0], "SKILL.md", text("# skill")));
+        Map<String, String> seen = new LinkedHashMap<>();
+        service.forEachTextEntry(new SkillPackageService.PackageDownload("custom-skill.zip", "zip", withDirectory),
+                seen::put);
+        assertEquals(Map.of("SKILL.md", "# skill"), seen);
+
+        byte[] tarWithDirectory = tarGzEntries(List.of(
+                TarEntry.directory("assets"), TarEntry.file("SKILL.md", "# skill")));
+        Map<String, String> tarSeen = new LinkedHashMap<>();
+        service.forEachTextEntry(
+                new SkillPackageService.PackageDownload("custom-skill.tar.gz", "tar.gz", tarWithDirectory),
+                tarSeen::put);
+        assertEquals(Map.of("SKILL.md", "# skill"), tarSeen);
+
+        Map<String, byte[]> tooMany = new LinkedHashMap<>();
+        for (int i = 0; i < TOO_MANY_ENTRIES; i++) {
+            tooMany.put("file" + i + ".md", text("x"));
+        }
+        byte[] overflow = zip(tooMany);
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.forEachTextEntry(
+                        new SkillPackageService.PackageDownload("custom-skill.zip", "zip", overflow),
+                        (path, text) -> { })).getCode());
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.forEachTextEntry(
+                        new SkillPackageService.PackageDownload("custom-skill.zip", "zip", (byte[]) null),
+                        (path, text) -> { })).getCode());
+    }
+
+    // ------------------------------------------------------------------
     // fixtures
     // ------------------------------------------------------------------
 

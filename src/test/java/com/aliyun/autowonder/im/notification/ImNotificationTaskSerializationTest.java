@@ -209,6 +209,25 @@ class ImNotificationTaskSerializationTest {
     }
 
     @Test
+    void readsTheChannelImmediatelyBeforeTheRecipientAndPreservesLegacyKeys() throws Exception {
+        var cases = java.util.Map.of(
+                "system-notification:88:WECOM:9", "WECOM",
+                "workspace-access:7:88:WECOM:9", "WECOM",
+                "WECOM:88:FEISHU:9", "FEISHU",
+                "88:DINGTALK:9", "DINGTALK",
+                "legacy-key", "DINGTALK",
+                "WECOM:9", "DINGTALK",
+                "WECOM:88:UNKNOWN:9", "DINGTALK");
+        for (String key : cases.keySet()) {
+            var task = ImNotificationTask.systemNotification(key, 88L, 7L, 9L, "REVIEW", "en-US",
+                    "Title", "Body", null, null);
+            var restored = objectMapper.readValue(objectMapper.writeValueAsBytes(task), ImNotificationTask.class);
+            assertEquals(task, restored);
+            assertEquals(cases.get(key), restored.provider(), key);
+        }
+    }
+
+    @Test
     void systemNotificationSnapshotRoundTripsWithoutChangingItsProviderKey() throws Exception {
         ImNotificationTask original = ImNotificationTask.systemNotification("system-notification:88:FEISHU:9", 88L, 0L,
                 9L, "USER_REGISTRATION_REVIEW", "en-US", "有新用户注册，请审核", "用户 A 提交了注册申请",

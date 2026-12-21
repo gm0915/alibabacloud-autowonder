@@ -2,11 +2,24 @@ import { apiClient } from '@/shared/api/client';
 import { csvParam } from '@/shared/api/csvParam';
 
 export interface ExecutorVO {
+  managementMode?: string | null;
+  runtimeInstanceId?: string | null;
+  providerId?: string | null;
+  providerRegion?: 'international' | 'china' | 'custom' | null;
+  providerEndpointHost?: string | null;
+  desiredState?: string | null;
   id: number;
   agentId: number;
   agentName: string | null;
   name: string;
   status: string;
+  /** 当前是否可承接新派单；Managed 执行器还需所属 runtime 处于 READY + OPEN 且 manager 在线。 */
+  dispatchable?: boolean | null;
+  /** Managed 执行器所属 runtime 不可派单时的原因码。 */
+  unavailableReason?: string | null;
+  runtimeManagerOnline?: boolean | null;
+  runtimeLifecycleState?: string | null;
+  runtimeAdmissionState?: string | null;
   // 历史数据可能缺少客户端类型（null），创建入口已强制必填；页面需明确展示「类型缺失」。
   clientKind: string | null;
   lastConnectIp: string | null;
@@ -25,6 +38,8 @@ export interface ExecutorVO {
   launchCommandSupported?: boolean;
   restartPolicySupported?: boolean;
   restart?: { requestId: string; status: string; message: string; messageOrigin?: string | null; restartMode?: ExecutorRestartMode | null; issuedAt: string; update: boolean } | null;
+  /** 当前执行器版本可生效的最大并发上限；离线且无法判定时为 null。 */
+  maxConcurrentDispatchesCeiling?: number | null;
   // 连接的客户端是否理解 EXECUTOR_UPGRADE 指令；老客户端为 false，按钮据此禁用。
   upgradeSupported?: boolean;
   // version 是否为可解析的稳定版本且严格低于 targetVersion，服务端算好，前端不再自己比版本。
@@ -66,6 +81,7 @@ export interface ExecutorUpdateSkipVO {
 
 export interface ExecutorUpdateAllResultVO {
   targetVersion: string;
+  managedTargetVersion?: string | null;
   total: number;
   scheduled: number;
   alreadyUpToDate: number;
@@ -130,6 +146,8 @@ export interface ExecutorLaunchConfig {
   contextWindow: string | null;
   memoryMode: string | null;
   maxConcurrentDispatches?: number | null;
+  /** 当前执行器版本可生效的最大并发上限；离线且无法判定时为 null。 */
+  maxConcurrentDispatchesCeiling?: number | null;
   runtimeVersion?: string | null;
   runtimeVersionPinned?: boolean | null;
   workspaceRoot?: string | null;
@@ -181,6 +199,11 @@ export async function getExecutorToken(id: number): Promise<string> {
 
 export async function getExecutorLaunchConfig(id: number): Promise<ExecutorLaunchConfig> {
   const resp = await apiClient.get<ExecutorLaunchConfig>(`/api/executors/${id}/launch-config`);
+  return resp.data;
+}
+
+export async function getExecutorQcaModels(id: number): Promise<ExecutorModelCatalogModel[]> {
+  const resp = await apiClient.get<ExecutorModelCatalogModel[]>(`/api/executors/${id}/qca-models`);
   return resp.data;
 }
 

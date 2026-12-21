@@ -417,6 +417,91 @@ class TaskPackagerTest {
     }
 
     @Test
+    void requirementDocumentExceedingRuntimeEntryLimitFailsPackageBuild() {
+        InMemoryObjectStorage oversized = new InMemoryObjectStorage() {
+            @Override
+            public java.io.InputStream openStream(String ossRef) {
+                if (!"oversized-ref".equals(ossRef)) {
+                    return super.openStream(ossRef);
+                }
+                return new java.io.InputStream() {
+                    private long remaining = (128L << 20) + 1;
+
+                    @Override
+                    public int read() {
+                        return remaining-- > 0 ? 0 : -1;
+                    }
+
+                    @Override
+                    public int read(byte[] buffer, int offset, int length) {
+                        if (remaining <= 0) {
+                            return -1;
+                        }
+                        int count = (int) Math.min(length, remaining);
+                        Arrays.fill(buffer, offset, offset + count, (byte) 0);
+                        remaining -= count;
+                        return count;
+                    }
+                };
+            }
+        };
+        TaskPackager oversizedPackager = new TaskPackager(oversized, "autowonder-task-pkg-daily",
+                "https://daily.auto-wonder.example.com");
+        TaskArtifactRef ref = new TaskArtifactRef();
+        ref.setName("requirements/big.bin");
+        ref.setOssRef("oversized-ref");
+        PackageContext c = baseCtx();
+        c.setRequirementDocuments(List.of(ref));
+
+        BizException ex = assertThrows(BizException.class, () -> oversizedPackager.build(c));
+
+        assertEquals("17020", ex.getCode());
+        assertInstanceOf(IllegalArgumentException.class, ex.getCause());
+        assertTrue(ex.getCause().getMessage().contains("runtime entry limit"));
+    }
+
+    @Test
+    void buildRejectsArchiveExceedingRuntimeCompressionRatio() {
+        PackageContext c = baseCtx();
+        c.setWorkitemContentMd("a".repeat(2 * 1024 * 1024));
+
+        BizException ex = assertThrows(BizException.class, () -> packager.build(c));
+
+        assertEquals("17020", ex.getCode());
+        assertInstanceOf(IllegalArgumentException.class, ex.getCause());
+        assertTrue(ex.getCause().getMessage().contains("compression ratio"));
+    }
+
+    @Test
+    void frozenRequirementMatchingDigestAllowsPackageBuild() throws Exception {
+        byte[] body = "# Spec".getBytes(StandardCharsets.UTF_8);
+        var stored = storage.put("autowonder-artifacts-daily", "t/100/workitem/3/requirements/spec.md", body);
+        TaskArtifactRef ref = new TaskArtifactRef();
+        ref.setName("requirements/spec.md");
+        ref.setOssRef(stored.getOssRef());
+        ref.setExpectedSha256("sha256:" + java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(body)));
+        PackageContext c = baseCtx();
+        c.setRequirementDocuments(List.of(ref));
+
+        TaskPackageResult result = packager.build(c);
+
+        assertNotNull(storage.get(result.getOssRef()));
+    }
+
+    @Test
+    void buildRecordsRepoUrlsForReposWithRepoIdAndUrl() {
+        PackageContext c = baseCtx();
+        c.setRepos(List.of(
+                new LinkedHashMap<>(Map.of("name", "a", "repoId", 42, "url", "https://example.invalid/a.git")),
+                new LinkedHashMap<>(Map.of("name", "b", "repoId", 42, "url", "https://example.invalid/b.git"))));
+
+        TaskPackageResult result = packager.build(c);
+
+        assertEquals("https://example.invalid/a.git", result.getRepoUrls().get("42"));
+    }
+
+    @Test
     void missingRequirementDocumentFailsPackageBuild() {
         TaskArtifactRef ref = new TaskArtifactRef();
         ref.setName("requirements/missing.md");

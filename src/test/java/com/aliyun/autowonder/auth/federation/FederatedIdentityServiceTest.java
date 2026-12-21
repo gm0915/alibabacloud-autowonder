@@ -51,12 +51,35 @@ class FederatedIdentityServiceTest {
         identityDao = mock(FederatedIdentityDao.class);
         connectionDao = mock(FederationConnectionDao.class);
         registryService = mock(FederationRegistryService.class);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID))
+                .thenReturn(connection(PROVIDER_ID, "source", "OIDC"));
         userDao = mock(UserDao.class);
+        when(userDao.lockById(USER)).thenAnswer(invocation -> userDao.findByUsername("alice"));
         stateStore = mock(FederationStateStore.class);
         sessionIssuanceService = mock(SessionIssuanceService.class);
         attributeSyncService = mock(SsoIdentityAttributeSyncService.class);
         service = new FederatedIdentityService(identityDao, connectionDao, registryService, userDao,
                 stateStore, sessionIssuanceService, attributeSyncService);
+        FederationAuthenticationTransaction transaction = mock(FederationAuthenticationTransaction.class);
+        when(transaction.execute(any())).thenAnswer(invocation -> ((java.util.function.Supplier<?>) invocation.getArgument(0)).get());
+        service.setAuthenticationTransaction(transaction);
+    }
+
+    @Test
+    void bindWithCredentialsIsRejectedWhenPasswordLoginIsDisabled() throws Exception {
+        PlatformAuthConfigService config = mock(PlatformAuthConfigService.class);
+        when(config.allowPasswordLogin()).thenReturn(false);
+        java.lang.reflect.Field field = FederatedIdentityService.class
+                .getDeclaredField("platformAuthConfigService");
+        field.setAccessible(true);
+        field.set(service, config);
+
+        BizException error = org.junit.jupiter.api.Assertions.assertThrows(
+                BizException.class,
+                () -> service.bindWithCredentials(request("ticket-1", "alice", "secret")));
+
+        assertEquals("36019", error.getCode());
+        verifyNoInteractions(stateStore, userDao);
     }
 
     @Test
@@ -165,7 +188,22 @@ class FederatedIdentityServiceTest {
 
         service.touchLogin(stored, identity());
 
-        verify(identityDao).updateLastLogin(5L, "Alice Zhang", "alice@corp.example.com");
+        verify(identityDao).updateLastLogin(5L, "Alice Zhang", "alice@corp.example.com", null);
+    }
+
+    @Test
+    void externalUsernameSnapshotAccepts256CharactersAndSkipsMissingOverlongOrControlValues() {
+        assertEquals("alice", FederatedIdentityService.displayUsername("  alice  "));
+        assertEquals("a".repeat(256), FederatedIdentityService.displayUsername("a".repeat(256)));
+        assertNull(FederatedIdentityService.displayUsername("a".repeat(257)));
+        assertNull(FederatedIdentityService.displayUsername(null));
+        assertNull(FederatedIdentityService.displayUsername("   "));
+        assertNull(FederatedIdentityService.displayUsername("bad\nname"));
+        for (String username : java.util.Arrays.asList(null, "   ", "a".repeat(257))) {
+            service.touchLogin(binding(6L, USER),
+                    new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null, null, username));
+        }
+        verify(identityDao, org.mockito.Mockito.times(3)).updateLastLogin(6L, "Alice", null, null);
     }
 
     @Test
@@ -241,17 +279,17 @@ class FederatedIdentityServiceTest {
         assertBizCode("36012", () -> service.claim(USER, "ticket-1"));
 
         stubBindingTicket("ticket-1");
-        when(userDao.findById(USER)).thenReturn(null);
+        when(userDao.lockById(USER)).thenReturn(null);
         assertBizCode("36007", () -> service.claim(USER, "ticket-1"));
 
-        when(userDao.findById(USER)).thenReturn(user(USER, null, 1));
+        when(userDao.lockById(USER)).thenReturn(user(USER, null, 1));
         assertBizCode("36007", () -> service.claim(USER, "ticket-1"));
     }
 
     @Test
     void claimBindsToTheLoggedInUserAndReturnsTheProviderView() {
         stubBindingTicket("ticket-1");
-        when(userDao.findById(USER)).thenReturn(user(USER, null, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, null, 0));
         when(identityDao.findBinding(PROVIDER_ID, ISSUER, SUBJECT)).thenReturn(null);
         when(connectionDao.findById(PROVIDER_ID))
                 .thenReturn(connection(PROVIDER_ID, "Entra 租户 A 登录", "OIDC"));
@@ -268,7 +306,7 @@ class FederatedIdentityServiceTest {
     @Test
     void claimBlocksIdentityThatBelongsToAnotherAccount() {
         stubBindingTicket("ticket-1");
-        when(userDao.findById(USER)).thenReturn(user(USER, null, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, null, 0));
         when(identityDao.findBinding(PROVIDER_ID, ISSUER, SUBJECT)).thenReturn(binding(5L, OTHER_USER));
 
         assertBizCode("36006", () -> service.claim(USER, "ticket-1"));
@@ -357,6 +395,23 @@ class FederatedIdentityServiceTest {
         request.setUsername(username);
         request.setPassword(password);
         return request;
+    }
+
+    @Test
+    void rotatedBindingTicketIsRejectedBeforeAnyAccountLookupOrPasswordValidation() {
+        FederationTicket data = ticket(FederationTicket.Purpose.BINDING);
+        data.setAuthenticationVersion(1L);
+        when(stateStore.readTicket("old-ticket")).thenReturn(data);
+        FederationConnectionDO current = connection(PROVIDER_ID, "rotated", "OIDC");
+        current.setAuthenticationVersion(2L);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID)).thenReturn(current);
+        BizException claim = org.junit.jupiter.api.Assertions.assertThrows(BizException.class,
+                () -> service.claim(USER, "old-ticket"));
+        assertEquals("36005", claim.getCode());
+        BizException bind = org.junit.jupiter.api.Assertions.assertThrows(BizException.class,
+                () -> service.bindWithCredentials(request("old-ticket", "alice", "password")));
+        assertEquals("36005", bind.getCode());
+        verifyNoInteractions(userDao, identityDao, sessionIssuanceService);
     }
 
     private static FederationTicket ticket(FederationTicket.Purpose purpose) {

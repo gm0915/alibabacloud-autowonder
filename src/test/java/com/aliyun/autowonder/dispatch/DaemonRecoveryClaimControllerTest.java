@@ -28,6 +28,16 @@ class DaemonRecoveryClaimControllerTest {
                 environmentVariableResolver);
     }
 
+    @Test void managedRecoveryCannotDowngradeWhenProofIsOmitted() {
+        var authority=mock(ExecutionOwnershipService.class);
+        controller.setManagedExecution(authority,null);
+        when(authenticator.authenticate(99L,"tok")).thenReturn(DaemonUploadAuthenticator.AuthResult.success(10,20,30));
+        when(dispatchDao.findById(99L)).thenReturn(dispatch(99L,10L,77L,501L,DispatchStatus.RUNNING));
+        when(authority.isManagedBinding(10,77)).thenReturn(true);
+        assertEquals(401,controller.claim(99,"tok").getStatusCodeValue());
+        verify(dispatchDao,never()).claimOwnedActive(anyLong(),anyLong(),anyLong());
+    }
+
     @Test
     void renewsLeaseOnlyForStillOwnedActiveDispatch() {
         when(authenticator.authenticate(99L, "tok"))

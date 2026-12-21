@@ -17,8 +17,14 @@ public class UpdateEnvironmentVariableRequest {
     @NotNull
     private Boolean updateValue;
     private String value;
+    /** SECRET / PLAIN；不传时保持变量已有类型。 */
+    private String valueType;
 
     public Boolean isUpdateValue() {
         return updateValue;
+    }
+
+    public UpdateEnvironmentVariableRequest(String name, String description, Boolean updateValue, String value) {
+        this(name, description, updateValue, value, null);
     }
 }

@@ -7,6 +7,7 @@ import com.aliyun.autowonder.sdlc.dto.CreateStepRequest;
 import com.aliyun.autowonder.sdlc.dto.ReorderRequest;
 import com.aliyun.autowonder.statemachine.StatusNodeDao;
 import com.aliyun.autowonder.workitem.WorkitemDao;
+import com.aliyun.autowonder.user.UserDao;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,10 +16,13 @@ import java.util.concurrent.*;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -44,6 +48,7 @@ class SdlcStructureMySqlTest {
     SdlcStepDao steps;
     WorkitemDao workitems;
     AgentVersionDao versions;
+    SdlcVersionDao history;
     static final long LARGE = 1792777830441368L;
 
     @BeforeEach
@@ -51,7 +56,7 @@ class SdlcStructureMySqlTest {
         var ds = new DriverManagerDataSource(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
         jdbc = new JdbcTemplate(ds);
         String schema = Files.readString(Path.of("docs/autowonder-schema.sql"));
-        for (String table : List.of("sdlc", "sdlc_step")) {
+        for (String table : List.of("sdlc", "sdlc_step", "sdlc_version")) {
             var block = Pattern.compile("CREATE TABLE IF NOT EXISTS `" + table + "` \\(.*?;", Pattern.DOTALL).matcher(schema);
             assertTrue(block.find());
             jdbc.execute(block.group());
@@ -62,14 +67,16 @@ class SdlcStructureMySqlTest {
         var config = new org.apache.ibatis.session.Configuration();
         config.setMapUnderscoreToCamelCase(true);
         factory.setConfiguration(config);
-        factory.setMapperLocations(new ClassPathResource("mapping/SdlcDao.xml"), new ClassPathResource("mapping/SdlcStepDao.xml"));
+        factory.setMapperLocations(new ClassPathResource("mapping/SdlcDao.xml"),
+                new ClassPathResource("mapping/SdlcStepDao.xml"), new ClassPathResource("mapping/SdlcVersionDao.xml"));
         var session = new SqlSessionTemplate(factory.getObject());
         parents = session.getMapper(SdlcDao.class);
         steps = session.getMapper(SdlcStepDao.class);
+        history = session.getMapper(SdlcVersionDao.class);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         workitems = mock(WorkitemDao.class);
         versions = mock(AgentVersionDao.class);
-        service = new SdlcService(parents, steps, mock(StatusNodeDao.class), workitems, versions, mock(AgentDao.class));
+        service = new SdlcService(parents, steps, mock(StatusNodeDao.class), workitems, versions, mock(AgentDao.class), mock(SdlcVersionService.class));
         jdbc.update("INSERT INTO sdlc(id,tenant_id,name) VALUES (9,100,'owned'),(10,100,'other')");
     }
 
@@ -147,7 +154,7 @@ class SdlcStructureMySqlTest {
         step(LARGE, 1, false); step(LARGE + 1, 2, false);
         var failing = mock(SdlcStepDao.class, org.mockito.AdditionalAnswers.delegatesTo(steps));
         doReturn(0).when(failing).updateOrder(LARGE, 100L, 9L, 2, 7L);
-        var failedService = new SdlcService(parents, failing, mock(StatusNodeDao.class), workitems, versions, mock(AgentDao.class));
+        var failedService = new SdlcService(parents, failing, mock(StatusNodeDao.class), workitems, versions, mock(AgentDao.class), mock(SdlcVersionService.class));
         assertThrows(BizException.class, () -> run(() -> failedService.reorderSteps(9, reorder(LARGE + 1, LARGE), 100, 7)));
         assertEquals(List.of(1, 2), orders());
         doReturn(0).when(failing).updateOrder(LARGE + 1, 100L, 9L, 1, 7L);
@@ -228,6 +235,60 @@ class SdlcStructureMySqlTest {
             });
         } finally { pool.shutdownNow(); }
         assertEquals(1, steps.listBySdlc(10L).size());
+    }
+
+    @Test
+    void differentParentsCanAddFirstStepsConcurrentlyWithoutGapLocks() throws Exception {
+        var firstReads = ConcurrentHashMap.<Long>newKeySet();
+        var bothReadEmptyRange = new CyclicBarrier(2);
+        var observedSteps = mock(SdlcStepDao.class, org.mockito.AdditionalAnswers.delegatesTo(steps));
+        doAnswer(call -> {
+            long parent = call.getArgument(0);
+            var rows = steps.listBySdlcForUpdate(parent, call.getArgument(1));
+            if (firstReads.add(parent)) bothReadEmptyRange.await(10, TimeUnit.SECONDS);
+            return rows;
+        }).when(observedSteps).listBySdlcForUpdate(anyLong(), anyLong());
+        var target = new SdlcService(parents, observedSteps, mock(StatusNodeDao.class), workitems,
+                versions, mock(AgentDao.class), new SdlcVersionService(history, parents, mock(UserDao.class)));
+        var proxy = new ProxyFactory(target);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(jdbc.getDataSource()),
+                new AnnotationTransactionAttributeSource()));
+        var transactional = (SdlcService) proxy.getProxy();
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> addTo(transactional, 9));
+            var second = pool.submit(() -> addTo(transactional, 10));
+            first.get(15, TimeUnit.SECONDS);
+            second.get(15, TimeUnit.SECONDS);
+            for (long parent : List.of(9L, 10L)) {
+                assertEquals(List.of(1), steps.listBySdlc(parent).stream().map(SdlcStepDO::getStepOrder).toList());
+                assertEquals(2, history.count(100L, parent));
+                assertEquals("ADD_STEP", history.findLatest(100L, parent).getChangeType());
+                assertEquals(1, SdlcConfigurationSnapshot.fromJson(
+                        history.findLatest(100L, parent).getConfigurationJson()).orderedSteps().size());
+            }
+            // The parent row still serializes writers to the same flow, including version allocation.
+            first = pool.submit(() -> addTo(transactional, 9));
+            second = pool.submit(() -> addTo(transactional, 9));
+            first.get(15, TimeUnit.SECONDS);
+            second.get(15, TimeUnit.SECONDS);
+            assertEquals(List.of(1, 2, 3), orders());
+            assertEquals(4, history.count(100L, 9L));
+            assertEquals(4, history.findLatest(100L, 9L).getVersionNo());
+            assertEquals(3, SdlcConfigurationSnapshot.fromJson(
+                    history.findLatest(100L, 9L).getConfigurationJson()).orderedSteps().size());
+        } finally {
+            bothReadEmptyRange.reset();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void addTo(SdlcService target, long parent) {
+        var request = new CreateStepRequest();
+        request.setName("concurrent step");
+        target.addStep(parent, request, 100, 7);
     }
 
     private static void await(CountDownLatch latch) {

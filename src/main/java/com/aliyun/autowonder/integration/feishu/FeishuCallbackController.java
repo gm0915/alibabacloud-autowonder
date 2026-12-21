@@ -1,23 +1,21 @@
 package com.aliyun.autowonder.integration.feishu;
 
-import com.aliyun.autowonder.common.i18n.SystemMessages;
-import com.aliyun.autowonder.im.GroupInfoCommand;
 import com.aliyun.autowonder.im.ImChannelAdmissionService;
+import com.aliyun.autowonder.im.ImEffectiveChannelConfig;
+import com.aliyun.autowonder.im.ImGroupChatCredentials;
 import com.aliyun.autowonder.im.PlatformImChannelConfigDO;
 import com.aliyun.autowonder.im.PlatformImChannelConfigService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
 import java.util.Map;
 import java.util.Objects;
 
 @RestController
 public class FeishuCallbackController {
-    private static final Logger LOG = LoggerFactory.getLogger(FeishuCallbackController.class);
     private static final String FEISHU = "FEISHU";
     private static final String MESSAGE_EVENT = "im.message.receive_v1";
     private final FeishuBindingDao dao;
@@ -27,6 +25,7 @@ public class FeishuCallbackController {
     private final PlatformImChannelConfigService imConfigs;
     private final FeishuApiClient api;
     private final ImChannelAdmissionService admission;
+    private final FeishuGroupMessageHandler groupHandler;
 
     public FeishuCallbackController(FeishuBindingDao dao, FeishuBindingService bindings, FeishuInbox inbox, ObjectMapper json) {
         this(dao, bindings, inbox, json, null, null, null);
@@ -37,6 +36,7 @@ public class FeishuCallbackController {
             PlatformImChannelConfigService imConfigs, FeishuApiClient api, ImChannelAdmissionService admission) {
         this.dao = dao; this.bindings = bindings; this.inbox = inbox; this.json = json;
         this.imConfigs = imConfigs; this.api = api; this.admission = admission;
+        this.groupHandler = new FeishuGroupMessageHandler(bindings, inbox, json, api, admission);
     }
 
     @PostMapping("/api/integrations/feishu/callback")
@@ -86,112 +86,80 @@ public class FeishuCallbackController {
         if (!Objects.equals(config.getAppKey(), event.path("header").path("app_id").asText())) {
             return ResponseEntity.status(403).build();
         }
+        // A channel switched to the persistent connection must not also accept HTTP events.
         if (!MESSAGE_EVENT.equals(event.path("header").path("event_type").asText())
-                || !Integer.valueOf(1).equals(config.getEnabled())) {
+                || !Integer.valueOf(1).equals(config.getEnabled())
+                || PlatformImChannelConfigService.SUBSCRIPTION_MODE_LONG_CONNECTION
+                        .equals(subscriptionFor(config))) {
             return ResponseEntity.ok(Map.of("code", 0));
         }
         JsonNode payload = event.path("event");
         if (!"group".equals(payload.path("message").path("chat_type").asText())) {
             return ResponseEntity.ok(Map.of("code", 0));
         }
-        String text = commandText(payload);
-        if (text != null && isCommand(text)) {
-            handleCommand(config, payload, text);
-            return ResponseEntity.ok(Map.of("code", 0));
-        }
-        inbox.acceptShared(config, payload);
+        groupHandler.handle(config, payload);
         return ResponseEntity.ok(Map.of("code", 0));
     }
 
-    private boolean isCommand(String text) {
-        return GroupInfoCommand.isGroupInfoCommand(text)
-                || GroupInfoCommand.isLegacyBindingCommand(text);
-    }
-
-    private void handleCommand(PlatformImChannelConfigDO config, JsonNode payload, String text) {
-        if (admission == null || !admission.allowsManagement(FEISHU) || api == null) {
-            LOG.info("Feishu group command ignored: provider not selected configId={}", config.getId());
-            return;
+    /**
+     * Notification-application callback. It authenticates with that application's own credentials
+     * and route, but notification bots never create private chats or group routes: any business
+     * event is safely ignored after authentication.
+     */
+    @PostMapping("/api/integrations/feishu/notify-callback")
+    public ResponseEntity<?> notifyCallback(@RequestParam Long configId,
+            @RequestHeader(value="X-Lark-Request-Timestamp", required=false) String timestamp,
+            @RequestHeader(value="X-Lark-Request-Nonce", required=false) String nonce,
+            @RequestHeader(value="X-Lark-Signature", required=false) String signature,
+            @RequestBody String body) {
+        PlatformImChannelConfigDO config = imConfigs == null ? null
+                : imConfigs.findChannelConfigById(configId);
+        if (config == null || !FEISHU.equals(config.getProvider())
+                || !"NOTIFY".equals(config.getPurpose())) {
+            return ResponseEntity.status(404).build();
         }
-        JsonNode msg = payload.path("message");
-        String messageId = msg.path("message_id").asText();
-        String chatId = msg.path("chat_id").asText();
+        final ImGroupChatCredentials credentials;
         try {
-            if (!mentioned(msg, api.botOpenIdForConfig(config))) {
-                LOG.info("Feishu group command ignored: bot not mentioned configId={}", config.getId());
-                return;
-            }
-            String reply;
-            if (GroupInfoCommand.isGroupInfoCommand(text)) {
-                FeishuBinding binding = bindings.findShared(config.getId(), chatId);
-                String bound = binding == null
-                        ? SystemMessages.render("im.group_info_unbound", null, "未绑定", java.util.Locale.CHINA)
-                        : SystemMessages.render("im.group_info_bound", null, "已绑定", java.util.Locale.CHINA);
-                boolean enabled = binding != null && "ENABLED".equals(binding.getStatus());
-                String enabledText = SystemMessages.render(enabled
-                        ? "im.group_info_enabled" : "im.group_info_disabled", null,
-                        enabled ? "已启用" : "已停用", java.util.Locale.CHINA);
-                reply = SystemMessages.render("im.group_info_reply",
-                        new Object[]{chatId, bound, enabledText},
-                        "群信息\n群 ID：" + chatId + "\n绑定状态：" + bound + "\n启用状态：" + enabledText,
-                        java.util.Locale.CHINA);
-            } else {
-                // Historical binding command: group confirmation no longer exists.
-                reply = SystemMessages.render("im.group_confirmation_removed", null,
-                        "群确认已取消，请在空间消息渠道集成中管理群绑定", java.util.Locale.CHINA);
-                LOG.info("Feishu group binding command rejected configId={}", config.getId());
-            }
-            api.replyForConfig(config, messageId, reply, messageId);
+            credentials = imConfigs.decryptNotifyCredentials(config);
         } catch (RuntimeException e) {
-            LOG.warn("Feishu group command failed configId={} errorType={}", config.getId(),
-                    e.getClass().getSimpleName());
+            return ResponseEntity.status(404).build();
         }
-    }
-
-    private String textOf(JsonNode payload) {
-        JsonNode msg = payload.path("message");
-        if (!"text".equals(msg.path("message_type").asText())
-                || !"user".equals(payload.path("sender").path("sender_type").asText())) {
-            return null;
+        if (credentials == null || credentials.appSecret() == null
+                || credentials.appSecret().isBlank()) {
+            return ResponseEntity.status(404).build();
         }
+        final JsonNode event;
         try {
-            return json.readTree(msg.path("content").asText()).path("text").asText();
-        } catch (Exception e) {
-            return null;
+            event = FeishuCallbackSecurity.verify(json, body,
+                    new FeishuBindingService.Secrets(credentials.appSecret(),
+                            credentials.verificationToken(), credentials.encryptKey()),
+                    timestamp, nonce, signature, System.currentTimeMillis() / 1000);
+        } catch (SecurityException e) {
+            return ResponseEntity.status(401).build();
         }
+        if ("url_verification".equals(event.path("type").asText())) {
+            String challenge = event.path("challenge").asText();
+            return challenge.isBlank()
+                    ? ResponseEntity.badRequest().build()
+                    : ResponseEntity.ok(Map.of("challenge", challenge));
+        }
+        if (!Objects.equals(config.getAppKey(), event.path("header").path("app_id").asText())) {
+            return ResponseEntity.status(403).build();
+        }
+        return ResponseEntity.ok(Map.of("code", 0));
     }
 
-    /** Feishu keeps mention keys in the text; strip them before matching a group command. */
-    private String commandText(JsonNode payload) {
-        String text = textOf(payload);
-        if (text == null) {
-            return null;
-        }
-        for (JsonNode mention : payload.path("message").path("mentions")) {
-            String key = mention.path("key").asText();
-            if (!key.isBlank()) {
-                text = text.replace(key, "");
+    private String subscriptionFor(PlatformImChannelConfigDO config) {
+        if (imConfigs != null) {
+            try {
+                ImEffectiveChannelConfig effective = imConfigs.resolveEffective(FEISHU);
+                if (effective != null && effective.subscriptionMode() != null) {
+                    return effective.subscriptionMode();
+                }
+            } catch (RuntimeException ignored) {
+                // Fall back to the row mode so a read failure cannot accept a long-connection event.
             }
         }
-        String value = text.trim();
-        if (value.startsWith("@")) {
-            int separator = value.indexOf(' ');
-            if (separator > 0) {
-                value = value.substring(separator + 1).trim();
-            }
-        }
-        return value.isBlank() ? null : value;
-    }
-
-    private boolean mentioned(JsonNode msg, String botId) {
-        if (botId == null || botId.isBlank()) {
-            return false;
-        }
-        for (JsonNode mention : msg.path("mentions")) {
-            if (botId.equals(mention.path("id").path("open_id").asText())) {
-                return true;
-            }
-        }
-        return false;
+        return PlatformImChannelConfigService.subscriptionMode(config);
     }
 }

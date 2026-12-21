@@ -3,3 +3,16 @@ html .aw-run-main { overflow: visible; }
 
 .aw-run-head .aw-detail-title { flex-wrap: wrap; row-gap: 6px; }
 .aw-run-head .aw-run-meta { margin: 8px 0 0; }
+
+.aw-run-columns { display: flex; gap: 16px; align-items: flex-start; }
+.aw-run-side { width: 360px; flex-shrink: 0; }
+.aw-run-actions { display: flex; gap: 8px; align-items: center; }
+
+html[data-ui-layout='mobile'] .aw-run-columns { flex-direction: column; align-items: stretch; gap: 12px; }
+html[data-ui-layout='mobile'] .aw-run-side { width: 100%; min-width: 0; }
+html[data-ui-layout='mobile'] .aw-run-head .aw-detail-title .ant-typography { order: 1; flex-basis: 100%; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-run-head .aw-run-meta { flex-direction: column; gap: 4px; }
+html[data-ui-layout='mobile'] .aw-run-main .aw-desc-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+html[data-ui-layout='mobile'] .aw-run-main .aw-desc-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); gap: 12px; align-items: baseline; padding-block: 10px; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-run-main .aw-desc-item + .aw-desc-item { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-run-main .aw-dv { text-align: end; }

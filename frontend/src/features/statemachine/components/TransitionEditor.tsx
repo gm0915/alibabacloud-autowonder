@@ -77,10 +77,10 @@ export function TransitionEditor({ transitions, nodes, onCreate, onUpdate, onDel
         pagination={false}
         scroll={{ x: 'max-content' }}
         columns={[
-          { title: t('transitions.fromColumn'), dataIndex: 'fromNodeId', width: 160, render: renderNodeTag },
-          { title: t('transitions.toColumn'), dataIndex: 'toNodeId', width: 160, render: renderNodeTag },
-          { title: t('transitions.name'), dataIndex: 'name', width: 320, align: 'left', render: (value: string | null, tr) => labelOf(tr.systemLabelKey, value ?? '') },
-          { title: t('transitions.actions'), align: 'right', render: (_, tr) => (
+          { title: t('transitions.fromColumn'), align: 'center', dataIndex: 'fromNodeId', width: 160, render: renderNodeTag },
+          { title: t('transitions.toColumn'), align: 'center', dataIndex: 'toNodeId', width: 160, render: renderNodeTag },
+          { title: t('transitions.name'), dataIndex: 'name', width: 320, align: 'center', render: (value: string | null, tr) => labelOf(tr.systemLabelKey, value ?? '') },
+          { title: t('transitions.actions'), align: 'center', render: (_, tr) => (
             <Space>
               <Button type="link" size="small" icon={<AwStrokeIcon name="edit" />} onClick={() => openEdit(tr)}>{t('common.edit')}</Button>
               <Popconfirm title={t('transitions.confirmDelete')} onConfirm={() => onDelete(tr.id)} okText={t('common.delete')} cancelText={t('common.cancel')}>

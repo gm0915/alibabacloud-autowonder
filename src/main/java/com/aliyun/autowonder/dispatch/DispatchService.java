@@ -43,6 +43,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -79,6 +80,8 @@ public class DispatchService {
     private final AuditLogService auditLogService;
     private final ExecutorRegistry executorRegistry;
     private TransactionTemplate tx;
+    private com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator managedAdmissionCoordinator;
+    @Autowired public void setManagedAdmissionCoordinator(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator value) { managedAdmissionCoordinator=value; }
     private final EvolutionTelemetryEvidenceLiteService telemetryEvidenceService;
 	private final EvolutionTrialAssignmentLiteService trialAssignmentService;
     private AgentEnvironmentVariableRefDao environmentVariableRefDao;
@@ -95,6 +98,12 @@ public class DispatchService {
     public void setRecoveryService(DispatchRecoveryService service) { this.recoveryService = service; }
     private ExecutionAvailabilityService availabilityService;
     private DispatchAdmissionService admissionService;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        executionApprovalGuard = value;
+    }
     @Autowired(required = false)
     private DispatchWorkflowSnapshotStore workflowSnapshots;
 
@@ -145,6 +154,19 @@ public class DispatchService {
             "runtime_recovery");
 
     private static final long MAX_SESSION_RECOVERY_FAILOVERS = 1L;
+
+    /**
+     * Provider-class failover budget. Provider outages are retryable, but an
+     * unbounded supply of healthy executors must not turn a deterministic
+     * failure (dead session, exhausted quota) into an endless requeue loop.
+     */
+    private static final long MAX_PROVIDER_FAILOVERS = 3L;
+
+    /** Structured relocation error emitted when an existing provider transcript cannot be read. */
+    private static final String QODER_SESSION_RELOCATION_SIGNATURE = "qoder session relocation incomplete";
+
+    /** Structured Qoder error when session/fork no longer finds the source conversation. */
+    private static final String QODER_SESSION_INVALID_SIGNATURE = "no conversation to branch";
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setTransactionManager(org.springframework.transaction.PlatformTransactionManager transactionManager) {
@@ -372,6 +394,7 @@ public class DispatchService {
             log.info("assignment enqueue idempotent hit key={}", idem);
             return existing;
         }
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(workspaceId, workitemId);
         Integer maxAttempt = dispatchDao.findMaxAttempt(workspaceId, workitemId, sdlcStepId);
         int attempt = (maxAttempt == null ? 0 : maxAttempt) + 1;
         DispatchDO d = new DispatchDO();
@@ -415,8 +438,13 @@ public class DispatchService {
     /** Idempotent on the source dispatch and allocates a fresh attempt for a worker handoff. */
     public DispatchDO enqueueHandoff(long workspaceId, long workitemId, long sdlcStepId, long agentId,
             long sourceDispatchId, long userId) {
+        return enqueueWorkerContinuation(workspaceId, workitemId, sdlcStepId, agentId, sourceDispatchId,
+                userId, handoffIdempotencyKey(sourceDispatchId));
+    }
+
+    public DispatchDO enqueueWorkerContinuation(long workspaceId, long workitemId, long sdlcStepId, long agentId,
+            long sourceDispatchId, long userId, String idem) {
         requireWorkitemDispatch(workspaceId, workitemId, sourceDispatchId);
-        String idem = handoffIdempotencyKey(sourceDispatchId);
         DispatchDO existing = dispatchDao.findByIdempotencyKey(workspaceId, idem);
         if (existing != null) {
             log.info("handoff enqueue idempotent hit key={}", idem);
@@ -620,6 +648,7 @@ public class DispatchService {
         if (existing != null) {
             return existing;
         }
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(workspaceId, workitemId);
         Integer maxAttempt = dispatchDao.findMaxAttempt(workspaceId, workitemId, sdlcStepId);
         DispatchDO interaction = new DispatchDO();
         interaction.setTenantId(workspaceId);
@@ -747,10 +776,10 @@ public class DispatchService {
                 .orElse(null);
     }
 
-    private long effectiveDeliverySource(DispatchDO source) {
+    static long effectiveDeliverySource(DispatchDO source) {
         // Interaction turns never become formal delivery lineage. A successful formal
         // dispatch does: its own artifacts supersede the predecessor it inherited.
-        if (isInteractionDispatch(source) && source.getDeliverySourceDispatchId() != null) {
+        if (isInteractionDispatchValue(source) && source.getDeliverySourceDispatchId() != null) {
             return source.getDeliverySourceDispatchId();
         }
         if (DispatchStatus.SUCCEEDED.equals(source.getStatus())) {
@@ -853,6 +882,18 @@ public class DispatchService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setDispatchRequests(DispatchRequestService requests) { this.requests = requests; }
 
+    // 旧路径（未注入 DispatchRecoveryService）也要写执行异常事实；正常路径由恢复服务统一捕获。
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertService executionAlerts;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlerts(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService value) {
+        executionAlerts = value;
+    }
+    private com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob executionAlertWake;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlertWake(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob value) {
+        executionAlertWake = value;
+    }
+
     /**
      * Create a new fenced dispatch from a failed/stale one. The old dispatch ID
      * is never reused, so delayed frames from the old executor cannot complete
@@ -876,7 +917,7 @@ public class DispatchService {
                 if (winner == null) throw race.duplicate();
                 return winner;
             }
-            if (result.created()) runPending(result.dispatch().getId());
+            if (result.created()) runPendingAfterCommit(result.dispatch().getId());
             return result.dispatch();
         } finally {
             redisManager.releaseLock(lockKey, lockOwner);
@@ -885,6 +926,9 @@ public class DispatchService {
 
     private ContinueResult continueDispatchDb(long workspaceId, long workitemId,
             long sourceDispatchId, long userId) {
+        // Approval takes the workitem lock before recovery takes execution-control locks;
+        // rejection must leave a paused source and all retry rows untouched.
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(workspaceId, workitemId);
         // Lock the workitem control row before the first consistent read. Under MySQL
         // REPEATABLE READ a read before this lock would pin an old snapshot across a
         // concurrent close, letting a terminal retry insert into a closed delivery.
@@ -913,9 +957,10 @@ public class DispatchService {
                     resolution.diagnostic());
         }
         DispatchDO target = resolution.target();
+        DispatchWorkflowSnapshotStore.Snapshot frozenTarget = null;
         if (workflowSnapshots != null) {
             if (workflowSnapshots.fenced(target)) throw DispatchWorkflowSnapshotStore.superseded();
-            workflowSnapshots.require(target);
+            frozenTarget = workflowSnapshots.require(target);
         }
         String idem = "continue:" + target.getId();
         DispatchDO existing = dispatchDao.findByIdempotencyKey(workspaceId, idem);
@@ -925,6 +970,14 @@ public class DispatchService {
         }
         if (!canContinue(target, System.currentTimeMillis())) {
             throw BizException.keyed(ErrorCode.CONFLICT, "dispatch.recovery.online", new Object[0], "当前执行仍在线或已成功，不能继续");
+        }
+        if (executionApprovalGuard != null) {
+            Long targetSdlcId = frozenTarget == null ? executionSdlcId(target) : frozenTarget.sdlcId();
+            executionApprovalGuard.requireExecutionStart(workspaceId, workitemId, target.getAgentId(), targetSdlcId);
+            executionApprovalGuard.requireRecoveryStart(workspaceId, workitemId, target.getAgentId(), targetSdlcId,
+                    frozenTarget == null || frozenTarget.agentVersionId() == null
+                            ? target.getAgentVersionId() : frozenTarget.agentVersionId(),
+                    frozenTarget == null ? null : frozenTarget.workflow());
         }
         // Entry rejection happens before the source is cancelled, so a PAUSED source keeps
         // its checkpoint and remains explicitly resumable after the state is restored.
@@ -949,6 +1002,7 @@ public class DispatchService {
         recovery.setAttempt((maxAttempt == null ? 0 : maxAttempt) + 1);
         recovery.setIdempotencyKey(idem);
         recovery.setResumeFromDispatchId(target.getId());
+        recovery.setDeliverySourceDispatchId(recoveryDeliverySource(target));
         recovery.setResumeMode(isInteractionDispatch(target) ? "CANONICAL_INTERACTION" : "RECOVERY");
         recovery.setCreatorId(userId);
         recovery.setModifierId(userId);
@@ -960,6 +1014,238 @@ public class DispatchService {
         }
         if (recoveryService != null) recoveryService.recordResumeOutcome(target, recovery, userId, resumeMode);
         return new ContinueResult(recovery, true);
+    }
+
+    /** Explicit operator recovery from a proven checkpoint ancestor, rather than a failed replacement. */
+    public DispatchDO restoreFromDispatch(long workspaceId, long workitemId, long latestId, long sourceId, long userId) {
+        return restoreFromDispatchInternal(workspaceId,workitemId,latestId,sourceId,userId,null,null);
+    }
+
+    /** Personal ADMIN boundary only: caller explicitly supplies a NEW stopped-source reconstruction. */
+    public DispatchDO restoreFromReconstructedCheckpoint(long workspaceId,long workitemId,long latestId,long sourceId,
+            long userId,byte[] snapshot,String sha256) {
+        if(snapshot==null||snapshot.length>StoppedCheckpointReconstruction.MAX_BYTES) throw reconstructionInvalid(null);
+        return restoreFromDispatchInternal(workspaceId,workitemId,latestId,sourceId,userId,snapshot.clone(),sha256);
+    }
+
+    private DispatchDO restoreFromDispatchInternal(long workspaceId,long workitemId,long latestId,long sourceId,long userId,
+            byte[] snapshot,String snapshotSha) {
+        String lockKey = "dispatch:continue:" + workspaceId + ":" + workitemId;
+        String owner = UUID.randomUUID().toString();
+        if (!redisManager.tryAcquireLock(lockKey, owner, LOCK_TTL_MS))
+            throw BizException.keyed(ErrorCode.CONFLICT, "dispatch.recovery.busy", new Object[0], "recovery request in progress");
+        try {
+            ContinueResult result = tx == null
+                    ? restoreFromDispatchDb(workspaceId, workitemId, latestId, sourceId, userId, snapshot, snapshotSha)
+                    : tx.execute(status -> restoreFromDispatchDb(workspaceId, workitemId, latestId, sourceId, userId, snapshot, snapshotSha));
+            if (result.created()) runPending(result.dispatch().getId());
+            return result.dispatch();
+        } finally { redisManager.releaseLock(lockKey, owner); }
+    }
+
+    private ContinueResult restoreFromDispatchDb(long tenant, long workitem, long latestId, long sourceId, long user, byte[] snapshot, String snapshotSha) {
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(tenant, workitem);
+        DispatchDO subject = new DispatchDO(); subject.setTenantId(tenant); subject.setWorkitemId(workitem);
+        subject.setSourceType(ExecutionSourceType.WORKITEM.name());
+        if (recoveryService == null || workflowSnapshots == null || executionOwnership == null || checkpointService == null)
+            throw checkpointRestoreUnavailable("DEPENDENCIES");
+        recoveryService.lockWorkitemControl(subject); recoveryService.requireOpen(subject);
+        DispatchDO source = requireWorkitemDispatch(tenant, workitem, sourceId);
+        DispatchDO latest = requireWorkitemDispatch(tenant, workitem, latestId);
+        String key = "continue:" + latestId + ":restore:" + sourceId;
+        DispatchDO prior = dispatchDao.findByIdempotencyKey(tenant, key);
+        if (prior != null) {
+            if(snapshot!=null) {
+                var saved=checkpointService.latest(tenant,sourceId);
+                if(saved==null||!Objects.equals(saved.getSha256(),snapshotSha))throw reconstructionInvalid(null);
+            }
+            return new ContinueResult(prior, false);
+        }
+        var rows = dispatchDao.listByWorkitem(tenant, workitem);
+        DispatchDO current = rows == null ? null : rows.stream().filter(Objects::nonNull)
+                .filter(d -> !isInteractionDispatch(d) && d.getId() != null)
+                .max(Comparator.comparingLong(DispatchDO::getId)).orElse(null);
+        if (current == null || current.getId() != latestId || sourceId > latestId
+                || isInteractionDispatch(source) || isInteractionDispatch(latest)
+                || !Objects.equals(source.getAgentId(), latest.getAgentId())
+                || !restorableBusinessState(source) || !restorableBusinessState(latest)
+                || !checkpointAncestor(tenant, workitem, latest, sourceId)) throw checkpointRestoreUnavailable("BUSINESS_LINEAGE");
+        for (var row : rows) {
+            if (row != null && !DispatchStatus.isTerminal(row.getStatus())
+                    && !DispatchStatus.PAUSED.equals(row.getStatus())) throw checkpointRestoreUnavailable("ACTIVE_EXECUTION");
+        }
+        if (workflowSnapshots.fenced(source) || workflowSnapshots.fenced(latest)) throw DispatchWorkflowSnapshotStore.superseded();
+        var original = workflowSnapshots.require(source);
+        var target = workflowSnapshots.require(latest);
+        if (executionApprovalGuard != null) {
+            executionApprovalGuard.requireExecutionStart(tenant, workitem, source.getAgentId(), original.sdlcId());
+            executionApprovalGuard.requireRecoveryStart(tenant, workitem, source.getAgentId(), original.sdlcId(),
+                    original.agentVersionId() == null ? source.getAgentVersionId() : original.agentVersionId(), original.workflow());
+        }
+        var oldFlow = original.workflow(); var newFlow = target.workflow();
+        oldFlow.remove("currentStepId"); newFlow.remove("currentStepId");
+        oldFlow.remove("stageTimingEnabled"); newFlow.remove("stageTimingEnabled");
+        if (!Objects.equals(original.sdlcId(), target.sdlcId()) || original.sdlcId() == null
+                || !Objects.equals(original.agentVersionId(), target.agentVersionId()) || !oldFlow.equals(newFlow))
+            throw checkpointRestoreUnavailable("FROZEN_WORKFLOW");
+        var checkpoint = checkpointService.latest(tenant, sourceId);
+        var sourceOwner = checkpointOwnership(tenant, source);
+        StoppedCheckpointReconstruction.Validated reconstructed = null;
+        if (snapshot != null) {
+            if (checkpoint != null || sourceOwner.getExecutionEpoch()==null || sourceOwner.getExecutionEpoch()<=0)
+                throw reconstructionInvalid(null);
+            var completed = new HashSet<String>();
+            runtimeEventDao.streamForProgress(tenant,workitem,List.of(sourceId), context -> {
+                var event=context.getResultObject();
+                if ("step.completed".equals(event.getEventType())) {
+                    String step=event.getStepKey()!=null?event.getStepKey():Objects.toString(event.getStepId(),null);
+                    if(step!=null)completed.add(step);
+                }
+            });
+            try {
+                reconstructed=StoppedCheckpointReconstruction.validate(snapshot,snapshotSha,sourceOwner,
+                        checkpointService.pinnedQcaSession(tenant,sourceId),original.workflow(),completed);
+                var previousCheckpoint=runtimeEventDao.findLatestByDispatchAndType(tenant,sourceId,"runtime.checkpoint_saved");
+                Long previousSequence=previousCheckpoint==null?null:JSON.parseObject(previousCheckpoint.getDetailJson()).getLong("checkpointSeq");
+                if(previousSequence==null||reconstructed.sequence()<=previousSequence)throw new IllegalArgumentException("reconstruction sequence must follow original receipt");
+            } catch(RuntimeException invalid) {throw reconstructionInvalid(invalid);}
+            checkpoint=new DispatchCheckpointDO();checkpoint.setCheckpointSeq(reconstructed.sequence());
+            checkpoint.setProvider("qca");checkpoint.setProviderSessionId(reconstructed.session());checkpoint.setSha256(reconstructed.sha256());
+        }
+        if (checkpoint == null || checkpoint.getCheckpointSeq() == null || checkpoint.getCheckpointSeq() <= 0
+                || checkpoint.getSha256() == null || !checkpoint.getSha256().matches("[a-f0-9]{64}")
+                || checkpoint.getProvider() == null || checkpoint.getProviderSessionId() == null
+                || checkpoint.getProviderSessionId().isBlank() || source.getExecutorId() == null)
+            throw checkpointRestoreUnavailable("CHECKPOINT_METADATA");
+        // The compatibility mapper intentionally omits managed columns. Authority
+        // must come from the explicit managed projection, never a nullable DTO default.
+        if (sourceOwner.getExecutionEpoch() == null || sourceOwner.getExecutionEpoch() <= 0)
+            throw checkpointRestoreUnavailable("SOURCE_MANAGED_OWNER");
+        var item = workitemDao.findById(workitem);
+        if (item == null || !Objects.equals(item.getTenantId(), tenant) || !"AGENT".equals(item.getAssigneeType())
+                || !Objects.equals(item.getAssigneeRef(), source.getAgentId())
+                || !Objects.equals(item.getSdlcId(), original.sdlcId())) throw checkpointRestoreUnavailable("ASSIGNEE");
+        var previous = sourceId == latestId ? List.of(source) : List.of(source, latest);
+        for (var row : rows.stream().filter(Objects::nonNull).sorted(Comparator.comparingLong(DispatchDO::getId)).toList()) {
+            var owner = checkpointOwnership(tenant, row);
+            boolean admitted = owner.getExecutionEpoch() != null && owner.getExecutionEpoch() > 0;
+            boolean inconsistent = owner.getExecutionEpoch() == null && (owner.getOwnerWorkerGeneration() != null
+                    || owner.getLeaseExpiresAt() != null || owner.getProviderConfigSnapshot() != null);
+            if (inconsistent || admitted && !executionOwnership.lockAcceptedStopForCommit(tenant, row.getId(), null))
+                throw BizException.keyed(ErrorCode.CONFLICT, "dispatch.recovery.source_not_stopped", new Object[0],
+                        "checkpoint restore requires accepted physical stop receipts");
+        }
+        if (availabilityService != null) availabilityService.requireStartable(tenant, source.getAgentId(), original.sdlcId());
+        if (reconstructed != null) {
+            var saved=checkpointService.store(source,reconstructed.sequence(),"qca",reconstructed.session(),
+                    StoppedCheckpointReconstruction.RUNTIME,reconstructed.step(),snapshot);
+            if(saved==null||!Objects.equals(saved.getSha256(),reconstructed.sha256()))throw reconstructionInvalid(null);
+            log.info("Operator reconstructed stopped-source checkpoint sourceDispatchId={} checkpointSeq={} sha256={} userId={}",
+                    sourceId,reconstructed.sequence(),reconstructed.sha256(),user);
+        }
+        // Restore the frozen workflow ENTRY. The checkpoint, not this entry cursor,
+        // supplies the proven completed steps and active internal step.
+        if (!Objects.equals(item.getCurrentStepId(), source.getSdlcStepId())
+                && workitemDao.updateSdlcAndStep(workitem, tenant, original.sdlcId(), source.getSdlcStepId(), item.getVersion(), user) != 1)
+            throw new BizException(ErrorCode.WORKITEM_VERSION_CONFLICT);
+        for (var row : previous) {
+            if (!DispatchStatus.isTerminal(row.getStatus()) && !transition(row, DispatchStatus.CANCELED,
+                    null, null, null, null, DispatchFailureReason.MANUAL_CONTINUE)) throw checkpointRestoreUnavailable("CANCEL_CAS");
+        }
+        Integer max = dispatchDao.findMaxAttempt(tenant, workitem, source.getSdlcStepId());
+        var restored = new DispatchDO(); restored.setTenantId(tenant); restored.setSourceType(ExecutionSourceType.WORKITEM.name());
+        restored.setWorkitemId(workitem); restored.setAgentId(source.getAgentId()); restored.setSdlcStepId(source.getSdlcStepId());
+        restored.setAgentVersionId(original.agentVersionId());
+        restored.setStatus(DispatchStatus.PENDING); restored.setAttempt((max == null ? 0 : max) + 1);
+        restored.setIdempotencyKey(key); restored.setResumeMode("RECOVERY");
+        restored.setResumeFromDispatchId(sourceId); restored.setDeliverySourceDispatchId(sourceId);
+        restored.setCreatorId(user); restored.setModifierId(user); restored.setVersion(0);
+        insertDispatch(restored);
+        recoveryService.recordResumeOutcome(source, restored, user, "RESUME");
+        return new ContinueResult(restored, true);
+    }
+
+    private static BizException reconstructionInvalid(Throwable cause) {
+        return BizException.keyed(ErrorCode.CONFLICT,"dispatch.recovery.reconstruction_invalid",new Object[0],
+                "stopped-source reconstruction failed validation; original receipt remains unchanged",cause);
+    }
+
+    private DispatchDO checkpointOwnership(long tenant, DispatchDO row) {
+        var owner = dispatchDao.findManagedById(tenant, row.getId());
+        if (owner == null || !Objects.equals(owner.getId(), row.getId())
+                || !Objects.equals(owner.getTenantId(), tenant) || !Objects.equals(owner.getWorkitemId(), row.getWorkitemId())
+                || !Objects.equals(owner.getAgentId(), row.getAgentId())
+                || !Objects.equals(owner.getExecutorId(), row.getExecutorId())
+                || !Objects.equals(owner.getAttempt(), row.getAttempt())
+                || owner.executionSourceType() != row.executionSourceType()
+                || owner.getExecutionEpoch() != null && owner.getExecutionEpoch() < 0)
+            throw checkpointRestoreUnavailable("MANAGED_OWNERSHIP");
+        return owner;
+    }
+
+    private static boolean restorableBusinessState(DispatchDO row) {
+        return Set.of(DispatchStatus.PAUSED, DispatchStatus.FAILED, DispatchStatus.TIMEOUT, DispatchStatus.CANCELED).contains(row.getStatus());
+    }
+
+    private boolean checkpointAncestor(long tenant, long workitem, DispatchDO latest, long sourceId) {
+        var pending = new java.util.ArrayDeque<DispatchDO>(); pending.add(latest);
+        var seen = new HashSet<Long>();
+        while (!pending.isEmpty() && seen.size() < 64) {
+            var row = pending.removeFirst();
+            if (!seen.add(row.getId())) continue;
+            if (row.getId() == sourceId) return true;
+            Long interactionId = null;
+            if ("COMMENT_REWORK".equals(row.getResumeMode()) && row.getIdempotencyKey() != null
+                    && row.getIdempotencyKey().matches("interaction-rework:[1-9][0-9]{0,18}")) {
+                try { interactionId = Long.parseLong(row.getIdempotencyKey().substring("interaction-rework:".length())); }
+                catch (NumberFormatException invalid) { return false; }
+            }
+            // A workflow entry change clears native session reuse. The immutable
+            // rework key still identifies the interaction that caused this business
+            // round; it is provenance, never a native execution grant.
+            for (Long parentId : new Long[]{row.getResumeFromDispatchId(), row.getDeliverySourceDispatchId(), interactionId}) {
+                if (parentId == null || parentId >= row.getId() || seen.contains(parentId)) continue;
+                var parent = dispatchDao.findById(parentId);
+                if (parent != null && Objects.equals(parent.getTenantId(), tenant)
+                        && Objects.equals(parent.getWorkitemId(), workitem)
+                        && Objects.equals(parent.getAgentId(), latest.getAgentId())
+                        && (!Objects.equals(parentId, interactionId) || isInteractionDispatch(parent))
+                        && parent.executionSourceType() == ExecutionSourceType.WORKITEM) pending.add(parent);
+            }
+        }
+        return false;
+    }
+
+    private static BizException checkpointRestoreUnavailable(String reason) {
+        log.warn("Explicit checkpoint restore rejected reason={}", reason);
+        return BizException.keyed(ErrorCode.CONFLICT, "dispatch.recovery.checkpoint_source_invalid", new Object[0],
+                "checkpoint source must be a compatible frozen ancestor of the latest paused or failed execution; reason=" + reason);
+    }
+
+    private Long recoveryDeliverySource(DispatchDO target) {
+        DispatchDO current = target;
+        Set<Long> visited = new HashSet<>();
+        while (current != null && visited.size() < 64 && visited.add(current.getId())) {
+            if (current.getDeliverySourceDispatchId() != null) {
+                return current.getDeliverySourceDispatchId();
+            }
+            // Legacy retries could lose the delivery predecessor. Recover that
+            // reference without changing the independent checkpoint/session link.
+            if (!"RECOVERY".equals(current.getResumeMode()) || current.getResumeFromDispatchId() == null) {
+                return null;
+            }
+            DispatchDO parent = dispatchDao.findById(current.getResumeFromDispatchId());
+            if (parent == null || parent.getId() == null || parent.getId() >= current.getId()
+                    || parent.executionSourceType() != ExecutionSourceType.WORKITEM
+                    || !Objects.equals(parent.getTenantId(), target.getTenantId())
+                    || !Objects.equals(parent.getWorkitemId(), target.getWorkitemId())
+                    || !Objects.equals(parent.getAgentId(), target.getAgentId())
+                    || !Objects.equals(parent.getSdlcStepId(), target.getSdlcStepId())) {
+                return null;
+            }
+            current = parent;
+        }
+        return null;
     }
 
     private record ContinueResult(DispatchDO dispatch, boolean created) {
@@ -1352,7 +1638,13 @@ public class DispatchService {
 					trialAssignmentService.prepare(ctx, d);
 				}
                 pkg = taskPackager.build(ctx);
+                d.setPackagedApprovalSpecDigest(ctx.getApprovalSpecDigest());
             } catch (Exception packagingFailure) {
+                if (findCause(packagingFailure,
+                        com.aliyun.autowonder.approval.ApprovalPackagingDeniedException.class) != null) {
+                    failForUnavailable(d, DispatchFailureReason.APPROVAL_NOT_GRANTED);
+                    return false;
+                }
                 ObjectStorageException storageFailure = findCause(packagingFailure, ObjectStorageException.class);
                 if (storageFailure != null && storageFailure.isPermanentConfigurationError()) {
                     String reason = "TASK_PACKAGE_STORAGE_CONFIG_ERROR: " + storageFailure.describe();
@@ -1373,11 +1665,23 @@ public class DispatchService {
                 throw packagingFailure;
             }
 
+            if(managedAdmissionCoordinator!=null) {
+                try { d.setManagedAdmission(managedAdmissionCoordinator.prepare(d)); }
+                catch(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.Deferred unavailable) {
+                    returnPackagingToPending(d.getTenantId(),d.getId()); return false;
+                }
+                if(d.getManagedAdmission()!=null && !managedAdmissionCoordinator.current(d.getManagedAdmission())) {
+                    returnPackagingToPending(d.getTenantId(),d.getId()); return false;
+                }
+            }
             if (admissionService != null) {
                 // The admit transaction is the authorization to send: it re-checks the
                 // management state under row locks and commits PACKAGING -> DISPATCHED.
                 DispatchAdmissionService.Result admission =
                         admissionService.admit(d, executionSdlcId, executorId, pkg.getOssRef());
+                if(admission.outcome()==DispatchAdmissionService.Outcome.DEFERRED) {
+                    returnPackagingToPending(d.getTenantId(),d.getId()); return false;
+                }
                 if (admission.outcome() == DispatchAdmissionService.Outcome.REJECTED) {
                     failForUnavailable(d, admission.failureReason());
                     return false;
@@ -1552,7 +1856,29 @@ public class DispatchService {
         d.setStatus(status);
         d.setVersion(d.getVersion() + 1);
         log.info("dispatch transition dispatchId={} status={} version={}", d.getId(), status, d.getVersion());
+        if (recoveryService == null && executionAlerts != null
+                && (DispatchStatus.FAILED.equals(status) || DispatchStatus.TIMEOUT.equals(status))) {
+            executionAlerts.captureDispatchTerminal(d, status, new java.util.Date());
+            wakeExecutionAlertsAfterCommit();
+        }
         return true;
+    }
+
+    private void wakeExecutionAlertsAfterCommit() {
+        if (executionAlertWake == null) {
+            return;
+        }
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            executionAlertWake.wake();
+                        }
+                    });
+        } else {
+            executionAlertWake.wake();
+        }
     }
 
     public void onUnacknowledgedTimeout(DispatchDO d) {
@@ -1635,6 +1961,9 @@ public class DispatchService {
     }
 
     private static String stableManagementReason(String reason) {
+        if (DispatchFailureReason.APPROVAL_NOT_GRANTED.equals(reason)) {
+            return DispatchFailureReason.APPROVAL_NOT_GRANTED;
+        }
         if (DispatchFailureReason.SDLC_DISABLED.equals(reason)) {
             return DispatchFailureReason.SDLC_DISABLED;
         }
@@ -1645,6 +1974,10 @@ public class DispatchService {
     }
 
     private static String managementRejectionMessage(String reason) {
+        if (DispatchFailureReason.APPROVAL_NOT_GRANTED.equals(reason)) {
+            return com.aliyun.autowonder.common.i18n.SystemMessages.render("approval.error.grant_invalid",
+                    new Object[0], "Execution approval is missing or no longer valid");
+        }
         if (DispatchFailureReason.SDLC_DISABLED.equals(reason)) {
             return "SDLC 流程已禁用，无法启动新的执行";
         }
@@ -1735,6 +2068,22 @@ public class DispatchService {
             return null;
         }
         return new ArtifactOwnerRef(dispatch.executionSourceType(), dispatch.getWorkitemId());
+    }
+
+    /**
+     * A managed worker may report the terminal artifact delivery diagnostic for its own
+     * active dispatch after a restart whose new generation no longer carries a live
+     * execution grant. This only gates the runtime delivery projection: it never
+     * authorizes results, pauses or uploads, and cancel-requested or otherwise fenced
+     * dispatches stay excluded.
+     */
+    public boolean ownsActiveDispatchForDiagnostic(long workspaceId, long executorId, long dispatchId) {
+        DispatchDO dispatch = loadInboundRow(workspaceId, executorId, dispatchId);
+        return dispatch != null
+                && (DispatchStatus.DISPATCHED.equals(dispatch.getStatus())
+                        || DispatchStatus.ACKED.equals(dispatch.getStatus())
+                        || DispatchStatus.RUNNING.equals(dispatch.getStatus()))
+                && (recoveryService == null || !recoveryService.fenced(dispatch));
     }
 
     /** DISPATCHED -> ACKED. Idempotent; ignores terminal/foreign-tenant rows. */
@@ -2052,6 +2401,13 @@ public class DispatchService {
                     d.getTenantId(), d.getWorkitemId(), d.getId(), d.getAgentId()));
             if (!ResultCommitActions.defer("succeeded:" + d.getId(), publish)) publish.run();
         }
+        if (d.executionSourceType() == ExecutionSourceType.WORKITEM
+                && d.getWorkitemId() != null && eventPublisher != null) {
+            Runnable refresh = () -> eventPublisher.publishEvent(
+                    new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                            d.getTenantId(), d.getWorkitemId(), "DISPATCH_" + terminal));
+            if (!ResultCommitActions.defer("decision-refresh:" + d.getId(), refresh)) refresh.run();
+        }
         // Run guidance is a detached conversational turn.  It shares the Run
         // owner solely for packaging/audit; it must not advance or terminalize
         // the formal Run state machine.
@@ -2153,11 +2509,41 @@ public class DispatchService {
     }
 
     /**
+     * Runtime 0.3.48 classified an existing-but-unreadable Qoder transcript as a retryable
+     * provider 5xx because a path/UUID fragment looked like an HTTP 5xx status. The explicit
+     * structured signature is authoritative: recover through the bounded session-recovery
+     * budget instead of unbounded provider failover.
+     *
+     * <p>Older runtimes make the same mistake when Qoder refuses session/fork for a source
+     * conversation that no longer exists (account switch / quota change): the response is a
+     * generic code=500 "No conversation to branch." and the "500" lands in provider_server_error.
+     * The wording is stable, so it is normalized the same way; runtimes that already recognize
+     * the signature never report this category. Anything else keeps the reported category.
+     */
+    public static String effectiveFailureCategory(String failureCategory, String error) {
+        if (isExecutorFailureCategory(failureCategory) && error != null) {
+            String lower = error.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains(QODER_SESSION_RELOCATION_SIGNATURE)
+                    || lower.contains(QODER_SESSION_INVALID_SIGNATURE)) {
+                return "runtime_recovery";
+            }
+        }
+        // Older runtimes reported a set_model rejection as agent_error.unknown. The explicit
+        // model/catalog signature is authoritative, so it becomes a failover category instead
+        // of consuming every business retry round. Specific reported categories are kept.
+        return DispatchFailureClassifier.effectiveCategory(failureCategory, error);
+    }
+
+    /**
      * Treat a provider/account failure as executor infrastructure failover, not as an SDLC failure.
      * The same dispatch and step attempt are returned to PENDING so business retry budgets are untouched.
+     * Both failover classes are bounded: session recovery stops after one attempt, and provider-class
+     * failover stops after {@link #MAX_PROVIDER_FAILOVERS} so a dead session or an exhausted quota
+     * cannot requeue the dispatch forever.
      */
     public boolean onExecutorUnavailableResult(long workspaceId, long executorId, long dispatchId,
-            String failureCategory, String error, long committedRecoveryFailures) {
+            String failureCategory, String error, long committedRecoveryFailures,
+            long committedProviderFailovers) {
         if (!isExecutorFailureCategory(failureCategory) || executorRegistry == null) {
             return false;
         }
@@ -2173,6 +2559,14 @@ public class DispatchService {
             String reason = "SESSION_RECOVERY_EXHAUSTED: " + error;
             log.error("provider session recovery exhausted dispatchId={} executorId={}",
                     dispatchId, executorId);
+            failAndDrive(current, reason);
+            return true;
+        }
+        if (!"runtime_recovery".equals(failureCategory)
+                && committedProviderFailovers >= MAX_PROVIDER_FAILOVERS) {
+            String reason = "PROVIDER_FAILOVER_EXHAUSTED: " + error;
+            log.error("provider failover exhausted dispatchId={} executorId={} category={}",
+                    dispatchId, executorId, failureCategory);
             failAndDrive(current, reason);
             return true;
         }
@@ -2207,6 +2601,36 @@ public class DispatchService {
             }
         }
         return false;
+    }
+
+    /**
+     * Persists the structured reason of a rejected handoff as a runtime event so the delivery
+     * progress read model can explain the failure in the viewer's language.
+     */
+    public void recordHandoffRejection(long workspaceId, long dispatchId, HandoffFailureDetail detail) {
+        if (detail == null) return;
+        DispatchDO dispatch = dispatchDao.findById(dispatchId);
+        if (dispatch == null || !Long.valueOf(workspaceId).equals(dispatch.getTenantId())) return;
+        String message = HandoffFailureMessages.render(detail);
+        long lastSeq = runtimeEventDao.listByDispatch(workspaceId, dispatchId).stream()
+                .map(DispatchRuntimeEventDO::getSeq).filter(java.util.Objects::nonNull)
+                .mapToLong(Long::longValue).max().orElse(0L);
+        DispatchRuntimeEventDO event = new DispatchRuntimeEventDO();
+        event.setTenantId(workspaceId);
+        event.setWorkitemId(dispatch.getWorkitemId());
+        event.setDispatchId(dispatchId);
+        event.setAgentId(dispatch.getAgentId());
+        event.setStepId(dispatch.getSdlcStepId());
+        event.setEventId("dispatch:" + dispatchId + ":handoff-rejected:" + detail.reasonCode());
+        event.setEventType(HandoffFailureDetail.EVENT_TYPE);
+        event.setSeq(lastSeq + 1);
+        event.setMessage(truncateCodePoints(
+                message == null ? "handoff rejected: " + detail.reasonCode() : message,
+                MAX_PROGRESS_TEXT_CHARS));
+        event.setError(truncateCodePoints("HANDOFF_" + detail.reasonCode(), MAX_PROGRESS_TEXT_CHARS));
+        event.setDetailJson(detail.toJson().toJSONString());
+        event.setEventTime(new java.util.Date());
+        runtimeEventDao.insert(event);
     }
 
     void recordRuntimeRecoveryEvent(DispatchDO source, DispatchDO replacement) {
@@ -2354,6 +2778,8 @@ public class DispatchService {
     }
 
     public boolean onBusy(long workspaceId, long executorId, long dispatchId) {
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(workspaceId,executorId)
+                && !executionOwnership.lockAcceptedStopForCommit(workspaceId,dispatchId,null)) return false;
         DispatchDO d = loadInboundRow(workspaceId, executorId, dispatchId);
         if (d == null || !DispatchStatus.DISPATCHED.equals(d.getStatus())) {
             return false;
@@ -2392,16 +2818,34 @@ public class DispatchService {
     }
 
     /** Database renewal may wait on a result transaction; inventory publication must happen first. */
+    private ExecutionOwnershipService executionOwnership;
+    @Autowired public void setExecutionOwnership(ExecutionOwnershipService value) { executionOwnership=value; }
+    /** One heartbeat may report up to the inventory limit; bound each UPDATE's placeholder list. */
+    private static final int LEASE_TOUCH_BATCH = 500;
     public void renewActiveLeases(long workspaceId, long executorId, java.util.List<Long> dispatchIds) {
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(workspaceId,executorId)) return;
         if (dispatchIds == null || dispatchIds.isEmpty()) {
             return;
         }
         java.util.List<Long> owned = new java.util.ArrayList<>(
                 new java.util.LinkedHashSet<>(dispatchIds));
-        if (owned.size() > 50) {
-            owned = owned.subList(0, 50);
+        // The reported inventory is already bounded by max(50, capacity); never renew fewer than it.
+        int limit = Math.max(50, executorCapacity(executorId));
+        if (owned.size() > limit) {
+            owned = new java.util.ArrayList<>(owned.subList(0, limit));
         }
-        dispatchDao.touchOwnedActive(workspaceId, executorId, owned);
+        for (int from = 0; from < owned.size(); from += LEASE_TOUCH_BATCH) {
+            dispatchDao.touchOwnedActive(workspaceId, executorId,
+                    new java.util.ArrayList<>(owned.subList(from, Math.min(from + LEASE_TOUCH_BATCH, owned.size()))));
+        }
+    }
+
+    private int executorCapacity(long executorId) {
+        if (executorRegistry == null) {
+            return 50;
+        }
+        return executorRegistry.currentDispatchSnapshot(executorId)
+                .map(snapshot -> snapshot.capacity()).orElse(50);
     }
 
     /** Re-enqueue the same (workitem, step) at attempt+1 while budget remains; else hand to human. */
@@ -2451,6 +2895,12 @@ public class DispatchService {
             if (d.executionSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN)
                 completeScheduledRun(d, false, null, DispatchFailureReason.TIMEOUT);
             else sdlcDriver.onFail(workspaceId, d.getWorkitemId(), d.getSdlcStepId());
+        }
+        if (d.executionSourceType() == ExecutionSourceType.WORKITEM
+                && d.getWorkitemId() != null && eventPublisher != null) {
+            eventPublisher.publishEvent(
+                    new com.aliyun.autowonder.workitem.decision.WorkitemDecisionRefreshEvent(
+                            d.getTenantId(), d.getWorkitemId(), "DISPATCH_TIMEOUT"));
         }
         if (d.getAgentId() != null) {
             drainPending(d.getAgentId());

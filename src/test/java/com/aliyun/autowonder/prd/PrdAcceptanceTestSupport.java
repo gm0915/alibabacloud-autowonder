@@ -168,6 +168,7 @@ final class PrdAcceptanceTestSupport {
             return findById(id);
         }
 
+        @Override public List<ArtifactDO> listDocumentsForUpdate(long tenant,String source,long owner,String type) { return listBySource(tenant,source,owner,type); }
         @Override public List<ArtifactDO> listBySource(Long tenantId, String sourceType, Long sourceId, String type) {
             return new ArrayList<>(rows.values());
         }
@@ -198,7 +199,7 @@ final class PrdAcceptanceTestSupport {
             return List.of();
         }
 
-        @Override public int markExternalExposed(Long tenantId, Long workitemId, Long id, String externalShareRef) {
+        @Override public int markExternalExposedChecked(Long tenantId, Long workitemId, Long id, String externalShareRef) {
             return 1;
         }
 

@@ -175,8 +175,14 @@ public class ConversationAnswerDeliveryService {
     }
 
     public void turnTerminated(long tenantId,long executorId,long conversationId,long turnId,int attempt,String status) {
-        if (attempt>0 && java.util.Set.of("SUCCESS","FAILED","CANCELED").contains(status==null?"":status))
+        if (attempt <= 0) return;
+        // Only a runtime terminal frame is proof the worker stopped. A locally synthesized
+        // failure must retain its stop intent. On SUCCESS continue querying lost WRITTEN receipts.
+        if ("FAILED".equals(status)) {
+            dao.confirmFailedAttempt(tenantId, executorId, conversationId, turnId, attempt);
+        } else if ("SUCCESS".equals(status) || "CANCELED".equals(status)) {
             dao.finishAnswerDeliveriesForTurn(tenantId,executorId,conversationId,turnId,attempt);
+        }
     }
 
     private void terminate(AgentConversationElicitationDO row) {

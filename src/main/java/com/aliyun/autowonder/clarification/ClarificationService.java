@@ -8,9 +8,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class ClarificationService {
 
     private final ClarificationDao dao;
+    private final com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors;
 
-    public ClarificationService(ClarificationDao dao) {
+    public ClarificationService(ClarificationDao dao,
+            com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors) {
         this.dao = dao;
+        this.inputAuthors = inputAuthors;
     }
 
     public ClarificationVO get(long workitemId) {
@@ -27,6 +30,7 @@ public class ClarificationService {
 
     @Transactional
     public ClarificationVO put(long workitemId, String contentMd, long tenantId, long userId) {
+        inputAuthors.beginClarificationChange(tenantId, workitemId);
         ClarificationDO existing = dao.findByWorkitem(workitemId);
         if (existing == null) {
             ClarificationDO c = new ClarificationDO();
@@ -37,6 +41,7 @@ public class ClarificationService {
         } else {
             dao.update(existing.getId(), tenantId, contentMd);
         }
+        inputAuthors.recordClarificationAuthors(tenantId, workitemId, contentMd, userId);
         return toVO(dao.findByWorkitem(workitemId));
     }
 

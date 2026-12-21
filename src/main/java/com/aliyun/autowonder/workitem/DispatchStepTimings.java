@@ -86,8 +86,10 @@ public final class DispatchStepTimings {
             timing.setStepId(step.getId());
             timing.setName(step.getName());
             timing.setDurationMs(timeline.durationOf(step));
-            timing.setOtherWaitMs(timeline.otherWaitOf(step));
+            long pauseResumeWait = timeline.pauseResumeWaitOf(step);
+            timing.setOtherWaitMs(pauseResumeWait);
             if (timing.getDurationMs() != null) {
+                timing.setPauseResumeWaitMs(pauseResumeWait);
                 timing.setUnknownMs(Math.max(0, timing.getDurationMs() - timing.getOtherWaitMs()));
                 timing.setAfterKnownWaitMs(timing.getUnknownMs());
             }

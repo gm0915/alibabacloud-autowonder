@@ -24,6 +24,8 @@ public class ConversationTurnEventService {
     private final AgentConversationTurnEventDao eventDao;
     private final AgentConversationDao convDao;
     private final AgentConversationTurnDao turnDao;
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy providerBindings;
+    @Autowired public void setProviderBindings(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy policy) { providerBindings=policy; }
     private ConversationBrowserEventPublisher browserEventPublisher;
     private ConversationElicitationService conversationElicitationService;
     private ConversationEventDisplayPreparationService displayPreparationService;
@@ -44,6 +46,25 @@ public class ConversationTurnEventService {
     public void setConversationElicitationService(
             ConversationElicitationService conversationElicitationService) {
         this.conversationElicitationService = conversationElicitationService;
+    }
+
+    /** Called only under the capsule verifier's exact owner transaction. */
+    public void persistResolvedReceipt(long tenant,long conversation,long turn,int attempt,long sequence,int index,int count,String fragment) {
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())throw new IllegalStateException("receipt transaction required");
+        if(count<1 || count>5000 || index<0 || index>=count || fragment==null)throw new IllegalArgumentException("invalid event chunk");
+        var event=new AgentConversationTurnEventDO();event.setTenantId(tenant);event.setConversationId(conversation);event.setTurnId(turn);
+        event.setDispatchAttempt(attempt);event.setEventSeq(sequence);event.setChunkIndex(index);event.setChunkCount(count);event.setEventType("acp_elicitation_resolved");event.setPayloadFragment(fragment);
+        int inserted = eventDao.insertChunkIfAbsent(event);
+        boolean large = count > 1 || ConversationEventDisplayBudget.utf8Length(fragment)
+                > ConversationBrowserEventPublisher.MAX_REALTIME_FRAME_BYTES;
+        markDisplayDirty(tenant, conversation, turn, attempt, sequence, "acp_elicitation_resolved", large,
+                inserted > 0);
+        if(count==1 || allChunksPresent(tenant,turn,attempt,sequence,count)) {
+            String assembled=count==1?fragment:assemblePayload(eventDao.listLogicalEventChunks(tenant,turn,attempt,sequence));
+            if(conversationElicitationService==null)throw new IllegalStateException("elicitation receipt consumer unavailable");
+            conversationElicitationService.settleReceipt(tenant,conversation,turn,assembled);
+            publishToBrowser(tenant,conversation,turn,attempt,sequence,"acp_elicitation_resolved",assembled);
+        }
     }
 
     @Autowired(required = false)
@@ -138,7 +159,7 @@ public class ConversationTurnEventService {
             String assembled = chunkCount <= 1 ? payloadFragment
                     : assemblePayload(eventDao.listLogicalEventChunks(tenantId, turnId, dispatchAttempt, eventSeq));
             if ("status".equals(eventType) && assembled != null) {
-                updateCliSessionRefIfPresent(tenantId, conversationId, assembled);
+                updateCliSessionRefIfPresent(tenantId, conversationId, conv, turnId, assembled);
             }
             String questionStatus;
             if (reliable && conversationElicitationService != null && assembled != null
@@ -212,6 +233,37 @@ public class ConversationTurnEventService {
     public List<AgentConversationTurnEventDO> listEventsByTurn(long tenantId, long conversationId,
             long turnId) {
         return eventDao.listByTurn(tenantId, conversationId, turnId, MAX_TURN_EVENTS);
+    }
+
+    /**
+     * Rebuilds the business reply already shown in the browser when a canceled runtime omits
+     * {@code replyMarkdown} from its terminal ACK. Tool and thinking events remain execution
+     * details; only the same {@code text} events used for the live reply are retained.
+     */
+    public String streamedReplyText(long tenantId, long conversationId, long turnId,
+            Integer dispatchAttempt) {
+        StringBuilder reply = new StringBuilder();
+        long replyBytes = 0;
+        for (AgentConversationTurnEventDO event : assembleVerbatim(
+                eventDao.listByTurn(tenantId, conversationId, turnId, MAX_TURN_EVENTS))) {
+            if (!"text".equals(event.getEventType())
+                    || dispatchAttempt != null && dispatchAttempt > 0
+                    && !dispatchAttempt.equals(event.getDispatchAttempt())) continue;
+            try {
+                String content = JSON.parseObject(event.getPayloadFragment()).getString("content");
+                if (content == null || content.isEmpty()) continue;
+                long remaining = ConversationEventDisplayBudget.MAX_EVENT_BYTES - replyBytes;
+                if (remaining <= 0) break;
+                String retained = ConversationEventDisplayBudget.truncateUtf8(content,
+                        (int) Math.min(Integer.MAX_VALUE, remaining));
+                reply.append(retained);
+                replyBytes += ConversationEventDisplayBudget.utf8Length(retained);
+            } catch (RuntimeException invalidPayload) {
+                log.debug("ignored invalid text event while preserving canceled reply turnId={} eventSeq={}",
+                        turnId, event.getEventSeq());
+            }
+        }
+        return reply.toString();
     }
 
     public record EventPage(List<AgentConversationTurnEventDO> rows, long nextAfterId, boolean hasMore) {}
@@ -401,16 +453,18 @@ public class ConversationTurnEventService {
         return sb.toString();
     }
 
-    private void updateCliSessionRefIfPresent(long tenantId, long conversationId, String payload) {
-        try {
-            com.aliyun.autowonder.json.JSONObject json = JSON.parseObject(payload);
-            String sessionId = json.getString("sessionId");
-            if (sessionId != null && !sessionId.isBlank()) {
-                convDao.updateCliSessionRef(tenantId, conversationId, sessionId);
-            }
-        } catch (Exception e) {
-            // non-fatal: session ref update is best-effort
+    private void updateCliSessionRefIfPresent(long tenant,long conversationId,AgentConversationDO conversation,long turnId,String payload) {
+        String sessionId;
+        try { sessionId=JSON.parseObject(payload).getString("sessionId"); }
+        catch(RuntimeException malformed) { return; }
+        if(sessionId==null || sessionId.isBlank()) return;
+        if(providerBindings!=null && providerBindings.managed(tenant,conversation.getExecutorId())) {
+            if(!providerBindings.recordSession(tenant,conversationId,turnId,sessionId))
+                throw new com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.SessionIdentityMismatch();
+            return;
         }
+        try { convDao.updateCliSessionRef(tenant,conversationId,sessionId); }
+        catch(RuntimeException ignored) { /* Existing legacy best-effort session update. */ }
     }
 
     private void publishToBrowser(long tenantId, long conversationId, long turnId,

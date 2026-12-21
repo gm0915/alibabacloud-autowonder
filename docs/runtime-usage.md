@@ -108,6 +108,34 @@ Windows 创建目录符号链接需要相应权限。先使用平台推荐的 Ru
 
 在启动命令面板复制 debug 模式命令，运行后查看控制台与日志文件。排查结束后恢复普通启动命令。
 
+### Q7:Qoder 报 `could not switch to model "xxx": session/set_model: Invalid or unavailable model`
+
+**现象**:工单面板提示模型或凭证不可用(模型目录为空 / 所选模型不可用),而不是“准备工作仓库”。错误详情会保留 runtime 追加的模型目录后缀,可直接复制。
+
+**原因**:Qoder 在会话创建时冻结模型目录快照。PAT 未发布到线上版本、凭证失效或模型目录拉取失败时,会话暴露的模型列表为空,任何 `session/set_model` 都会被拒绝;这类错误是确定性凭证/模型问题,不会继续跑满自动重试轮次。
+
+**排查与处理**:
+1. 确认 Qoder PAT 已发布到“线上版本”,而不是仅存在于草稿或本地配置。
+2. 确认 `qodercli` 版本 ≥ 1.1.65,客户端 Runtime 版本 ≥ v0.2.163。
+3. 在本机用 `qodercli --list-models` 自检:模型列表为空说明凭证或网络不可用,先修复凭证再重试;能列出模型则核对工单使用的模型名是否存在。
+4. 自检输出与日志中不得出现 token 明文;请勿把完整凭证贴到工单或截图中。
+5. 修复凭证或模型配置后重新发起执行;若 Runtime 已被标记为模型/凭证不可用,可切换到其他已恢复的 Runtime 或重启客户端 Runtime 后重试。
+
 ## 6. 参考
 
 - [社区版 Runtime 配置](community/runtime-configuration.md)
+
+### 部署时选择升级目标
+
+| 模式 | 推荐版本 | 自动升级开关 | npm 包 |
+|---|---|---|---|
+| 传统执行器（含历史空模式） | AUTOWONDER_RUNTIME_RECOMMENDED_VERSION | AUTOWONDER_RUNTIME_EXECUTOR_AUTO_UPDATE_ENABLED | @alicloud/autowonder |
+| Managed Runtime | AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION | AUTOWONDER_NEW_RUNTIME_AUTO_UPDATE_ENABLED | @alicloud/autowonder-managed-&lt;goos&gt;-&lt;goarch&gt; |
+
+平台从配置读取精确目标。对于 Managed 实例，心跳和扫描使用已确认的安装版本，低于目标时请求对应升级操作。首次绑定使用同一目标选取对应操作系统和架构的制品，校验通过后安装。发布到 npm 本身不触发任务或修改推荐版本。
+
+Managed Runtime 默认从公共 npm registry 分发，无需客户配置发布密钥、制品网关或安装目录。平台选择精确推荐版本，安装命令为 `npx -y @alicloud/autowonder-managed@<推荐版本> connect --server-url <平台公共地址> --token <一次性注册票据>`。npm 包装器从该平台地址下载对应 OS 的现有 bootstrap 脚本，并通过脚本既有的输入方式传入票据；平台公共地址取自 `branding.effectivePublicBaseUrl()`，不写入 npm 包。
+
+npm 清单使用 `keyId=npm-integrity-v1`，不包含签名，制品地址严格为 `/api/runtime-artifacts/{os}/{arch}/{version}`。平台通过配置的 HTTPS registry 获取精确版本元数据，验证 `dist.integrity` 的 SHA-512（包括外层 tgz 的全部尾部字节）、包内 `package.json` 的清单和内层归档 SHA-256 后才提供下载。enrollment 信任字段为 `keyId=npm-integrity-v1`、`publicKey=""`。可使用 `autowonder.runtime.managed-npm-registry` 覆盖默认 `https://registry.npmjs.org`；仅本地验收允许 loopback HTTP，不跟随重定向或任意发布者下载地址。
+
+无 `autowonder.runtime.managed-bootstrap-catalog` 时，registry 分发使用标准 OS/架构依赖路径，并逐项检查清单中的组件。显式安装目录仍受支持。显式配置的 `managed-release-catalog` 和 `managed-signing-key-file` 保留签名文件目录模式及原安装命令，优先于默认 npm。兼容旧签名 npm 包时必须显式配置 `managed-signing-public-key-file`；绝对制品地址还必须精确匹配 `managed-artifact-base-url`。旧执行器分发和命令不变。

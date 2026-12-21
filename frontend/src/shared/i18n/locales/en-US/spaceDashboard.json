@@ -1,7 +1,5 @@
 {
   "scope": {
-    "platform": "Scope: {{total}} workspaces platform-wide",
-    "platformDetail": "Disabled workspaces and recycled workspaces are excluded",
     "managed": "Scope: {{total}} workspaces you manage",
     "managedDetail": "Workspaces you own or administer; disabled and recycled workspaces are excluded"
   },
@@ -35,8 +33,11 @@
     "inProgressTooltip": "Created in the window and currently in an initial or in-progress state, including pending decisions",
     "topCompleted": "Workspace with the most completed workitems",
     "bottomCompleted": "Workspace with the fewest completed workitems",
-    "rankHint": "Select a workspace name to open its insights page",
-    "rankZeroHint": "Workspaces with zero completions are included"
+    "rankEmpty": "No work items were completed in this window",
+    "topTotal": "{{total}} workspaces completed work items",
+    "bottomTotal": "{{total}} workspaces are ranked (including zero completions)",
+    "rankHighHint": "Sorted by completed workitems in descending order; only workspaces with completions are listed. Select a workspace name to open its insights page",
+    "rankLowHint": "Sorted by completed workitems in ascending order; workspaces with zero completions are included. Select a workspace name to open its insights page"
   },
   "cost": {
     "total": "Total credits",
@@ -52,8 +53,10 @@
     "unavailableValue": "--",
     "topCredits": "Workspace consuming the most credits",
     "bottomCredits": "Workspace consuming the fewest credits",
-    "rankHint": "Select a workspace name to open its insights page",
-    "rankZeroHint": "Workspaces with zero usage are included"
+    "rankEmpty": "No credits were consumed in this window",
+    "creditsTotal": "{{total}} workspaces consumed credits",
+    "rankHighHint": "Sorted by credits consumed in descending order; only workspaces with usage are listed. Select a workspace name to open its insights page",
+    "rankLowHint": "Sorted by credits consumed in ascending order; only workspaces with usage are listed. Select a workspace name to open its insights page"
   },
   "workType": {
     "label": "Workitem type",
@@ -62,9 +65,6 @@
     "TASK": "Task"
   },
   "rank": {
-    "empty": "No data",
-    "more": "and {{total}} more workspaces",
-    "moreTooltip": "{{total}} workspaces tie; only the first {{shown}} are shown: {{names}}",
     "drilldown": "Open the insights page of {{name}}",
     "drilldownWithValue": "Open the insights page of {{name}} · {{value}}"
   },

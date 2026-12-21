@@ -343,14 +343,16 @@ class ScheduledTaskCliUploadControllerTest {
     }
 
     @Test
-    void oversizeFileReturns400() throws Exception {
-        byte[] oversize = new byte[(int) (5L * 1024 * 1024) + 1];
-        java.util.Arrays.fill(oversize, (byte) 'a');
+    void acceptsFileAboveLegacyFiveMegabyteLimit() throws Exception {
+        byte[] largerThanLegacyLimit = new byte[(int) (6L * 1024 * 1024)];
+        java.util.Arrays.fill(largerThanLegacyLimit, (byte) 'a');
 
         mvc.perform(multipart(uploadPath)
-                        .file(new MockMultipartFile("files", "big.md", "text/markdown", oversize))
+                        .file(new MockMultipartFile("files", "big.md", "text/markdown", largerThanLegacyLimit))
                         .header("Authorization", "Bearer " + mintToken()))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data[0].name").value("requirements/big.md"));
     }
 
     @Test

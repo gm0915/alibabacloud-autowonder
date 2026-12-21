@@ -15,13 +15,19 @@ public class AgentRoleResolver {
         this.agentDao = agentDao;
     }
 
-    /** First online agent id whose online version role_code matches, or null. */
-    public Long resolveOnlineAgentId(long tenantId, String roleCode) {
+    /** Online agents whose online version role_code matches, ordered by agent id. */
+    public List<AgentDO> resolveOnlineAgents(long tenantId, String roleCode) {
         if (roleCode == null || roleCode.isBlank()) {
-            return null;
+            return List.of();
         }
         List<AgentDO> matches = agentDao.findOnlineByRoleCode(tenantId, roleCode.trim());
-        if (matches == null || matches.isEmpty()) {
+        return matches == null ? List.of() : matches;
+    }
+
+    /** First online agent id whose online version role_code matches, or null. */
+    public Long resolveOnlineAgentId(long tenantId, String roleCode) {
+        List<AgentDO> matches = resolveOnlineAgents(tenantId, roleCode);
+        if (matches.isEmpty()) {
             return null;
         }
         return matches.get(0).getId();

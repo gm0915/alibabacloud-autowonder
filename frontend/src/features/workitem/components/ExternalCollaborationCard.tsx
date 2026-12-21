@@ -1,9 +1,10 @@
 import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
-import { Alert, Avatar, Card, Space, Tag, Typography } from 'antd';
+import { Avatar, Card, Space, Tag, Typography } from 'antd';
 import { LinkOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { NoticeTip } from '@/shared/ui/NoticeTip';
 import type { ExternalCollaboration, ExternalPrincipal } from '@/shared/types/workitem';
 
 const SYNC_TIME_FORMAT: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' };
@@ -74,6 +75,11 @@ export function ExternalCollaborationCard({ collaboration }: ExternalCollaborati
   const lifecycleKey = lifecycleLabel[collaboration.sourceLifecycle as keyof typeof lifecycleLabel];
   const syncKey = syncStatusLabel[collaboration.syncStatus as keyof typeof syncStatusLabel];
   const alertType = syncStatusAlertType[collaboration.syncStatus];
+  const alertTitle = collaboration.syncStatus === 'ACTION_REQUIRED'
+    ? t('collaboration.actionRequired')
+    : syncKey
+      ? t(syncKey)
+      : collaboration.syncStatus;
 
   return (
     <Card
@@ -149,11 +155,17 @@ export function ExternalCollaborationCard({ collaboration }: ExternalCollaborati
 
       </div>
       {alertType && collaboration.lastError && (
-        <Alert
-          type={alertType}
-          showIcon
-          message={collaboration.lastErrorCode || t('collaboration.actionRequired')}
-          description={collaboration.lastError}
+        <NoticeTip
+          kind={alertType}
+          title={alertTitle}
+          detail={(
+            <>
+              {collaboration.lastError}
+              {collaboration.lastErrorCode && (
+                <span className="aw-notice-tip-code">{collaboration.lastErrorCode}</span>
+              )}
+            </>
+          )}
           style={{ marginTop: 16 }}
         />
       )}

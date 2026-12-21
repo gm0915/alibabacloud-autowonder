@@ -58,7 +58,7 @@ export function AiIdentity({
       {aiBadge && displayName ? (
         <span
           aria-hidden="true"
-          style={{ fontSize: 11, fontWeight: 600, color: 'var(--aw-ai)', background: 'var(--aw-ai-bg)', borderRadius: 3, padding: '0 4px', lineHeight: '16px', height: 16, flexShrink: 0 }}
+          style={{ fontSize: 'var(--aw-fs-micro)', fontWeight: 600, color: 'var(--aw-ai)', background: 'var(--aw-ai-bg)', borderRadius: 3, padding: '0 4px', lineHeight: 'var(--aw-lh-micro)', height: 'calc(16px + var(--aw-height-boost))', flexShrink: 0 }}
         >
           AI
         </span>

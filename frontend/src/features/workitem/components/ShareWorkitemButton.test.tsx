@@ -11,6 +11,7 @@ import {
   type PlatformBranding,
 } from '@/features/platform/brandingApi';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
+import { useAuthStore } from '@/shared/auth/store';
 import { SHARE_FEEDBACK_MS, ShareWorkitemButton } from './ShareWorkitemButton';
 
 // follow 仓库既有模式（clarification/CopyMessageButton.test.tsx）：拦库函数而不是
@@ -72,6 +73,21 @@ describe('ShareWorkitemButton', () => {
     await act(async () => {});
 
     expect(copyMock).toHaveBeenCalledWith('https://wonder.example.com/workitems/54863 《工单标题》');
+  });
+
+  it('carries the current workspace so the shared link opens in the workspace that owns the workitem', async () => {
+    copyMock.mockResolvedValue(true);
+    useAuthStore.getState().setCurrentWorkspace({ id: 10019, name: '过载的测试空间', description: '' }, 'READ_WRITE');
+    try {
+      renderButton(branding({ domain: 'https://wonder.example.com' }));
+
+      fireEvent.click(screen.getByRole('button', { name: '分享' }));
+      await act(async () => {});
+
+      expect(copyMock).toHaveBeenCalledWith('https://wonder.example.com/workitems/54863?workspaceId=10019 《工单标题》');
+    } finally {
+      useAuthStore.getState().clear();
+    }
   });
 
   it('uses the per-deployment endpoint instead of the seeded internal domain', async () => {

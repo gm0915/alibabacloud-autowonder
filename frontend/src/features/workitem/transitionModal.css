@@ -11,36 +11,52 @@
   background: var(--aw-panel);
   color: var(--aw-text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   text-align: left;
   cursor: pointer;
   transition: border-color 0.2s, background-color 0.2s;
 }
 .aw-state-opt:not(:disabled):hover { border-color: var(--aw-primary); }
-.aw-state-opt.is-on { border-color: var(--aw-primary); background: var(--aw-primary-weak); }
+/* 推荐与选中分开表达：推荐未选中只给主色描边，选中再叠加主色浅底与外环 */
+.aw-state-opt.is-rec:not(.is-on) { border-color: var(--aw-primary); }
+.aw-state-opt.is-rec:not(.is-on):not(:disabled):hover { background: var(--aw-primary-faint); }
+.aw-state-opt.is-on { border-color: var(--aw-primary); background: var(--aw-primary-weak); box-shadow: inset 0 0 0 1px var(--aw-primary); }
 .aw-state-opt:disabled { cursor: not-allowed; opacity: 0.6; }
 .aw-state-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--aw-primary); }
 .aw-state-dot.is-green { background: var(--aw-success); }
 .aw-state-dot.is-amber { background: var(--aw-warning); }
 .aw-state-dot.is-gray { background: var(--aw-text-3); }
 .aw-state-opt-name { min-width: 0; overflow-wrap: anywhere; }
-.aw-state-desc { flex: none; margin-left: auto; font-size: 11px; color: var(--aw-text-3); }
+.aw-state-rec-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--aw-primary-weak);
+  color: var(--aw-accent-text);
+  font-size: var(--aw-fs-micro);
+  line-height: 1;
+}
+.aw-state-desc { flex: none; margin-left: auto; font-size: var(--aw-fs-micro); color: var(--aw-text-3); }
+.aw-state-opt.is-on .aw-state-desc { color: var(--aw-text-2); }
 
 .aw-transition-modal .ant-modal-content { padding: 0; overflow: hidden; }
 .aw-transition-modal .ant-modal-header { margin: 0; padding: 14px 48px 14px 16px; border-bottom: 1px solid var(--aw-border); }
-.aw-transition-modal .ant-modal-title { font-size: 14px; font-weight: 600; line-height: 20px; }
+.aw-transition-modal .ant-modal-title { font-size: var(--aw-fs-card); font-weight: 600; line-height: var(--aw-lh-body); }
 .aw-transition-title { display: inline-flex; align-items: center; gap: 8px; }
 .aw-transition-title .aw-stroke-icon { color: var(--aw-text-3); flex-shrink: 0; }
 .aw-transition-modal .ant-modal-close { top: 12px; inset-inline-end: 12px; width: 24px; height: 24px; border-radius: 4px; color: var(--aw-text-3); }
 .aw-transition-modal .ant-modal-close:hover { background: var(--aw-gray-bg); color: var(--aw-text); }
 .aw-transition-modal .ant-modal-body { padding: 16px 16px 0; }
 .aw-transition-modal .ant-modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin: 0; padding: 0 16px 16px; }
-html .aw-transition-modal .ant-modal-footer .ant-btn { height: 26px; padding: 0 8px; margin-inline-start: 0; border-radius: 4px; font-size: 12px; }
+html .aw-transition-modal .ant-modal-footer .ant-btn { height: var(--aw-control-height-sm); padding: 0 8px; margin-inline-start: 0; border-radius: 4px; font-size: var(--aw-fs-table); }
 
-/* 备注框：外框承载边框与聚焦环，内部 textarea 无边框 */
+/* 备注框：外框承载边框与聚焦环，内部 textarea 无边框；下内边距容纳 antd showCount 的 21px 计数行（bottom: -21px） */
 .aw-transition-reason {
   margin: 10px 0 12px;
-  padding: 10px 12px;
+  padding: 10px 12px 27px;
   border: 1px solid var(--aw-border);
   border-radius: 6px;
   background: var(--aw-panel);
@@ -50,6 +66,6 @@ html .aw-transition-modal .ant-modal-footer .ant-btn { height: 26px; padding: 0 
   border-color: var(--aw-primary);
   box-shadow: 0 0 0 2px rgba(0, 100, 200, 0.12);
 }
-html .aw-transition-reason .ant-input { padding: 0; font-size: 13px; resize: none; background: transparent; }
+html .aw-transition-reason .ant-input { padding: 0; font-size: var(--aw-fs-body); resize: none; background: transparent; }
 html .aw-transition-reason .ant-input:focus { box-shadow: none; background: transparent; }
 html .aw-transition-reason .ant-input::placeholder { color: var(--aw-text-disabled); }

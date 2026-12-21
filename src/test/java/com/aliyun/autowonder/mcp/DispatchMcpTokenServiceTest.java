@@ -205,6 +205,58 @@ class DispatchMcpTokenServiceTest {
         assertEquals(WorkspaceAccessLevel.READ_WRITE, principal.accessLevel());
     }
 
+    @Test
+    void managedTokenBindsAdmittedFenceWithoutFreezingShortGrantOrChangingActorTtl() {
+        DispatchDO dispatch = dispatch(DispatchStatus.RUNNING);
+        dispatch.setExecutorId(20L);
+        when(dispatchDao.findById(DISPATCH_ID)).thenReturn(dispatch);
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        service.setExecutionOwnership(ownership);
+        when(ownership.isManagedBinding(TENANT_ID, 20L)).thenReturn(true);
+        var instance = new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.InstanceRef("install",
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(10),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(TENANT_ID),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(TENANT_ID));
+        var fence = new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence(
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(20),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(3),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(5),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(DISPATCH_ID), null,
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1));
+        when(ownership.currentGrant(TENANT_ID, 20L, DISPATCH_ID, null)).thenReturn(
+                new com.aliyun.autowonder.dispatch.ManagedExecutionGrant.Verified(instance,
+                        new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionGrant(fence,
+                                "2026-01-01T00:00:00Z", "short-proof-must-not-be-embedded"), "reservation"));
+        String token = service.issue(dispatch);
+        Claims claims = Jwts.parserBuilder().setSigningKey(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)))
+                .build().parseClaimsJws(token.substring("awdispatch_".length())).getBody();
+        assertEquals(Duration.ofHours(24).toMillis(), claims.getExpiration().getTime() - claims.getIssuedAt().getTime());
+        assertEquals(USER_ID, claims.get("uid", Number.class).longValue());
+        assertTrue(!claims.toString().contains("short-proof"));
+        var decoded = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(claims.get("managedExecution"), McpAccessTokenService.ManagedExecution.class);
+        assertEquals(fence, decoded.fence());
+        var principal = service.authenticate(token);
+        assertEquals(instance, principal.managedExecution().instanceRef());
+        assertEquals(fence, principal.managedExecution().fence());
+        // Removal of managed mode cannot resurrect a previously signed managed capability.
+        when(ownership.isManagedBinding(TENANT_ID, 20L)).thenReturn(false);
+        assertThrows(BizException.class, () -> service.authenticate(token));
+    }
+
+    @Test
+    void preManagedLegacyTokenCannotResurrectAfterModeFlip() {
+        DispatchDO dispatch = dispatch(DispatchStatus.RUNNING);
+        dispatch.setExecutorId(20L);
+        when(dispatchDao.findById(DISPATCH_ID)).thenReturn(dispatch);
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        service.setExecutionOwnership(ownership);
+        String oldToken = service.issue(dispatch);
+        dispatch.setExecutionEpoch(5L);
+        dispatch.setOwnerWorkerGeneration(3L);
+        assertThrows(BizException.class, () -> service.authenticate(oldToken));
+        assertThrows(IllegalStateException.class, () -> service.issue(dispatch));
+    }
+
     private DispatchDO dispatch(String status) {
         DispatchDO dispatch = new DispatchDO();
         dispatch.setId(DISPATCH_ID);

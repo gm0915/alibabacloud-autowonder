@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
-import { message } from 'antd';
+import { message, Modal } from 'antd';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { createAppRoutes } from '@/app/router';
@@ -47,6 +47,7 @@ describe('EnvironmentVariablesPage', () => {
 
   afterEach(() => {
     message.destroy();
+    Modal.destroyAll();
   });
 
   it('registers the settings route', () => {
@@ -476,6 +477,149 @@ describe('EnvironmentVariablesPage', () => {
     expect(await screen.findByText('环境变量已创建，下一步将它挂载到数字员工。')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '去挂载到数字员工' }));
     expect(await screen.findByText('agents-route')).toBeInTheDocument();
+  });
+
+  it('shows the storage type column and only reveals plaintext values', async () => {
+    server.use(http.get('/api/environment-variables', () => ok([
+      { ...variables[0], id: 31, name: 'PUBLIC_URL', value: 'https://example.test', valueType: 'PLAIN' },
+      { ...variables[0], id: 32, name: 'API_TOKEN', value: '**', valueType: 'SECRET' },
+    ])));
+    renderPage();
+
+    const plainRow = await screen.findByRole('row', { name: /PUBLIC_URL/ });
+    expect(within(plainRow).getByText('明文')).toBeInTheDocument();
+    expect(within(plainRow).getByText('https://example.test')).toBeInTheDocument();
+    const secretRow = screen.getByRole('row', { name: /API_TOKEN/ });
+    expect(within(secretRow).getByText('私密')).toBeInTheDocument();
+    expect(within(secretRow).getByText('**')).toBeInTheDocument();
+  });
+
+  it('creates a plaintext variable with the selected storage type and warning', async () => {
+    let body: Record<string, unknown> | undefined;
+    server.use(http.post('/api/environment-variables', async ({ request }) => {
+      body = await request.json() as Record<string, unknown>;
+      return ok({ ...variables[0], id: 41, name: 'PUBLIC_URL', value: 'https://example.test', valueType: 'PLAIN' });
+    }));
+    renderPage();
+    await screen.findByText('API_TOKEN');
+    await userEvent.click(screen.getByRole('button', { name: '新增环境变量' }));
+    await userEvent.type(screen.getByLabelText('名称'), 'PUBLIC_URL');
+    const dialog = screen.getByRole('dialog', { name: '新增环境变量' });
+    await userEvent.click(within(dialog).getByText('明文'));
+
+    expect(await screen.findByText(/拥有环境变量查看权限的成员都能看到该值/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('值'), 'https://example.test');
+    await userEvent.click(screen.getByRole('button', { name: '创建' }));
+
+    await waitFor(() => expect(body).toEqual({
+      name: 'PUBLIC_URL', value: 'https://example.test', description: '', valueType: 'PLAIN',
+    }));
+  });
+
+  it('prefills a plaintext value for editing and submits the changed value directly', async () => {
+    let body: Record<string, unknown> | undefined;
+    server.use(
+      http.get('/api/environment-variables', () => ok([
+        { ...variables[0], id: 33, name: 'PUBLIC_URL', value: 'https://old.test', valueType: 'PLAIN' },
+      ])),
+      http.put('/api/environment-variables/33', async ({ request }) => {
+        body = await request.json() as Record<string, unknown>;
+        return ok({ ...variables[0], id: 33, name: 'PUBLIC_URL', value: 'https://new.test', valueType: 'PLAIN' });
+      }),
+    );
+    renderPage();
+    const row = await screen.findByRole('row', { name: /PUBLIC_URL/ });
+    await userEvent.click(within(row).getByRole('button', { name: '编辑 PUBLIC_URL' }));
+
+    expect(screen.getByLabelText('值')).toHaveValue('https://old.test');
+    await userEvent.clear(screen.getByLabelText('值'));
+    await userEvent.type(screen.getByLabelText('值'), 'https://new.test');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(body).toEqual({
+      name: 'PUBLIC_URL', description: '部署令牌', updateValue: true, value: 'https://new.test',
+    }));
+  });
+
+  it('asks for confirmation before switching a secret variable to plaintext and cancels safely', async () => {
+    const update = vi.fn(() => ok(variables[0]));
+    server.use(http.put('/api/environment-variables/11', update));
+    renderPage();
+    const row = await screen.findByRole('row', { name: /API_TOKEN/ });
+    await userEvent.click(within(row).getByRole('button', { name: '编辑 API_TOKEN' }));
+    const editor = screen.getByRole('dialog', { name: '编辑环境变量' });
+    await userEvent.click(within(editor).getByText('明文'));
+
+    expect(await screen.findByText(/不会解密旧值，必须重新输入新值/)).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '替换当前值' })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('新值'), 'new-plain');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    const confirmOk = await screen.findByRole('button', { name: '确认转为明文' });
+    const confirmation = confirmOk.closest('[role="dialog"]') as HTMLElement;
+    expect(within(confirmation).getByText(/原私密值不会被解密/)).toBeInTheDocument();
+    expect(within(confirmation).getByText(/取消不会改变数据/)).toBeInTheDocument();
+    await userEvent.click(within(confirmation).getByRole('button', { name: /取\s*消/ }));
+
+    await waitFor(() => expect(update).not.toHaveBeenCalled());
+    expect(screen.getByRole('dialog', { name: '编辑环境变量' })).toBeInTheDocument();
+  });
+
+  it('blocks a secret-to-plaintext switch until a new value is entered', async () => {
+    const update = vi.fn(() => ok(variables[0]));
+    server.use(http.put('/api/environment-variables/11', update));
+    renderPage();
+    const row = await screen.findByRole('row', { name: /API_TOKEN/ });
+    await userEvent.click(within(row).getByRole('button', { name: '编辑 API_TOKEN' }));
+    const editor = screen.getByRole('dialog', { name: '编辑环境变量' });
+    await userEvent.click(within(editor).getByText('明文'));
+
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('从私密切换为明文时必须重新输入新值')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '确认转为明文' })).not.toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('restores the secret editing state when switching back from plaintext', async () => {
+    const update = vi.fn(() => ok(variables[0]));
+    server.use(http.put('/api/environment-variables/11', update));
+    renderPage();
+    const row = await screen.findByRole('row', { name: /API_TOKEN/ });
+    await userEvent.click(within(row).getByRole('button', { name: '编辑 API_TOKEN' }));
+    const editor = screen.getByRole('dialog', { name: '编辑环境变量' });
+    await userEvent.click(within(editor).getByText('明文'));
+    expect(screen.getByLabelText('新值')).toBeInTheDocument();
+
+    await userEvent.click(within(editor).getByText('私密'));
+
+    expect(screen.queryByLabelText('新值')).not.toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '替换当前值' })).not.toBeChecked();
+    expect(screen.getByText(/当前值已加密保存/)).toBeInTheDocument();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('submits a confirmed secret-to-plaintext switch with the required new value', async () => {
+    let body: Record<string, unknown> | undefined;
+    server.use(http.put('/api/environment-variables/11', async ({ request }) => {
+      body = await request.json() as Record<string, unknown>;
+      return ok({ ...variables[0], valueType: 'PLAIN', value: 'new-plain' });
+    }));
+    renderPage();
+    const row = await screen.findByRole('row', { name: /API_TOKEN/ });
+    await userEvent.click(within(row).getByRole('button', { name: '编辑 API_TOKEN' }));
+    const editor = screen.getByRole('dialog', { name: '编辑环境变量' });
+    await userEvent.click(within(editor).getByText('明文'));
+    await userEvent.type(screen.getByLabelText('新值'), 'new-plain');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+    const confirmOk = await screen.findByRole('button', { name: '确认转为明文' });
+    const confirmation = confirmOk.closest('[role="dialog"]') as HTMLElement;
+
+    await userEvent.click(within(confirmation).getByRole('button', { name: '确认转为明文' }));
+
+    await waitFor(() => expect(body).toEqual({
+      name: 'API_TOKEN', description: '部署令牌', updateValue: true, value: 'new-plain', valueType: 'PLAIN',
+    }));
+    expect(await screen.findByText('环境变量已更新')).toBeInTheDocument();
   });
 
   it('renders the mount status column for every state and shows the standing hint', async () => {

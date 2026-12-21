@@ -5,6 +5,9 @@ import java.util.Date;
 
 @Data
 public class AgentConversationDO {
+    private String sessionRef;
+    private Integer sessionRefVersion;
+    private Long sessionConfigRevision;
     private Long id;
     private Long tenantId;
     private Long ownerUserId;

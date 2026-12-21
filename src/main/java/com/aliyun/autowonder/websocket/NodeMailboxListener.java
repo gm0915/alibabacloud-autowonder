@@ -81,7 +81,7 @@ public class NodeMailboxListener {
             return;
         }
         String currentSessionId = presenceManager.currentSessionId(executorId);
-        if (currentSessionId == null || currentSessionId.equals(es.getSession().getId())) {
+        if (currentSessionId == null || currentSessionId.equals(es.getSessionId())) {
             return;
         }
         try {
@@ -91,7 +91,7 @@ public class NodeMailboxListener {
                                 SessionRegistry.EXECUTOR_REPLACED_CLOSE_CODE),
                         SessionRegistry.EXECUTOR_REPLACED_REASON));
                 log.info("replaced session closed via broadcast executorId={} oldSessionId={}",
-                        executorId, es.getSession().getId());
+                        executorId, es.getSessionId());
             }
         } catch (Exception e) {
             log.warn("failed to close replaced session via broadcast executorId={}", executorId, e);

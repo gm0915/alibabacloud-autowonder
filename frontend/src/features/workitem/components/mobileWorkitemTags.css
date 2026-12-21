@@ -1,0 +1,146 @@
+/* Keep the edit action out of the wrapping tag list. */
+.aw-wi-tags { border-top: 1px solid var(--aw-border); }
+.aw-wi-tags-heading, .aw-wi-tag-sub, .aw-wi-tag-actions, .aw-wi-tag-input {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.aw-wi-tags-heading { min-height: 46px; }
+.aw-wi-tags button, .aw-wi-tag-editor button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+.aw-wi-tags-heading .aw-meta-tag-edit {
+  justify-content: flex-end;
+  gap: 5px;
+  font-size: calc(13px + var(--aw-font-boost));
+  font-weight: 550;
+  white-space: nowrap;
+}
+.aw-wi-tag-list, .aw-wi-tag-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.aw-wi-tag-list { padding-bottom: 15px; }
+.aw-wi-tag, .aw-wi-tag-more span, .aw-wi-tag-options button span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 27px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--aw-gray-bg);
+  color: var(--aw-text-2);
+  font-size: calc(13px + var(--aw-font-boost));
+  line-height: var(--aw-lh-micro);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  .aw-wi-tag-list { gap: 5px; }
+  .aw-wi-tag { font-size: var(--aw-fs-micro); padding-inline: 6px; }
+}
+.aw-wi-tag-list .aw-wi-tag-more { margin-block: -8px; }
+.aw-wi-tag-more span, .aw-wi-tag-options button span {
+  background: var(--aw-primary-faint);
+  color: var(--aw-accent-text);
+}
+.aw-wi-tag-more span { width: 100%; }
+
+/* Constrain the sheet to the visible viewport, with its actions outside the scroller. */
+.aw-wi-tag-sheet .ant-modal-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: var(--aw-mobile-viewport-height, 100dvh);
+  overflow: hidden;
+}
+html[data-ui-layout=mobile] .aw-wi-tag-sheet .ant-modal {
+  top: 0;
+  width: min(100%, 480px) !important;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+}
+html[data-ui-layout=mobile] .aw-wi-tag-sheet .ant-modal-content {
+  max-height: min(92dvh, calc(var(--aw-mobile-viewport-height, 100dvh) - 12px));
+  border-radius: 22px 22px 0 0;
+  padding: 0;
+  overflow: hidden;
+}
+html[data-ui-layout=mobile] .aw-wi-tag-sheet .ant-modal-header {
+  padding: 17px 58px 17px 18px;
+  margin: 0;
+  border-bottom: 1px solid var(--aw-border);
+}
+.aw-wi-tag-sheet .ant-modal-title { font-size: calc(18px + var(--aw-font-boost)); }
+html[data-ui-layout=mobile] .aw-wi-tag-sheet .ant-modal-body, .aw-wi-tag-editor {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.aw-wi-tag-editor { font-size: var(--aw-fs-table); }
+.aw-wi-tag-editor button:disabled { color: var(--aw-text-disabled); cursor: default; }
+.aw-wi-tag-body { padding: 16px 18px; overflow-y: auto; overscroll-behavior: contain; }
+.aw-wi-tag-input {
+  padding: 0 8px 0 12px;
+  border: 1px solid var(--aw-border);
+  border-radius: 11px;
+  background: var(--aw-field);
+}
+.aw-wi-tag-input:focus-within {
+  border-color: var(--aw-primary);
+  box-shadow: 0 0 0 3px var(--aw-primary-faint);
+}
+.aw-wi-tag-input input {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  font-size: max(16px, var(--aw-fs-body));
+  background: transparent;
+  color: var(--aw-text);
+}
+/* The field boundary already carries the focus indicator. */
+.aw-wi-tag-editor .aw-wi-tag-input input:focus-visible { outline: none; }
+.aw-wi-tag-input button, .aw-wi-tag-actions button { font-weight: 550; }
+.aw-wi-tag-editor [role=alert] { color: var(--aw-error-deep); margin-top: 9px; }
+.aw-wi-tag-sub { margin: 18px 0 4px; }
+.aw-wi-tag-sub span, .aw-wi-tag-options > span { color: var(--aw-text-2); font-size: var(--aw-fs-micro); }
+.aw-wi-tag-options { gap: 0 7px; }
+.aw-wi-tag-options button { padding-block: 4px; }
+.aw-wi-tag-options button span {
+  padding: 6px 10px;
+  font-size: var(--aw-fs-table);
+  line-height: 1.5;
+  gap: 6px;
+  text-align: start;
+}
+.aw-wi-tag-options bdi { min-width: 0; overflow-wrap: anywhere; }
+.aw-wi-tag-options svg { flex: none; }
+.aw-wi-tag-suggestions button span, .aw-wi-tag-actions button {
+  background: var(--aw-gray-bg);
+  color: var(--aw-text-2);
+}
+.aw-wi-tag-actions {
+  flex: none;
+  border-top: 1px solid var(--aw-border);
+  padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+}
+.aw-wi-tag-actions button { flex: 1; border-radius: 11px; }
+.aw-wi-tag-actions button:last-child { background: var(--aw-primary); color: var(--aw-primary-ink); }

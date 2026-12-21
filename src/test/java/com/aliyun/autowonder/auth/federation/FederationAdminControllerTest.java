@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,8 +36,9 @@ class FederationAdminControllerTest {
     private final FederationRegistryService registryService = mock(FederationRegistryService.class);
     private final PlatformAuthConfigService authConfigService = mock(PlatformAuthConfigService.class);
     private final SystemAdminService systemAdminService = mock(SystemAdminService.class);
+    private final PlatformAuthAudit authAudit = mock(PlatformAuthAudit.class);
     private final FederationAdminController controller =
-            new FederationAdminController(registryService, authConfigService, systemAdminService);
+            new FederationAdminController(registryService, authConfigService, systemAdminService, authAudit);
 
     @AfterEach
     void cleanup() {
@@ -87,6 +89,54 @@ class FederationAdminControllerTest {
         assertSame(current, controller.updateAuthConfig(request).getData());
         verify(systemAdminService).requireSystemAdmin(ADMIN, "查看平台认证配置", DENIED);
         verify(systemAdminService).requireSystemAdmin(ADMIN, "更新平台认证配置", DENIED);
+        verify(authAudit).record(ADMIN, PlatformAuthAudit.ACTION_CONFIG_UPDATED, current, current,
+                PlatformAuthAudit.RESULT_SUCCEEDED, null);
+    }
+
+    @Test
+    void rejectedAuthConfigUpdateIsAuditedAndRethrown() {
+        AutoWonderContext.get().setUserId(ADMIN);
+        PlatformAuthConfigVO current = new PlatformAuthConfigVO();
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+        when(authConfigService.current()).thenReturn(current);
+        when(authConfigService.update(request))
+                .thenThrow(new BizException(ErrorCode.FEDERATION_PASSWORD_LOGIN_REQUIRES_LOGIN_PATH));
+
+        BizException error = assertThrows(BizException.class,
+                () -> controller.updateAuthConfig(request));
+
+        assertEquals("36023", error.getCode());
+        verify(authAudit).record(ADMIN, PlatformAuthAudit.ACTION_CONFIG_UPDATED, current, null,
+                PlatformAuthAudit.RESULT_REJECTED, "36023");
+    }
+
+    @Test
+    void successfulConnectionDeletionIsAuditedWithThePreDeleteSnapshot() {
+        AutoWonderContext.get().setUserId(ADMIN);
+        FederationConnectionVO before = connection(7L);
+        when(registryService.snapshotConnection(7L)).thenReturn(before);
+
+        controller.deleteConnection(7L);
+
+        verify(registryService).deleteConnection(7L);
+        verify(authAudit).recordConnectionDeleted(ADMIN, 7L, before,
+                PlatformAuthAudit.RESULT_SUCCEEDED, null);
+    }
+
+    @Test
+    void rejectedConnectionDeletionIsAuditedAndRethrown() {
+        AutoWonderContext.get().setUserId(ADMIN);
+        FederationConnectionVO before = connection(7L);
+        when(registryService.snapshotConnection(7L)).thenReturn(before);
+        doThrow(new BizException(ErrorCode.FEDERATION_CONNECTION_LINKED_TO_DIRECTORY))
+                .when(registryService).deleteConnection(7L);
+
+        BizException error = assertThrows(BizException.class, () -> controller.deleteConnection(7L));
+
+        assertEquals("36028", error.getCode());
+        verify(authAudit).recordConnectionDeleted(ADMIN, 7L, before,
+                PlatformAuthAudit.RESULT_REJECTED, "36028");
     }
 
     @Test

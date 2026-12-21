@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { message } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -7,6 +7,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { ApiError } from '@/shared/types/common';
+import type { Workitem } from '@/shared/types/workitem';
 import { StartDeliveryModal } from './StartDeliveryModal';
 import { writeClarificationPrefill } from '../clarification/prefill';
 
@@ -198,7 +199,7 @@ describe('StartDeliveryModal', () => {
         expect.objectContaining({ assigneeRef: 77, squadId: 1, scheduledStartAt: undefined }),
       );
     });
-    expect(success).toHaveBeenCalledWith('已启动交付');
+    expect(success).toHaveBeenCalledWith('已提交交付启动请求');
     expect(onClose).toHaveBeenCalled();
     success.mockRestore();
   });
@@ -362,4 +363,320 @@ describe('StartDeliveryModal', () => {
     expect(tokens[0]).toEqual(expect.any(String));
     expect(tokens[1]).not.toBe(tokens[0]);
   });
+
+  const savedTarget = {
+    assigneeType: 'AGENT' as const, assigneeRef: 77, assigneeDisplayName: 'Saved Agent',
+    assigneeName: 'Saved Agent', sdlcId: 9, sdlcName: 'Saved Flow',
+  };
+  function approvalResponse(allowed: boolean, enabled = true, reason: string | null = allowed ? null : 'APPROVAL_MISSING') {
+    return HttpResponse.json({ success: true, code: '0', data: {
+      policy: null, round: null, classification: null, spec: null, grant: null,
+      chief: { ready: true }, discussionKey: 'approval-key',
+      executionPreflight: { enabled, allowed, reason, discussionKey: 'approval-key' },
+    } });
+  }
+  function renderApprovalModal(currentWorkitem?: Pick<Workitem, 'assigneeType' | 'assigneeRef' | 'assigneeDisplayName' | 'assigneeName' | 'sdlcId' | 'sdlcName'>) {
+    const review = vi.fn();
+    const close = vi.fn();
+    const view = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <StartDeliveryModal open workitemId={10000} currentWorkitem={currentWorkitem} onClose={close} onReviewApproval={review} />
+    </QueryClientProvider>);
+    return { review, close, view };
+  }
+
+  it('saves a controlled target and opens approval without starting delivery', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const saved: unknown[] = [];
+    const info = vi.spyOn(message, 'info');
+    server.use(...squadHandlers,
+      http.get('/api/workitem-approval/overview', () => approvalResponse(false, true, 'CHIEF_NOT_READY')),
+      http.put('/api/workitems/:id/execution-config', async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ success: true, code: '0', data: { id: 10000, ...savedTarget } });
+      }),
+    );
+    const { review, close } = renderApprovalModal();
+    await screen.findByRole('button', { name: '保存配置并前往审批' });
+    await pickSquadAndAgent();
+    await userEvent.click(screen.getByRole('button', { name: '保存配置并前往审批' }));
+    await waitFor(() => expect(review).toHaveBeenCalledWith(expect.stringContaining('approval-key')));
+    expect(saved).toEqual([{ agentId: 77, squadId: 1 }]);
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('当前空间的 Chief 尚未就绪'));
+    info.mockRestore();
+  });
+
+  it('preloads an approved saved target and performs one fresh preflight before starting', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    mutateAsync.mockResolvedValue({ id: 10000 });
+    let reads = 0;
+    let saves = 0;
+    server.use(
+      http.get('/api/workitem-approval/overview', () => { reads++; return approvalResponse(true); }),
+      http.put('/api/workitems/:id/execution-config', () => { saves++; return HttpResponse.json({ success: true, data: savedTarget }); }),
+    );
+    const { close } = renderApprovalModal(savedTarget);
+    await screen.findByRole('button', { name: '启动已批准交付' });
+    expect(screen.getByText(/Saved Agent/)).toHaveTextContent('Saved Flow');
+    expect(screen.queryByLabelText('小队')).not.toBeInTheDocument();
+    const before = reads;
+    await userEvent.click(screen.getByRole('button', { name: '启动已批准交付' }));
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ assigneeRef: 77, sdlcId: 9 }));
+    expect(reads - before).toBe(1);
+    expect(saves).toBe(0);
+  });
+
+  it('honors a fresh revoked approval instead of starting from the displayed grant', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    let allowed = true;
+    server.use(http.get('/api/workitem-approval/overview', () => approvalResponse(allowed)));
+    const { review } = renderApprovalModal(savedTarget);
+    await screen.findByRole('button', { name: '启动已批准交付' });
+    allowed = false;
+    await userEvent.click(screen.getByRole('button', { name: '启动已批准交付' }));
+    await waitFor(() => expect(review).toHaveBeenCalled());
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('never turns a review click into execution when the workspace disables approval', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    let enabled = true;
+    server.use(http.get('/api/workitem-approval/overview', () => approvalResponse(!enabled, enabled)));
+    const { review, close } = renderApprovalModal(savedTarget);
+    await screen.findByRole('button', { name: '前往讨论审批' });
+    enabled = false;
+    await userEvent.click(screen.getByRole('button', { name: '前往讨论审批' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /启\s*动\s*交\s*付/ })).toBeInTheDocument());
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  function renderMobileApproval() {
+    const review = vi.fn();
+    const close = vi.fn();
+    const view = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <StartDeliveryModal mobile open workitemId={10000} onClose={close} onReviewApproval={review} />
+    </QueryClientProvider>);
+    return { review, close, view };
+  }
+
+  async function pickMobileTarget() {
+    await screen.findByText('AW交付组');
+    fireEvent.change(screen.getByLabelText('交付小队'), { target: { value: '1' } });
+    await screen.findByText('Agent-77 (AW_FS_DEV)');
+    fireEvent.change(screen.getByLabelText('首步执行 Agent'), { target: { value: '77' } });
+    await waitFor(() => expect(screen.getByRole('button', { name: '启动交付' })).toBeEnabled());
+  }
+
+  it('routes a mobile delivery through the shared approval preflight and review', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const saved: unknown[] = [];
+    const info = vi.spyOn(message, 'info').mockImplementation(() => undefined as never);
+    server.use(...squadHandlers,
+      http.get('/api/workitem-approval/overview', () => approvalResponse(false, true, 'CHIEF_NOT_READY')),
+      http.put('/api/workitems/:id/execution-config', async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ success: true, code: '0', data: { id: 10000, ...savedTarget } });
+      }),
+    );
+    const { review, close } = renderMobileApproval();
+    await pickMobileTarget();
+    fireEvent.click(screen.getByRole('button', { name: '启动交付' }));
+
+    await waitFor(() => expect(review).toHaveBeenCalledWith(expect.stringContaining('approval-key')));
+    expect(saved).toEqual([{ agentId: 77, squadId: 1 }]);
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    info.mockRestore();
+  });
+
+  it('executes a mobile submission only after an approved preflight matches the saved target', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    mutateAsync.mockResolvedValue({ id: 10000 });
+    const info = vi.spyOn(message, 'info').mockImplementation(() => undefined as never);
+    const success = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+    let saves = 0;
+    server.use(...squadHandlers,
+      http.get('/api/workitem-approval/overview', () => approvalResponse(true, true)),
+      http.put('/api/workitems/:id/execution-config', () => {
+        saves += 1;
+        return HttpResponse.json({ success: true, code: '0', data: { id: 10000, ...savedTarget } });
+      }),
+    );
+    const { close } = renderMobileApproval();
+    await pickMobileTarget();
+    fireEvent.click(screen.getByRole('button', { name: '启动交付' }));
+
+    await waitFor(() => expect(info).toHaveBeenCalled());
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(saves).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '启动交付' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '启动交付' }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ assigneeRef: 77, squadId: 1 })));
+    expect(saves).toBe(1);
+    expect(close).toHaveBeenCalled();
+    info.mockRestore();
+    success.mockRestore();
+  });
+
+  it('shows fallback placeholders for an unnamed saved target', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    server.use(http.get('/api/workitem-approval/overview', () => approvalResponse(true, true)));
+    const first = renderApprovalModal({ ...savedTarget, assigneeDisplayName: null });
+    const firstAlert = await waitFor(() => {
+      const alert = document.querySelector('.aw-start-delivery-saved-target');
+      expect(alert).not.toBeNull();
+      return alert!;
+    });
+    expect(firstAlert).toHaveTextContent('Saved Agent');
+    first.view.unmount();
+
+    renderApprovalModal({ ...savedTarget, assigneeDisplayName: null, assigneeName: null, sdlcName: null });
+    const secondAlert = await waitFor(() => {
+      const alert = document.querySelector('.aw-start-delivery-saved-target');
+      expect(alert).not.toBeNull();
+      return alert!;
+    });
+    expect(secondAlert).toHaveTextContent('—');
+  });
+
+  it('announces a scheduled start for an approved saved target', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    mutateAsync.mockResolvedValue({ id: 10000 });
+    const success = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+    server.use(http.get('/api/workitem-approval/overview', () => approvalResponse(true, true)));
+    const { close } = renderApprovalModal(savedTarget);
+    await screen.findByRole('button', { name: '启动已批准交付' });
+    const tomorrow = new Date(Date.now() + 86_400_000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const planned = `${tomorrow.getFullYear()}-${pad(tomorrow.getMonth() + 1)}-${pad(tomorrow.getDate())} 23:59:00`;
+    await userEvent.type(screen.getByPlaceholderText('留空则立即执行'), planned);
+    await userEvent.keyboard('{Enter}');
+    await userEvent.click(screen.getByRole('button', { name: '启动已批准交付' }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ assigneeRef: 77, sdlcId: 9, scheduledStartAt: expect.any(String) }),
+    ));
+    expect(success).toHaveBeenCalledWith('已安排交付，执行时将再次核验批准');
+    expect(close).toHaveBeenCalled();
+    success.mockRestore();
+  });
+
+  it('saves configuration for review when the initial approval read failed', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const saved: unknown[] = [];
+    const info = vi.spyOn(message, 'info').mockImplementation(() => undefined as never);
+    let reads = 0;
+    server.use(...squadHandlers,
+      http.get('/api/workitem-approval/overview', () => {
+        reads += 1;
+        return reads === 1
+          ? new HttpResponse(null, { status: 500 })
+          : approvalResponse(false, true, 'CHIEF_NOT_READY');
+      }),
+      http.put('/api/workitems/:id/execution-config', async ({ request }) => {
+        saved.push(await request.json());
+        return HttpResponse.json({ success: true, code: '0', data: { id: 10000, ...savedTarget } });
+      }),
+    );
+    const { review, close } = renderApprovalModal();
+    expect(await screen.findByText('无法确认当前执行审批状态，请重试')).toBeInTheDocument();
+    await pickSquadAndAgent();
+    await userEvent.click(screen.getByRole('button', { name: /启\s*动\s*交\s*付/ }));
+
+    await waitFor(() => expect(review).toHaveBeenCalledWith(expect.stringContaining('approval-key')));
+    expect(saved).toEqual([{ agentId: 77, squadId: 1 }]);
+    expect(mutateAsync).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    info.mockRestore();
+  });
+
+  it('navigates to the discussion when no in-app review callback is provided', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const info = vi.spyOn(message, 'info').mockImplementation(() => undefined as never);
+    const originalLocation = window.location;
+    const assign = vi.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        href: originalLocation.href, origin: originalLocation.origin, pathname: originalLocation.pathname,
+        search: originalLocation.search, hash: originalLocation.hash, assign,
+      },
+    });
+    try {
+      server.use(...squadHandlers,
+        http.get('/api/workitem-approval/overview', () => approvalResponse(false, true, 'CHIEF_NOT_READY')),
+        http.put('/api/workitems/:id/execution-config', () => HttpResponse.json({
+          success: true, code: '0', data: { id: 10000, ...savedTarget },
+        })),
+      );
+      const close = vi.fn();
+      render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <StartDeliveryModal open workitemId={10000} onClose={close} />
+      </QueryClientProvider>);
+      await pickSquadAndAgent();
+      await userEvent.click(await screen.findByRole('button', { name: '保存配置并前往审批' }));
+
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(expect.stringContaining('approval-key')));
+      expect(mutateAsync).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+      info.mockRestore();
+    }
+  });
+
+  it('keeps a desktop execution from starting when the grant is revoked during the request', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const error = vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
+    mutateAsync.mockRejectedValueOnce(new Error('revoked'));
+    let reads = 0;
+    server.use(http.get('/api/workitem-approval/overview', () => {
+      reads += 1;
+      return reads <= 2 ? approvalResponse(true, true) : approvalResponse(false, true, 'APPROVAL_STALE');
+    }));
+    const { close } = renderApprovalModal(savedTarget);
+    await screen.findByRole('button', { name: '启动已批准交付' });
+    await userEvent.click(screen.getByRole('button', { name: '启动已批准交付' }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    expect(await screen.findByText(/当前执行范围尚未获批/)).toBeInTheDocument();
+    expect(error).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('warns without a sheet error when a mobile execution loses its approval grant', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    const info = vi.spyOn(message, 'info').mockImplementation(() => undefined as never);
+    mutateAsync.mockRejectedValueOnce(new Error('revoked'));
+    let reads = 0;
+    server.use(...squadHandlers,
+      http.get('/api/workitem-approval/overview', () => {
+        reads += 1;
+        return reads <= 3 ? approvalResponse(true, true) : approvalResponse(false, true, 'APPROVAL_STALE');
+      }),
+      http.put('/api/workitems/:id/execution-config', () => HttpResponse.json({
+        success: true, code: '0', data: { id: 10000, ...savedTarget },
+      })),
+    );
+    const { close } = renderMobileApproval();
+    await pickMobileTarget();
+    fireEvent.click(screen.getByRole('button', { name: '启动交付' }));
+    await waitFor(() => expect(info).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: '启动交付' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '启动交付' }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalled());
+    expect(await screen.findByText(/当前执行范围尚未获批/)).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    info.mockRestore();
+  });
+
 });

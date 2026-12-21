@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConfigProvider, Pagination, message } from 'antd';
-import { i18n, normalizeLocale, browserLocale } from './index';
+import { i18n, normalizeLocale, browserLocale, resources } from './index';
 import { LocaleProvider, useLocale } from './LocaleProvider';
 import { LanguageSwitch } from './LanguageSwitch';
 import { formatDateTime, formatNumber } from './format';
@@ -154,4 +154,13 @@ it.each(['zh-CN', 'en-US'])('final widget language icon stays decorative in %s',
   fireEvent.click(button);
   expect(await screen.findByText('English')).toBeInTheDocument();
   expect(screen.getByText('中文')).toBeInTheDocument();
+});
+
+it.each(['zh-CN', 'en-US'] as const)('registers mobile, autopilot and identity namespaces in %s', locale => {
+  expect('mobile' in resources[locale]).toBe(true);
+  expect('autopilot' in resources[locale]).toBe(true);
+  expect('identity' in resources[locale]).toBe(true);
+  expect(i18n.hasResourceBundle(locale, 'mobile')).toBe(true);
+  expect(i18n.hasResourceBundle(locale, 'autopilot')).toBe(true);
+  expect(i18n.hasResourceBundle(locale, 'identity')).toBe(true);
 });

@@ -79,4 +79,31 @@ class RedisManagerLockTest {
         verify(jedis).set("model-catalog:snapshot:qoder", "{\"provider\":\"qoder\"}");
         verify(jedis, never()).expire(anyString(), anyLong());
     }
+
+    @Test
+    void retriesOnlyConnectionAcquisitionBeforeClaim() {
+        JedisPool pool = mock(JedisPool.class);
+        Jedis jedis = mock(Jedis.class);
+        when(pool.getResource()).thenThrow(new redis.clients.jedis.exceptions.JedisConnectionException(
+                new java.net.SocketTimeoutException())).thenReturn(jedis);
+        RedisManager manager = new RedisManager(pool, false);
+        assertTrue(manager.xautoClaim("stream", "group", "consumer", 1000L, 1).isEmpty());
+        verify(pool, times(2)).getResource();
+        verify(jedis).close();
+    }
+
+    @Test
+    void neverReplaysClaimWhenCommandReplyTimesOut() {
+        JedisPool pool = mock(JedisPool.class);
+        Jedis jedis = mock(Jedis.class);
+        when(pool.getResource()).thenReturn(jedis);
+        when(jedis.xautoclaim(anyString(), anyString(), anyString(), anyLong(),
+                any(redis.clients.jedis.StreamEntryID.class), any(redis.clients.jedis.params.XAutoClaimParams.class)))
+                .thenThrow(new redis.clients.jedis.exceptions.JedisConnectionException(
+                        new java.net.SocketTimeoutException()));
+        RedisManager manager = new RedisManager(pool, false);
+        org.junit.jupiter.api.Assertions.assertThrows(redis.clients.jedis.exceptions.JedisConnectionException.class,
+                () -> manager.xautoClaim("stream", "group", "consumer", 1000L, 1));
+        verify(pool).getResource();
+    }
 }

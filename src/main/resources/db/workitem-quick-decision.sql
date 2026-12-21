@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS workitem_quick_decision (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id BIGINT NOT NULL,
+  workitem_id BIGINT NOT NULL,
+  subject_key VARCHAR(100) NOT NULL,
+  revision INT NOT NULL DEFAULT 1,
+  generation_id CHAR(36) NOT NULL,
+  agent_id BIGINT,
+  prompt MEDIUMTEXT NOT NULL,
+  actor_id BIGINT,
+  chosen_action VARCHAR(16),
+  chosen_option INT,
+  instruction TEXT,
+  applied_at DATETIME(3),
+  question TEXT,
+  options_json TEXT,
+  state VARCHAR(16) NOT NULL,
+  next_poll DATETIME(3) NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_quick_decision_subject (tenant_id,workitem_id,subject_key),
+  KEY idx_quick_decision_jobs (state,next_poll)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

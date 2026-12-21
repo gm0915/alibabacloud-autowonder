@@ -5,6 +5,11 @@ import java.util.Date;
 
 @Data
 public class AgentConversationTurnDO {
+    private Long ownerExecutorId;
+    private Long executionEpoch;
+    private Long ownerWorkerGeneration;
+    private Date leaseExpiresAt;
+    private String providerConfigSnapshot;
     private Long id;
     private Long tenantId;
     private Long conversationId;

@@ -2,19 +2,42 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.aliyun.autowonder.squad.SquadDao">
+    <sql id="summaryColumns">
+        id, tenant_id, name, description, owner_id, status, debug_log_enabled,
+        gmt_create, gmt_modified, creator_id, modifier_id, is_deleted, version
+    </sql>
+    <sql id="initialPlan">
+        SELECT initial_plan FROM squad
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND creator_id = #{creatorId}
+          AND is_deleted = 0 AND status = 0
+    </sql>
+    <select id="readInitialPlan" resultType="string">
+        <include refid="initialPlan"/>
+    </select>
+    <select id="lockInitialPlan" resultType="string">
+        <include refid="initialPlan"/> FOR UPDATE
+    </select>
+    <update id="saveInitialPlan">
+        UPDATE squad SET initial_plan = #{plan}
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND is_deleted = 0
+    </update>
+    <update id="closeInitialPlan">
+        UPDATE squad SET initial_plan = NULL
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND initial_plan = 'OPEN'
+    </update>
     <insert id="insert" parameterType="com.aliyun.autowonder.squad.SquadDO"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO squad (tenant_id, name, description, owner_id, status, creator_id, is_deleted, version)
         VALUES (#{tenantId}, #{name}, #{description}, #{ownerId}, 0, #{creatorId}, 0, 0)
     </insert>
     <select id="findById" resultType="com.aliyun.autowonder.squad.SquadDO">
-        SELECT * FROM squad WHERE id = #{id} AND is_deleted = 0 LIMIT 1
+        SELECT <include refid="summaryColumns"/> FROM squad WHERE id = #{id} AND is_deleted = 0 LIMIT 1
     </select>
     <select id="listByTenant" resultType="com.aliyun.autowonder.squad.SquadDO">
-        SELECT * FROM squad WHERE tenant_id = #{tenantId} AND is_deleted = 0 AND status = 0 ORDER BY id
+        SELECT <include refid="summaryColumns"/> FROM squad WHERE tenant_id = #{tenantId} AND is_deleted = 0 AND status = 0 ORDER BY id
     </select>
     <select id="listByIds" resultType="com.aliyun.autowonder.squad.SquadDO">
-        SELECT * FROM squad
+        SELECT <include refid="summaryColumns"/> FROM squad
         WHERE is_deleted = 0 AND id IN
         <!-- An empty collection would render "IN ()", a syntax error; IN (NULL) matches no row. -->
         <choose>
@@ -26,7 +49,7 @@
         ORDER BY id ASC
     </select>
     <select id="list" resultType="com.aliyun.autowonder.squad.SquadDO">
-        SELECT * FROM squad WHERE is_deleted = 0 AND status = 0 ORDER BY id DESC LIMIT #{offset}, #{limit}
+        SELECT <include refid="summaryColumns"/> FROM squad WHERE is_deleted = 0 AND status = 0 ORDER BY id DESC LIMIT #{offset}, #{limit}
     </select>
     <update id="update">
         UPDATE squad SET name = #{name}, description = #{description}, owner_id = #{ownerId},
@@ -52,7 +75,7 @@
         WHERE tenant_id = #{tenantId} AND name = #{name} AND is_deleted = 0
     </select>
     <select id="findByTenantAndName" resultType="com.aliyun.autowonder.squad.SquadDO">
-        SELECT * FROM squad
+        SELECT <include refid="summaryColumns"/> FROM squad
         WHERE tenant_id = #{tenantId} AND name = #{name} AND is_deleted = 0 AND status = 0
         ORDER BY id ASC LIMIT 1
     </select>

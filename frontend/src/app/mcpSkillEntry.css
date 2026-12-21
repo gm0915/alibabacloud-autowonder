@@ -1,0 +1,89 @@
+.aw-mcp-entry-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn {
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 11px;
+  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--aw-primary-weak);
+  color: var(--aw-accent-text);
+  font-weight: 700;
+  font-size: 12.5px;
+  letter-spacing: .01em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background .15s ease, color .15s ease, transform .05s ease;
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn .aw-stroke-icon {
+  color: var(--aw-accent-text);
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn:not(:disabled):hover {
+  background: var(--aw-primary);
+  color: var(--aw-primary-ink);
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn:not(:disabled):hover .aw-stroke-icon {
+  color: var(--aw-primary-ink);
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn:focus-visible {
+  outline: 2px solid var(--aw-accent-text);
+  outline-offset: 2px;
+}
+html .aw-page-header-actions .aw-mcp-entry.ant-btn:active {
+  transform: translateY(1px);
+}
+.aw-mcp-entry-label {
+  line-height: 1;
+}
+html .aw-page-header-actions .aw-mcp-entry.aw-mcp-entry-compact.ant-btn {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  gap: 5px;
+  font-size: 12px;
+}
+
+.aw-mcp-entry-popover .ant-popover-inner {
+  border: 1px solid var(--aw-border);
+  border-radius: 12px;
+  background: var(--aw-panel);
+  box-shadow: var(--aw-shadow-menu);
+}
+.aw-mcp-entry-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: min(280px, calc(100vw - 24px));
+  color: var(--aw-text);
+  font-size: var(--aw-fs-table);
+  line-height: 1.55;
+}
+.aw-mcp-entry-hint-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+html .aw-mcp-entry-hint-close.ant-btn {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  color: var(--aw-text-3);
+}
+html .aw-mcp-entry-hint-close.ant-btn:not(:disabled):hover {
+  background: var(--aw-gray-bg);
+  color: var(--aw-text);
+}
+
+html[data-ui-layout='mobile'] .aw-mcp-entry-hint {
+  max-width: min(244px, calc(100vw - 50px));
+}

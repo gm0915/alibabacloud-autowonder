@@ -26,7 +26,7 @@ export function ArtifactList({ artifacts, loading }: ArtifactListProps) {
   return (
     <Card size="small" title={t('artifacts.title')} styles={{ body: { padding: '8px 12px' } }}>
       {(!artifacts || artifacts.length === 0) ? (
-        <Text type="secondary" style={{ fontSize: 12 }}>
+        <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>
           {t('artifacts.empty')}
         </Text>
       ) : (
@@ -37,8 +37,8 @@ export function ArtifactList({ artifacts, loading }: ArtifactListProps) {
               style={{ display: 'flex', alignItems: 'center', gap: 8 }}
             >
               <span style={{ color: 'var(--aw-muted)', display: 'inline-flex' }}><AwStrokeIcon name="file" /></span>
-              <Text ellipsis style={{ flex: 1, fontSize: 13 }}>{a.name}</Text>
-              <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>{artifactTypeLabel(a.type)}</Text>
+              <Text ellipsis style={{ flex: 1, fontSize: 'var(--aw-fs-body)' }}>{a.name}</Text>
+              <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', flexShrink: 0 }}>{artifactTypeLabel(a.type)}</Text>
             </div>
           ))}
         </Space>

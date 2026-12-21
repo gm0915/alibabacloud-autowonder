@@ -32,13 +32,15 @@ public interface EnvironmentVariableDao {
                        @Param("modifierId") Long modifierId,
                        @Param("version") Integer version);
 
-    int updateWithValue(@Param("tenantId") Long tenantId,
-                        @Param("id") Long id,
-                        @Param("name") String name,
-                        @Param("description") String description,
-                        @Param("credentialRef") String credentialRef,
-                        @Param("modifierId") Long modifierId,
-                        @Param("version") Integer version);
+    int updateValue(@Param("tenantId") Long tenantId,
+                    @Param("id") Long id,
+                    @Param("name") String name,
+                    @Param("description") String description,
+                    @Param("valueType") String valueType,
+                    @Param("credentialRef") String credentialRef,
+                    @Param("plainValue") String plainValue,
+                    @Param("modifierId") Long modifierId,
+                    @Param("version") Integer version);
 
     /** 与元数据更新同一事务内维护预置说明来源键。 */
     int updateDescriptionLabelKey(@Param("tenantId") Long tenantId,

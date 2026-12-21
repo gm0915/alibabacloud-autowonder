@@ -28,7 +28,7 @@ export function ExecutionControlTimeline({ dispatchId, items, compact = false }:
   if (!events.length) return null;
   return <section aria-label={t('executionControl.timeline')} data-testid={`execution-control-timeline-${dispatchId}`}
     className={`execution-control-records ${compact ? 'is-compact' : ''}`}>
-    {compact && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('executionControl.timeline')}</Typography.Text>}
+    {compact && <Typography.Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('executionControl.timeline')}</Typography.Text>}
     <ol style={{ listStyle: 'none', padding: 0, margin: compact ? 0 : '6px 0' }}>
       {events.slice(0, visibleCount).map(item => {
         const reason = reasonText(item);
@@ -42,7 +42,7 @@ export function ExecutionControlTimeline({ dispatchId, items, compact = false }:
             </span>
             {reason && <span className="execution-control-record-line is-reason">{reason}</span>}
           </> : <>
-            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)' }}>
               <time dateTime={item.gmtCreate} title={formatDateTime(item.gmtCreate)}>{formatDateTime(item.gmtCreate, timeOptions)}</time>
             </Typography.Text>
             <div>

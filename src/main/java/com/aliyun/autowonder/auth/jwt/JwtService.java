@@ -28,11 +28,19 @@ public class JwtService {
                 .setSubject(String.valueOf(payload.getUserId()))
                 .claim("uid", payload.getUserId())
                 .setIssuedAt(new Date(now))
+                .claim("iat_ms", now)
                 .setExpiration(new Date(now + properties.getAccessTtlSeconds() * 1000L))
                 .signWith(key);
         if (payload.getCurrentWorkspaceId() != null) {
             builder.claim("workspace", payload.getCurrentWorkspaceId());
         }
+        builder.claim("session_iat_ms", payload.getSessionIssuedAt() == null
+                ? now : payload.getSessionIssuedAt().getTime());
+        if (payload.getSessionId() != null) {
+            builder.claim("sid", payload.getSessionId());
+        }
+        // 可信认证方式随令牌传递：刷新与鉴权按该值执行邮箱规则，不从账号属性推断。
+        builder.claim("am", payload.getAuthMethod().name());
         return builder.compact();
     }
 
@@ -44,16 +52,30 @@ public class JwtService {
                 .getBody();
         TokenPayload p = new TokenPayload();
         p.setJti(claims.getId());
+        p.setSessionId(claims.get("sid", String.class));
+        Number issuedAtMillis = claims.get("iat_ms", Number.class);
+        p.setIssuedAt(issuedAtMillis == null ? claims.getIssuedAt() : new Date(issuedAtMillis.longValue()));
+        Number sessionIssuedAt = claims.get("session_iat_ms", Number.class);
+        if (sessionIssuedAt != null) {
+            p.setSessionIssuedAt(new Date(sessionIssuedAt.longValue()));
+        }
         Number uid = claims.get("uid", Number.class);
         p.setUserId(uid == null ? null : uid.longValue());
         Number workspace = claims.get("workspace", Number.class);
         p.setCurrentWorkspaceId(workspace == null ? null : workspace.longValue());
+        p.setAuthMethod(com.aliyun.autowonder.auth.session.AuthMethod.parse(
+                claims.get("am", String.class)));
         return p;
     }
 
     public String signScoped(long userId, long tenantId, String purpose, long subjectId, long ttlSeconds) {
+        return signScoped(userId, tenantId, purpose, subjectId, ttlSeconds, null);
+    }
+
+    public String signScoped(long userId, long tenantId, String purpose, long subjectId, long ttlSeconds,
+            com.aliyun.autowonder.mcp.McpAccessTokenService.ManagedExecution managed) {
         long now = System.currentTimeMillis();
-        return Jwts.builder()
+        JwtBuilder builder = Jwts.builder()
                 .setSubject(String.valueOf(userId))
                 .claim("uid", userId)
                 .claim("workspace", tenantId)
@@ -61,17 +83,23 @@ public class JwtService {
                 .claim("subjectId", subjectId)
                 .setIssuedAt(new Date(now))
                 .setExpiration(new Date(now + ttlSeconds * 1000L))
-                .signWith(key)
-                .compact();
+                .signWith(key);
+        if (managed != null) {
+            // Encode canonical R1 decimals as strings, independently of JWT numeric actor claims.
+            builder.claim("managedExecution", new com.fasterxml.jackson.databind.ObjectMapper().setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL).convertValue(managed, Map.class));
+        }
+        return builder.compact();
     }
 
     public Map<String, Object> parseScoped(String token) {
         Claims claims = Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody();
-        return Map.of(
+        Map<String, Object> result = new java.util.HashMap<>(Map.of(
                 "uid", claims.get("uid", Number.class).longValue(),
                 "workspace", claims.get("workspace", Number.class).longValue(),
                 "purpose", claims.get("purpose", String.class),
-                "subjectId", claims.get("subjectId", Number.class).longValue());
+                "subjectId", claims.get("subjectId", Number.class).longValue()));
+        if (claims.containsKey("managedExecution")) result.put("managedExecution", claims.get("managedExecution"));
+        return result;
     }
 
     /**
@@ -165,9 +193,11 @@ public class JwtService {
 
     public Map<String, Object> parseUserPurpose(String token) {
         Claims claims = Jwts.parserBuilder().setSigningKey(key).build().parseClaimsJws(token).getBody();
-        return Map.of(
+        Map<String,Object> result=new java.util.HashMap<>(Map.of(
                 "uid", claims.get("uid", Number.class).longValue(),
                 "purpose", claims.get("purpose", String.class),
-                "exp", claims.getExpiration().getTime() / 1000L);
+                "exp", claims.getExpiration().getTime() / 1000L));
+        if(claims.containsKey("managedExecution")) result.put("managedExecution",claims.get("managedExecution"));
+        return result;
     }
 }

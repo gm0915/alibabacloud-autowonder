@@ -23,6 +23,10 @@ public final class DispatchStatus {
         return status != null && TERMINAL.contains(status);
     }
 
+    public static boolean isNonCancelledTerminal(String status) {
+        return isTerminal(status) && !CANCELED.equals(status);
+    }
+
     public static boolean isPauseable(String status) {
         return DISPATCHED.equals(status) || ACKED.equals(status) || RUNNING.equals(status);
     }

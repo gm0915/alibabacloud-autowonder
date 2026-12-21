@@ -32,7 +32,7 @@ export function ScheduledStartControl({ workitemId, assigneeType, scheduledStart
       try {
         await call();
       } catch {
-        // ApiError already surfaced by interceptor
+        // The mutation displays approval refusals and request errors once.
       }
     });
 

@@ -22,12 +22,12 @@ public class SessionRegistry {
         es.markReplacementRecoveryPending();
         ExecutorSession prev = byExecutorId.put(es.getExecutorId(), es);
         if (prev != null && prev != es) {
-            sessionIdToExecutorId.remove(prev.getSession().getId());
+            sessionIdToExecutorId.remove(prev.getSessionId());
             closeReplacedSession(prev);
-            log.info("session replaced executorId={} oldSessionId={}", es.getExecutorId(), prev.getSession().getId());
+            log.info("session replaced executorId={} oldSessionId={}", es.getExecutorId(), prev.getSessionId());
         }
-        sessionIdToExecutorId.put(es.getSession().getId(), es.getExecutorId());
-        log.info("session register executorId={} sessionId={}", es.getExecutorId(), es.getSession().getId());
+        sessionIdToExecutorId.put(es.getSessionId(), es.getExecutorId());
+        log.info("session register executorId={} sessionId={}", es.getExecutorId(), es.getSessionId());
     }
 
     public ExecutorSession findByExecutorId(long executorId) {
@@ -49,7 +49,7 @@ public class SessionRegistry {
             return null;
         }
         ExecutorSession current = byExecutorId.get(exId);
-        if (current != null && sessionId.equals(current.getSession().getId())
+        if (current != null && sessionId.equals(current.getSessionId())
                 && byExecutorId.remove(exId, current)) {
             log.info("session removed executorId={} sessionId={}", exId, sessionId);
             return current;
@@ -65,7 +65,7 @@ public class SessionRegistry {
                     EXECUTOR_REPLACED_REASON));
         } catch (IOException closeError) {
             log.warn("failed to close replaced executor session executorId={} sessionId={}",
-                    replaced.getExecutorId(), replaced.getSession().getId(), closeError);
+                    replaced.getExecutorId(), replaced.getSessionId(), closeError);
         }
     }
 }

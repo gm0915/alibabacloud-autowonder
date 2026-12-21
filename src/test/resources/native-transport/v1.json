@@ -1,0 +1,65 @@
+{
+  "claims": {
+    "schema": "nativeTransportPermit/v1",
+    "purpose": "native-model-transport/v1",
+    "nativeLifetimeRef": {
+      "instanceRef": {
+        "installationId": "installation-test",
+        "runtimeInstanceId": "10",
+        "tenantId": "7",
+        "workspaceId": "7"
+      },
+      "executorId": "20",
+      "workerGeneration": "3",
+      "workerInvocationId": "invocation-test",
+      "workerBootId": "boot-test",
+      "workerProcessBirthId": "worker-birth-test",
+      "nativeLifetimeId": "native-random-test",
+      "provider": {
+        "providerId": "qoder",
+        "accountScopeRef": "account-test",
+        "environmentRef": {
+          "kind": "local",
+          "opaqueId": "environment-test",
+          "capabilities": [
+            "task",
+            "conversation"
+          ]
+        },
+        "adapterContractVersion": "v1"
+      },
+      "launchDigestRef": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "securityDigestRef": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+      "accountDigestRef": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+      "environmentDigestRef": "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+      "nativeProcessBirthId": "native-birth-test",
+      "containmentRef": "containment-test",
+      "physicalReservationRef": "physical-test",
+      "usageConsumerRef": "consumer-test"
+    },
+    "issuedAt": "2026-11-13T00:00:00Z",
+    "expiresAt": "2026-11-13T00:01:30Z"
+  },
+  "canonicalClaims": "{\"expiresAt\":\"2026-11-13T00:01:30Z\",\"issuedAt\":\"2026-11-13T00:00:00Z\",\"nativeLifetimeRef\":{\"accountDigestRef\":\"sha256:3333333333333333333333333333333333333333333333333333333333333333\",\"containmentRef\":\"containment-test\",\"environmentDigestRef\":\"sha256:4444444444444444444444444444444444444444444444444444444444444444\",\"executorId\":\"20\",\"instanceRef\":{\"installationId\":\"installation-test\",\"runtimeInstanceId\":\"10\",\"tenantId\":\"7\",\"workspaceId\":\"7\"},\"launchDigestRef\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"nativeLifetimeId\":\"native-random-test\",\"nativeProcessBirthId\":\"native-birth-test\",\"physicalReservationRef\":\"physical-test\",\"provider\":{\"accountScopeRef\":\"account-test\",\"adapterContractVersion\":\"v1\",\"environmentRef\":{\"capabilities\":[\"task\",\"conversation\"],\"kind\":\"local\",\"opaqueId\":\"environment-test\"},\"providerId\":\"qoder\"},\"securityDigestRef\":\"sha256:2222222222222222222222222222222222222222222222222222222222222222\",\"usageConsumerRef\":\"consumer-test\",\"workerBootId\":\"boot-test\",\"workerGeneration\":\"3\",\"workerInvocationId\":\"invocation-test\",\"workerProcessBirthId\":\"worker-birth-test\"},\"purpose\":\"native-model-transport/v1\",\"schema\":\"nativeTransportPermit/v1\"}",
+  "sealFormat": "awnt1.BASE64URL(canonicalClaims).BASE64URL(HMAC-SHA256(key, ASCII(awnt1.BASE64URL(canonicalClaims))))",
+  "admitFields": [
+    "originalGrant",
+    "reservationRef",
+    "nativeLifetimeRef"
+  ],
+  "renewFields": [
+    "nativeLifetimeRef",
+    "identitySeal"
+  ],
+  "responseFields": [
+    "schema",
+    "purpose",
+    "nativeLifetimeRef",
+    "identitySeal",
+    "issuedAt",
+    "expiresAt",
+    "serverTime"
+  ],
+  "testKeyHex": "0000000000000000000000000000000000000000000000000000000000000000",
+  "identitySeal": "awnt1.eyJleHBpcmVzQXQiOiIyMDI2LTExLTEzVDAwOjAxOjMwWiIsImlzc3VlZEF0IjoiMjAyNi0xMS0xM1QwMDowMDowMFoiLCJuYXRpdmVMaWZldGltZVJlZiI6eyJhY2NvdW50RGlnZXN0UmVmIjoic2hhMjU2OjMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMiLCJjb250YWlubWVudFJlZiI6ImNvbnRhaW5tZW50LXRlc3QiLCJlbnZpcm9ubWVudERpZ2VzdFJlZiI6InNoYTI1Njo0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0NDQ0IiwiZXhlY3V0b3JJZCI6IjIwIiwiaW5zdGFuY2VSZWYiOnsiaW5zdGFsbGF0aW9uSWQiOiJpbnN0YWxsYXRpb24tdGVzdCIsInJ1bnRpbWVJbnN0YW5jZUlkIjoiMTAiLCJ0ZW5hbnRJZCI6IjciLCJ3b3Jrc3BhY2VJZCI6IjcifSwibGF1bmNoRGlnZXN0UmVmIjoic2hhMjU2OjExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTEiLCJuYXRpdmVMaWZldGltZUlkIjoibmF0aXZlLXJhbmRvbS10ZXN0IiwibmF0aXZlUHJvY2Vzc0JpcnRoSWQiOiJuYXRpdmUtYmlydGgtdGVzdCIsInBoeXNpY2FsUmVzZXJ2YXRpb25SZWYiOiJwaHlzaWNhbC10ZXN0IiwicHJvdmlkZXIiOnsiYWNjb3VudFNjb3BlUmVmIjoiYWNjb3VudC10ZXN0IiwiYWRhcHRlckNvbnRyYWN0VmVyc2lvbiI6InYxIiwiZW52aXJvbm1lbnRSZWYiOnsiY2FwYWJpbGl0aWVzIjpbInRhc2siLCJjb252ZXJzYXRpb24iXSwia2luZCI6ImxvY2FsIiwib3BhcXVlSWQiOiJlbnZpcm9ubWVudC10ZXN0In0sInByb3ZpZGVySWQiOiJxb2RlciJ9LCJzZWN1cml0eURpZ2VzdFJlZiI6InNoYTI1NjoyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyIiwidXNhZ2VDb25zdW1lclJlZiI6ImNvbnN1bWVyLXRlc3QiLCJ3b3JrZXJCb290SWQiOiJib290LXRlc3QiLCJ3b3JrZXJHZW5lcmF0aW9uIjoiMyIsIndvcmtlckludm9jYXRpb25JZCI6Imludm9jYXRpb24tdGVzdCIsIndvcmtlclByb2Nlc3NCaXJ0aElkIjoid29ya2VyLWJpcnRoLXRlc3QifSwicHVycG9zZSI6Im5hdGl2ZS1tb2RlbC10cmFuc3BvcnQvdjEiLCJzY2hlbWEiOiJuYXRpdmVUcmFuc3BvcnRQZXJtaXQvdjEifQ.OGHQXoCNtEdgf3-xmqHsBq_f3Mr7igWAz2j_QjVSmas"
+}

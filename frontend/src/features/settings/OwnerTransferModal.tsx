@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Alert, Modal, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Modal } from 'antd';
 import type { MemberVO } from './api';
 
 interface OwnerTransferModalProps {

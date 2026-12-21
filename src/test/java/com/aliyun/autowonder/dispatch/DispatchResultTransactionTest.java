@@ -76,6 +76,20 @@ class DispatchResultTransactionTest {
         assertEquals("SUCCEEDED",jdbc.queryForObject("SELECT status FROM dispatch WHERE id=55",String.class));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM qa",Integer.class));
         assertEquals(1,jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_result_decision",Integer.class));
+        // Approval on a new downstream delivery is checked independently of the supported
+        // Legacy/V2 result receipt transaction: refusal must not undo the accepted old result.
+        var approvalGuard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        when(approvalGuard.authorizePackagedDispatch(100L, 200L, 56L, null)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(false, "APPROVAL_MISSING"));
+        var admission = new DispatchAdmissionService(dao, mock(com.aliyun.autowonder.agent.AgentDao.class),
+                mock(com.aliyun.autowonder.sdlc.SdlcDao.class));
+        admission.setApprovalGuard(approvalGuard);
+        DispatchDO child = new DispatchDO(); child.setId(56L); child.setTenantId(100L);
+        child.setWorkitemId(200L); child.setSourceType(ExecutionSourceType.WORKITEM.name());
+        child.setStatus(DispatchStatus.PACKAGING); child.setVersion(0);
+        assertEquals(DispatchAdmissionService.Outcome.REJECTED, admission.admit(child, 8L, 1L, "package").outcome());
+        assertEquals("SUCCEEDED", jdbc.queryForObject("SELECT status FROM dispatch WHERE id=55", String.class));
+        assertEquals("ACCEPTED", jdbc.queryForObject("SELECT disposition FROM dispatch_result_decision", String.class));
         reset(checkpoints,dispatches,handoffs);
         assertEquals(JSON.parseObject(accepted.toJSONString()),coordinator.handle(100,1,input).ack());
         if (legacy) {
@@ -108,18 +122,19 @@ class DispatchResultTransactionTest {
     @Test void failoverBudgetCountsOnlyCommittedUniqueDecisions() {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
         var jdbc=new JdbcTemplate(ds);
-        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32))");
+        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32),"
+                + "resume_from_dispatch_id BIGINT,creator_id BIGINT,idempotency_key VARCHAR(128))");
         jdbc.execute("CREATE TABLE workitem(id BIGINT PRIMARY KEY,tenant_id BIGINT)");
         jdbc.execute("CREATE TABLE workitem_execution_control(tenant_id BIGINT,workitem_id BIGINT,closed INT DEFAULT 0,PRIMARY KEY(tenant_id,workitem_id))");
         jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),executor_id BIGINT,"
                 + "payload_sha256 VARCHAR(64),checkpoint_seq BIGINT,checkpoint_sha256 VARCHAR(80),failure_category VARCHAR(128),"
                 + "disposition VARCHAR(16) NOT NULL,reason_code VARCHAR(64),ack_json VARCHAR(8000),handoff_json VARCHAR(8000),PRIMARY KEY(tenant_id,dispatch_id,result_id))");
-        jdbc.update("INSERT INTO dispatch VALUES(55,100,'RUNNING')");jdbc.update("INSERT INTO workitem VALUES(200,100)");
+        jdbc.update("INSERT INTO dispatch(id,tenant_id,status) VALUES(55,100,'RUNNING')");jdbc.update("INSERT INTO workitem VALUES(200,100)");
         var store=spy(new DispatchResultStore(jdbc,new DataSourceTransactionManager(ds)));doNothing().when(store).requireReady();
         var dao=mock(DispatchDao.class);DispatchDO row=new DispatchDO();row.setId(55L);row.setTenantId(100L);
         row.setWorkitemId(200L);row.setExecutorId(1L);row.setStatus("RUNNING");when(dao.findById(55L)).thenReturn(row);
         var dispatches=mock(DispatchService.class);
-        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0)).thenAnswer(call->{
+        when(dispatches.onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0,0L)).thenAnswer(call->{
             jdbc.update("UPDATE dispatch SET status='PENDING' WHERE id=55");return true;
         });
         var guidance=mock(GuidanceService.class);
@@ -136,8 +151,58 @@ class DispatchResultTransactionTest {
         assertEquals(1,store.countSessionRecoveryDecisions(100,55));
         assertEquals("ACCEPTED",coordinator.handle(100,1,input).ack().getString("disposition"));
         assertEquals(1,store.countSessionRecoveryDecisions(100,55));
-        verify(dispatches,times(2)).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0);
-        verify(dispatches,never()).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1);
+        verify(dispatches,times(2)).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,0,0L);
+        verify(dispatches,never()).onExecutorUnavailableResult(100,1,55,"runtime_recovery",null,1,0L);
+    }
+
+    @Test void providerFailoverCountsOnlyCommittedProviderDecisions() {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        var jdbc=new JdbcTemplate(ds);
+        jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),"
+                + "executor_id BIGINT,payload_sha256 VARCHAR(64),checkpoint_seq BIGINT,checkpoint_sha256 VARCHAR(80),"
+                + "failure_category VARCHAR(128),disposition VARCHAR(16) NOT NULL,reason_code VARCHAR(64),"
+                + "ack_json VARCHAR(8000),handoff_json VARCHAR(8000),PRIMARY KEY(tenant_id,dispatch_id,result_id))");
+        var store=new DispatchResultStore(jdbc,new DataSourceTransactionManager(ds));
+        assertEquals(0,store.countProviderFailoverDecisions(100,55));
+        jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,disposition,failure_category)"
+                + " VALUES(100,55,'r1','ACCEPTED','agent_error.provider_server_error')");
+        jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,disposition,failure_category)"
+                + " VALUES(100,55,'r2','ACCEPTED','agent_error.provider_quota_limit')");
+        jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,disposition,failure_category)"
+                + " VALUES(100,55,'r3','REJECTED','agent_error.provider_server_error')");
+        jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,disposition,failure_category)"
+                + " VALUES(100,55,'r4','ACCEPTED','runtime_recovery')");
+        jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,disposition,failure_category)"
+                + " VALUES(100,55,'r5','ACCEPTED','agent_error.unknown')");
+        assertEquals(2,store.countProviderFailoverDecisions(100,55));
+    }
+
+    @Test void sessionRecoveryBudgetFollowsAutomaticInventoryRecoveryChain() {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        var jdbc=new JdbcTemplate(ds);
+        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32),"
+                + "resume_from_dispatch_id BIGINT,creator_id BIGINT,idempotency_key VARCHAR(128))");
+        jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),"
+                + "executor_id BIGINT,payload_sha256 VARCHAR(64),checkpoint_seq BIGINT,checkpoint_sha256 VARCHAR(80),"
+                + "failure_category VARCHAR(128),disposition VARCHAR(16) NOT NULL,reason_code VARCHAR(64),"
+                + "ack_json VARCHAR(8000),handoff_json VARCHAR(8000),PRIMARY KEY(tenant_id,dispatch_id,result_id))");
+        // 55 -> 56 -> 57 are automatic inventory-recovery links; 58 is a user's manual continue.
+        jdbc.update("INSERT INTO dispatch VALUES(55,100,'FAILED',NULL,1,'initial')");
+        jdbc.update("INSERT INTO dispatch VALUES(56,100,'RUNNING',55,0,'continue:55')");
+        jdbc.update("INSERT INTO dispatch VALUES(57,100,'RUNNING',56,0,'continue:56')");
+        jdbc.update("INSERT INTO dispatch VALUES(58,100,'RUNNING',57,1,'continue:57')");
+        jdbc.update("INSERT INTO dispatch VALUES(59,100,'RUNNING',59,0,'continue:59')");
+        jdbc.update("INSERT INTO dispatch_result_decision VALUES(100,55,'r-55',1,'h',NULL,NULL,"
+                + "'runtime_recovery','ACCEPTED','ACCEPTED','{}',NULL)");
+        var store=spy(new DispatchResultStore(jdbc,new DataSourceTransactionManager(ds)));
+        doNothing().when(store).requireReady();
+        assertEquals(1,store.countSessionRecoveryDecisions(100,55));
+        assertEquals(1,store.countSessionRecoveryDecisions(100,56));
+        assertEquals(1,store.countSessionRecoveryDecisions(100,57));
+        // A manual continue does not inherit the automatic chain's spent budget.
+        assertEquals(0,store.countSessionRecoveryDecisions(100,58));
+        // A self-referencing link must terminate instead of walking forever.
+        assertEquals(0,store.countSessionRecoveryDecisions(100,59));
     }
 
     @Test void deferredSchedulingRunsOnlyAfterCommitAndScopeIsClearedOnRollback() {

@@ -938,6 +938,13 @@ class SquadCopyServiceTest {
         variable41.setName("API_TOKEN");
         variable41.setCredentialRef("kc:env-41");
         when(environmentVariableDao.findActiveById(SOURCE, 41L)).thenReturn(variable41);
+        EnvironmentVariableDO variable42 = new EnvironmentVariableDO();
+        variable42.setId(42L);
+        variable42.setName("PUBLIC_URL");
+        variable42.setCredentialRef("");
+        variable42.setValueType("PLAIN");
+        variable42.setPlainValue("https://example.test");
+        when(environmentVariableDao.findActiveById(SOURCE, 42L)).thenReturn(variable42);
         SdlcDO sdlc21 = new SdlcDO();
         sdlc21.setId(21L);
         sdlc21.setName("标准流程");
@@ -965,7 +972,29 @@ class SquadCopyServiceTest {
         executor21.setName("执行器A");
         executor21.setClientKind("QODER_CLI");
         executor21.setLaunchConfig("{\"model\":\"qmodel\"}");
-        when(executorDao.listByAgent(SOURCE, 9L)).thenReturn(List.of(executor21));
+        // Managed bindings belong to one runtime instance and must be recreated there, never copied.
+        ExecutorDO cloudBinding = new ExecutorDO();
+        cloudBinding.setId(22L);
+        cloudBinding.setAgentId(9L);
+        cloudBinding.setName("云执行器");
+        cloudBinding.setClientKind("QODER_CLOUD_AGENT");
+        cloudBinding.setManagementMode("managed");
+        cloudBinding.setProviderId("qca");
+        cloudBinding.setLaunchConfig("{\"model\":\"auto\"}");
+        ExecutorDO localBinding = new ExecutorDO();
+        localBinding.setId(23L);
+        localBinding.setAgentId(9L);
+        localBinding.setName("托管本机执行器");
+        localBinding.setClientKind("QODER_CLI");
+        localBinding.setManagementMode("managed");
+        localBinding.setProviderId("qoder");
+        ExecutorDO explicitLegacy = new ExecutorDO();
+        explicitLegacy.setId(24L);
+        explicitLegacy.setAgentId(9L);
+        explicitLegacy.setName("执行器B");
+        explicitLegacy.setClientKind("QODER_CN_CLI");
+        explicitLegacy.setManagementMode("legacy");
+        when(executorDao.listByAgent(SOURCE, 9L)).thenReturn(List.of(executor21, cloudBinding, localBinding, explicitLegacy));
         when(executorDao.listByAgent(SOURCE, 12L)).thenReturn(List.of());
         stubValidTargetCalls();
 
@@ -991,17 +1020,26 @@ class SquadCopyServiceTest {
         assertEquals(1, snapshot.capabilities().size());
         assertEquals(31L, snapshot.capabilities().get(0).skillId());
         assertEquals("md5-a", snapshot.capabilities().get(0).packageMd5());
-        assertEquals(1, snapshot.envVars().size());
+        assertEquals(2, snapshot.envVars().size());
         assertEquals(41L, snapshot.envVars().get(0).envVarId());
         assertEquals("kc:env-41", snapshot.envVars().get(0).credentialRef());
+        assertEquals("SECRET", snapshot.envVars().get(0).valueType());
+        assertNull(snapshot.envVars().get(0).plainValue());
+        assertEquals(42L, snapshot.envVars().get(1).envVarId());
+        assertEquals("PLAIN", snapshot.envVars().get(1).valueType());
+        assertEquals("https://example.test", snapshot.envVars().get(1).plainValue());
         assertEquals(1, snapshot.sdlcs().size());
         assertEquals(501L, snapshot.sdlcs().get(0).entryStepId());
         assertTrue(snapshot.sdlcs().get(0).stageTimingEnabled());
         assertEquals(1, snapshot.sdlcs().get(0).steps().size());
         assertEquals("ANALYZE", snapshot.sdlcs().get(0).steps().get(0).code());
-        assertEquals(1, snapshot.executors().size());
+        assertEquals(List.of(21L, 23L, 24L), snapshot.executors().stream()
+                .map(CopySourceSnapshot.ExecutorSnapshot::executorId).toList());
         assertEquals("QODER_CLI", snapshot.executors().get(0).clientKind());
-        assertEquals(List.of("skill#32", "plugin#插件B", "environment_variable#42", "sdlc#22"),
+        assertEquals("{\"model\":\"qmodel\"}", snapshot.executors().get(0).launchConfig());
+        assertEquals("QODER_CLI", snapshot.executors().get(1).clientKind());
+        assertEquals("QODER_CN_CLI", snapshot.executors().get(2).clientKind());
+        assertEquals(List.of("skill#32", "plugin#插件B", "sdlc#22"),
                 snapshot.missingDependencies());
     }
 

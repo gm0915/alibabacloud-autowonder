@@ -128,6 +128,59 @@ describe('PlatformAdminPanel', () => {
     );
   });
 
+  it('uses enterprise identity display fields in the roster while removing by the platform user id', async () => {
+    const enterprise = { ...BOB, username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    server.use(http.get('/api/platform/admins', () => roster([ALICE, enterprise])));
+    const remove = vi.spyOn(adminApi, 'removePlatformAdmin').mockResolvedValue(list([ALICE]));
+    renderPanel();
+    const row = await rowOf('陶飞');
+    expect(within(row).getByText('taofei')).toBeInTheDocument();
+    expect(within(row).getByText('taofei@example.test')).toBeInTheDocument();
+    expect(within(row).queryByText('dir_uuid')).not.toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: '移除' }));
+    await userEvent.click(await screen.findByRole('button', { name: '确定移除' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledOnce());
+    expect(remove.mock.calls[0][0]).toBe(10001);
+  });
+
+  it('uses enterprise identity display fields for administrator candidates without changing the submitted id', async () => {
+    const candidate = { ...CAROL, username: 'dir_uuid', nickname: '陶飞', email: null,
+      displayUsername: 'taofei', displayEmail: 'taofei@example.test', enterpriseIdentity: true };
+    const search = vi.spyOn(adminApi, 'searchPlatformAdminCandidates').mockResolvedValue([candidate]);
+    const add = vi.spyOn(adminApi, 'addPlatformAdmin').mockResolvedValue(list([ALICE, BOB, candidate]));
+    renderPanel();
+    const picker = await openPicker();
+    await userEvent.type(picker, 'taofei');
+    await waitFor(() => expect(search).toHaveBeenCalledWith('taofei'));
+    await userEvent.click(await screen.findByText('taofei (taofei@example.test)', { selector: '.ant-select-item-option-content' }));
+    await userEvent.click(screen.getByRole('button', { name: '添加 1 人' }));
+    await waitFor(() => expect(add).toHaveBeenCalledWith(10002));
+  });
+
+  it('keeps an explicitly absent enterprise identity display email empty in the roster and candidates', async () => {
+    const enterprise = { ...BOB, username: 'dir_uuid', nickname: '陶飞', email: 'recovery@example.test',
+      displayUsername: 'taofei', displayEmail: null, enterpriseIdentity: true };
+    server.use(http.get('/api/platform/admins', () => roster([ALICE, enterprise])));
+    vi.spyOn(adminApi, 'searchPlatformAdminCandidates').mockResolvedValue([{ ...enterprise, userId: 10002 }]);
+    renderPanel();
+    const row = await rowOf('陶飞');
+    expect(within(row).getByText('-')).toBeInTheDocument();
+    expect(within(row).queryByText('recovery@example.test')).not.toBeInTheDocument();
+    await userEvent.click(await openPicker());
+    expect(await screen.findByText('taofei', { selector: '.ant-select-item-option-content' })).toBeInTheDocument();
+    expect(screen.queryByText('taofei (recovery@example.test)')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the platform account when the enterprise identity display username is null', async () => {
+    server.use(http.get('/api/platform/admins', () => roster([ALICE, { ...BOB,
+      username: 'dir_uuid', nickname: '陶飞', displayUsername: null, displayEmail: undefined }] )));
+    renderPanel();
+    const row = await rowOf('陶飞');
+    expect(within(row).getByText('dir_uuid')).toBeInTheDocument();
+    expect(within(row).getByText('bob@example.com')).toBeInTheDocument();
+  });
+
   it('shows administrator identity details in dedicated columns', async () => {
     const { container } = renderPanel();
 
@@ -143,9 +196,8 @@ describe('PlatformAdminPanel', () => {
     ))).toEqual(['24%', '20%', '32%', '12%', '12%']);
 
     const aliceRow = await rowOf('爱丽丝');
-    expect(Array.from(aliceRow.children).every((cell) => (
-      (cell as HTMLElement).style.textAlign === ''
-    ))).toBe(true);
+    expect(Array.from(aliceRow.children, (cell) => (cell as HTMLElement).style.textAlign))
+      .toEqual(['', '', '', 'center', 'center']);
     expect(within(aliceRow).getByText('alice')).toBeInTheDocument();
     expect(within(aliceRow).getByText('alice@example.com')).toBeInTheDocument();
     expect(within(aliceRow).getByText('正常')).toBeInTheDocument();

@@ -32,6 +32,8 @@ public class MemoryImportService {
 
     private final MemoryImportDao imports;
     private final MemoryStoreBootstrapService stores;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedMemoryContinuationService managedContinuations;
 
     public MemoryImportService(MemoryImportDao imports, MemoryStoreBootstrapService stores) {
         this.imports = imports;
@@ -41,6 +43,7 @@ public class MemoryImportService {
     @Transactional
     public MemoryImportDecisionVO negotiate(DispatchMcpTokenService.DispatchPrincipal principal,
                                              MemoryImportManifestRequest request) {
+        if(managedContinuations!=null) managedContinuations.action(principal);
         requireManifest(request);
         long tenantId = principal.workspaceId();
         long agentId = principal.agentId();
@@ -101,12 +104,14 @@ public class MemoryImportService {
         MemoryImportSnapshotDO snapshot = imports.findSnapshotByHash(tenantId, source.getId(),
                 request.sanitizedContentSha256());
         if (snapshot == null) throw new IllegalArgumentException("memory import snapshot not found");
+        var managed = managedContinuations==null ? null : managedContinuations.prepareImport(principal,snapshot.getId());
         Instant now = Instant.now();
         String leaseId = UUID.randomUUID().toString();
         if (imports.claimSnapshot(tenantId, snapshot.getId(), leaseId, Date.from(now),
                 Date.from(now.plusSeconds(600))) != 1) {
             return MemoryImportClaimVO.unavailable(source.getId(), request.sanitizedContentSha256());
         }
+        if(managedContinuations!=null) managedContinuations.importClaimed(principal,snapshot.getId(),leaseId,managed);
         String previous = null;
         List<MemoryImportSnapshotDO> latest = imports.listLatestSnapshots(tenantId, source.getId());
         if (latest != null) {
@@ -124,6 +129,7 @@ public class MemoryImportService {
     @Transactional
     public boolean renew(DispatchMcpTokenService.DispatchPrincipal principal, MemoryImportClaimRequest request) {
         MemoryImportSnapshotDO snapshot = requiredClaimedSnapshot(principal, request);
+        if(managedContinuations!=null) managedContinuations.imported(principal,snapshot.getId(),request.leaseId(),false);
         Instant now = Instant.now();
         return imports.renewSnapshot(principal.workspaceId(), snapshot.getId(), request.leaseId(),
                 Date.from(now), Date.from(now.plusSeconds(600))) == 1;
@@ -140,12 +146,15 @@ public class MemoryImportService {
                 request.sanitizedContentSha256());
         if (snapshot == null) throw new IllegalArgumentException("memory import snapshot not found");
         requireLeaseId(request.leaseId());
-        imports.releaseSnapshot(principal.workspaceId(), snapshot.getId(), request.leaseId());
+        if(managedContinuations!=null) managedContinuations.imported(principal,snapshot.getId(),request.leaseId(),false);
+        int released=imports.releaseSnapshot(principal.workspaceId(), snapshot.getId(), request.leaseId());
+        if(released==1 && managedContinuations!=null) managedContinuations.imported(principal,snapshot.getId(),request.leaseId(),true);
     }
 
     @Transactional
     public void upload(DispatchMcpTokenService.DispatchPrincipal principal,
                        MemoryImportSnapshotRequest request) {
+        if(managedContinuations!=null) managedContinuations.action(principal);
         if (request == null || request.sourceId() <= 0 || request.sanitizedContent() == null
                 || request.byteSize() < 0 || request.byteSize() > MAX_BYTES || request.redactionCount() < 0) {
             throw new IllegalArgumentException("valid sanitized import snapshot is required");
@@ -191,9 +200,11 @@ public class MemoryImportService {
                 tenantId, source.getId(), request.sanitizedContentSha256());
         if (snapshot == null) throw new IllegalArgumentException("memory import snapshot not found");
         requireLeaseId(request.leaseId());
+        if(managedContinuations!=null) managedContinuations.imported(principal,snapshot.getId(),request.leaseId(),false);
         if (imports.completeSnapshot(tenantId, snapshot.getId(), request.leaseId(), new Date()) != 1) {
             throw new IllegalArgumentException("memory import lease is stale");
         }
+        if(managedContinuations!=null) managedContinuations.imported(principal,snapshot.getId(),request.leaseId(),true);
         imports.markSourceImported(tenantId, source.getId(), request.sanitizedContentSha256());
         MemoryImportReceiptDO receipt = new MemoryImportReceiptDO();
         receipt.setTenantId(tenantId);

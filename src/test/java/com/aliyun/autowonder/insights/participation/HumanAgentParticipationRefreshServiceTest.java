@@ -308,7 +308,7 @@ class HumanAgentParticipationRefreshServiceTest {
         HumanAgentParticipationRefreshService service =
                 new HumanAgentParticipationRefreshService(dao, store, redis, props);
 
-        String snapshotJson = "{\"schemaVersion\":3,\"caliber\":\"COMPLETION_FIRST_DONE\",\"generatedAt\":\"2026-08-05T03:00:00Z\",\"dataThrough\":\"2026-08-04\",\"items\":[]}";
+        String snapshotJson = "{\"schemaVersion\":4,\"caliber\":\"COMPLETION_FIRST_DONE\",\"generatedAt\":\"2026-08-05T03:00:00Z\",\"dataThrough\":\"2026-08-04\",\"items\":[]}";
         when(redis.getString(anyString())).thenReturn(null).thenReturn(snapshotJson);
         when(redis.exists(anyString())).thenReturn(true);
 
@@ -330,8 +330,10 @@ class HumanAgentParticipationRefreshServiceTest {
         when(dao.listParticipationLifecycleEventsByWorkitemIds(eq(10002L), eq(java.util.List.of(9L)), any()))
                 .thenAnswer(call -> {
                     java.time.Instant done = call.<java.util.Date>getArgument(2).toInstant();
+                    HumanAgentParticipationRawEventRow assign = eventRow(9L, "ASSIGN", done.minusSeconds(3000), false);
+                    assign.setDetailJson("{\"toType\":\"AGENT\"}");
                     return java.util.Arrays.asList(eventRow(9L, "CREATE", done.minusSeconds(3600), false),
-                            eventRow(9L, "STATUS_CHANGE", done, true));
+                            assign, eventRow(9L, "STATUS_CHANGE", done, true));
                 });
         when(dao.listParticipationDispatchStarts(eq(10002L), eq(java.util.List.of(9L)), any()))
                 .thenAnswer(call -> java.util.List.of(dispatchRow(9L,
@@ -341,7 +343,10 @@ class HumanAgentParticipationRefreshServiceTest {
 
         assertEquals(1, facts.size());
         assertEquals(9L, facts.get(0).workitemId());
-        assertEquals(3600, facts.get(0).totalDurationSeconds());
+        // 初始待分配 600s 不计入；Agent 区间自然计入 3000s。
+        assertEquals(3000, facts.get(0).totalDurationSeconds());
+        assertEquals(3000, facts.get(0).agentDurationSeconds());
+        assertEquals(600, facts.get(0).excludedSeconds());
         assertTrue(facts.get(0).agentParticipated());
         org.mockito.ArgumentCaptor<java.util.Date> start = org.mockito.ArgumentCaptor.forClass(java.util.Date.class);
         org.mockito.ArgumentCaptor<java.util.Date> end = org.mockito.ArgumentCaptor.forClass(java.util.Date.class);
@@ -361,10 +366,11 @@ class HumanAgentParticipationRefreshServiceTest {
         HumanAgentParticipationSnapshotStore store = new HumanAgentParticipationSnapshotStore(redis, props);
         HumanAgentParticipationRefreshService service =
                 new HumanAgentParticipationRefreshService(dao, store, redis, props);
-        String tailJson = "{\"schemaVersion\":3,\"caliber\":\"COMPLETION_FIRST_DONE\","
+        String tailJson = "{\"schemaVersion\":4,\"caliber\":\"COMPLETION_FIRST_DONE\","
                 + "\"generatedAt\":\"2026-10-22T02:00:00Z\",\"dataThrough\":\"2026-10-22\",\"items\":["
                 + "{\"workitemId\":5,\"title\":\"T\",\"completedAt\":\"2026-10-22T01:00:00Z\","
                 + "\"totalDurationSeconds\":60,\"humanDurationSeconds\":60,\"agentDurationSeconds\":0,"
+                + "\"excludedSeconds\":0,"
                 + "\"createdAt\":\"2026-10-22T00:59:00Z\",\"agentParticipated\":false,"
                 + "\"inferredAssignment\":false,\"chainQuality\":\"OK\"}]}";
         when(redis.getString(HumanAgentParticipationSnapshotStore.TAIL_KEY_PREFIX + 10002)).thenReturn(tailJson);
@@ -536,15 +542,56 @@ class HumanAgentParticipationRefreshServiceTest {
         assertEquals("MISSING_CREATE", parsed.items().get(1).exclusionReason());
         assertEquals("MISSING_CREATE", parsed.items().get(1).chainQuality());
         assertTrue(store.parse("{\"schemaVersion\":1,\"items\":[]}").isEmpty());
-        var legacy = store.parse("{\"schemaVersion\":2,\"generatedAt\":\"2026-08-05T03:00:00Z\","
+        assertTrue(store.parse("{\"schemaVersion\":2,\"generatedAt\":\"2026-08-05T03:00:00Z\","
+                + "\"dataThrough\":\"2026-08-04\",\"items\":[]}").isEmpty(),
+                "v2 快照口径不同，必须重建");
+        assertTrue(store.parse("{\"schemaVersion\":3,\"generatedAt\":\"2026-08-05T03:00:00Z\","
+                + "\"dataThrough\":\"2026-08-04\",\"items\":[]}").isEmpty(),
+                "v3 快照口径不同，必须重建");
+        assertTrue(store.parse("{\"schemaVersion\":4,\"generatedAt\":\"2026-08-05T03:00:00Z\","
                 + "\"dataThrough\":\"2026-08-04\",\"items\":[{\"workitemId\":7,\"title\":\"T\","
                 + "\"completedAt\":\"2026-09-01T00:00:00Z\",\"totalDurationSeconds\":10,"
-                + "\"humanDurationSeconds\":4,\"agentDurationSeconds\":6,\"createdAt\":\"2026-08-31T23:59:50Z\","
-                + "\"agentParticipated\":true,\"inferredAssignment\":false,\"executionSeconds\":3,"
-                + "\"executionStatus\":\"COMPLETE\"}]}").orElseThrow();
-        assertEquals("COMPLETION_FIRST_DONE", legacy.caliber());
-        assertEquals(7L, legacy.items().get(0).workitemId());
-        assertEquals(10, legacy.items().get(0).totalDurationSeconds());
+                + "\"humanDurationSeconds\":4,\"agentDurationSeconds\":6,\"createdAt\":\"2026-08-31T23:59:50Z\"}]}")
+                .isEmpty(), "v4 快照缺少 excludedSeconds 视为非法");
+        assertEquals(0, complete.excludedSeconds());
+    }
+
+    @Test
+    void snapshotRoundTripsExcludedSecondsAndRejectsOlderVersions() {
+        RedisManager redis = mock(RedisManager.class);
+        var store = new HumanAgentParticipationSnapshotStore(redis, new HumanAgentParticipationProperties());
+        java.time.Instant done = java.time.Instant.parse("2026-08-01T02:00:00Z");
+        var fact = new HumanAgentParticipationFact(1L, "A", done, 60, 30, 30, 600);
+        store.write(1L, java.util.List.of(fact), "2026-08-01", done);
+        var json = org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(redis).setWithExpire(eq(HumanAgentParticipationSnapshotStore.KEY_PREFIX + 1), json.capture(), anyLong());
+        assertTrue(json.getValue().contains("\"schemaVersion\":4"));
+        assertTrue(json.getValue().contains("\"excludedSeconds\":600"));
+        var parsed = store.parse(json.getValue()).orElseThrow();
+        assertEquals(600, parsed.items().get(0).excludedSeconds());
+        assertEquals(30, parsed.items().get(0).humanDurationSeconds());
+        assertEquals(30, parsed.items().get(0).agentDurationSeconds());
+    }
+
+    @Test
+    void invalidateTenantDeletesSnapshotAndTailAndTriggersRebuild() {
+        InsightsDao dao = mock(InsightsDao.class);
+        RedisManager redis = mock(RedisManager.class);
+        HumanAgentParticipationProperties props = new HumanAgentParticipationProperties();
+        HumanAgentParticipationSnapshotStore store = new HumanAgentParticipationSnapshotStore(redis, props);
+        HumanAgentParticipationRefreshService service =
+                new HumanAgentParticipationRefreshService(dao, store, redis, props);
+        when(redis.tryAcquireLock(anyString(), anyString(), anyLong())).thenReturn(true);
+        when(dao.listParticipationLifecycleEvents(anyLong(), any(), anyInt(), anyInt()))
+                .thenReturn(Collections.emptyList());
+
+        service.invalidateTenant(10002L);
+
+        verify(redis).del(HumanAgentParticipationSnapshotStore.KEY_PREFIX + 10002L);
+        verify(redis, atLeastOnce()).del(HumanAgentParticipationSnapshotStore.TAIL_KEY_PREFIX + 10002L);
+        verify(redis).tryAcquireLock(eq("autowonder:insights:human-agent:refresh-lock:10002"),
+                anyString(), eq(3600000L));
+        service.destroy();
     }
 
     @Test
@@ -591,9 +638,54 @@ class HumanAgentParticipationRefreshServiceTest {
                 + "\"totalDurationSeconds\":10,\"humanDurationSeconds\":4,\"agentDurationSeconds\":6,"
                 + "\"createdAt\":\"2026-08-01T01:59:50Z\",\"agentParticipated\":true,"
                 + "\"inferredAssignment\":false,\"exclusionReason\":null,\"chainQuality\":\"OK\"}]}";
-        var legacyParsed = store.parse(legacy).orElseThrow();
-        assertEquals(7L, legacyParsed.items().get(0).workitemId());
-        assertNull(legacyParsed.items().get(0).workType(), "旧快照缺 workType 时应保持 null");
+        assertTrue(store.parse(legacy).isEmpty(), "v3 快照必须被拒绝并触发全量重建");
     }
 
+
+    @Test
+    void windowForUsesConfiguredServiceAndFallsBackWhenAbsent() {
+        InsightsDao dao = mock(InsightsDao.class);
+        RedisManager redis = mock(RedisManager.class);
+        HumanAgentParticipationProperties props = new HumanAgentParticipationProperties();
+        HumanAgentParticipationSnapshotStore store = new HumanAgentParticipationSnapshotStore(redis, props);
+        com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService workHours =
+                mock(com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService.class);
+        var custom = new com.aliyun.autowonder.insights.workhours.WorkHoursWindow(
+                java.time.LocalTime.of(8, 30), java.time.LocalTime.of(17, 30),
+                java.time.ZoneId.of("Asia/Shanghai"), new com.aliyun.autowonder.insights.delivery.MainlandWorkCalendar());
+        when(workHours.windowFor(10002L)).thenReturn(custom);
+        HumanAgentParticipationRefreshService service =
+                new HumanAgentParticipationRefreshService(dao, store, redis, props, workHours, null);
+        assertSame(custom, service.windowFor(10002L));
+        service.destroy();
+
+        HumanAgentParticipationRefreshService fallback =
+                new HumanAgentParticipationRefreshService(dao, store, redis, props, null, null);
+        assertEquals(java.time.LocalTime.of(9, 0), fallback.windowFor(10002L).workStart());
+        fallback.destroy();
+    }
+
+    @Test
+    void zoneForUsesWorkspaceTimezoneAndFallsBackToServerConfigOrShanghai() {
+        InsightsDao dao = mock(InsightsDao.class);
+        RedisManager redis = mock(RedisManager.class);
+        HumanAgentParticipationProperties props = new HumanAgentParticipationProperties();
+        HumanAgentParticipationSnapshotStore store = new HumanAgentParticipationSnapshotStore(redis, props);
+        var workHours = mock(com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService.class);
+        when(workHours.effectiveZone(10002L)).thenReturn(java.time.ZoneId.of("America/New_York"));
+        HumanAgentParticipationRefreshService service =
+                new HumanAgentParticipationRefreshService(dao, store, redis, props, workHours, null);
+        assertEquals(java.time.ZoneId.of("America/New_York"), service.zoneFor(10002L));
+        service.destroy();
+
+        HumanAgentParticipationRefreshService fallback =
+                new HumanAgentParticipationRefreshService(dao, store, redis, props, null, null);
+        props.setTimezone("Europe/London");
+        assertEquals(java.time.ZoneId.of("Europe/London"), fallback.zoneFor(10002L));
+        props.setTimezone("  ");
+        assertEquals(java.time.ZoneId.of("Asia/Shanghai"), fallback.zoneFor(10002L));
+        props.setTimezone(null);
+        assertEquals(java.time.ZoneId.of("Asia/Shanghai"), fallback.zoneFor(10002L));
+        fallback.destroy();
+    }
 }

@@ -37,6 +37,13 @@ public class ImNotificationWorker implements DisposableBean {
     private final Semaphore sendPermits;
     private final AtomicInteger consecutivePollFailures = new AtomicInteger();
     private final AtomicInteger consecutiveRecoveryFailures = new AtomicInteger();
+    private WorkitemExecutionAlertImGuard executionAlertGuard;
+
+    /** 执行异常通知在发送前复核工单存续与收件人实时权限；未注入时保持既有行为。 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionAlertGuard(WorkitemExecutionAlertImGuard value) {
+        executionAlertGuard = value;
+    }
 
     public ImNotificationWorker(ImNotificationQueue queue,
                                 ImNotificationFormatter formatter,
@@ -239,6 +246,12 @@ public class ImNotificationWorker implements DisposableBean {
                 queue.ack(envelope.messageId());
                 return;
             }
+            // 入队后权限或工单可能变化：发送前复核，撤销后不再外发 IM。
+            if (executionAlertGuard != null && !executionAlertGuard.allow(task)) {
+                logTerminated(envelope, task, "access-revoked");
+                queue.ack(envelope.messageId());
+                return;
+            }
 
             // Snapshot tasks render without any work item or workspace lookup; dedicated-listener
             // tasks keep their richer work-item rendering.
@@ -251,7 +264,8 @@ public class ImNotificationWorker implements DisposableBean {
                     provider,
                     identity.getExternalUserId(),
                     messageTitle(task),
-                    markdown));
+                    markdown,
+                    task.notificationKey()));
             long providerLatencyMs = System.currentTimeMillis() - providerStartMs;
 
             queue.markDelivered(task.notificationKey());
@@ -269,6 +283,16 @@ public class ImNotificationWorker implements DisposableBean {
                         envelope.messageId(), task.notificationKey(), provider, envelope.deliveryCount(),
                         e.isRetryable(), safeValue(e.getProviderCode()),
                         safeValue(e.getProviderRequestId()), safe);
+                return;
+            }
+            if (e.isUnknown()) {
+                // The provider may already have delivered it: never retry, but keep the unknown
+                // outcome visible instead of reporting a definite permanent failure.
+                log.error("IM notification delivery outcome unknown messageId={} notificationKey={} "
+                                + "provider={} deliveryRetryable={} providerCode={} providerRequestId={}",
+                        envelope.messageId(), task.notificationKey(), provider, e.isRetryable(),
+                        safeValue(e.getProviderCode()), safeValue(e.getProviderRequestId()), safe);
+                queue.ack(envelope.messageId());
                 return;
             }
             log.error("IM notification delivery permanent failure messageId={} notificationKey={} "
@@ -334,7 +358,8 @@ public class ImNotificationWorker implements DisposableBean {
 
     private static String messageTitle(ImNotificationTask task) {
         if (task != null && task.bypassesLegacyImPreference() && hasText(task.notificationTitle())) {
-            return task.notificationTitle();
+            // Card titles render as plain text; only mentions/newlines need neutralising here.
+            return ImNotificationFormatter.neutralizePushTitle(task.notificationTitle());
         }
         String notificationType = task == null ? null : task.notificationType();
         if (ImNotificationTask.TYPE_APPROVAL_REQUIRED.equals(notificationType)

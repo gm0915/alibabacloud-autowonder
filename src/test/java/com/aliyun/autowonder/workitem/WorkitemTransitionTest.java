@@ -1,6 +1,6 @@
 package com.aliyun.autowonder.workitem;
 
-import com.alibaba.fastjson.JSON;
+import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.KeyedIllegalArgumentException;
 import com.aliyun.autowonder.statemachine.StatusNodeDO;
@@ -56,6 +56,28 @@ class WorkitemTransitionTest {
                 mock(org.springframework.context.ApplicationEventPublisher.class));
     }
 
+    @Test
+    void allTransitionOverloadsRetainManagedCommitGuardBeforeReadingWorkitem() {
+        var writes = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "managedWrites", writes);
+        var attributes = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+        boolean active = org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive();
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(new org.springframework.mock.web.MockHttpServletRequest()));
+        org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            writes.captureDaemon(99L, new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                    100L, 40L, 50L, 3L, "encrypted-worker"));
+            assertThrows(SecurityException.class, () -> service.transition(5L, 21L, 100L, 7L));
+            assertThrows(SecurityException.class, () -> service.transition(5L, 21L, 100L, 7L, 20L, 1));
+            assertThrows(SecurityException.class, () -> service.transition(5L, 21L, 100L, 7L, 20L, 1, "review accepted"));
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(attributes);
+            org.springframework.transaction.support.TransactionSynchronizationManager.setActualTransactionActive(active);
+        }
+        verifyNoInteractions(workitemDao, eventDao);
+    }
+
     private WorkitemDO workitem(long id, long templateId, long nodeId, int version) {
         WorkitemDO w = new WorkitemDO();
         w.setId(id);
@@ -80,6 +102,41 @@ class WorkitemTransitionTest {
         StatusNodeDO n = node(id, code);
         n.setCategory(category);
         return n;
+    }
+
+
+    @Test
+    void transitionCapturesACategoryChangeFactAndWakesConsumers() {
+        WorkitemExecutionAlertService alerts = mock(WorkitemExecutionAlertService.class);
+        WorkitemExecutionAlertWakeJob wake = mock(WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+        WorkitemDO w = workitem(5L, 10L, 20L, 0);
+        when(workitemDao.findById(5L)).thenReturn(w);
+        when(transitionDao.findByTemplateFromTo(10L, 20L, 21L)).thenReturn(new StatusTransitionDO());
+        when(nodeDao.findById(20L)).thenReturn(nodeWithCategory(20L, "done", "DONE"));
+        when(nodeDao.findById(21L)).thenReturn(nodeWithCategory(21L, "developing", "IN_PROGRESS"));
+        when(workitemDao.updateStatus(eq(5L), eq(100L), eq(21L), eq(0), eq(9L))).thenReturn(1);
+
+        service.transition(5L, 21L, 100L, 9L);
+
+        verify(alerts).captureWorkitemCategoryChange(100L, 5L, "DONE", "IN_PROGRESS");
+        verify(wake).wake();
+    }
+
+    @Test
+    void sameCategoryTransitionDoesNotCaptureAFact() {
+        WorkitemExecutionAlertService alerts = mock(WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+        when(workitemDao.findById(5L)).thenReturn(workitem(5L, 10L, 20L, 0));
+        when(transitionDao.findByTemplateFromTo(10L, 20L, 21L)).thenReturn(new StatusTransitionDO());
+        when(nodeDao.findById(20L)).thenReturn(nodeWithCategory(20L, "a", "IN_PROGRESS"));
+        when(nodeDao.findById(21L)).thenReturn(nodeWithCategory(21L, "b", "IN_PROGRESS"));
+        when(workitemDao.updateStatus(eq(5L), eq(100L), eq(21L), eq(0), eq(9L))).thenReturn(1);
+
+        service.transition(5L, 21L, 100L, 9L);
+
+        verify(alerts, never()).captureWorkitemCategoryChange(anyLong(), anyLong(), any(), any());
     }
 
     @Test

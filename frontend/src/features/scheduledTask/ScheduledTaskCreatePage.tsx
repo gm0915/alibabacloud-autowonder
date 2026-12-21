@@ -6,7 +6,8 @@ import { AiIdentity } from '@/shared/ui/AiIdentity';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent } from 'react';
-import { Alert, Button, Form, Input, message, Select, Upload } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Form, Input, message, Upload } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import type { UploadFile } from 'antd/es/upload/interface';
@@ -16,6 +17,7 @@ import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import {
   DOCUMENT_ACCEPT_ATTRIBUTE,
   DOCUMENT_UPLOAD_MESSAGES,
+  PartialDocumentUploadError,
   documentsFromDataTransfer,
   filesFromClipboard,
   pastedFileForUpload,
@@ -46,9 +48,7 @@ export function backendErrorMessage(error: unknown) {
 
 export function documentSelectionContext(current: readonly UploadFile[]): DocumentSelectionContext {
   return {
-    existingCount: current.length,
     existingNames: current.map((item) => item.name),
-    existingTotalBytes: current.reduce((total, item) => total + (item.originFileObj?.size ?? item.size ?? 0), 0),
   };
 }
 
@@ -137,8 +137,29 @@ export function ScheduledTaskCreatePage() {
       try {
         if (rawFiles.length) await uploadDocuments.mutateAsync({ id: task.id, files: rawFiles });
       } catch (error) {
-        const reason = backendErrorMessage(error);
-        message.error(reason ? i18n.t('scheduledTask:create.uploadFailedReason', { reason }) : i18n.t('scheduledTask:create.uploadFailed'));
+        // 多批上传中任一批失败（或首批即失败但存在后续批次）时展示已成功数量与失败批次。
+        const partial = error instanceof PartialDocumentUploadError
+          && (error.uploaded.length > 0 || error.totalBatches > 1)
+          ? error : null;
+        if (partial) {
+          const reason = backendErrorMessage(partial.cause);
+          message.error(reason
+            ? i18n.t('scheduledTask:create.uploadFailedPartialReason', {
+                uploaded: partial.uploaded.length,
+                batch: partial.failedBatchIndex,
+                total: partial.totalBatches,
+                reason,
+              })
+            : i18n.t('scheduledTask:create.uploadFailedPartial', {
+                uploaded: partial.uploaded.length,
+                batch: partial.failedBatchIndex,
+                total: partial.totalBatches,
+              }));
+        } else {
+          const backend = error instanceof PartialDocumentUploadError ? error.cause : error;
+          const reason = backendErrorMessage(backend);
+          message.error(reason ? i18n.t('scheduledTask:create.uploadFailedReason', { reason }) : i18n.t('scheduledTask:create.uploadFailed'));
+        }
         navigate(`/scheduled-tasks/${task.id}`);
         return;
       }

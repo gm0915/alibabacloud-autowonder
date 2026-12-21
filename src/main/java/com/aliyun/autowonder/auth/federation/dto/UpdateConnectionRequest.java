@@ -10,6 +10,7 @@ import lombok.Setter;
 @Getter
 @Setter
 public class UpdateConnectionRequest {
+    private Long expectedVersion;
     private String name;
     private Integer enabled;
     private String issuer;
@@ -20,6 +21,9 @@ public class UpdateConnectionRequest {
     private String oidcJwksUrl;
     private String clientId;
     private String clientSecret;
+    private Boolean clearClientSecret;
+    /** Public protocol settings only. Credentials belong in clientSecret. */
+    private java.util.Map<String, String> protocolConfig;
     private String scopes;
     private String subjectClaim;
     private String nameClaim;

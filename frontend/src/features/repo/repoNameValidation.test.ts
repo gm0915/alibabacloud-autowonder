@@ -1,5 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { isValidRepoName, repoNameInvalidMessage } from './repoNameValidation';
+import { isValidRepoAccessToken, isValidRepoName, repoNameInvalidMessage } from './repoNameValidation';
+
+describe('isValidRepoAccessToken', () => {
+  it('allows an absent token and exactly 4096 characters, but never trims credentials', () => {
+    expect(isValidRepoAccessToken()).toBe(true);
+    expect(isValidRepoAccessToken('')).toBe(true);
+    expect(isValidRepoAccessToken('a'.repeat(4096))).toBe(true);
+    expect(isValidRepoAccessToken('a'.repeat(4097))).toBe(false);
+    expect(isValidRepoAccessToken(' token')).toBe(false);
+    expect(isValidRepoAccessToken('token ')).toBe(false);
+    expect(isValidRepoAccessToken('a b')).toBe(true);
+  });
+
+  it('rejects all embedded ASCII controls and DEL', () => {
+    for (const code of [...Array.from({ length: 32 }, (_, index) => index), 127]) {
+      expect(isValidRepoAccessToken('a' + String.fromCharCode(code) + 'b')).toBe(false);
+    }
+  });
+});
 
 describe('repoNameValidation', () => {
   it('accepts single-segment names including legal punctuation', () => {

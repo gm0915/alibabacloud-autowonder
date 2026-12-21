@@ -27,7 +27,14 @@ const reducedMotionPreferred = () =>
   typeof window.matchMedia === 'function'
   && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+export interface ElicitationDraft {
+  values: AnswerValues;
+  otherText: OtherText;
+}
+
 interface ElicitationWizardProps {
+  initialDraft?: ElicitationDraft;
+  onDraftChange?: (draft: ElicitationDraft) => void;
   requestId: string;
   message?: string;
   schema: unknown;
@@ -44,7 +51,7 @@ interface ElicitationWizardProps {
 
 export function ElicitationWizard({
   requestId, message, schema, submitting = false,
-  collapsible = false, dismissing = false, onReply,
+  collapsible = false, dismissing = false, onReply, initialDraft, onDraftChange,
 }: ElicitationWizardProps) {
   const { t } = useTranslation('workitem');
   const form = useMemo(() => parseElicitationSchema(schema), [schema, t]);
@@ -53,8 +60,8 @@ export function ElicitationWizard({
   const total = fields.length;
 
   const [stepIndex, setStepIndex] = useState(0);
-  const [values, setValues] = useState<AnswerValues>({});
-  const [otherText, setOtherText] = useState<OtherText>({});
+  const [values, setValues] = useState<AnswerValues>(initialDraft?.values ?? {});
+  const [otherText, setOtherText] = useState<OtherText>(initialDraft?.otherText ?? {});
   const [fieldErrors, setFieldErrors] = useState<Record<string, true>>({});
   const [collapsed, setCollapsed] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -131,16 +138,19 @@ export function ElicitationWizard({
   });
 
   const handleValueChange = (name: string, control: string, value: unknown) => {
-    setValues((prev) => ({ ...prev, [name]: value }));
+    const next = { ...values, [name]: value };
+    setValues(next);
     // 单选改选真实项即与「有其他想法」互斥，清空补充文本。
-    if (control === 'select' && value !== OTHER_SENTINEL) {
-      setOtherText((prev) => ({ ...prev, [name]: '' }));
-    }
+    const other = control === 'select' && value !== OTHER_SENTINEL ? { ...otherText, [name]: '' } : otherText;
+    setOtherText(other);
+    onDraftChange?.({ values: next, otherText: other });
     clearError(name);
   };
 
   const handleOtherTextChange = (name: string, text: string) => {
-    setOtherText((prev) => ({ ...prev, [name]: text }));
+    const next = { ...otherText, [name]: text };
+    setOtherText(next);
+    onDraftChange?.({ values, otherText: next });
     clearError(name);
   };
 
@@ -322,7 +332,7 @@ export function ElicitationWizard({
       )}
 
       <Modal
-        open={confirming}
+        open={confirming && !dismissing}
         title={t('clarification.unansweredTitle')}
         onCancel={() => setConfirming(false)}
         centered
@@ -339,6 +349,7 @@ export function ElicitationWizard({
             key="submit"
             type="primary"
             size="small"
+            disabled={submitting}
             data-testid={`elicitation-confirm-submit-${requestId}`}
             onClick={send}
           >

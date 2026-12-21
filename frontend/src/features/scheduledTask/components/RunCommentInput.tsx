@@ -27,8 +27,8 @@ interface RunMentionOption {
 
 const composerTextStyle: CSSProperties = {
   fontFamily: 'inherit',
-  fontSize: 14,
-  lineHeight: '22px',
+  fontSize: 'var(--aw-fs-card)',
+  lineHeight: 'calc(22px + var(--aw-line-boost))',
   letterSpacing: 0,
   whiteSpace: 'pre-wrap',
   overflowWrap: 'break-word',

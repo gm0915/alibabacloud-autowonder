@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
@@ -22,7 +22,7 @@ function renderTab() {
 }
 
 function names(container: HTMLElement) {
-  return [...container.querySelectorAll('tbody tr.ant-table-row')].map(row => row.querySelector('td')?.textContent);
+  return [...container.querySelectorAll<HTMLElement>('.insight-member-table:not(.insight-squad-table) tbody tr.ant-table-row')].map(row => within(row).getByText(/^成员[甲乙]$/).textContent);
 }
 
 function cardValues(container: HTMLElement) {
@@ -38,7 +38,20 @@ function shanghaiToday() {
   return dayjs(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
 }
 
-beforeEach(() => { localStorage.clear(); });
+const squadReport = {
+  startDate: '',
+  endDate: '',
+  timezone: 'Asia/Shanghai',
+  squads: [
+    { squadId: 1, squadName: '小队一号', created: 1, total: 6, completed: 4, inProgress: 1, notStarted: 1, pendingDecision: 0, requirements: 2 },
+    { squadId: null, squadName: '未归属小队', created: 0, total: 2, completed: 1, inProgress: 1, notStarted: 0, pendingDecision: 0, requirements: 0 },
+  ],
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  server.use(http.get('/api/insights/squad-delivery', () => HttpResponse.json({ success: true, data: { startDate: '', endDate: '', timezone: 'Asia/Shanghai', squads: [] } })));
+});
 
 describe('MemberDeliveryTab', () => {
   it('defaults to the last thirty days including today and drops the week button and legacy metric switch', async () => {
@@ -76,9 +89,10 @@ describe('MemberDeliveryTab', () => {
     server.use(http.get('/api/insights/member-delivery', () => HttpResponse.json({ success: true, data: report })));
     const { container } = renderTab();
     await screen.findByText('成员甲');
-    expect([...container.querySelectorAll('thead th')].map(th => th.textContent)).toEqual(['项目成员', '已完成（项）', '进行中', '未开始', '待决策/待验收', '任务总数', '需求交付']);
+    expect([...container.querySelectorAll('.insight-member-table:not(.insight-squad-table) thead th')].map(th => th.textContent)).toEqual(['项目成员', '已完成（项）', '进行中', '未开始', '待决策/待验收', '任务总数', '需求交付']);
     expect(names(container)).toEqual(['成员甲', '成员乙']);
-    const header = (name: string) => screen.getByRole('columnheader', { name });
+    const memberTable = container.querySelector('.insight-member-table:not(.insight-squad-table)') as HTMLElement;
+    const header = (name: string) => within(memberTable).getByRole('columnheader', { name });
     await userEvent.click(header('进行中'));
     expect(names(container)).toEqual(['成员甲', '成员乙']);
     await userEvent.click(header('进行中'));
@@ -143,5 +157,75 @@ describe('MemberDeliveryTab', () => {
     await screen.findByText('成员甲');
     await waitFor(() => expect(requests[0].searchParams.get('work_type')).toBe('TASK'));
     expect(screen.getByRole('radio', { name: '任务' })).toBeChecked();
+  });
+
+  it('refreshes both tables with the same period from the toolbar refresh button', async () => {
+    const memberRequests: URL[] = [];
+    const squadRequests: URL[] = [];
+    server.use(
+      http.get('/api/insights/member-delivery', ({ request }) => {
+        memberRequests.push(new URL(request.url));
+        return HttpResponse.json({ success: true, data: report });
+      }),
+      http.get('/api/insights/squad-delivery', ({ request }) => {
+        squadRequests.push(new URL(request.url));
+        return HttpResponse.json({ success: true, data: squadReport });
+      }),
+    );
+    renderTab();
+    expect(await screen.findByText('成员甲')).toBeInTheDocument();
+    expect(await screen.findByText('小队一号')).toBeInTheDocument();
+    expect(memberRequests).toHaveLength(1);
+    expect(squadRequests).toHaveLength(1);
+    const today = shanghaiToday();
+    const start = today.subtract(29, 'day').format('YYYY-MM-DD');
+    const todayIso = today.format('YYYY-MM-DD');
+    await userEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+    await waitFor(() => expect(memberRequests).toHaveLength(2));
+    await waitFor(() => expect(squadRequests).toHaveLength(2));
+    expect(memberRequests[1].searchParams.get('start_date')).toBe(start);
+    expect(memberRequests[1].searchParams.get('end_date')).toBe(todayIso);
+    expect(squadRequests[1].searchParams.get('start_date')).toBe(start);
+    expect(squadRequests[1].searchParams.get('end_date')).toBe(todayIso);
+    expect(squadRequests[1].searchParams.has('work_type')).toBe(false);
+  });
+
+  it('renders the squad table below the member table and shares the selected period with both queries', async () => {
+    const memberRequests: URL[] = [];
+    const squadRequests: URL[] = [];
+    server.use(
+      http.get('/api/insights/member-delivery', ({ request }) => {
+        memberRequests.push(new URL(request.url));
+        return HttpResponse.json({ success: true, data: report });
+      }),
+      http.get('/api/insights/squad-delivery', ({ request }) => {
+        squadRequests.push(new URL(request.url));
+        return HttpResponse.json({ success: true, data: squadReport });
+      }),
+    );
+    const { container } = renderTab();
+    expect(await screen.findByText('成员甲')).toBeInTheDocument();
+    expect(await screen.findByText('小队一号')).toBeInTheDocument();
+    const cards = [...container.querySelectorAll('.insight-member-table')];
+    expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain('成员任务分析');
+    expect(cards[1].textContent).toContain('小队任务分析');
+    expect(cards[0].classList.contains('insight-squad-table')).toBe(false);
+    expect(cards[1].classList.contains('insight-squad-table')).toBe(true);
+    const today = shanghaiToday();
+    const defaultStart = today.subtract(29, 'day').format('YYYY-MM-DD');
+    expect(memberRequests[0].searchParams.get('start_date')).toBe(defaultStart);
+    expect(squadRequests[0].searchParams.get('start_date')).toBe(defaultStart);
+    expect(squadRequests[0].searchParams.has('work_type')).toBe(false);
+
+    await userEvent.click(screen.getAllByLabelText('成员统计日期范围')[0]);
+    await userEvent.click(await screen.findByText('近 7 天'));
+    const weekStart = today.subtract(6, 'day').format('YYYY-MM-DD');
+    const todayIso = today.format('YYYY-MM-DD');
+    await waitFor(() => expect(memberRequests.some(url => url.searchParams.get('start_date') === weekStart)).toBe(true));
+    await waitFor(() => expect(squadRequests.some(url =>
+      url.searchParams.get('start_date') === weekStart
+      && url.searchParams.get('end_date') === todayIso
+      && !url.searchParams.has('work_type'))).toBe(true));
   });
 });

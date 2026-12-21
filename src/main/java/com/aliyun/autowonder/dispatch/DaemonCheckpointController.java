@@ -65,7 +65,8 @@ public class DaemonCheckpointController {
             return ResponseEntity.badRequest().body(Map.of("error", "invalid checkpoint"));
         }
         boolean completion = "COMPLETION".equals(purpose);
-        if ((purpose != null && !completion && !"RECOVERY".equals(purpose))
+        boolean pausedReplay = "PAUSE_REPLAY".equals(purpose) && auth.getManagedPrincipal() != null;
+        if ((purpose != null && !completion && !pausedReplay && !"RECOVERY".equals(purpose))
                 || (completion && !DispatchResultCoordinator.validResultId(resultId))
                 || (!completion && resultId != null)) {
             return ResponseEntity.badRequest().body(Map.of("error", com.aliyun.autowonder.common.i18n.SystemMessages.render(
@@ -73,8 +74,19 @@ public class DaemonCheckpointController {
         }
         DispatchDO dispatch = dispatchDao.findById(dispatchId);
         DispatchCheckpointDO stored;
+        boolean dispatchCanceled=false;
         try {
-            stored = completion
+            String capsule=org.springframework.web.context.request.RequestContextHolder.getRequestAttributes() instanceof org.springframework.web.context.request.ServletRequestAttributes attributes
+                    ?attributes.getRequest().getParameter("resultOriginCapsule"):null;
+            if(completion && auth.getManagedPrincipal()!=null) {
+                var receipt=checkpointService.storeManagedCompletionReceipt(auth.getManagedPrincipal(),capsule,dispatch,checkpointSeq,provider,providerSessionId,runtimeId,activeStepId,checkpoint.getBytes(),resultId);
+                stored=receipt.checkpoint();
+                dispatchCanceled=receipt.dispatchCanceled();
+            }
+            else if (pausedReplay) {
+                stored = checkpointService.storePausedReplay(auth.getManagedPrincipal(), capsule, dispatch,
+                        checkpointSeq, checkpoint.getBytes());
+            } else stored = completion
                     ? checkpointService.store(dispatch, checkpointSeq, provider, providerSessionId,
                             runtimeId, activeStepId, checkpoint.getBytes(), resultId)
                     : checkpointService.store(dispatch, checkpointSeq,
@@ -82,14 +94,23 @@ public class DaemonCheckpointController {
         } catch (DispatchCheckpointService.CheckpointConflictException conflict) {
             return ResponseEntity.status(409).body(Map.of("error", com.aliyun.autowonder.common.i18n.SystemMessages.render(
                     "dispatch.result.checkpoint_conflict", new Object[0], "checkpoint identity conflict")));
+        } catch (SecurityException rejected) {
+            return ResponseEntity.status(403).build();
         } catch (RuntimeException uploadFailure) {
             return ResponseEntity.status(503).body(Map.of("error", "checkpoint upload temporarily unavailable"));
         }
         recordCheckpointAudit(auth, dispatchId, checkpointSeq, provider, providerSessionId, runtimeId, activeStepId,
                 stored.getSizeBytes());
-        if (completion) return ResponseEntity.ok(Map.of(
-                "checkpointSeq", stored.getCheckpointSeq(), "sha256", "sha256:" + stored.getSha256(),
-                "sizeBytes", stored.getSizeBytes(), "purpose", "COMPLETION", "resultId", stored.getCompletionResultId()));
+        if (completion) {
+            var body=new java.util.LinkedHashMap<String,Object>();
+            body.put("checkpointSeq",stored.getCheckpointSeq());
+            body.put("sha256","sha256:"+stored.getSha256());
+            body.put("sizeBytes",stored.getSizeBytes());
+            body.put("purpose","COMPLETION");
+            body.put("resultId",stored.getCompletionResultId());
+            if(dispatchCanceled) body.put("dispatchCanceled",true);
+            return ResponseEntity.ok(body);
+        }
         return ResponseEntity.ok(Map.of(
                 "checkpointSeq", stored.getCheckpointSeq(),
                 "sha256", "sha256:" + stored.getSha256(),

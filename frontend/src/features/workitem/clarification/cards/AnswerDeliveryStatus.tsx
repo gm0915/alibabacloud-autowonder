@@ -12,7 +12,7 @@ export function AnswerDeliveryStatus({ cards, currentTurnId }: {
     .sort((a, b) => b.gmtCreate.localeCompare(a.gmtCreate) || b.requestId.localeCompare(a.requestId))[0];
   if (!card || (card.deliveryStatus !== 'SAVED' && card.deliveryStatus !== 'RECEIVED')) return null;
   const received = card.deliveryStatus === 'RECEIVED';
-  return <div aria-live="polite" data-testid={`answer-delivery-${card.requestId}`} style={{ padding: '0 16px 8px' }}>
+  return <div className="aw-cl-delivery" aria-live="polite" data-testid={`answer-delivery-${card.requestId}`}>
     <div className={`aw-cl-note ${received ? 'ok' : 'info'}`}>
       <span className="ic"><AwStrokeIcon name={received ? 'check-c' : 'clock'} size={14} /></span>
       <span className="grow">{t(`clarification.answerDelivery.${card.deliveryStatus}`)}</span>

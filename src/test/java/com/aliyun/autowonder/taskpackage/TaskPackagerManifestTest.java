@@ -19,8 +19,9 @@ class TaskPackagerManifestTest {
     void writesV1ManifestWithFileDigests() throws Exception {
         ObjectStorage storage = mock(ObjectStorage.class);
         final byte[][] captured = new byte[1][];
-        when(storage.put(anyString(), anyString(), any(byte[].class))).thenAnswer(inv -> {
-            captured[0] = inv.getArgument(2);
+        when(storage.putFile(anyString(), anyString(), any(java.nio.file.Path.class))).thenAnswer(inv -> {
+            java.nio.file.Path file = inv.getArgument(2);
+            captured[0] = java.nio.file.Files.readAllBytes(file);
             return new StoredObject("oss://bucket/key.zip", "md5abc", captured[0].length);
         });
         when(storage.presignGet(anyString(), anyInt())).thenReturn("https://oss/dl");
@@ -79,8 +80,9 @@ class TaskPackagerManifestTest {
     void writesConfiguredAutowonderMcpEndpoint() throws Exception {
         ObjectStorage storage = mock(ObjectStorage.class);
         final byte[][] captured = new byte[1][];
-        when(storage.put(anyString(), anyString(), any(byte[].class))).thenAnswer(inv -> {
-            captured[0] = inv.getArgument(2);
+        when(storage.putFile(anyString(), anyString(), any(java.nio.file.Path.class))).thenAnswer(inv -> {
+            java.nio.file.Path file = inv.getArgument(2);
+            captured[0] = java.nio.file.Files.readAllBytes(file);
             return new StoredObject("oss://bucket/key.zip", "md5abc", captured[0].length);
         });
         when(storage.presignGet(anyString(), anyInt())).thenReturn("https://oss/dl");

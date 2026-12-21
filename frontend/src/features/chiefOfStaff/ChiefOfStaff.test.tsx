@@ -5,7 +5,8 @@ import { server } from '@/test/mocks/server';
 import { summaryPage } from '@/test/mocks/handlers';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useNavigate, useLocation } from 'react-router-dom';
+import { DisplayModeProvider, useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useAuthStore } from '@/shared/auth/store';
 import { i18n } from '@/shared/i18n';
 import { ChiefOfStaff, wideResizeExit } from './ChiefOfStaff';
@@ -52,6 +53,22 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client);
   return render(<QueryClientProvider client={client}><MemoryRouter initialEntries={['/workitems/128']}><NextPage /><ChiefOfStaff /></MemoryRouter></QueryClientProvider>);
 }
+function AdaptiveControls() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { setMode } = useDisplayMode();
+  return <><output aria-label="current route">{location.pathname}</output>
+    <button onClick={() => setMode('mobile')}>mobile layout</button><button onClick={() => setMode('desktop')}>desktop layout</button>
+    <button onClick={() => navigate('/chief')}>chief route</button><button onClick={() => navigate('/workitems/128')}>workitem route</button>
+    <button onClick={() => navigate(-1)}>browser back</button>
+  </>;
+}
+function mountAdaptive(initialEntry = '/chief') {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+  localStorage.setItem('autowonder.ui.layout.user.7', 'desktop');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } }); clients.push(client);
+  return render(<QueryClientProvider client={client}><DisplayModeProvider><MemoryRouter initialEntries={[initialEntry]}><AdaptiveControls /><ChiefOfStaff /></MemoryRouter></DisplayModeProvider></QueryClientProvider>);
+}
 function pointerEvent(type: string, pointerId: number, clientX: number, clientY: number, button = 0) {
   return new TestPointerEvent(type, { bubbles: true, cancelable: true, pointerId, clientX, clientY, button });
 }
@@ -85,8 +102,164 @@ beforeEach(() => {
   vi.mocked(api.getTurnEventPage).mockResolvedValue({ rows: [], nextAfterId: 0, hasMore: false });
   vi.mocked(api.sendMessage).mockResolvedValue(undefined);
 });
-afterEach(() => { cleanup(); clients.forEach(client => client.clear()); clients = []; vi.useRealTimers(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); clients.forEach(client => client.clear()); clients = []; vi.useRealTimers(); });
 describe('Chief of Staff', () => {
+  it.each(['/chief', '/chief/'])('opens the shared conversation directly at %s without a floating launcher', async path => {
+    mountAdaptive(path);
+    const page = await screen.findByRole('region', { name: 'Chief of Staff' });
+    expect(await within(page).findByRole('textbox', { name: '输入消息' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '打开 Chief of Staff' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '宽屏模式' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('textbox', { name: '输入消息' })).toHaveLength(1);
+  });
+  it('maps mobile bridge requests to /chief and retains an existing draft against prefill', async () => {
+    mountAdaptive('/workitems/128');
+    fireEvent.click(screen.getByRole('button', { name: 'mobile layout' }));
+    act(() => openChiefPanel({ source: 'user', prefill: 'first draft' }));
+    await waitFor(() => expect(screen.getByLabelText('current route')).toHaveTextContent('/chief'));
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toHaveValue('first draft'));
+    fireEvent.change(input, { target: { value: 'my edited draft' } });
+    act(() => openChiefPanel({ source: 'user', prefill: 'replacement' }));
+    expect(input).toHaveValue('my edited draft');
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+  it('keeps the originating workitem context when a mobile bridge opens the chat page', async () => {
+    mountAdaptive('/workitems/128');
+    fireEvent.click(screen.getByRole('button', { name: 'mobile layout' }));
+    act(() => openChiefPanel({ source: 'user', prefill: 'discuss this workitem' }));
+    const send = await screen.findByRole('button', { name: '发送' });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith(100, 'discuss this workitem', expect.any(String), '/workitems/128'));
+  });
+  it('keeps the same composer, draft and image references across mobile/PC switches and route return', async () => {
+    vi.mocked(api.uploadImage).mockResolvedValue({ id: 'draft-image', name: 'draft.png', url: 'https://example.test/draft.png', contentType: 'image/png', size: 8 });
+    mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'unsent message' } });
+    fireEvent.paste(input, { clipboardData: { items: [], files: [new File(['png'], 'draft.png', { type: 'image/png' })] } });
+    await screen.findByAltText('draft.png');
+    fireEvent.click(screen.getByRole('button', { name: 'mobile layout' }));
+    expect(screen.getByRole('textbox', { name: '输入消息' })).toBe(input);
+    fireEvent.click(screen.getByRole('button', { name: 'desktop layout' }));
+    expect(screen.getByRole('textbox', { name: '输入消息' })).toBe(input);
+    fireEvent.click(screen.getByRole('button', { name: 'mobile layout' }));
+    fireEvent.click(screen.getByRole('button', { name: 'workitem route' }));
+    fireEvent.click(screen.getByRole('button', { name: 'chief route' }));
+    expect(await screen.findByRole('textbox', { name: '输入消息' })).toHaveValue('unsent message');
+    expect(screen.getByAltText('draft.png')).toBeInTheDocument();
+    expect(api.createConversation).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+  it('uses browser back to close full-page history without losing the conversation draft', async () => {
+    mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'return to this' } });
+    fireEvent.click(screen.getByRole('button', { name: '历史会话' }));
+    await screen.findByRole('heading', { name: '历史会话' });
+    fireEvent.click(screen.getByRole('button', { name: 'browser back' }));
+    expect(await screen.findByRole('textbox', { name: '输入消息' })).toHaveValue('return to this');
+    expect(screen.getByLabelText('current route')).toHaveTextContent('/chief');
+  });
+  it.each(['READ_ONLY', 'NOT_CONFIGURED'])('preserves %s send restrictions on the full-page route', async restriction => {
+    if (restriction === 'READ_ONLY') useAuthStore.getState().setAccessLevel('READ_ONLY');
+    else vi.mocked(api.setupStatus).mockResolvedValue({ ...ready, ready: false, agentConfigured: false });
+    mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await screen.findByText(i18n.t(restriction === 'READ_ONLY' ? 'chiefOfStaff:composerDisabledReadOnly' : 'chiefOfStaff:composerDisabledSetup'));
+    await waitFor(() => expect(input).toBeDisabled());
+    expect(screen.getByRole('button', { name: '发送' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加图片' })).toBeDisabled();
+    expect(api.sendMessage).not.toHaveBeenCalled();
+  });
+  it('isolates workspace drafts and restores the original workspace draft on return', async () => {
+    mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'workspace one' } });
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: 'Other', description: '' }, 'ADMIN'));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '输入消息' })).toBeEnabled());
+    expect(screen.getByRole('textbox', { name: '输入消息' })).toHaveValue('');
+    fireEvent.change(screen.getByRole('textbox', { name: '输入消息' }), { target: { value: 'workspace two' } });
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Project', description: '' }, 'ADMIN'));
+    expect(await screen.findByRole('textbox', { name: '输入消息' })).toHaveValue('workspace one');
+  });
+  it('preserves the failed-send idempotency key when restoring a workspace draft', async () => {
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error('connection lost'));
+    mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'retry without duplication' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText('connection lost');
+    const first = vi.mocked(api.sendMessage).mock.calls[0];
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: 'Other', description: '' }, 'ADMIN'));
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Project', description: '' }, 'ADMIN'));
+    const restored = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(restored).toBeEnabled());
+    expect(restored).toHaveValue('retry without duplication');
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.sendMessage).mock.calls[1]).toEqual(first);
+  });
+  it('restores draft images and retry identity after the Chief host unmounts for a standalone route', async () => {
+    vi.mocked(api.uploadImage).mockResolvedValue({ id: 'draft-image', name: 'draft.png', url: 'https://example.test/draft.png', contentType: 'image/png', size: 8 });
+    vi.mocked(api.sendMessage).mockRejectedValueOnce(new Error('offline retry'));
+    const firstMount = mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'survive standalone route' } });
+    fireEvent.paste(input, { clipboardData: { items: [], files: [new File(['png'], 'draft.png', { type: 'image/png' })] } });
+    await screen.findByAltText('draft.png');
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await screen.findByText('offline retry');
+    const originalRequest = vi.mocked(api.sendMessage).mock.calls[0];
+    firstMount.unmount();
+    // Workspace selection and platform configuration use another route shell.
+    const standalone = render(<div>standalone workspace page</div>);
+    standalone.unmount();
+    mountAdaptive();
+    const restored = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(restored).toBeEnabled());
+    expect(restored).toHaveValue('survive standalone route');
+    expect(screen.getByAltText('draft.png')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.sendMessage).mock.calls[1]).toEqual(originalRequest);
+  });
+  it('does not restore a signed-out user draft after a new login even when the host was unmounted', async () => {
+    const firstMount = mountAdaptive();
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: 'private signed-out draft' } });
+    firstMount.unmount();
+    act(() => useAuthStore.getState().clear());
+    useAuthStore.getState().setUser({ id: 7, username: 'owner', nickname: 'Owner', email: '' });
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Project', description: '' }, 'ADMIN');
+    mountAdaptive();
+    expect(await screen.findByRole('textbox', { name: '输入消息' })).toHaveValue('');
+  });
+  it('keeps original-session input attachments and send available when new work is closed', async () => {
+    localStorage.setItem('chief-of-staff:7:1', JSON.stringify({ conversationId: 100 }));
+    vi.mocked(api.setupStatus).mockResolvedValue({ ...ready, ready: false, managementMode: 'managed', runtimeInstanceId: '9', readinessReason: 'NEW_WORK_UNAVAILABLE' });
+    vi.mocked(api.getConversation).mockResolvedValue({ ...conversation, canContinue: true });
+    const user = userEvent.setup(); mount();
+    await user.click(screen.getByRole('button', { name: '打开 Chief of Staff' }));
+    const input = await screen.findByRole('textbox', { name: '输入消息' });
+    await waitFor(() => expect(input).toBeEnabled());
+    expect(screen.getByRole('button', { name: '添加图片' })).toBeEnabled();
+    await user.type(input, 'continue original');
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledWith(100, 'continue original', expect.any(String), '/workitems/128'));
+    expect(api.createConversation).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: '新会话' }));
+    expect(screen.getByRole('textbox', { name: '输入消息' })).toBeDisabled();
+  });
+
+
   it('keeps the independent active turn subscribed outside the message window', async () => {
     localStorage.setItem('chief-of-staff:7:1', JSON.stringify({ conversationId: 100 }));
     vi.mocked(api.getConversation).mockResolvedValue({ ...conversation, processingStatus: 'PROCESSING', processingTurnId: 1,
@@ -276,6 +449,53 @@ describe('Chief of Staff', () => {
     expect(body.scrollTop).toBe(100);
     expect(body.querySelectorAll('.ant-spin')).toHaveLength(0);
     expect(screen.getByRole('textbox', { name: '输入消息' })).not.toBeDisabled();
+  });
+
+  it.each([
+    ['zh-CN', '打开 Chief of Staff', '模型调用已结束', '用量信息', '正在分析或调用工具…', '停止回复', '发送', '查看执行详情', 'qca_future_event'],
+    ['en-US', 'Open Chief of Staff', 'Model call ended', 'Usage information', 'Analyzing or calling tools…', 'Stop reply', 'Send', 'View execution details', 'qca_future_event'],
+  ])('keeps QCA model completion nonterminal until the Chief snapshot supplies the final reply in %s', async (locale, openLabel, modelLabel, usageLabel, processingLabel, stopLabel, sendLabel, detailsLabel, unknownLabel) => {
+    await i18n.changeLanguage(locale);
+    localStorage.setItem('chief-of-staff:7:1', JSON.stringify({ conversationId: 100 }));
+    const active: api.Conversation = { ...conversation, processingStatus: 'PROCESSING', processingTurnId: 200,
+      turns: [{ id: 200, direction: 'IN', content: 'Synthetic environment question', status: 'PROCESSING', error: null, gmtCreate: '' }] };
+    vi.mocked(api.getConversation).mockResolvedValue(active);
+    const events = ['llm_started', 'llm_completed', 'usage', 'qca_future_event'].map((eventType, index) => ({
+      eventId: index + 1, eventType, dispatchAttempt: 1, eventSeq: index + 1,
+      occurredAt: '2026-01-01T00:00:00Z', state: 'READY', truncated: false,
+      detailAvailable: false, summary: '', contentLength: 1, totalSegments: 1,
+      payload: JSON.stringify({ type: eventType, status: 'completed', content: eventType === 'qca_future_event' ? 'Original future report' : undefined }),
+    }));
+    server.use(http.get('/api/platform/conversations/100/turns/200/event-summaries', () => HttpResponse.json({
+      success: true, code: '0', data: summaryPage(events),
+    })));
+    const user = userEvent.setup(); mount();
+    try {
+      await user.click(screen.getByRole('button', { name: openLabel }));
+      expect(await screen.findByText(modelLabel)).toBeInTheDocument();
+      expect(screen.getByText(usageLabel)).toBeInTheDocument();
+      expect(screen.getByText(unknownLabel)).toBeInTheDocument();
+      expect(screen.getByText(processingLabel)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: stopLabel })).toBeInTheDocument();
+      expect(api.cancelTurn).not.toHaveBeenCalled();
+      expect(api.sendMessage).not.toHaveBeenCalled();
+
+      const complete: api.Conversation = { ...active, processingStatus: null, processingTurnId: null,
+        turns: [{ ...active.turns[0], status: 'SUCCESS' },
+          { id: 201, direction: 'OUT', content: 'Synthetic final environment reply', status: 'SUCCESS', error: null, gmtCreate: '' }] };
+      vi.mocked(api.getConversation).mockResolvedValue(complete);
+      act(() => { clients[0].setQueryData(['chiefOfStaff', 7, 1, 'conversation', 100], complete); });
+      expect(await screen.findByText('Synthetic final environment reply')).toBeInTheDocument();
+      expect(screen.queryByText(processingLabel)).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: stopLabel })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: sendLabel })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: detailsLabel }));
+      expect(await screen.findByText(modelLabel)).toBeInTheDocument();
+      expect(screen.getByText(unknownLabel)).toBeInTheDocument();
+      expect(screen.getByTestId('timeline-unknown-raw')).toHaveTextContent('Original future report');
+    } finally {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    }
   });
   it.each(['puck', 'header'])('reopens cached chat at the latest message via %s after reading older messages', async entry => {
     const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {

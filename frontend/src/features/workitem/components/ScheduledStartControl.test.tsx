@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { message, notification } from 'antd';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
@@ -95,4 +96,41 @@ describe('ScheduledStartControl', () => {
     expect(await screen.findByText('修改计划执行时间')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /保\s*存/ })).toBeInTheDocument();
   });
+
+  it('does not execute a scheduled delivery while the current scope needs approval', async () => {
+    const rejected = vi.spyOn(notification, 'warning').mockImplementation(() => undefined);
+    let requested = false;
+    server.use(
+      http.get('/api/workitem-approval/overview', () => okResult({
+        executionPreflight: { enabled: true, allowed: false, reason: 'SPEC_CHANGED', discussionKey: 'key-a' },
+      })),
+      http.put('/api/workitems/10000/scheduled-start', () => { requested = true; return okResult({ id: 10000 }); }),
+    );
+    useAuthStore.setState({ accessLevel: 'ADMIN' });
+    renderControl({});
+    await userEvent.setup().click(screen.getByRole('button', { name: '立即执行' }));
+    await waitFor(() => expect(rejected).toHaveBeenCalled());
+    expect(requested).toBe(false);
+    rejected.mockRestore();
+  });
+
+
+  it('shows a failed approval read once and sends no immediate execution request', async () => {
+    const error = vi.spyOn(message, 'error').mockImplementation(() => undefined as never);
+    let requested = false;
+    server.use(
+      http.get('/api/workitem-approval/overview', () => HttpResponse.json({
+        success: false, code: '10000', message: '审批状态暂不可用', traceId: null,
+      }, { status: 503 })),
+      http.put('/api/workitems/10000/scheduled-start', () => { requested = true; return okResult({ id: 10000 }); }),
+    );
+    useAuthStore.setState({ accessLevel: 'ADMIN' });
+    renderControl({});
+    await userEvent.setup().click(screen.getByRole('button', { name: '立即执行' }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith('审批状态暂不可用'));
+    expect(error).toHaveBeenCalledOnce();
+    expect(requested).toBe(false);
+    error.mockRestore();
+  });
+
 });

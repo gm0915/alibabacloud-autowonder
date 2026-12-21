@@ -117,7 +117,7 @@ describe('MarkdownView', () => {
           '',
           '[邮件](mailto:dev@example.com)',
           '',
-          '<a href="https://api.aliyun-inc.com/#/autotest?groupId=1&amp;quickItem=released" target="_blank" rel="noopener noreferrer">Aone</a>',
+          '<a href="https://api.example.org/#/autotest?groupId=1&amp;quickItem=released" target="_blank" rel="noopener noreferrer">Aone</a>',
         ].join('\n')}
       />,
     );
@@ -129,7 +129,7 @@ describe('MarkdownView', () => {
       'https://example.com/bare',
       '/workitems/56329',
       'mailto:dev@example.com',
-      'https://api.aliyun-inc.com/#/autotest?groupId=1&quickItem=released',
+      'https://api.example.org/#/autotest?groupId=1&quickItem=released',
     ]);
     for (const link of links) {
       expect(link).toHaveAttribute('target', '_blank');
@@ -451,6 +451,115 @@ describe('MarkdownView', () => {
 
     expect(screen.getByText(/artifacts\/output\/deliverables\/missing.md/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /打开产物/ })).not.toBeInTheDocument();
+  });
+
+  it('links subdirectory artifact references in plain text and inline code', async () => {
+    const onArtifactClick = vi.fn();
+    render(
+      <MarkdownView
+        content="已生成交付文档，请核对 deliverables/需求方案.md 与 `deliverables/技术方案.md`。"
+        artifacts={[
+          {
+            id: 11,
+            workitemId: 1,
+            dispatchId: 2,
+            name: 'artifacts/output/deliverables/需求方案.md',
+            type: 'DELIVERABLE',
+            size: 100,
+            gmtCreate: '2026-12-14T10:00:00Z',
+          },
+          {
+            id: 12,
+            workitemId: 1,
+            dispatchId: 2,
+            name: 'artifacts/output/deliverables/技术方案.md',
+            type: 'DELIVERABLE',
+            size: 100,
+            gmtCreate: '2026-12-14T10:00:00Z',
+          },
+        ]}
+        onArtifactClick={onArtifactClick}
+      />,
+    );
+
+    const plain = screen.getByRole('button', { name: '打开产物 deliverables/需求方案.md' });
+    expect(plain).toHaveTextContent('deliverables/需求方案.md');
+    await userEvent.click(plain);
+    await userEvent.click(screen.getByRole('button', { name: '打开产物 deliverables/技术方案.md' }));
+
+    expect(onArtifactClick).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: 11 }));
+    expect(onArtifactClick).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: 12 }));
+  });
+
+  it('keeps markdown links, urls and fenced code protected for subdirectory artifact references', () => {
+    const { container } = render(
+      <MarkdownView
+        content={[
+          '[需求方案](deliverables/需求方案.md)',
+          'https://example.com/deliverables/需求方案.md',
+          '```text',
+          'deliverables/需求方案.md',
+          '```',
+          '纯文本 deliverables/需求方案.md',
+        ].join('\n')}
+        artifacts={[{
+          id: 11,
+          workitemId: 1,
+          dispatchId: 2,
+          name: 'artifacts/output/deliverables/需求方案.md',
+          type: 'DELIVERABLE',
+          size: 100,
+          gmtCreate: '2026-12-14T10:00:00Z',
+        }]}
+      />,
+    );
+
+    expect(screen.getByRole('link', { name: '需求方案' })).toHaveAttribute('href', encodeURI('deliverables/需求方案.md'));
+    expect(container).toHaveTextContent('https://example.com/deliverables/需求方案.md');
+    expect(container.querySelector('pre')).toHaveTextContent('deliverables/需求方案.md');
+    expect(screen.getAllByTestId('artifact-inline-link')).toHaveLength(1);
+    expect(screen.getByTestId('artifact-inline-link')).toHaveTextContent('deliverables/需求方案.md');
+  });
+
+  it('keeps unmatched or ambiguous subdirectory references as plain text', () => {
+    render(
+      <MarkdownView
+        content="参考 sub/report.md 与 other/需求方案.md"
+        artifacts={[
+          {
+            id: 1,
+            workitemId: 1,
+            dispatchId: 2,
+            name: 'artifacts/output/a/sub/report.md',
+            type: 'DELIVERABLE',
+            size: 100,
+            gmtCreate: '2026-12-14T10:00:00Z',
+          },
+          {
+            id: 2,
+            workitemId: 1,
+            dispatchId: 2,
+            name: 'artifacts/output/b/sub/report.md',
+            type: 'DELIVERABLE',
+            size: 100,
+            gmtCreate: '2026-12-14T10:00:00Z',
+          },
+          {
+            id: 3,
+            workitemId: 1,
+            dispatchId: 2,
+            name: 'artifacts/output/deliverables/需求方案.md',
+            type: 'DELIVERABLE',
+            size: 100,
+            gmtCreate: '2026-12-14T10:00:00Z',
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText(/sub\/report\.md/)).toBeInTheDocument();
+    expect(screen.getByText(/other\/需求方案\.md/)).toBeInTheDocument();
+    expect(screen.queryByTestId('artifact-inline-link')).not.toBeInTheDocument();
   });
 
   it('does not link artifact-looking paths inside existing markdown links or urls', () => {

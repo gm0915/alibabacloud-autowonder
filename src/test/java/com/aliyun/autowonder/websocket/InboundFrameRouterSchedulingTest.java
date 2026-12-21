@@ -21,6 +21,106 @@ import static org.mockito.Mockito.*;
 
 class InboundFrameRouterSchedulingTest {
     @Test
+    void legacyConversationBurstDoesNotUseManagedQueueCapacityOrCloseTheSocket() throws Exception {
+        var conversations = mock(com.aliyun.autowonder.conversation.AgentConversationService.class);
+        var router = new InboundFrameRouter(mock(DispatchService.class), mock(ArtifactService.class),
+                mock(PresenceManager.class), mock(HandoffService.class), mock(DispatchDrainScheduler.class),
+                mock(DispatchPauseService.class), mock(GuidanceService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(router, "agentConversationService", conversations);
+        var socket = mock(Session.class);
+        when(socket.isOpen()).thenReturn(true);
+        var session = new ExecutorSession(1, 10, 100, socket);
+        var registry = mock(SessionRegistry.class);
+        when(registry.isCurrent(session)).thenReturn(true);
+        var queued = new java.util.ArrayList<Runnable>();
+        java.util.concurrent.Executor parked = queued::add;
+        router.setFrameScheduler(new InboundFrameScheduler(registry, parked, parked, parked, 1));
+        String frame = "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,"
+                + "\"status\":\"SUCCESS\",\"replyMarkdown\":\"original reply\",\"sessionId\":\"original session\"}";
+
+        router.route(session, frame);
+        router.route(session, frame);
+
+        verify(conversations, times(2)).acknowledgeTurn(100L, 1L, 77L, 55L, "SUCCESS", null,
+                "original reply", "original session", null);
+        assertTrue(queued.isEmpty(), "historical conversation backpressure must not occupy managed queue capacity");
+        verify(socket, never()).close(any());
+    }
+
+    @Test
+    void legacyConversationCannotWriteARevokedManagedBinding() {
+        var conversations = mock(com.aliyun.autowonder.conversation.AgentConversationService.class);
+        var router = new InboundFrameRouter(mock(DispatchService.class), mock(ArtifactService.class),
+                mock(PresenceManager.class), mock(HandoffService.class), mock(DispatchDrainScheduler.class),
+                mock(DispatchPauseService.class), mock(GuidanceService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(router, "agentConversationService", conversations);
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 1L)).thenReturn(true);
+        router.setManagedExecution(ownership, null);
+        router.setFrameScheduler(mock(InboundFrameScheduler.class));
+        var session = new ExecutorSession(1, 10, 100, mock(Session.class));
+
+        assertThrows(SecurityException.class, () -> router.route(session,
+                "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,\"status\":\"SUCCESS\"}"));
+        verifyNoInteractions(conversations);
+    }
+
+    @Test
+    void authenticatedManagedConversationRetainsOrderedScheduler() {
+        var conversations = mock(com.aliyun.autowonder.conversation.AgentConversationService.class);
+        var router = new InboundFrameRouter(mock(DispatchService.class), mock(ArtifactService.class),
+                mock(PresenceManager.class), mock(HandoffService.class), mock(DispatchDrainScheduler.class),
+                mock(DispatchPauseService.class), mock(GuidanceService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(router, "agentConversationService", conversations);
+        var scheduler = mock(InboundFrameScheduler.class);
+        router.setFrameScheduler(scheduler);
+        var session = new ExecutorSession(1, 10, 100, mock(Session.class));
+        session.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                100, 1, 7, 1, "owned-test-token-reference"));
+
+        router.route(session, "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,"
+                + "\"status\":\"SUCCESS\",\"replyMarkdown\":\"original reply\"}");
+
+        verify(scheduler).conversation(eq(session), eq(55L), eq("CONVERSATION_TURN_ACK"), any());
+        verifyNoInteractions(conversations);
+    }
+
+    @Test
+    void legacyConversationKeepsOriginalSynchronousBackpressureWithoutEnteringManagedQueue() {
+        var conversations = mock(com.aliyun.autowonder.conversation.AgentConversationService.class);
+        var router = new InboundFrameRouter(mock(DispatchService.class), mock(ArtifactService.class),
+                mock(PresenceManager.class), mock(HandoffService.class), mock(DispatchDrainScheduler.class),
+                mock(DispatchPauseService.class), mock(GuidanceService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(router, "agentConversationService", conversations);
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 1L)).thenReturn(false);
+        router.setManagedExecution(ownership, null);
+        // Deliberately retain queued work instead of executing it, to distinguish
+        // the historical reader backpressure from a new asynchronous queue.
+        var scheduler = mock(InboundFrameScheduler.class);
+        router.setFrameScheduler(scheduler);
+        var session = new ExecutorSession(1, 10, 100, mock(Session.class));
+
+        router.route(session, "{\"type\":\"CONVERSATION_TURN_ACK\",\"conversationId\":77,\"turnId\":55,"
+                + "\"status\":\"SUCCESS\",\"replyMarkdown\":\"original reply\",\"sessionId\":\"original session\"}");
+
+        verify(conversations).acknowledgeTurn(100L, 1L, 77L, 55L, "SUCCESS", null,
+                "original reply", "original session", null);
+        verifyNoInteractions(scheduler);
+        verify(ownership).isManagedBinding(100L, 1L);
+    }
+
+    @Test
+    void managedDatabaseBindingCannotOmitFenceToEnterLegacyAck() {
+        var dispatches=mock(DispatchService.class); var ownership=mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L,1L)).thenReturn(true);
+        var router=new InboundFrameRouter(dispatches,mock(ArtifactService.class),mock(PresenceManager.class),mock(HandoffService.class),mock(DispatchDrainScheduler.class),mock(DispatchPauseService.class),mock(GuidanceService.class));
+        router.setManagedExecution(ownership,null);
+        var socket=mock(Session.class); var session=new ExecutorSession(1,10,100,socket);
+        assertThrows(SecurityException.class,()->router.route(session,"{\"type\":\"TASK_ACK\",\"dispatchId\":55}"));
+        verifyNoInteractions(dispatches);
+    }
+    @Test
     void slowResultAndTrailingProgressDoNotBlockAnotherDispatchAckOnTheSameConnection() throws Exception {
         var dispatches = mock(DispatchService.class);
         var presence = mock(PresenceManager.class);

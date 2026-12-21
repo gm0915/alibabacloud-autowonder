@@ -47,9 +47,9 @@ class WorkitemCliUploadTokenServiceTest {
         assertEquals(com.aliyun.autowonder.artifact.RequirementDocumentService.SUPPORTED_EXTENSIONS,
                 vo.getSupportedExtensions());
         assertEquals(java.util.List.of("*"), vo.getSupportedExtensions());
-        assertEquals(10, vo.getMaxFiles());
-        assertEquals(5L * 1024 * 1024, vo.getMaxFileSizeBytes());
-        assertEquals(20L * 1024 * 1024, vo.getMaxTotalSizeBytes());
+        assertEquals(0, vo.getMaxFiles());
+        assertEquals(100L * 1024 * 1024, vo.getMaxFileSizeBytes());
+        assertEquals(0L, vo.getMaxTotalSizeBytes());
         assertFalse(vo.getToken().contains(SECRET));
     }
 

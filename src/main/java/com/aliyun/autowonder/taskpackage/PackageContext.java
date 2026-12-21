@@ -10,6 +10,9 @@ import java.util.Map;
 public class PackageContext {
     private Long tenantId;
     private Long dispatchId;
+    /** Internal proof tying this package's frozen business inputs to final admission. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String approvalSpecDigest;
     /** Direct predecessor selected by handoff/continue idempotency; null for root dispatches. */
     private Long sourceDispatchId;
     private Long deliveryRoundId;

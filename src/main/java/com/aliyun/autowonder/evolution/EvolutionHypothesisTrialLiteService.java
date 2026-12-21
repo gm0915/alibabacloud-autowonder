@@ -18,6 +18,7 @@ public class EvolutionHypothesisTrialLiteService {
 	private static final double REJECT_PROBABILITY = 0.80;
 	private static final double MIN_ARM_SAMPLE = 5.0;
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
 	private final EvolutionProposalDao proposalDao;
 	private final BayesianEvidenceDao evidenceDao;
 	private final BayesianEvidenceLiteService evidenceService;
@@ -33,7 +34,17 @@ public class EvolutionHypothesisTrialLiteService {
 		this.decisionEngine = decisionEngine;
 	}
 
+
+    @org.springframework.transaction.annotation.Transactional
 	public EvolutionTrialDecision startTrial(long proposalId, String taskPatternKey, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
+        return startTrialCommitted(proposalId, taskPatternKey, tenantId, userId);
+    }
+    public EvolutionTrialDecision startTrialCompletion(long proposalId, String taskPatternKey, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return permit.commitEvolution(tenantId,userId,()->startTrialCommitted(proposalId, taskPatternKey, tenantId, userId));
+    }
+    private EvolutionTrialDecision startTrialCommitted(long proposalId, String taskPatternKey, long tenantId, long userId) {
 		EvolutionProposalDO proposal = requireProposal(proposalId, tenantId);
 		if (!"PROPOSED".equals(proposal.getStatus()) && !"VALIDATED".equals(proposal.getStatus())) {
 			throw new BizException(ErrorCode.CONFLICT);

@@ -9,6 +9,7 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
 import com.aliyun.autowonder.user.dto.LoginResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -34,6 +35,18 @@ public class FederatedIdentityService {
     private final FederationStateStore stateStore;
     private final SessionIssuanceService sessionIssuanceService;
     private final SsoIdentityAttributeSyncService attributeSyncService;
+    private FederationAuthenticationTransaction authenticationTransaction;
+
+    @Autowired
+    public void setAuthenticationTransaction(FederationAuthenticationTransaction transaction) {
+        this.authenticationTransaction = transaction;
+    }
+
+    /** 可选登录策略：关闭普通密码登录时，凭本地密码认领票据同样不能签发会话。 */
+    @Autowired(required = false)
+    private PlatformAuthConfigService platformAuthConfigService;
+    @Autowired(required = false)
+    private com.aliyun.autowonder.auth.directory.DirectoryLifecycleService directoryLifecycle;
 
     public FederatedIdentityService(FederatedIdentityDao identityDao,
                                     FederationConnectionDao connectionDao,
@@ -84,6 +97,7 @@ public class FederatedIdentityService {
         record.setIssuer(identity.issuer());
         record.setSubject(identity.subject());
         record.setUserId(userId);
+        record.setExternalUsername(displayUsername(identity.username()));
         record.setDisplayName(identity.displayName());
         record.setEmail(identity.email());
         record.setLastLoginAt(new Date());
@@ -102,36 +116,66 @@ public class FederatedIdentityService {
 
     /** 登录成功刷新展示信息与最近登录时间；email 变更不会改写绑定键。 */
     public void touchLogin(FederatedIdentityDO binding, ExternalIdentity identity) {
-        identityDao.updateLastLogin(binding.getId(), identity.displayName(), identity.email());
+        identityDao.updateLastLogin(binding.getId(), identity.displayName(), identity.email(),
+                displayUsername(identity.username()));
+    }
+
+    /** 缺失或非法声明不清除已存展示快照，也不影响认证绑定。 */
+    static String displayUsername(String value) {
+        if (value == null || value.isBlank()) return null;
+        String trimmed = value.trim();
+        return trimmed.length() <= 256 && trimmed.chars().noneMatch(Character::isISOControl)
+                ? trimmed : null;
     }
 
     /** 首次绑定（未登录）：用已验证的企业身份 + 已有 AutoWonder 账号凭据认领一条绑定并直接进入会话。 */
     public LoginResponse bindWithCredentials(SsoBindRequest request) {
+        return inAuthenticationTransaction(() -> bindWithCredentialsLocked(request));
+    }
+
+    private LoginResponse bindWithCredentialsLocked(SsoBindRequest request) {
+        // 关闭普通密码登录后，该绑定入口也会签发密码会话，必须与登录接口执行同一策略。
+        if (platformAuthConfigService != null && !platformAuthConfigService.allowPasswordLogin()) {
+            throw new BizException(ErrorCode.FEDERATION_PASSWORD_LOGIN_DISABLED);
+        }
         String ticket = request == null ? null : request.getTicket();
         FederationTicket data = requireBindingTicket(ticket);
-        registryService.requireEnabledConnectionState(data.getProviderId());
+        FederationLoginService.requireAuthenticationVersion(data.getAuthenticationVersion(),
+                registryService.requireEnabledConnectionState(data.getProviderId()));
         String username = request.getUsername() == null ? "" : request.getUsername().trim();
         String password = request.getPassword() == null ? "" : request.getPassword();
         UserDO user = username.isEmpty() ? null : userDao.findByUsername(username);
+        if (user != null) {
+            user = userDao.lockById(user.getId());
+        }
         if (user == null || user.getPasswordHash() == null
                 || !PasswordEncoderUtil.matches(password, user.getPasswordHash())) {
             throw BizException.keyed(ErrorCode.UNAUTHORIZED, "user.credentials_incorrect", null,
                     "用户名或密码错误");
         }
         requireActiveUser(user);
+        requireFreshTicket(user.getId(), data);
         createBinding(toIdentity(data), user.getId());
         stateStore.deleteTicket(ticket);
         // 手动绑定路径同样按规则同步飞书身份；同步失败不影响绑定与登录。
         attributeSyncService.syncFeishu(user.getId(),
                 connectionDao.findById(data.getProviderId()), toIdentity(data));
-        return sessionIssuanceService.issue(user);
+        return data.getAuthenticatedAtMillis() == null ? sessionIssuanceService.issue(user)
+                : sessionIssuanceService.issue(user, com.aliyun.autowonder.auth.session.AuthMethod.PASSWORD,
+                        new Date(data.getAuthenticatedAtMillis()));
     }
 
     /** 已登录用户认领绑定票据：跨 IdP 新增身份必须先通过一次完整的 IdP 校验。 */
     public FederatedIdentityVO claim(Long userId, String ticket) {
+        return inAuthenticationTransaction(() -> claimLocked(userId, ticket));
+    }
+
+    private FederatedIdentityVO claimLocked(Long userId, String ticket) {
         FederationTicket data = requireBindingTicket(ticket);
-        registryService.requireEnabledConnectionState(data.getProviderId());
-        requireActiveUser(userDao.findById(userId));
+        FederationLoginService.requireAuthenticationVersion(data.getAuthenticationVersion(),
+                registryService.requireEnabledConnectionState(data.getProviderId()));
+        requireActiveUser(userDao.lockById(userId));
+        requireFreshTicket(userId, data);
         FederatedIdentityDO binding = createBinding(toIdentity(data), userId);
         stateStore.deleteTicket(ticket);
         FederationConnectionDO connection = connectionDao.findById(binding.getProviderId());
@@ -165,11 +209,25 @@ public class FederatedIdentityService {
         }
     }
 
+    private void requireFreshTicket(Long userId, FederationTicket ticket) {
+        java.util.Date authenticatedAt = ticket.getAuthenticatedAtMillis() == null ? null
+                : new java.util.Date(ticket.getAuthenticatedAtMillis());
+        if (directoryLifecycle != null && (directoryLifecycle.isSuspended(userId)
+                || directoryLifecycle.revoked(userId, authenticatedAt))) {
+            throw new BizException(ErrorCode.FEDERATION_ACCOUNT_DISABLED);
+        }
+    }
+
+    private <T> T inAuthenticationTransaction(java.util.function.Supplier<T> action) {
+        return authenticationTransaction.execute(action);
+    }
+
     private FederationTicket requireBindingTicket(String ticket) {
         FederationTicket data = stateStore.readTicket(ticket);
         if (data == null || data.getPurpose() != FederationTicket.Purpose.BINDING) {
             throw new BizException(ErrorCode.FEDERATION_BIND_TICKET_INVALID);
         }
+        FederationBrowserBinding.require(data.getBrowserBinding());
         return data;
     }
 

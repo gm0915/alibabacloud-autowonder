@@ -21,4 +21,8 @@ public interface UserImIdentityDao {
      * 软删除该用户全部渠道工号（逻辑删除用户时调用）。幂等：is_deleted = 0 守卫使重复调用为 no-op。
      */
     int softDeleteAllByUser(@Param("userId") long userId, @Param("modifierId") long modifierId);
+
+    /** Invalidates every identity of one provider, e.g. after a WeCom Bot ID change. */
+    int softDeleteByProvider(@Param("provider") String provider,
+                             @Param("modifierId") long modifierId);
 }

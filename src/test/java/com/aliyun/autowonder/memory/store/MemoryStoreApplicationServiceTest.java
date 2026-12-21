@@ -34,6 +34,22 @@ class MemoryStoreApplicationServiceTest {
                 new MemorySnapshotService(), bootstrap);
     }
 
+    @Test void managedMaintenanceSettlesOnlyAfterOriginalExactLeaseReleaseSucceeded() {
+        var continuations=mock(ManagedMemoryContinuationService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"managedContinuations",continuations);
+        var own=store(11L,7L,"AGENT",42L);when(stores.findById(7L,11L)).thenReturn(own);
+        var principal=new DispatchMcpTokenService.DispatchPrincipal(7L,9L,99L,42L,WorkspaceAccessLevel.READ_WRITE);
+        String lease="11111111-1111-1111-1111-111111111111";
+        when(stores.releaseMaintenance(7L,11L,lease)).thenReturn(0,1);
+        service.releaseMaintenance(principal,11,lease);
+        verify(continuations,never()).maintenanceReleased(any(),anyLong(),anyString());
+        service.releaseMaintenance(principal,11,lease);
+        var order=inOrder(continuations,stores);
+        order.verify(continuations).maintenance(principal,11,lease);order.verify(stores).findById(7L,11L);order.verify(stores).releaseMaintenance(7L,11L,lease);
+        order.verify(continuations).maintenance(principal,11,lease);order.verify(stores).findById(7L,11L);order.verify(stores).releaseMaintenance(7L,11L,lease);
+        order.verify(continuations).maintenanceReleased(principal,11,lease);
+    }
+
     @Test
     void firstSnapshotEnsuresWritablePersonalStoreAndVersionedIndex() {
         MemoryStoreDO own = store(11L, 7L, "AGENT", 42L);

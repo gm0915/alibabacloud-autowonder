@@ -1,0 +1,196 @@
+.refs-dialog .ant-modal-content {
+  max-height: 94dvh;
+  overflow: auto;
+}
+
+.ref-title,
+.ref-foot,
+.ref-tags,
+.ref-go {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ref-title {
+  padding-right: 24px;
+  font-weight: 600;
+  color: var(--aw-text);
+  line-height: 1.45;
+}
+
+.ref-foot {
+  justify-content: flex-end;
+  padding-top: 6px;
+  flex-wrap: wrap;
+}
+
+.ref-summary,
+.ref-note {
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-table);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.ref-summary {
+  padding: 2px 0 16px;
+}
+
+.ref-note {
+  margin-top: 12px;
+}
+
+.ref-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 0;
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-table);
+}
+
+.ref-readonly {
+  margin-bottom: 12px;
+}
+
+.ref-table {
+  border: 1px solid var(--aw-border);
+  border-radius: 8px;
+  max-height: min(48vh, 440px);
+  overflow: auto;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
+}
+
+.ref-table:focus-visible,
+.ref-go:focus-visible {
+  outline: 2px solid var(--aw-accent-text);
+  outline-offset: -2px;
+}
+
+.ref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr) 112px;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
+.ref-row + .ref-row {
+  border-top: 1px solid var(--aw-border);
+}
+
+.ref-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--aw-header-bg);
+  color: var(--aw-text-2);
+  font-weight: 500;
+  padding-block: 9px;
+}
+
+.ref-head span:last-child,
+.ref-wait {
+  text-align: right;
+}
+
+.ref-name {
+  color: var(--aw-text);
+  font-weight: 500;
+}
+
+.ref-name span,
+.ref-wait,
+.ref-tags small {
+  font-size: var(--aw-fs-micro, 12px);
+  color: var(--aw-text-3);
+  font-weight: 400;
+}
+
+.ref-name span {
+  white-space: nowrap;
+  margin-left: 2px;
+}
+
+.ref-tags {
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ref-tags .ant-tag {
+  margin: 0;
+}
+
+.ref-tags small {
+  width: 100%;
+  line-height: 1.4;
+  color: var(--aw-text-2);
+}
+
+.ref-go {
+  color: var(--aw-accent-text);
+  justify-self: end;
+  gap: 6px;
+}
+
+.ref-go:hover {
+  text-decoration: underline;
+}
+
+.ref-go .anticon {
+  font-size: 12px;
+}
+
+@media (max-width: 600px) {
+  .refs-dialog .ant-modal-content {
+    padding: 16px !important;
+  }
+
+  .ref-title {
+    font-size: 15px;
+    align-items: baseline;
+  }
+
+  .ref-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
+    padding: 11px 12px;
+  }
+
+  .ref-head {
+    display: none;
+  }
+
+  .ref-row:nth-child(2) {
+    border: 0;
+  }
+
+  .ref-tags {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .ref-table {
+    max-height: 44dvh;
+  }
+
+  .ref-wait {
+    max-width: 94px;
+  }
+
+  .ref-go {
+    font-size: 12px;
+  }
+
+  .ref-foot .ant-btn {
+    padding-inline: 10px;
+  }
+
+  .ref-name span {
+    display: block;
+    margin-left: 0;
+  }
+}

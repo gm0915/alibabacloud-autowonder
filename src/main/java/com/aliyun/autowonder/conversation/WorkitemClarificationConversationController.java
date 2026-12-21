@@ -116,6 +116,14 @@ public class WorkitemClarificationConversationController {
         return Result.ok(null);
     }
 
+    @PostMapping("/{conversationId}/turns/{turnId}/continue")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "继续工单澄清", actionKey = "access.action.continue_clarification")
+    public Result<Void> continueTurn(@PathVariable Long workitemId,
+            @PathVariable Long conversationId, @PathVariable Long turnId) {
+        service.continueTurn(currentWorkspaceId(), workitemId, conversationId, turnId, currentUserId());
+        return Result.ok(null);
+    }
+
     @PostMapping("/{conversationId}/attachments")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "上传工单澄清附件", actionKey = "access.action.upload_work_item_clarification_attachments")
     public Result<ClarificationAttachmentVO> uploadAttachment(

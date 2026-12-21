@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.workitem.WorkitemExecutionAlertDao">
+
+    <insert id="ensureActivation">
+        INSERT IGNORE INTO workitem_execution_alert_watermark (id, activation_time)
+        VALUES (1, NOW(3))
+    </insert>
+
+    <select id="watermark" resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertWatermark">
+        SELECT activation_time
+        FROM workitem_execution_alert_watermark WHERE id = 1
+    </select>
+
+    <insert id="ensureState">
+        INSERT IGNORE INTO workitem_execution_alert_state (tenant_id, workitem_id)
+        VALUES (#{tenantId}, #{workitemId})
+    </insert>
+
+    <select id="findStateForUpdate" resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertStateDO">
+        SELECT id, tenant_id, workitem_id, dispatch_id, alert_condition, episode_open, episode_key,
+               notified, episode_started_at, idle_anchor, last_observed_at, version, gmt_modified
+        FROM workitem_execution_alert_state
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId}
+        FOR UPDATE
+    </select>
+
+    <update id="updateState" parameterType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertStateDO">
+        UPDATE workitem_execution_alert_state
+        SET dispatch_id = #{dispatchId}, alert_condition = #{alertCondition}, episode_open = #{episodeOpen},
+            episode_key = #{episodeKey}, notified = #{notified},
+            episode_started_at = #{episodeStartedAt}, idle_anchor = #{idleAnchor},
+            last_observed_at = #{lastObservedAt}, version = version + 1
+        WHERE tenant_id = #{tenantId} AND workitem_id = #{workitemId} AND version = #{version}
+    </update>
+
+    <insert id="insertFactIgnore">
+        INSERT IGNORE INTO workitem_execution_alert_fact
+            (tenant_id, workitem_id, dispatch_id, source, source_revision, condition_status, source_time)
+        VALUES (#{tenantId}, #{workitemId}, #{dispatchId}, #{source}, #{sourceRevision},
+                #{conditionStatus}, #{sourceTime})
+    </insert>
+
+    <select id="findFactById" resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertFactDO">
+        SELECT id, tenant_id, workitem_id, dispatch_id, source, source_revision, condition_status,
+               source_time, processed, notified
+        FROM workitem_execution_alert_fact WHERE id = #{id}
+    </select>
+
+    <select id="listPendingFacts" resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertFactDO">
+        SELECT id, tenant_id, workitem_id, dispatch_id, source, source_revision, condition_status,
+               source_time, processed, notified
+        FROM workitem_execution_alert_fact
+        WHERE processed = 0
+        ORDER BY id ASC
+        LIMIT #{limit}
+    </select>
+
+    <update id="markFactProcessed">
+        UPDATE workitem_execution_alert_fact SET processed = 1, notified = #{notified}
+        WHERE id = #{id} AND processed = 0
+    </update>
+
+    <sql id="latestWorkitemDispatchSourceAware">
+        d.id = (SELECT MAX(d2.id) FROM dispatch d2
+                WHERE d2.tenant_id = d.tenant_id AND d2.workitem_id = d.workitem_id
+                  AND d2.is_deleted = 0 AND d2.source_type = 'WORKITEM')
+    </sql>
+
+    <sql id="latestWorkitemDispatchLegacy">
+        d.id = (SELECT MAX(d2.id) FROM dispatch d2
+                WHERE d2.tenant_id = d.tenant_id AND d2.workitem_id = d.workitem_id
+                  AND d2.is_deleted = 0)
+    </sql>
+
+    <select id="listTerminalCandidates" databaseId="autowonder-source-aware"
+            resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertCandidate">
+        SELECT d.tenant_id, d.workitem_id, d.id AS dispatch_id
+        FROM dispatch d
+        JOIN workitem w ON w.id = d.workitem_id AND w.tenant_id = d.tenant_id
+        JOIN status_node n ON n.id = w.status_node_id AND n.tenant_id = w.tenant_id
+        LEFT JOIN workitem_execution_alert_state s
+               ON s.tenant_id = d.tenant_id AND s.workitem_id = d.workitem_id
+        WHERE d.is_deleted = 0 AND d.source_type = 'WORKITEM' AND w.is_deleted = 0
+          AND n.category = 'IN_PROGRESS'
+          AND d.status IN ('FAILED', 'TIMEOUT', 'CANCELED')
+          AND d.gmt_modified &gt;= #{activationTime}
+          AND <include refid="latestWorkitemDispatchSourceAware"/>
+          AND (s.id IS NULL OR s.dispatch_id &lt;&gt; d.id OR s.episode_open = 0 OR s.notified = 0)
+        ORDER BY d.gmt_modified DESC, d.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listTerminalCandidates" databaseId="autowonder-legacy"
+            resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertCandidate">
+        SELECT d.tenant_id, d.workitem_id, d.id AS dispatch_id
+        FROM dispatch d
+        JOIN workitem w ON w.id = d.workitem_id AND w.tenant_id = d.tenant_id
+        JOIN status_node n ON n.id = w.status_node_id AND n.tenant_id = w.tenant_id
+        LEFT JOIN workitem_execution_alert_state s
+               ON s.tenant_id = d.tenant_id AND s.workitem_id = d.workitem_id
+        WHERE d.is_deleted = 0 AND w.is_deleted = 0
+          AND n.category = 'IN_PROGRESS'
+          AND d.status IN ('FAILED', 'TIMEOUT', 'CANCELED')
+          AND d.gmt_modified &gt;= #{activationTime}
+          AND <include refid="latestWorkitemDispatchLegacy"/>
+          AND (s.id IS NULL OR s.dispatch_id &lt;&gt; d.id OR s.episode_open = 0 OR s.notified = 0)
+        ORDER BY d.gmt_modified DESC, d.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listStalledCandidates" databaseId="autowonder-source-aware"
+            resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertCandidate">
+        SELECT d.tenant_id, d.workitem_id, d.id AS dispatch_id
+        FROM dispatch d
+        JOIN workitem w ON w.id = d.workitem_id AND w.tenant_id = d.tenant_id
+        JOIN status_node n ON n.id = w.status_node_id AND n.tenant_id = w.tenant_id
+        LEFT JOIN workitem_execution_alert_state s
+               ON s.tenant_id = d.tenant_id AND s.workitem_id = d.workitem_id
+        WHERE d.is_deleted = 0 AND d.source_type = 'WORKITEM' AND w.is_deleted = 0
+          AND n.category = 'IN_PROGRESS'
+          AND d.status NOT IN ('SUCCEEDED', 'FAILED', 'TIMEOUT', 'CANCELED')
+          AND d.gmt_modified &gt;= #{windowStart} AND d.gmt_modified &lt;= #{cutoff}
+          AND <include refid="latestWorkitemDispatchSourceAware"/>
+          AND (s.id IS NULL OR s.dispatch_id &lt;&gt; d.id OR s.episode_open = 0 OR s.notified = 0
+               OR s.idle_anchor IS NULL OR s.idle_anchor &lt;&gt; d.gmt_modified)
+        ORDER BY d.gmt_modified DESC, d.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listStalledCandidates" databaseId="autowonder-legacy"
+            resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertCandidate">
+        SELECT d.tenant_id, d.workitem_id, d.id AS dispatch_id
+        FROM dispatch d
+        JOIN workitem w ON w.id = d.workitem_id AND w.tenant_id = d.tenant_id
+        JOIN status_node n ON n.id = w.status_node_id AND n.tenant_id = w.tenant_id
+        LEFT JOIN workitem_execution_alert_state s
+               ON s.tenant_id = d.tenant_id AND s.workitem_id = d.workitem_id
+        WHERE d.is_deleted = 0 AND w.is_deleted = 0
+          AND n.category = 'IN_PROGRESS'
+          AND d.status NOT IN ('SUCCEEDED', 'FAILED', 'TIMEOUT', 'CANCELED')
+          AND d.gmt_modified &gt;= #{windowStart} AND d.gmt_modified &lt;= #{cutoff}
+          AND <include refid="latestWorkitemDispatchLegacy"/>
+          AND (s.id IS NULL OR s.dispatch_id &lt;&gt; d.id OR s.episode_open = 0 OR s.notified = 0
+               OR s.idle_anchor IS NULL OR s.idle_anchor &lt;&gt; d.gmt_modified)
+        ORDER BY d.gmt_modified DESC, d.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listOpenEpisodeCandidates"
+            resultType="com.aliyun.autowonder.workitem.WorkitemExecutionAlertCandidate">
+        SELECT s.tenant_id, s.workitem_id, COALESCE(s.dispatch_id, 0) AS dispatch_id
+        FROM workitem_execution_alert_state s
+        WHERE s.episode_open = 1
+          AND (s.last_observed_at IS NULL OR s.last_observed_at &lt;= #{staleBefore})
+        ORDER BY s.last_observed_at ASC, s.workitem_id ASC
+        LIMIT #{limit}
+    </select>
+
+    <select id="listLiveWorkitemIdsByStatusNodeAfter" resultType="java.lang.Long">
+        SELECT id FROM workitem
+        WHERE status_node_id = #{statusNodeId} AND is_deleted = 0 AND id &gt; #{afterId}
+        ORDER BY id ASC
+        LIMIT #{limit}
+    </select>
+</mapper>

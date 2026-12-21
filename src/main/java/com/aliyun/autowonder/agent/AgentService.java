@@ -5,6 +5,7 @@ import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.agent.dto.AgentVO;
 import com.aliyun.autowonder.agent.dto.AgentVersionSummaryVO;
@@ -20,6 +21,7 @@ import com.aliyun.autowonder.agent.dto.UpdateAgentTagsRequest;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
+import com.aliyun.autowonder.executor.ManagedExecutorAvailability;
 import com.aliyun.autowonder.evolution.EvolutionMode;
 import com.aliyun.autowonder.environment.EnvironmentVariableDO;
 import com.aliyun.autowonder.environment.EnvironmentVariableDao;
@@ -43,10 +45,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 @Service
 public class AgentService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     private final AgentDao agentDao;
     private final AgentVersionDao versionDao;
@@ -74,8 +85,12 @@ public class AgentService {
     private MemoryDao memoryDao;
     private UserDao userDao;
     private AgentTagService agentTagService;
+    private ManagedExecutorAvailability managedAvailability;
     /** Maximum submit note length accepted by POST /api/agents/{id}/submit. */
     static final int SUBMIT_NOTE_MAX_LENGTH = 500;
+    static final int DEFAULT_VERSION_PAGE_SIZE = 10;
+    static final int MAX_VERSION_PAGE_SIZE = 50;
+    private static final Set<String> REPO_PERM_LEVELS = Set.of("READ", "WRITE", "ADMIN");
 
     @Autowired(required = false)
     public void setMemoryDao(MemoryDao memoryDao) {
@@ -110,6 +125,11 @@ public class AgentService {
     @Autowired(required = false)
     public void setAgentTagService(AgentTagService agentTagService) {
         this.agentTagService = agentTagService;
+    }
+
+    @Autowired(required = false)
+    public void setManagedAvailability(ManagedExecutorAvailability managedAvailability) {
+        this.managedAvailability = managedAvailability;
     }
 
     public AgentService(AgentDao agentDao, AgentVersionDao versionDao,
@@ -175,9 +195,11 @@ public class AgentService {
 
     @Transactional
     public AgentVO create(CreateAgentRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getName() == null || req.getName().isBlank()) {
             throw new BizException(ErrorCode.AGENT_NAME_REQUIRED);
         }
+        String identityJson = initialIdentityJson(req.getEvolutionMode());
         Long sdlcId = req.getSdlcId();
         if (sdlcId != null) {
             // Validate before the first insert so a rejected reference leaves no agent or version
@@ -186,6 +208,13 @@ public class AgentService {
                 throw new BizException(ErrorCode.SDLC_NOT_FOUND);
             }
         }
+        // Every optional reference is validated before the first write; environment variables take
+        // ascending row locks so concurrent creations do not deadlock.
+        List<AgentRepoPermDO> repoPerms = prepareRepoPerms(req.getRepoPerms(), tenantId);
+        List<Long> skillIds = prepareSkillIds(req.getSkillIds(), tenantId);
+        List<Long> environmentVariableIds = prepareEnvironmentVariableIds(
+                req.getEnvironmentVariableIds(), tenantId);
+
         AgentDO agent = new AgentDO();
         agent.setTenantId(tenantId);
         agent.setName(req.getName().trim());
@@ -207,6 +236,7 @@ public class AgentService {
         v.setBusinessBackground(req.getBusinessBackground());
         v.setResponsibilities(req.getResponsibilities());
         v.setSdlcId(sdlcId);
+        v.setIdentityJson(identityJson);
         v.setCreatorId(userId);
         versionDao.insert(v);
 
@@ -214,7 +244,122 @@ public class AgentService {
                 null, v.getId(), 1, agent.getVersion(), userId);
         agent.setEditingVersionId(v.getId());
 
+        for (AgentRepoPermDO perm : repoPerms) {
+            perm.setAgentVersionId(v.getId());
+            repoPermDao.insert(perm);
+        }
+        for (Long skillId : skillIds) {
+            AgentSkillDO skill = new AgentSkillDO();
+            skill.setTenantId(tenantId);
+            skill.setAgentVersionId(v.getId());
+            skill.setSkillId(skillId);
+            skillDao.insert(skill);
+        }
+        for (Long environmentVariableId : environmentVariableIds) {
+            AgentEnvironmentVariableRefDO ref = new AgentEnvironmentVariableRefDO();
+            ref.setTenantId(tenantId);
+            ref.setAgentVersionId(v.getId());
+            ref.setEnvironmentVariableId(environmentVariableId);
+            environmentVariableRefDao.insert(ref);
+        }
+
         return toVO(agent);
+    }
+
+    /** Blank evolution mode keeps the legacy create result; a requested mode is validated then stored. */
+    private String initialIdentityJson(String requestedMode) {
+        if (requestedMode == null || requestedMode.isBlank()) {
+            return null;
+        }
+        JSONObject identity = new JSONObject();
+        identity.put("evolutionMode", parseRequestedEvolutionMode(requestedMode).name());
+        return JSON.toJSONString(identity);
+    }
+
+    private List<AgentRepoPermDO> prepareRepoPerms(List<RepoPermRequest> requests, long tenantId) {
+        if (requests == null || requests.isEmpty()) {
+            return List.of();
+        }
+        if (repoDao == null) {
+            throw new IllegalStateException("RepoDao is not configured");
+        }
+        Map<Long, AgentRepoPermDO> unique = new LinkedHashMap<>();
+        for (RepoPermRequest request : requests) {
+            if (request == null || request.getRepoId() == null) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "agent.repo_perm.repo_id_required",
+                        null, "仓库 ID 不能为空");
+            }
+            RepoDO repo = repoDao.findById(request.getRepoId());
+            if (repo == null || !Long.valueOf(tenantId).equals(repo.getTenantId())) {
+                throw new BizException(ErrorCode.REPO_NOT_FOUND);
+            }
+            AgentRepoPermDO perm = new AgentRepoPermDO();
+            perm.setTenantId(tenantId);
+            perm.setRepoId(request.getRepoId());
+            perm.setPermLevel(normalizePermLevel(request.getPermLevel()));
+            perm.setAllowedBranchPatterns(BranchPatternPolicy.encode(request.getAllowedBranchPatterns()));
+            // A repeated repository keeps the last entry, matching the "one row per repository" rule.
+            unique.put(request.getRepoId(), perm);
+        }
+        return List.copyOf(unique.values());
+    }
+
+    private String normalizePermLevel(String permLevel) {
+        if (permLevel == null || permLevel.isBlank()) {
+            return "READ";
+        }
+        if (!REPO_PERM_LEVELS.contains(permLevel)) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "agent.repo_perm.perm_level_invalid",
+                    null, "仓库权限级别仅支持 READ、WRITE、ADMIN");
+        }
+        return permLevel;
+    }
+
+    private List<Long> prepareSkillIds(List<Long> requestedSkillIds, long tenantId) {
+        if (requestedSkillIds == null || requestedSkillIds.isEmpty()) {
+            return List.of();
+        }
+        if (capabilityDao == null) {
+            throw new IllegalStateException("SkillDao is not configured");
+        }
+        Set<Long> unique = new LinkedHashSet<>();
+        for (Long skillId : requestedSkillIds) {
+            if (skillId == null) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "agent.skill.id_required",
+                        null, "能力 ID 不能为空");
+            }
+            SkillDO capability = capabilityDao.findById(skillId);
+            if (capability == null || !Long.valueOf(tenantId).equals(capability.getTenantId())) {
+                throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+            }
+            unique.add(skillId);
+        }
+        return List.copyOf(unique);
+    }
+
+    private List<Long> prepareEnvironmentVariableIds(List<Long> requestedIds, long tenantId) {
+        if (requestedIds == null || requestedIds.isEmpty()) {
+            return List.of();
+        }
+        if (environmentVariableDao == null || environmentVariableRefDao == null) {
+            throw new IllegalStateException("EnvironmentVariableDao is not configured");
+        }
+        Set<Long> unique = new LinkedHashSet<>();
+        for (Long environmentVariableId : requestedIds) {
+            if (environmentVariableId == null) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID,
+                        "agent.environment_variable.id_required", null, "环境变量 ID 不能为空");
+            }
+            unique.add(environmentVariableId);
+        }
+        List<Long> ascending = new ArrayList<>(unique);
+        ascending.sort(Long::compareTo);
+        for (Long environmentVariableId : ascending) {
+            if (environmentVariableDao.findActiveByIdForUpdate(tenantId, environmentVariableId) == null) {
+                throw new BizException(ErrorCode.ENVIRONMENT_VARIABLE_NOT_FOUND);
+            }
+        }
+        return ascending;
     }
 
     public AgentVO get(long id, long tenantId) {
@@ -222,18 +367,60 @@ public class AgentService {
     }
 
     public List<AgentVO> list(Long tenantId, String status, String kind, List<Long> squadIds, int page, int size) {
+        return list(tenantId, status, kind, squadIds, page, size, false);
+    }
+
+    /**
+     * includeDetails 列表：为每条数字人挂载生效版本的完整配置/绑定与版本历史，
+     * 避免导出侧逐条调用 get_agent_version / get_agent_version_status。
+     */
+    public List<AgentVO> listWithDetails(Long tenantId, String status, String kind, List<Long> squadIds,
+                                         int page, int size) {
+        return list(tenantId, status, kind, squadIds, page, size, true);
+    }
+
+    private List<AgentVO> list(Long tenantId, String status, String kind, List<Long> squadIds,
+                               int page, int size, boolean includeDetails) {
         int p = page < 1 ? 1 : page;
         int s = Math.min(size < 1 ? 20 : size, 100);
         int offset = (p - 1) * s;
+        List<AgentDO> agents = agentDao.list(tenantId, status, kind, squadIds, offset, s);
+        Map<Long, ExecutorCounts> countsByAgent = loadExecutorCountsByAgent(tenantId, agents);
         List<AgentVO> result = new ArrayList<>();
-        for (AgentDO a : agentDao.list(tenantId, status, kind, squadIds, offset, s)) {
-            result.add(toSummaryVO(a, false));
+        for (AgentDO a : agents) {
+            AgentVO summary = toSummaryVO(a, false,
+                    countsByAgent.getOrDefault(a.getId(), EMPTY_EXECUTOR_COUNTS));
+            if (includeDetails) {
+                fillVersionDetails(summary, a);
+            }
+            result.add(summary);
         }
         if (squadAttributionService != null) {
             squadAttributionService.fillAgentSquads(tenantId, result);
         }
         fillTags(result, tenantId);
         return result;
+    }
+
+    /** 生效版本取 resolveDisplayVersion 的同一口径，版本历史按版本号倒序与 get_agent_version_status 保持一致。 */
+    private void fillVersionDetails(AgentVO vo, AgentDO agent) {
+        AgentVersionDO display = resolveDisplayVersion(agent);
+        if (display != null) {
+            vo.setEffectiveVersion(toVersionVO(display));
+        }
+        List<AgentVersionSummaryVO> versions = new ArrayList<>();
+        for (AgentVersionDO version : versionDao.listByAgent(agent.getId())) {
+            AgentVersionSummaryVO summary = new AgentVersionSummaryVO();
+            summary.setId(version.getId());
+            summary.setVersionNo(version.getVersionNo());
+            summary.setStatus(version.getStatus());
+            summary.setRoleName(version.getRoleName());
+            summary.setRoleCode(version.getRoleCode());
+            summary.setSubmitNote(version.getSubmitNote());
+            summary.setGmtCreate(version.getGmtCreate());
+            versions.add(summary);
+        }
+        vo.setVersions(versions);
     }
 
     /** Full replacement of an agent's tags; returns the refreshed VO so the row updates in place. */
@@ -258,6 +445,7 @@ public class AgentService {
 
     @Transactional
     public AgentVersionVO editConfig(long agentId, UpdateConfigRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (isPlatform(agent) && req.getSdlcId() != null) {
             throw new BizException(ErrorCode.AGENT_PLATFORM_LOCKED);
@@ -320,6 +508,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO updateAgent(UpdateAgentRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(req.getId()));
         AgentDO agent = lockAgentInTenant(req.getId(), tenantId);
 
         if (isPlatform(agent)
@@ -388,6 +577,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO submit(long agentId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         return submit(agentId, tenantId, userId, null);
     }
 
@@ -397,6 +587,7 @@ public class AgentService {
      */
     @Transactional
     public AgentVO submit(long agentId, long tenantId, long userId, String note) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         String submitNote = normalizeSubmitNote(note);
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (agent.getEditingVersionId() == null) {
@@ -446,6 +637,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO approve(long agentId, long tenantId, long userId, String comment) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (agent.getEditingVersionId() == null) {
             throw new BizException(ErrorCode.AGENT_NOT_PENDING);
@@ -492,6 +684,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO reject(long agentId, long tenantId, long userId, String comment) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (agent.getEditingVersionId() == null) {
             throw new BizException(ErrorCode.AGENT_NOT_PENDING);
@@ -518,6 +711,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO rollback(long agentId, int targetVersionNo, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         AgentVersionDO target = versionDao.findByAgentAndNo(agentId, targetVersionNo);
         if (!isVersionForAgent(target, agent, tenantId) || !"APPROVED".equals(target.getStatus())) {
@@ -535,6 +729,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO offline(long agentId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (isPlatform(agent)) {
             throw new BizException(ErrorCode.AGENT_PLATFORM_NO_OFFLINE);
@@ -553,6 +748,7 @@ public class AgentService {
 
     @Transactional
     public AgentVO online(long agentId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (!"OFFLINE".equals(agent.getStatus())) {
             throw new BizException(ErrorCode.AGENT_NOT_OFFLINE);
@@ -577,6 +773,7 @@ public class AgentService {
 
     @Transactional
     public void delete(long agentId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (isPlatform(agent)) {
             throw new BizException(ErrorCode.AGENT_PLATFORM_NO_DELETE);
@@ -609,8 +806,22 @@ public class AgentService {
 
     public List<AgentVersionSummaryVO> listVersions(long agentId, long tenantId) {
         findAgentInTenant(agentId, tenantId);
+        return toVersionSummaries(versionDao.listByAgent(agentId));
+    }
+
+    public PageResult<AgentVersionSummaryVO> listVersionsPage(long agentId, long tenantId, int page, int size) {
+        findAgentInTenant(agentId, tenantId);
+        int p = Math.max(page, 1);
+        int sz = size < 1 ? DEFAULT_VERSION_PAGE_SIZE : Math.min(size, MAX_VERSION_PAGE_SIZE);
+        long offset = (long) (p - 1) * sz;
+        List<AgentVersionSummaryVO> items = toVersionSummaries(versionDao.listPage(agentId, offset, sz));
+        long total = versionDao.countByAgent(agentId);
+        return new PageResult<>(items, total, p, sz);
+    }
+
+    private List<AgentVersionSummaryVO> toVersionSummaries(List<AgentVersionDO> rows) {
         List<AgentVersionSummaryVO> result = new ArrayList<>();
-        for (AgentVersionDO v : versionDao.listByAgent(agentId)) {
+        for (AgentVersionDO v : rows) {
             AgentVersionSummaryVO sv = new AgentVersionSummaryVO();
             sv.setId(v.getId());
             sv.setVersionNo(v.getVersionNo());
@@ -639,6 +850,7 @@ public class AgentService {
 
     @Transactional
     public void addRepoPerm(long agentId, RepoPermRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         rejectPlatformRepoConfig(agent);
         String allowedBranchPatterns = req.getAllowedBranchPatterns() == null
@@ -695,6 +907,7 @@ public class AgentService {
 
     @Transactional
     public void removeRepoPerm(long agentId, long repoId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         rejectPlatformRepoConfig(agent);
         AgentVersionDO draft = ensureDraft(agent, tenantId, userId);
@@ -710,6 +923,7 @@ public class AgentService {
 
     @Transactional
     public void addSkill(long agentId, SkillRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         if (req == null || req.getSkillId() == null) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND);
         }
@@ -733,12 +947,14 @@ public class AgentService {
 
     @Transactional
     public void removeSkill(long agentId, long skillId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentVersionDO draft = ensureDraftForEdit(agentId, tenantId, userId);
         skillDao.deleteByVersionAndSkill(draft.getId(), skillId, tenantId);
     }
 
     @Transactional
     public void addMemoryRef(long agentId, MemoryRefRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentVersionDO draft = ensureDraftForEdit(agentId, tenantId, userId);
         if (memoryRefDao.existsByVersionAndMemory(draft.getId(), req.getMemoryId(), tenantId)) {
             return;
@@ -753,6 +969,7 @@ public class AgentService {
 
     @Transactional
     public void removeMemoryRef(long agentId, long memoryId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentVersionDO draft = ensureDraftForEdit(agentId, tenantId, userId);
         memoryRefDao.deleteByVersionAndMemory(draft.getId(), memoryId, tenantId);
     }
@@ -760,6 +977,7 @@ public class AgentService {
     @Transactional
     public void addEnvironmentVariableRef(long agentId, long environmentVariableId,
                                           long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentVersionDO draft = ensureDraftForEdit(agentId, tenantId, userId);
         EnvironmentVariableDO variable = environmentVariableDao.findActiveByIdForUpdate(
                 tenantId, environmentVariableId);
@@ -783,6 +1001,7 @@ public class AgentService {
     @Transactional
     public void removeEnvironmentVariableRef(long agentId, long environmentVariableId,
                                              long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentVersionDO draft = ensureDraftForEdit(agentId, tenantId, userId);
         environmentVariableRefDao.delete(tenantId, draft.getId(), environmentVariableId);
     }
@@ -821,6 +1040,7 @@ public class AgentService {
     @Transactional
     public void attachReviewedMemory(long agentId, long memoryId, String source,
                                      long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent;
         try {
             agent = lockAgentInTenant(agentId, tenantId);
@@ -912,6 +1132,7 @@ public class AgentService {
     /** Only resume an unchanged online clone with additive built-in skill bindings. */
     @Transactional
     public String validateChiefSetupDraft(long agentId, long tenantId, java.util.Set<Long> builtinSkillIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.agent(agentId));
         AgentDO agent = lockAgentInTenant(agentId, tenantId);
         if (agent.getEditingVersionId() == null) return null;
         AgentVersionDO draft = versionDao.findById(agent.getEditingVersionId());
@@ -1238,16 +1459,29 @@ public class AgentService {
         return toSummaryVO(a, true);
     }
 
+    private AgentVO toSummaryVO(AgentDO a, boolean withTags) {
+        return toSummaryVO(a, withTags, loadExecutorCounts(a));
+    }
+
+    private record ExecutorCounts(int total, int online) {
+    }
+
+    private static final ExecutorCounts EMPTY_EXECUTOR_COUNTS = new ExecutorCounts(0, 0);
+
     /**
      * withTags=false is the list path: callers batch fill all rows in one query afterwards instead
      * of issuing one tag query per agent.
      */
-    private AgentVO toSummaryVO(AgentDO a, boolean withTags) {
+    private AgentVO toSummaryVO(AgentDO a, boolean withTags, ExecutorCounts executorCounts) {
         AgentVO vo = toVO(a);
         if (isPlatform(a) && chiefConfig != null) {
             vo.setOfficialConfiguration(chiefConfig.officialView());
         }
         AgentVersionDO display = resolveDisplayVersion(a);
+        if (a.getOnlineVersionId() != null && display != null
+                && a.getOnlineVersionId().equals(display.getId())) {
+            vo.setOnlineVersionNo(display.getVersionNo());
+        }
         if (display != null) {
             vo.setRoleName(display.getRoleName());
             vo.setRoleCode(display.getRoleCode());
@@ -1267,25 +1501,80 @@ public class AgentService {
         AgentVersionDO draft = findDraftVersion(a);
         vo.setHasDraft(draft != null);
         vo.setDraftVersionNo(draft == null ? null : draft.getVersionNo());
-        int total = 0;
-        int online = 0;
-        if (a.getTenantId() != null && a.getId() != null) {
-            List<ExecutorDO> executors = executorDao.listByAgent(a.getTenantId(), a.getId());
-            if (executors != null) {
-                total = executors.size();
-                for (ExecutorDO executor : executors) {
-                    if (executor.getId() != null && executorRegistry.isOnline(executor.getId())) {
-                        online++;
-                    }
-                }
-            }
-        }
-        vo.setExecutorTotalCount(total);
-        vo.setExecutorOnlineCount(online);
+        vo.setExecutorTotalCount(executorCounts.total());
+        vo.setExecutorOnlineCount(executorCounts.online());
         if (withTags) {
             fillTags(List.of(vo), a.getTenantId());
         }
         return vo;
+    }
+
+    private ExecutorCounts loadExecutorCounts(AgentDO a) {
+        if (a.getTenantId() == null || a.getId() == null) {
+            return EMPTY_EXECUTOR_COUNTS;
+        }
+        return countExecutors(a.getTenantId(), executorDao.listByAgent(a.getTenantId(), a.getId()));
+    }
+
+    private Map<Long, ExecutorCounts> loadExecutorCountsByAgent(Long tenantId, List<AgentDO> agents) {
+        if (tenantId == null || agents == null) {
+            return Map.of();
+        }
+        List<Long> agentIds = agents.stream()
+                .map(AgentDO::getId).filter(Objects::nonNull).distinct().toList();
+        if (agentIds.isEmpty()) {
+            return Map.of();
+        }
+        List<ExecutorDO> executors = executorDao.listByAgentIds(tenantId, agentIds);
+        if (executors == null || executors.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, ManagedExecutorAvailability.Availability> availabilities = managedAvailability == null
+                ? Map.of() : managedAvailability.evaluate(tenantId, executors);
+        Map<Long, int[]> countsByAgent = new HashMap<>();
+        for (ExecutorDO executor : executors) {
+            if (executor == null || executor.getAgentId() == null) {
+                continue;
+            }
+            int[] counts = countsByAgent.computeIfAbsent(executor.getAgentId(), key -> new int[2]);
+            counts[0]++;
+            if (countsOnline(executor, availabilities)) {
+                counts[1]++;
+            }
+        }
+        Map<Long, ExecutorCounts> result = new HashMap<>();
+        for (Map.Entry<Long, int[]> entry : countsByAgent.entrySet()) {
+            result.put(entry.getKey(), new ExecutorCounts(entry.getValue()[0], entry.getValue()[1]));
+        }
+        return result;
+    }
+
+    /** Managed workers only count as online while their runtime still admits new dispatches; legacy stays heartbeat-only. */
+    private ExecutorCounts countExecutors(long tenantId, List<ExecutorDO> executors) {
+        if (executors == null) {
+            return EMPTY_EXECUTOR_COUNTS;
+        }
+        Map<Long, ManagedExecutorAvailability.Availability> availabilities = managedAvailability == null
+                ? Map.of() : managedAvailability.evaluate(tenantId, executors);
+        int online = 0;
+        for (ExecutorDO executor : executors) {
+            if (countsOnline(executor, availabilities)) {
+                online++;
+            }
+        }
+        return new ExecutorCounts(executors.size(), online);
+    }
+
+    private boolean countsOnline(ExecutorDO executor,
+            Map<Long, ManagedExecutorAvailability.Availability> availabilities) {
+        if (executor == null || executor.getId() == null || !executorRegistry.isOnline(executor.getId())) {
+            return false;
+        }
+        if ("managed".equals(executor.getManagementMode()) && managedAvailability != null) {
+            ManagedExecutorAvailability.Availability availability = availabilities.get(executor.getId());
+            return availability != null && availability.dispatchable();
+        }
+        return true;
     }
 
     private void fillTags(List<AgentVO> vos, Long tenantId) {

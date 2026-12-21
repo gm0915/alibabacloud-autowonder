@@ -5,6 +5,7 @@ export interface DeliveryMetrics {
   resolutionEligible: number; resolutionSolved: number; resolutionObserving: number;
   night: number; holiday: number; workhours: number; offhours: number; regularhours: number;
   skill: number; versions: number; versionTypes: Record<string, number>;
+  credits: number | null; creditsWorkitems: number | null; creditsPerTask: number | null;
 }
 export interface DeliveryReport {
   days: number; start: string; end: string; summary: DeliveryMetrics;
@@ -20,7 +21,7 @@ export interface DeliveryResponse {
   status: 'READY' | 'COMPUTING' | 'REFRESHING' | 'ERROR' | 'BUSY';
   report: DeliveryReport | null; errorCode: string | null;
 }
-export type Metric = 'delivered' | 'resolution' | 'human' | 'autonomous' | 'duration' | 'offtime' | 'workhours' | 'skill';
+export type Metric = 'delivered' | 'resolution' | 'credits' | 'creditsPerTask' | 'human' | 'autonomous' | 'duration' | 'offtime' | 'workhours' | 'skill';
 
 export const metricValue = (metrics: DeliveryMetrics, metric: Metric): number | null =>
   metric === 'offtime' ? metrics.night + metrics.holiday : metrics[metric];

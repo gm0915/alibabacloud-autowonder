@@ -1,4 +1,57 @@
 {
+  "guide": {
+    "tab": "Platform Guide SKILL",
+    "notice": "If you need to configure an SDLC workflow in your workspace, the Platform Guide SKILL combined with MCP can help you configure platform workflows more quickly, accurately, and reliably.",
+    "packageTitle": "AutoWonder Configuration Guide",
+    "archiveType": "ZIP",
+    "archiveMeta": "{{size}} KB · 1 SKILL · 7 reference guides",
+    "download": "Download SKILL",
+    "downloadHint": "Download and install in your local client",
+    "contentsSummary": "Platform concepts, agent squads, SDLC configuration, and complete examples",
+    "topics": {
+      "concepts": "Platform concepts and relationships",
+      "squad": "A minimal working squad",
+      "roles": "Role responsibilities and capabilities",
+      "contracts": "SDLC contracts and gates",
+      "development": "Development and code review",
+      "preflight": "First-run checks and troubleshooting",
+      "examples": "E2E, data analysis, and operations examples"
+    },
+    "getStarted": "Getting started",
+    "stepsSummary": "Download → Install → Connect MCP",
+    "steps": {
+      "download": {
+        "title": "Download and extract",
+        "body": "Download and extract the ZIP archive, keeping the complete guide folder.",
+        "hint": "Includes SKILL.md and references/."
+      },
+      "install": {
+        "title": "Install in your local client",
+        "body": "Import the Skill using your client's installation procedure, or place the complete folder in its Skills directory.",
+        "hint": "Confirm that the client recognizes the installed SKILL."
+      },
+      "connect": {
+        "title": "Connect to platform MCP",
+        "body": "Create an MCP token and follow the client installation instructions to connect, then use the guide to configure your workflow."
+      }
+    },
+    "openInstall": "View client installation instructions",
+    "tryPrompt": "After installation, try these prompts",
+    "copyPrompt": "Copy full example",
+    "chooseScenario": "Choose a use case",
+    "scenarios": {
+      "review": "Review an existing workflow",
+      "create": "Create your own squad workflow"
+    },
+    "expandPrompt": "Expand full example",
+    "collapsePrompt": "Collapse example",
+    "copied": "Full example copied. Paste it into your local AI client.",
+    "footnote": "The SKILL provides configuration methods and examples; MCP connects to the platform. Follow your client's documentation for the installation directory.",
+    "prompts": {
+      "review": "Use autowonder-configuration-guide together with the connected AutoWonder MCP to review the agent squads and SDLC workflows in the current workspace, and propose a configuration based on my requirements.",
+      "create": "Use the provided AutoWonder Configuration Guide Skill to initialize a four-role squad in the specified workspace for continuous development of an internal equipment lending system.\n\nEmployees will use the system to borrow computers, monitors, and test equipment. The first set of requirements is: employees view available equipment and submit requests, an administrator confirms checkout, and returned equipment becomes available again. Prevent the same device from being lent out twice at the same time, and support viewing borrowing records.\n\nI want the following division of responsibilities:\n\n- PD: Understand and clarify requirements, define scope and acceptance criteria. Ask me to confirm business trade-offs instead of deciding on my behalf.\n\n- Development: Implement well-defined requirements, perform necessary self-testing, and fix issues found during review and testing.\n\n- CR: Independently review the code and the verification results provided by Development. Identify issues that need changes without editing the code on Development's behalf.\n\n- QA: Validate functionality against the requirements, check main flows and exceptional cases, record defects, and follow up with Development on fixes.\n\nNormally, proceed in the order PD → Development → CR → QA. Send issues back to the responsible role, with final acceptance by me. When requirements are unclear or execution prerequisites are missing, the squad must be able to request human assistance.\n\nActually create the necessary configuration so that each role receives the materials needed to take over work, and I can see key progress and results in the work item. First check the current workspace for repository, execution environment, and member information; ask me only for what is missing."
+    }
+  },
   "title": "MCP tokens",
   "permissionHint": "MCP token permissions follow your access in the target Workspace. Pass workspaceId when calling Workspace tools.",
   "revokedNotice": "Token revoked",
@@ -39,7 +92,7 @@
   "copyEndpoint": "Copy MCP endpoint",
   "oneTimeUrl": "The full URL is shown only once after creating a token. Existing tokens show only their prefix; the secret cannot be recovered.",
   "tokens": "Access tokens",
-  "install": "Installation",
+  "install": "Client installation",
   "installHint": "Create an MCP token, then copy the MCP URL containing the token into your client configuration. Existing tokens show only their prefix; the full secret cannot be recovered.",
   "newTitle": "New MCP token",
   "done": "Done",

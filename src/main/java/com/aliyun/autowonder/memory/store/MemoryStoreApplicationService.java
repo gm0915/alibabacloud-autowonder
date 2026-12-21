@@ -35,6 +35,10 @@ public class MemoryStoreApplicationService {
     private final MemoryDocumentService documentService;
     private final MemorySnapshotService snapshotService;
     private final MemoryStoreBootstrapService bootstrapService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedMemoryContinuationService managedContinuations;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
 
     public MemoryStoreApplicationService(MemoryStoreDao storeDao, MemoryDocumentDao documentDao,
                                          MemoryChangeDao changeDao, MemoryStoreAclDao aclDao,
@@ -54,7 +58,9 @@ public class MemoryStoreApplicationService {
         this.bootstrapService = bootstrapService;
     }
 
+    @Transactional
     public MemorySnapshotVO snapshotForAgent(DispatchMcpTokenService.DispatchPrincipal principal) {
+        if(managedContinuations!=null) managedContinuations.action(principal);
         bootstrapService.ensureAgentStoreWithIndex(principal.workspaceId(), principal.agentId(), principal.userId());
         MemoryStoreAccessService.Subjects subjects = agentSubjects(principal.workspaceId(), principal.agentId());
         List<MemorySnapshotVO.Store> visible = new ArrayList<>();
@@ -108,6 +114,11 @@ public class MemoryStoreApplicationService {
     @Transactional
     public MemoryDocumentDO mutateForAgent(DispatchMcpTokenService.DispatchPrincipal principal, long storeId,
                                            MemoryMutationRequest request) {
+        if(managedContinuations!=null) {
+            if(request!=null && request.maintenanceLeaseId()!=null && !request.maintenanceLeaseId().isBlank())
+                managedContinuations.maintenance(principal,storeId,request.maintenanceLeaseId());
+            else managedContinuations.action(principal);
+        }
         MemoryStoreDO store = requiredStore(principal.workspaceId(), storeId);
         requireOwnedAgentStore(principal, store);
         require(permission(store, agentSubjects(principal.workspaceId(), principal.agentId())),
@@ -125,6 +136,7 @@ public class MemoryStoreApplicationService {
     @Transactional
     public MemoryDocumentDO mutateForExplicitAgent(long tenantId, long dispatchId, long agentId, long userId,
                                                     long storeId, MemoryMutationRequest request) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         MemoryStoreDO store = requiredStore(tenantId, storeId);
         if (!"AGENT".equals(store.getScope()) || !Objects.equals(store.getOwnerRef(), agentId)) {
             throw new MemoryAccessDeniedException();
@@ -136,8 +148,10 @@ public class MemoryStoreApplicationService {
                 new MemoryDocumentService.Actor("AGENT", String.valueOf(agentId), userId, dispatchId, null));
     }
 
+    @Transactional
     public MemoryMaintenanceLeaseVO claimMaintenance(DispatchMcpTokenService.DispatchPrincipal principal,
                                                       long storeId) {
+        var managed = managedContinuations==null ? null : managedContinuations.prepareMaintenance(principal,storeId,false);
         MemoryStoreDO store = requiredStore(principal.workspaceId(), storeId);
         requireOwnedAgentStore(principal, store);
         require(permission(store, agentSubjects(principal.workspaceId(), principal.agentId())), MemoryPermission.WRITE);
@@ -146,11 +160,14 @@ public class MemoryStoreApplicationService {
         boolean acquired = storeDao.claimMaintenance(principal.workspaceId(), storeId, leaseId,
                 principal.dispatchId(),
                 Date.from(now), Date.from(now.plusSeconds(600))) == 1;
+        if(acquired && managedContinuations!=null) managedContinuations.maintenanceClaimed(principal,storeId,leaseId,managed);
         return acquired ? new MemoryMaintenanceLeaseVO(true, leaseId) : MemoryMaintenanceLeaseVO.unavailable();
     }
 
+    @Transactional
     public MemoryMaintenanceLeaseVO reclaimMaintenance(DispatchMcpTokenService.DispatchPrincipal principal,
                                                         long storeId) {
+        var managed = managedContinuations==null ? null : managedContinuations.prepareMaintenance(principal,storeId,true);
         MemoryStoreDO store = requiredStore(principal.workspaceId(), storeId);
         requireOwnedAgentStore(principal, store);
         require(permission(store, agentSubjects(principal.workspaceId(), principal.agentId())), MemoryPermission.WRITE);
@@ -158,22 +175,28 @@ public class MemoryStoreApplicationService {
         String leaseId = UUID.randomUUID().toString();
         boolean acquired = storeDao.reclaimMaintenance(principal.workspaceId(), storeId, leaseId,
                 principal.dispatchId(), Date.from(now), Date.from(now.plusSeconds(600))) == 1;
+        if(acquired && managedContinuations!=null) managedContinuations.maintenanceClaimed(principal,storeId,leaseId,managed);
         return acquired ? new MemoryMaintenanceLeaseVO(true, leaseId) : MemoryMaintenanceLeaseVO.unavailable();
     }
 
+    @Transactional
     public boolean renewMaintenance(DispatchMcpTokenService.DispatchPrincipal principal, long storeId,
                                     String leaseId) {
+        if(managedContinuations!=null) managedContinuations.maintenance(principal,storeId,leaseId);
         requireOwnedAgentStore(principal, requiredStore(principal.workspaceId(), storeId));
         Instant now = Instant.now();
         return validLeaseId(leaseId) && storeDao.renewMaintenance(principal.workspaceId(), storeId, leaseId,
                 Date.from(now), Date.from(now.plusSeconds(600))) == 1;
     }
 
+    @Transactional
     public void releaseMaintenance(DispatchMcpTokenService.DispatchPrincipal principal, long storeId,
                                    String leaseId) {
+        if(managedContinuations!=null) managedContinuations.maintenance(principal,storeId,leaseId);
         requireOwnedAgentStore(principal, requiredStore(principal.workspaceId(), storeId));
         if (validLeaseId(leaseId)) {
-            storeDao.releaseMaintenance(principal.workspaceId(), storeId, leaseId);
+            int released=storeDao.releaseMaintenance(principal.workspaceId(), storeId, leaseId);
+            if(released==1 && managedContinuations!=null)managedContinuations.maintenanceReleased(principal,storeId,leaseId);
         }
     }
 

@@ -18,6 +18,7 @@ public class DispatchAttemptVO {
     private String waitingReason;
     private String resumeMode;
     private String error;
+    private HandoffFailureVO failureDetail;
     private Date startedAt;
     private Date endedAt;
     private Long durationMs;

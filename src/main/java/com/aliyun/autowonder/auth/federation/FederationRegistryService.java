@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.auth.federation;
 
+import com.aliyun.autowonder.auth.directory.DirectorySourceDao;
 import com.aliyun.autowonder.auth.federation.dto.CreateConnectionRequest;
 import com.aliyun.autowonder.auth.federation.dto.CreateIdpRequest;
 import com.aliyun.autowonder.auth.federation.dto.FederationConnectionVO;
@@ -33,17 +34,20 @@ public class FederationRegistryService {
     private final FederationIdpDao idpDao;
     private final FederationConnectionDao connectionDao;
     private final FederatedIdentityDao identityDao;
+    private final DirectorySourceDao directorySourceDao;
     private final SecretCrypto secretCrypto;
     private final List<FederationProtocolAdapter> adapters;
     private final PlatformAuthConfigService authConfigService;
 
     public FederationRegistryService(FederationIdpDao idpDao, FederationConnectionDao connectionDao,
-                                     FederatedIdentityDao identityDao, SecretCrypto secretCrypto,
+                                     FederatedIdentityDao identityDao, DirectorySourceDao directorySourceDao,
+                                     SecretCrypto secretCrypto,
                                      List<FederationProtocolAdapter> adapters,
                                      PlatformAuthConfigService authConfigService) {
         this.idpDao = idpDao;
         this.connectionDao = connectionDao;
         this.identityDao = identityDao;
+        this.directorySourceDao = directorySourceDao;
         this.secretCrypto = secretCrypto;
         this.adapters = adapters;
         this.authConfigService = authConfigService;
@@ -148,8 +152,13 @@ public class FederationRegistryService {
         return toIdpVO(idpDao.findById(idp.getId()));
     }
 
+    @Transactional
     public FederationIdpVO updateIdp(Long id, UpdateIdpRequest request) {
+        authConfigService.lockLoginConfiguration();
         FederationIdpDO idp = requireIdp(id);
+        boolean disablingIdp = request != null && request.getEnabled() != null
+                && normalizeEnabled(request.getEnabled()) == DISABLED;
+        boolean hadUsableLoginPath = disablingIdp && hasUsableLoginPath();
         if (request != null && request.getName() != null) {
             idp.setName(requireName(request.getName(), "federation.idp_name_required"));
             idp.setDescription(request.getDescription());
@@ -157,11 +166,21 @@ public class FederationRegistryService {
         if (request != null && request.getEnabled() != null) {
             idp.setEnabled(normalizeEnabled(request.getEnabled()));
         }
+        if (disablingIdp) {
+            requireLoginPathRemainsAfterRemoving(hadUsableLoginPath, null, idp.getId());
+            for (FederationConnectionDO connection : connectionDao.listAll()) {
+                if (idp.getId().equals(connection.getIdpId())) {
+                    authConfigService.disableAutoRedirectIfDefault(connection.getId());
+                }
+            }
+        }
         idpDao.update(idp);
         return toIdpVO(idpDao.findById(id));
     }
 
+    @Transactional
     public void deleteIdp(Long id) {
+        authConfigService.lockLoginConfiguration();
         requireIdp(id);
         if (connectionDao.countByIdp(id) > 0) {
             throw new BizException(ErrorCode.FEDERATION_IDP_IN_USE);
@@ -217,6 +236,33 @@ public class FederationRegistryService {
         return overview;
     }
 
+    /** Reserve an immutable provider ID for SP-first setup; disabled drafts never become login entries. */
+    @Transactional
+    public FederationConnectionVO reserveConnection(CreateConnectionRequest request) {
+        if (request == null) throw new BizException(ErrorCode.PARAM_INVALID);
+        FederationIdpDO idp = requireIdp(request.getIdpId());
+        FederationProtocol protocol = parseProtocol(request.getProtocol());
+        FederationConnectionDO connection = new FederationConnectionDO();
+        connection.setIdpId(idp.getId());
+        connection.setName(requireUniqueName(request.getName(), null));
+        connection.setProtocol(protocol.name());
+        connection.setAuthenticationVersion(1L);
+        connection.setTestedVersion(0L);
+        connection.setVerificationRequired(1);
+        connection.setEnabled(DISABLED);
+        // Legacy DDL declares issuer NOT NULL; an empty draft value never reaches protocol processing.
+        connection.setIssuer("");
+        connection.setProtocolConfig(FederationProtocolSettings.serialize(java.util.Map.of("strictIssuer", "true")));
+        connection.setAutoProvision(0);
+        connection.setBindExistingByUsername(0);
+        connection.setSortOrder(0);
+        connectionDao.insert(connection);
+        connectionDao.recordAudit(connection.getId(),
+                com.aliyun.autowonder.context.AutoWonderContext.get().getUserId(),
+                "CONNECTION_CREATED", authenticationVersion(connection));
+        return toConnectionVO(connectionDao.findById(connection.getId()), idp, authConfigService.defaultProviderId());
+    }
+
     @Transactional
     public FederationConnectionVO createConnection(CreateConnectionRequest request) {
         if (request == null) {
@@ -228,8 +274,14 @@ public class FederationRegistryService {
         FederationConnectionDO connection = new FederationConnectionDO();
         connection.setIdpId(idp.getId());
         connection.setProtocol(protocol.name());
+        connection.setAuthenticationVersion(1L);
+        connection.setTestedVersion(0L);
+        connection.setVerificationRequired(1);
         connection.setName(requireUniqueName(request.getName(), null));
-        connection.setEnabled(request.getEnabled() == null ? ENABLED : normalizeEnabled(request.getEnabled()));
+        if (request.getEnabled() != null && normalizeEnabled(request.getEnabled()) == ENABLED) {
+            throw loginTestRequired();
+        }
+        connection.setEnabled(DISABLED);
         connection.setIssuer(trimToNull(request.getIssuer()));
         connection.setSamlSsoUrl(trimToNull(request.getSamlSsoUrl()));
         connection.setSamlCert(trimToNull(request.getSamlCert()));
@@ -237,6 +289,12 @@ public class FederationRegistryService {
         connection.setOidcTokenUrl(trimToNull(request.getOidcTokenUrl()));
         connection.setOidcJwksUrl(trimToNull(request.getOidcJwksUrl()));
         connection.setClientId(trimToNull(request.getClientId()));
+        java.util.Map<String, String> settings = new java.util.LinkedHashMap<>();
+        if (request.getProtocolConfig() != null) {
+            settings.putAll(request.getProtocolConfig());
+        }
+        settings.put("strictIssuer", "true");
+        connection.setProtocolConfig(FederationProtocolSettings.serialize(settings));
         connection.setScopes(trimToNull(request.getScopes()));
         connection.setSubjectClaim(trimToNull(request.getSubjectClaim()));
         connection.setNameClaim(trimToNull(request.getNameClaim()));
@@ -255,6 +313,9 @@ public class FederationRegistryService {
         connection.setClientSecret(clientSecret == null ? null : secretCrypto.encrypt(clientSecret));
         requireCompleteConfig(connection, protocol);
         connectionDao.insert(connection);
+        connectionDao.recordAudit(connection.getId(),
+                com.aliyun.autowonder.context.AutoWonderContext.get().getUserId(),
+                "CONNECTION_CREATED", authenticationVersion(connection));
         if (Boolean.TRUE.equals(request.getDefaultLogin())) {
             if (!Integer.valueOf(ENABLED).equals(connection.getEnabled())) {
                 throw paramInvalid("federation.default_login_requires_enabled",
@@ -267,12 +328,25 @@ public class FederationRegistryService {
 
     @Transactional
     public FederationConnectionVO updateConnection(Long id, UpdateConnectionRequest request) {
+        authConfigService.lockLoginConfiguration();
         // 必须读原始密文行：若先解密再由 update 回写，未改密钥的更新会把明文落库。
         FederationConnectionDO connection = requireConnectionRow(id);
         Long defaultProviderId = authConfigService.defaultProviderId();
         if (request == null) {
             return toConnectionVO(connection, idpDao.findById(connection.getIdpId()), defaultProviderId);
         }
+        if (request.getExpectedVersion() != null
+                && !request.getExpectedVersion().equals(connection.getVersion() == null ? 0L : connection.getVersion())) {
+            throw new BizException(ErrorCode.CONFLICT);
+        }
+        boolean authenticationChanged = authenticationChanged(connection, request);
+        boolean clearingSecret = Boolean.TRUE.equals(request.getClearClientSecret());
+        if (clearingSecret && request.getClientSecret() != null && !request.getClientSecret().isBlank()) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+        boolean disablingConnection = authenticationChanged || clearingSecret || (request.getEnabled() != null
+                && normalizeEnabled(request.getEnabled()) == DISABLED);
+        boolean hadUsableLoginPath = disablingConnection && hasUsableLoginPath();
         if (request.getName() != null) {
             connection.setName(requireUniqueName(request.getName(), id));
         }
@@ -286,6 +360,16 @@ public class FederationRegistryService {
         connection.setOidcTokenUrl(overwrite(connection.getOidcTokenUrl(), request.getOidcTokenUrl()));
         connection.setOidcJwksUrl(overwrite(connection.getOidcJwksUrl(), request.getOidcJwksUrl()));
         connection.setClientId(overwrite(connection.getClientId(), request.getClientId()));
+        if (request.getProtocolConfig() != null) {
+            if ("true".equals(FederationProtocolSettings.get(connection, "strictIssuer", "false"))
+                    && request.getProtocolConfig().containsKey("strictIssuer")
+                    && !"true".equals(request.getProtocolConfig().get("strictIssuer"))) {
+                throw FederationProtocolSettings.invalid("new connections cannot downgrade issuer or endpoint validation");
+            }
+            java.util.Map<String, String> settings = new java.util.LinkedHashMap<>(FederationProtocolSettings.read(connection));
+            settings.putAll(request.getProtocolConfig());
+            connection.setProtocolConfig(FederationProtocolSettings.serialize(settings));
+        }
         connection.setScopes(overwrite(connection.getScopes(), request.getScopes()));
         connection.setSubjectClaim(overwrite(connection.getSubjectClaim(), request.getSubjectClaim()));
         connection.setNameClaim(overwrite(connection.getNameClaim(), request.getNameClaim()));
@@ -307,7 +391,27 @@ public class FederationRegistryService {
         if (request.getClientSecret() != null && !request.getClientSecret().isBlank()) {
             connection.setClientSecret(secretCrypto.encrypt(request.getClientSecret().trim()));
         }
-        requireCompleteConfig(connection, parseProtocol(connection.getProtocol()));
+        if (authenticationChanged || clearingSecret) {
+            connection.setAuthenticationVersion(authenticationVersion(connection) + 1);
+            connection.setVerificationRequired(1);
+            connection.setTestedVersion(null);
+            connection.setEnabled(DISABLED);
+        }
+        if (Integer.valueOf(ENABLED).equals(request.getEnabled())
+                && (Integer.valueOf(1).equals(connection.getVerificationRequired()))
+                && (authenticationChanged || !java.util.Objects.equals(connection.getTestedVersion(), connection.getAuthenticationVersion()))) {
+            throw loginTestRequired();
+        }
+        if (Integer.valueOf(ENABLED).equals(request.getEnabled())
+                && "OIDC".equals(connection.getProtocol())) {
+            requireClientSecret(connection.getClientSecret(), FederationProtocol.OIDC);
+        }
+        if (clearingSecret) {
+            connection.setClientSecret(null);
+            connection.setEnabled(DISABLED);
+        } else {
+            requireCompleteConfig(connection, parseProtocol(connection.getProtocol()));
+        }
         boolean wasDefault = id.equals(defaultProviderId);
         boolean wantsDefault = Boolean.TRUE.equals(request.getDefaultLogin());
         // 已生效的默认连接允许随连接一起停用并保留引用；只有「新设为默认」才要求启用态。
@@ -315,26 +419,72 @@ public class FederationRegistryService {
             throw paramInvalid("federation.default_login_requires_enabled",
                     "默认登录连接及其身份提供方必须处于启用状态");
         }
-        connectionDao.update(connection);
-        if (Boolean.FALSE.equals(request.getDefaultLogin())) {
+        if (disablingConnection) {
+            requireLoginPathRemainsAfterRemoving(hadUsableLoginPath, id, null);
+            authConfigService.disableAutoRedirectIfDefault(id);
+        }
+        if (request.getExpectedVersion() != null) {
+            connection.setVersion(request.getExpectedVersion());
+            if (connectionDao.updateVersioned(connection) != 1) {
+                throw new BizException(ErrorCode.CONFLICT);
+            }
+        } else {
+            connectionDao.update(connection);
+        }
+        if (clearingSecret || Boolean.FALSE.equals(request.getDefaultLogin())) {
             authConfigService.clearDefaultProviderIfMatches(id);
         } else if (wantsDefault && !wasDefault) {
             // 已是默认连接时保持原引用：允许随连接停用而保留，重新启用后恢复自动发起。
             authConfigService.setDefaultProvider(id);
         }
+        connectionDao.recordAudit(id, com.aliyun.autowonder.context.AutoWonderContext.get().getUserId(),
+                clearingSecret ? "CLIENT_SECRET_REVOKED" : "CONNECTION_UPDATED", authenticationVersion(connection));
         return toConnectionVO(connectionDao.findById(id), idpDao.findById(connection.getIdpId()),
                 authConfigService.defaultProviderId());
     }
 
+    /** 删除类操作的审计快照；连接不存在时返回 null，且不解密密钥。 */
+    public FederationConnectionVO snapshotConnection(Long id) {
+        FederationConnectionDO connection = id == null ? null : connectionDao.findById(id);
+        return connection == null ? null
+                : toConnectionVO(connection, idpDao.findById(connection.getIdpId()),
+                        authConfigService.defaultProviderId());
+    }
+
     @Transactional
     public void deleteConnection(Long id) {
+        authConfigService.lockLoginConfiguration();
         FederationConnectionDO connection = requireConnectionRow(id);
         if (identityDao.countByProvider(connection.getId()) > 0) {
             throw new BizException(ErrorCode.FEDERATION_CONNECTION_IN_USE);
         }
+        // 目录来源通过 connection_id 关联连接（含停用来源），物理删除会留下悬空引用，必须显式解除。
+        if (directorySourceDao.findByConnectionId(connection.getId()) != null) {
+            throw new BizException(ErrorCode.FEDERATION_CONNECTION_LINKED_TO_DIRECTORY);
+        }
+        requireLoginPathRemainsAfterRemoving(hasUsableLoginPath(), id, null);
         connectionDao.deleteById(id);
         // 删除默认连接后清除引用，避免平台配置指向不存在的连接。
         authConfigService.clearDefaultProviderIfMatches(id);
+    }
+
+    private boolean hasUsableLoginPath() {
+        return FederationLoginPaths.hasUsable(connectionDao, idpDao, null, null);
+    }
+
+    /**
+     * 关闭密码登录后，停用/删除最后一条可用登录连接或其 IdP 会把平台锁死。
+     * 仅在本次变更确实移除了一条当前可用路径时拒绝，历史零路径状态不阻塞无关运维操作。
+     */
+    private void requireLoginPathRemainsAfterRemoving(boolean hadUsablePathBefore,
+                                                      Long excludingConnectionId, Long excludingIdpId) {
+        if (authConfigService.allowPasswordLogin()) {
+            return;
+        }
+        if (hadUsablePathBefore
+                && !FederationLoginPaths.hasUsable(connectionDao, idpDao, excludingConnectionId, excludingIdpId)) {
+            throw new BizException(ErrorCode.FEDERATION_PASSWORD_LOGIN_REQUIRES_LOGIN_PATH);
+        }
     }
 
     // 连接级校验：按协议要求必填项，缺一不可，避免把半配置连接暴露到登录页。
@@ -348,6 +498,7 @@ public class FederationRegistryService {
             throw paramInvalid("federation.bind_existing_requires_username_claim",
                     "同名账号自动绑定需要同时配置用户名声明");
         }
+        FederationProtocolSettings.validate(connection, protocol);
         if (protocol == FederationProtocol.SAML2) {
             if (connection.getSamlSsoUrl() == null || connection.getSamlSsoUrl().isBlank()
                     || connection.getSamlCert() == null || connection.getSamlCert().isBlank()) {
@@ -361,6 +512,65 @@ public class FederationRegistryService {
                 throw paramInvalid("federation.oidc_config_required", "OIDC 连接缺少必需端点或客户端 ID");
             }
         }
+    }
+
+    public FederationConnectionDO requireConnectionForTest(Long id) {
+        FederationConnectionDO connection = requireConnectionRow(id);
+        requireCompleteConfig(connection, parseProtocol(connection.getProtocol()));
+        if (connection.getClientSecret() != null) {
+            connection.setClientSecret(secretCrypto.decrypt(connection.getClientSecret()));
+        }
+        return connection;
+    }
+
+    @Transactional
+    public void markLoginTested(Long id, Long expectedAuthenticationVersion) {
+        markLoginTested(id, expectedAuthenticationVersion,
+                com.aliyun.autowonder.context.AutoWonderContext.get().getUserId());
+    }
+
+    @Transactional
+    public void markLoginTested(Long id, Long expectedAuthenticationVersion, Long administratorId) {
+        if (expectedAuthenticationVersion == null
+                || connectionDao.markLoginTested(id, expectedAuthenticationVersion) != 1) {
+            throw new BizException(ErrorCode.CONFLICT);
+        }
+        connectionDao.recordAudit(id, administratorId, "LOGIN_TEST_SUCCEEDED", expectedAuthenticationVersion);
+    }
+
+    private static long authenticationVersion(FederationConnectionDO connection) {
+        return connection.getAuthenticationVersion() == null ? 0L : connection.getAuthenticationVersion();
+    }
+
+    private static boolean authenticationChanged(FederationConnectionDO current, UpdateConnectionRequest update) {
+        return changed(current.getIssuer(), update.getIssuer())
+                || changed(current.getSamlSsoUrl(), update.getSamlSsoUrl())
+                || changed(current.getSamlCert(), update.getSamlCert())
+                || changed(current.getOidcAuthorizeUrl(), update.getOidcAuthorizeUrl())
+                || changed(current.getOidcTokenUrl(), update.getOidcTokenUrl())
+                || changed(current.getOidcJwksUrl(), update.getOidcJwksUrl())
+                || changed(current.getClientId(), update.getClientId())
+                || (update.getClientSecret() != null && !update.getClientSecret().isBlank())
+                || changed(current.getScopes(), update.getScopes())
+                || changed(current.getSubjectClaim(), update.getSubjectClaim())
+                || changed(current.getUsernameClaim(), update.getUsernameClaim())
+                || changed(current.getNameClaim(), update.getNameClaim())
+                || changed(current.getEmailClaim(), update.getEmailClaim())
+                || changed(current.getAllowedTenants(), update.getAllowedTenants())
+                || changed(current.getFeishuUserIdClaim(), update.getFeishuUserIdClaim())
+                || (update.getAutoProvision() != null && !java.util.Objects.equals(current.getAutoProvision(), update.getAutoProvision()))
+                || (update.getBindExistingByUsername() != null && !java.util.Objects.equals(current.getBindExistingByUsername(), update.getBindExistingByUsername()))
+                || (update.getProtocolConfig() != null && update.getProtocolConfig().entrySet().stream()
+                    .anyMatch(entry -> !java.util.Objects.equals(FederationProtocolSettings.read(current).get(entry.getKey()), entry.getValue())));
+    }
+
+    private static boolean changed(String current, String update) {
+        return update != null && !java.util.Objects.equals(current, update.trim().isEmpty() ? null : update.trim());
+    }
+
+    private static BizException loginTestRequired() {
+        return BizException.keyed(ErrorCode.FEDERATION_CONFIG_INVALID, "federation.login_test_required", null,
+                "Login test must succeed for the current authentication configuration before enabling it");
     }
 
     private String requireClientSecret(String clientSecret, FederationProtocol protocol) {
@@ -432,7 +642,8 @@ public class FederationRegistryService {
         if (protocol == FederationProtocol.OIDC) {
             return claim == null || claim.indexOf(':') >= 0 ? "sub" : claim;
         }
-        return claim == null ? "nameid" : claim;
+        if (protocol == FederationProtocol.SAML2) return claim == null ? "nameid" : claim;
+        return claim;
     }
 
     private String requireClaimName(String value) {
@@ -495,6 +706,11 @@ public class FederationRegistryService {
         boolean secretConfigured = connection.getClientSecret() != null && !connection.getClientSecret().isBlank();
         vo.setClientSecretConfigured(secretConfigured);
         vo.setClientSecretMasked(secretConfigured ? secretCrypto.mask("secret") : null);
+        vo.setVersion(connection.getVersion() == null ? 0L : connection.getVersion());
+        vo.setAuthenticationVersion(authenticationVersion(connection));
+        vo.setTestedVersion(connection.getTestedVersion());
+        vo.setVerificationRequired(connection.getVerificationRequired() == null ? 0 : connection.getVerificationRequired());
+        vo.setProtocolConfig(FederationProtocolSettings.read(connection));
         vo.setScopes(connection.getScopes());
         vo.setSubjectClaim(connection.getSubjectClaim());
         vo.setNameClaim(connection.getNameClaim());

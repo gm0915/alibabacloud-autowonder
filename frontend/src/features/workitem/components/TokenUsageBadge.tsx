@@ -55,7 +55,7 @@ export function TokenUsageBadge({ usage, showModel = true }: TokenUsageBadgeProp
 
   return (
     <Popover content={<UsagePopoverContent usage={usage} showModel={showModel} />} trigger="hover">
-      <Text type="secondary" style={{ fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
+      <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
         <span style={{ display: 'inline-flex', verticalAlign: '-2px', marginRight: 2 }}><AwStrokeIcon name="zap" /></span>
         {creditsLabel(usage)}
       </Text>
@@ -73,7 +73,7 @@ export function StepTokenBadge({ usage }: StepTokenBadgeProps) {
 
   return (
     <Tooltip title={<UsagePopoverContent usage={usage} showModel={false} tone="dark" />}>
-      <Text type="secondary" style={{ fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+      <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
         <span style={{ display: 'inline-flex', verticalAlign: '-2px', marginRight: 2 }}><AwStrokeIcon name="zap" size={13} /></span>
         {creditsLabel(usage)}
       </Text>

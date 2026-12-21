@@ -8,8 +8,10 @@ import { NoticeTip } from '@/shared/ui/NoticeTip';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { RobotHeadIcon } from '@/shared/ui/RobotHeadIcon';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Tag, Button, Space, Modal, Form, Input, InputNumber, Select, message, Popconfirm, Alert, Typography, Dropdown, Tooltip, Segmented, Collapse, Drawer, Descriptions, type MenuProps } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Tag, Button, Space, Modal, Form, Input, InputNumber, message, Popconfirm, Alert, Typography, Dropdown, Tooltip, Segmented, Collapse, type CollapseProps, Drawer, Descriptions, type MenuProps } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { CheckCircleFilled, CloseCircleFilled, InfoCircleFilled, EyeInvisibleOutlined, CodeSandboxOutlined, BugOutlined } from '@ant-design/icons';
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
@@ -20,14 +22,16 @@ import {
   updateExecutor, updateAllExecutors, getRuntimeAutoUpdate,
 } from './api';
 import { listAgents, getAgent } from '@/features/agent/api';
+import { qcaProviderLabel } from '@/features/runtime/api';
 import type { Agent } from '@/features/agent/api';
 import { PlatformAgentStatusNotice } from '@/features/agent/PlatformAgentStatusNotice';
 import { SquadSelect, SquadViewSwitch, useSquadOptions } from '@/features/squad/SquadFilterBar';
 import { SquadTags } from '@/features/squad/SquadTags';
 import { groupBySquad, type SquadGroup } from '@/features/squad/squadGrouping';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { formatAgentSquadLabel } from './agentSquadLabel';
-import { buildExecutorAgentGroups, summarizeExecutorStatus, type ExecutorAgentGroup } from './executorAgentGroups';
+import { buildExecutorAgentGroups, summarizeExecutorStatus, isManagedWaitingForRuntime, type ExecutorAgentGroup } from './executorAgentGroups';
+export { isManagedWaitingForRuntime } from './executorAgentGroups';
 import type { ExecutorVO, IssuedExecutorVO, ExecutorLaunchConfig, ExecutorUpdateVO, ExecutorUpdateAllResultVO, ExecutorUpdateSkipVO } from './api';
 import type { DebugShell, StartupOs } from './api';
 import { ApiError } from '@/shared/types/common';
@@ -43,6 +47,7 @@ import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { useAuthStore } from '@/shared/auth/store';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
 import { readViewPreference, writeViewPreference } from '@/shared/lib/viewPreference';
+import { EllipsisText, useEllipsisOverflow } from '@/shared/ui/EllipsisText';
 import { detectStartupOs } from './startupOs';
 import { parseExecutorAgentParam } from './executorAgentParam';
 import './ExecutorListPage.css';
@@ -77,6 +82,20 @@ const statusBadge: Record<string, { status: 'success' | 'processing' | 'default'
   BUSY: { status: 'processing', key: 'busy' },
   OFFLINE: { status: 'default', key: 'offline' },
 };
+
+const managedUnavailableReasonKeys: Record<string, keyof typeof import('@/shared/i18n/locales/zh-CN/executor.json')> = {
+  RUNTIME_MANAGER_OFFLINE: 'managedRuntimeManagerOffline',
+  RUNTIME_ADMISSION_CLOSED: 'managedRuntimeAdmissionClosed',
+  RUNTIME_NOT_READY: 'managedRuntimeNotReady',
+};
+
+export function managedUnavailableReasonKey(
+  reason?: string | null,
+): keyof typeof import('@/shared/i18n/locales/zh-CN/executor.json') {
+  return reason && Object.prototype.hasOwnProperty.call(managedUnavailableReasonKeys, reason)
+    ? managedUnavailableReasonKeys[reason]
+    : 'managedRuntimeUnavailable';
+}
 
 // 升级任务状态，与 ExecutorUpdateVO.status 一一对应，颜色沿用 antd 预设状态色。
 const updateStatusLabels: Record<string, { key: keyof typeof import('@/shared/i18n/locales/zh-CN/executor.json'); color: string }> = {
@@ -127,7 +146,8 @@ export function upgradeBlockReason(executor: ExecutorVO): string | null {
  * 必须出现在总结里，具体原因在结果弹窗中逐条展开。
  */
 export function describeUpdateAllResult(result: ExecutorUpdateAllResultVO): string {
-  const parts = [i18n.t('executor:bulkTarget', { version: result.targetVersion }), i18n.t('executor:scheduled', { count: result.scheduled })];
+  const versions = [...new Set([result.targetVersion, result.managedTargetVersion].filter(Boolean))].join(' / ');
+  const parts = [i18n.t('executor:bulkTarget', { version: versions }), i18n.t('executor:scheduled', { count: result.scheduled })];
   if (result.alreadyUpToDate > 0) parts.push(i18n.t('executor:upToDateCount', { count: result.alreadyUpToDate }));
   if (result.skipped.length > 0) parts.push(i18n.t('executor:skippedCount', { count: result.skipped.length }));
   return parts.join(i18n.t('executor:resultSeparator'));
@@ -272,7 +292,7 @@ function ClientKindSelect({ value, onChange }: { value?: string; onChange?: (v: 
             key={v}
             onClick={() => onChange?.(v)}
             style={{
-              color: 'inherit', font: 'inherit', fontSize: 12, textAlign: 'left',
+              color: 'inherit', font: 'inherit', fontSize: 'var(--aw-fs-table)', textAlign: 'left',
               flex: '1 1 150px',
               display: 'flex',
               alignItems: 'center',
@@ -301,13 +321,14 @@ function ClientKindSelect({ value, onChange }: { value?: string; onChange?: (v: 
 
 function ExecutorGroupHeader({ group }: { group: ExecutorAgentGroup }) {
   const { t } = useTranslation('executor');
-  const { online, busy, offline } = group.statusSummary;
+  const { online, busy, waiting, offline } = group.statusSummary;
   return (
     <div className="aw-executor-group-head">
       <span className="aw-executor-group-name">{group.label}</span>
       <span className="aw-executor-group-count">{t('executorCount', { count: group.executors.length })}</span>
       <span className="aw-executor-group-badges">
         {online > 0 && <span className="executor-status-badge executor-status-badge--green">{t('onlineCount', { count: online })}</span>}
+        {waiting > 0 && <span className="executor-status-badge executor-status-badge--amber">{t('waitingCount', { count: waiting })}</span>}
         {busy > 0 && <span className="executor-status-badge executor-status-badge--amber">{t('busyCount', { count: busy })}</span>}
         {offline > 0 && <span className="executor-status-badge">{t('offlineCount', { count: offline })}</span>}
       </span>
@@ -337,11 +358,24 @@ function ExecutorSquadGroupHeader({ group }: { group: SquadGroup<ExecutorVO> }) 
       <span className="aw-executor-group-count">{t('executorCount', { count: group.items.length })}</span>
       <span className="aw-executor-group-badges">
         {summary.online > 0 && <span className="executor-status-badge executor-status-badge--green">{t('onlineCount', { count: summary.online })}</span>}
+        {summary.waiting > 0 && <span className="executor-status-badge executor-status-badge--amber">{t('waitingCount', { count: summary.waiting })}</span>}
         {summary.busy > 0 && <span className="executor-status-badge executor-status-badge--amber">{t('busyCount', { count: summary.busy })}</span>}
         {summary.offline > 0 && <span className="executor-status-badge">{t('offlineCount', { count: summary.offline })}</span>}
       </span>
     </div>
   );
+}
+
+/** 执行器名称链接：单行省略，仅在真正截断时悬停/聚焦显示全称。 */
+export function ExecutorNameLink({ name, onOpen }: { name: string; onOpen: () => void }) {
+  const [textRef, overflow] = useEllipsisOverflow<HTMLSpanElement>();
+  const link = (
+    <Button type="link" className="executor-name-link" onClick={onOpen}>
+      <span ref={textRef} className="executor-name-text">{name}</span>
+    </Button>
+  );
+  // rc-tooltip 默认只监听 hover，键盘可达必须显式声明 focus。
+  return overflow ? <Tooltip title={name} trigger={['hover', 'focus']}>{link}</Tooltip> : link;
 }
 
 interface CreateExecutorFormValues {
@@ -365,11 +399,27 @@ interface StartupFormValues {
   contextWindow?: string;
 }
 
+function ExecutorGroups(props: CollapseProps) {
+  const { isMobile } = useDisplayMode();
+  if (!isMobile) return <Collapse {...props} />;
+  return <div className={props.className}>
+    {props.items?.map(item => <section key={item.key}>
+      <header>{item.label}</header>
+      {item.children}
+    </section>)}
+  </div>;
+}
+
 export function ExecutorListPage() {
-  const { t } = useTranslation('executor');
+  const { isMobile } = useDisplayMode();
+  const { t } = useTranslation(['executor', 'runtime']);
   const { t: squadT } = useTranslation('squad');
+  // QCA "auto" is a cloud-selected model, not a catalog id: show the shared localized label.
+  const modelLabel = (record: ExecutorVO) => (record.providerId === 'qca' || record.clientKind === 'QODER_CLOUD_AGENT') && record.model === 'auto'
+    ? t('runtime:execution.cloudAutoModel') : record.modelName ?? record.model;
   const queryClient = useQueryClient();
   const runAccessCommand = useAccessCommand();
+  const navigate = useNavigate();
   // 启动命令与令牌同属凭据面：页面按管理员权限请求，避免读写成员触发必然 403。
   const isAdmin = useAuthStore(state => state.accessLevel) === 'ADMIN';
   const [searchParams, setSearchParams] = useSearchParams();
@@ -612,12 +662,15 @@ export function ExecutorListPage() {
   );
 
   useEffect(() => {
+    // 直达员工可能在首批列表之外。等补查出其名称后再记录默认展开，
+    // 否则临时的“未知员工”分组会覆盖目标分组的展开状态。
+    if (entryAgentId != null && !executorGroups.some(group => group.agentId === entryAgentId)) return;
     if (!hasDefaultExpandedAgents.current && executorGroups.length > 0) {
       // 直达链接会在分组就绪前先展开目标分组；此时首屏可能还是「未知 Agent」，默认展开必须并集而不是覆盖。
       setExpandedAgentKeys((current) => Array.from(new Set([...current, ...executorGroups.map((group) => group.key)])));
       hasDefaultExpandedAgents.current = true;
     }
-  }, [executorGroups]);
+  }, [executorGroups, entryAgentId]);
 
   useEffect(() => {
     if (!hasDefaultExpandedSquads.current && squadGroups.length > 0) {
@@ -628,6 +681,7 @@ export function ExecutorListPage() {
 
   const handleAgentCollapseChange = (keys: string | string[]) => {
     // 非手风琴模式下 antd 恒传数组，用 flat 归一化两种签名，避免留下不可达分支。
+    hasDefaultExpandedAgents.current = true;
     setExpandedAgentKeys([keys].flat());
   };
 
@@ -657,6 +711,13 @@ export function ExecutorListPage() {
   };
 
   const executorEmptyText = selectedAgentId != null ? t('noExecutorsForAgent') : t('noExecutors');
+  // 保存值超过当前执行器版本的生效上限时提示：旧版仅按上限生效，升级重启后才按保存值。
+  const startupCeiling = startupConfig?.maxConcurrentDispatchesCeiling ?? null;
+  const startupConcurrency = startupFormValues?.maxConcurrentDispatches;
+  const startupCeilingHint = startupCeiling != null && typeof startupConcurrency === 'number'
+    && startupConcurrency > startupCeiling
+    ? { ceiling: startupCeiling, saved: startupConcurrency }
+    : null;
 
   const startupConfigured = isLaunchConfigured(startupConfig);
   const startupDraftValues = startupFormValues && startupConfig && !startupKindMissing ? {
@@ -668,13 +729,13 @@ export function ExecutorListPage() {
       contextWindow: startupFormValues.contextWindow,
     } : {}),
   } : null;
-  const startupSavedValues = { ...startupConfig, maxConcurrentDispatches: startupConfig?.maxConcurrentDispatches ?? 5 };
+  const startupSavedValues = { ...startupConfig, maxConcurrentDispatches: startupConfig?.maxConcurrentDispatches ?? 10 };
   const startupPreviewConfig = startupDraftValues && Object.entries(startupDraftValues)
     .some(([key, value]) => value !== startupSavedValues[key as keyof typeof startupSavedValues])
     ? { ...startupDraftValues, version: startupConfig!.version } : null;
   const startupPreviewValid = !startupPreviewConfig || Boolean(startupPreviewConfig.memoryMode
     && Number.isInteger(startupPreviewConfig.maxConcurrentDispatches)
-    && startupPreviewConfig.maxConcurrentDispatches! >= 1 && startupPreviewConfig.maxConcurrentDispatches! <= 10
+    && startupPreviewConfig.maxConcurrentDispatches! >= 1 && startupPreviewConfig.maxConcurrentDispatches! <= 9999
     && (!startupQoderProvider || (startupPreviewConfig.model && startupPreviewConfig.reasoningEffort && startupPreviewConfig.contextWindow)));
   const requestStartupCommand = (os: StartupOs) => startupPreviewConfig
     ? previewExecutorLaunchCommand(startupTarget!.id, { os, config: startupPreviewConfig })
@@ -724,6 +785,7 @@ export function ExecutorListPage() {
       } catch {
         return;
       }
+      if (!isQoderClientKind(values.clientKind)) return;
       createMut.mutate(values);
     }, 'EXECUTOR');
   };
@@ -849,14 +911,14 @@ export function ExecutorListPage() {
     if (isQoderClientKind(record.clientKind)) {
       startupForm.setFieldsValue({
         memoryMode: config.memoryMode ?? 'platform',
-        maxConcurrentDispatches: config.maxConcurrentDispatches ?? 5,
+        maxConcurrentDispatches: config.maxConcurrentDispatches ?? 10,
         model: config.model ?? undefined,
         reasoningEffort: config.reasoningEffort ?? undefined,
         contextWindow: config.contextWindow ?? undefined,
       });
       setStartupModelInvalid(!config.model);
     } else {
-      startupForm.setFieldsValue({ memoryMode: config.memoryMode ?? 'platform', maxConcurrentDispatches: config.maxConcurrentDispatches ?? 5 });
+      startupForm.setFieldsValue({ memoryMode: config.memoryMode ?? 'platform', maxConcurrentDispatches: config.maxConcurrentDispatches ?? 10 });
     }
     return config;
   };
@@ -967,7 +1029,7 @@ export function ExecutorListPage() {
         setStartupModelInvalid(false);
         setCommandRequest(null);
         startupForm.setFieldsValue({
-          memoryMode: saved.memoryMode, maxConcurrentDispatches: saved.maxConcurrentDispatches ?? 5,
+          memoryMode: saved.memoryMode, maxConcurrentDispatches: saved.maxConcurrentDispatches ?? 10,
           model: saved.model ?? undefined, reasoningEffort: saved.reasoningEffort ?? undefined,
           contextWindow: saved.contextWindow ?? undefined,
         });
@@ -1046,50 +1108,68 @@ export function ExecutorListPage() {
         ? t('onlineCommandPending') : null;
   const formatTime = (value?: string | null) => value ? formatDateTime(value) : t('notReported');
   const restartLabels: Record<string, string> = { REQUESTED: t('restartWaiting'), WAITING_IDLE: t('restartWaitingIdle'), UPDATING: t('restartUpdating'), RESTARTING: t('restartRunning'), COMPLETED: t('restartSucceeded'), FAILED: t('restartFailed'), TIMED_OUT: t('restartTimedOut') };
+  const openExecutor = (record: ExecutorVO) => record.managementMode === 'managed'
+    ? navigate(`/runtimes/${record.runtimeInstanceId}`)
+    : setDetailId(record.id);
   const columns: ColumnsType<ExecutorVO> = [
-    { title: t('executor'), dataIndex: 'name', align: 'left', width: 170, render: (name, record) => (
-      <div><Button type="link" className="executor-name-link" onClick={() => setDetailId(record.id)}>{name}</Button>
+    { title: t('executor'), dataIndex: 'name', align: 'left', width: 215, render: (name, record) => (
+      <div><ExecutorNameLink name={name} onOpen={() => openExecutor(record)} />
         <div className="executor-sub">ID {record.id}</div></div>
     ) },
-    { title: t('owner'), width: 150, render: (_, record) => (
-      <div className="executor-owner-cell"><div className="executor-owner-name">{record.agentName ?? '-'}</div><SquadTags squadIds={record.squadIds} squadNames={record.squadNames} /></div>
-    ) },
-    { title: t('machine'), width: 150, render: (_, record) => (
+    { title: t('owner'), hidden: isMobile && !squadGrouped, className: 'aw-mobile-meta', align: 'left', width: 195, render: (_, record) => {
+      const ownerName = record.agentName ?? '-';
+      if (isMobile) return ownerName;
+      return <div className="executor-owner-cell"><div className="executor-owner-name"><EllipsisText tooltip={ownerName}>{ownerName}</EllipsisText></div><SquadTags squadIds={record.squadIds} squadNames={record.squadNames} /></div>;
+    } },
+    { title: t('machine'), hidden: isMobile, width: 140, render: (_, record) => (
       // 主机名是客户端自报值，老客户端为 null；两个都没有时退成单个「未上报」。
       record.lastConnectHostname || record.lastConnectIp
         ? <div><div>{record.lastConnectHostname ?? t('notReported')}</div>
           <span className="executor-cell-sub">{record.lastConnectIp ?? t('notReported')}</span></div>
         : t('notReported')
     ) },
-    { title: t('clientVersion'), width: 170, render: (_, record) => (
+    { title: t('clientVersion'), className: 'aw-mobile-meta', width: 160, render: (_, record) => {
+      const cloud = record.clientKind === 'QODER_CLOUD_AGENT' || record.providerId === 'qca';
       // 历史数据的 clientKind 可为 null：明确标记「类型缺失」，绝不留空白让操作者误判客户端类型。
-      <div><div>{record.clientKind
-        ? (Object.prototype.hasOwnProperty.call(clientKindMap, record.clientKind) ? clientKindMap[record.clientKind].label : record.clientKind)
-        : <Tag color="warning" className="executor-tag-sm">{t('missingClientKind')}</Tag>}</div>
-        <span className="executor-cell-sub"><span>{record.version ?? t('versionNotReported')}</span><span className="executor-cell-sep">{record.modelName ?? record.model ?? t('modelNotReported')}</span></span>
-        {record.upgradeAvailable && <div className="executor-cell-tag"><Tag color="orange" className="executor-tag-sm">{t('newVersion')}</Tag></div>}</div>
-    ) },
-    { title: t('status'), dataIndex: 'status', width: 120, render: (status: string, record) => (
-      <div><span className="executor-state-line">
-          <span aria-hidden="true" className={`executor-state-dot executor-state-dot--${Object.prototype.hasOwnProperty.call(statusBadge, status) ? statusBadge[status].status : 'default'}`} />
-          {Object.prototype.hasOwnProperty.call(statusBadge, status) ? t(statusBadge[status].key) : status}
+      return <div><div>{cloud
+        ? qcaProviderLabel(record.providerRegion, record.providerEndpointHost)
+        : record.clientKind
+          ? (Object.prototype.hasOwnProperty.call(clientKindMap, record.clientKind) ? clientKindMap[record.clientKind].label : record.clientKind)
+          : <Tag color="warning" className="executor-tag-sm">{t('missingClientKind')}</Tag>}</div>
+        {!isMobile && <span className="executor-cell-sub"><span>{record.version ?? t('versionNotReported')}</span><span className="executor-cell-sep">{modelLabel(record) ?? t('modelNotReported')}</span></span>}
+        {record.upgradeAvailable && <div className="executor-cell-tag"><Tag color="orange" className="executor-tag-sm">{t('newVersion')}</Tag></div>}</div>;
+    } },
+    { title: t('status'), align: 'center', dataIndex: 'status', width: 100, render: (status: string, record) => {
+      const waiting = isManagedWaitingForRuntime(record);
+      const tone = waiting ? 'processing'
+        : Object.prototype.hasOwnProperty.call(statusBadge, status) ? statusBadge[status].status : 'default';
+      return <div><span className="executor-state-line">
+          <span aria-hidden="true" className={`executor-state-dot executor-state-dot--${tone}`} />
+          {waiting ? (
+            <Tooltip title={t(managedUnavailableReasonKey(record.unavailableReason))}>
+              {record.runtimeInstanceId
+                ? <Link className="executor-state-link" to={`/runtimes/${record.runtimeInstanceId}`}>{t('waitingRuntimeRecovery')}</Link>
+                : <span>{t('waitingRuntimeRecovery')}</span>}
+            </Tooltip>
+          ) : (Object.prototype.hasOwnProperty.call(statusBadge, status) ? t(statusBadge[status].key) : status)}
         </span>
         {record.restart && <span className="executor-cell-sub">{Object.prototype.hasOwnProperty.call(restartLabels, record.restart.status) ? restartLabels[record.restart.status] : record.restart.status}</span>}
         {record.update && <div className="executor-cell-tag">
           <Tooltip title={record.update.lastError ?? undefined}>
             <Tag color={updateStatusColor(record.update.status)} className="executor-tag-sm">{updateStatusLabel(record.update.status)}</Tag>
           </Tooltip>
-        </div>}</div>
-    ) },
-    { title: t('lastStarted'), dataIndex: 'lastStartedAt', width: 130, render: (value: string | null) => <span className="executor-dim">{formatTime(value)}</span> },
+        </div>}</div>;
+    } },
+    { title: t('lastStarted'), hidden: isMobile, align: 'center', dataIndex: 'lastStartedAt', width: 140, render: (value: string | null) => <span className="executor-dim">{formatTime(value)}</span> },
     {
-      title: t('actions'), width: 230, fixed: 'right',
+      title: t('actions'), className: 'aw-mobile-actions', align: 'center', width: 230, fixed: 'right',
       render: (_: unknown, record: ExecutorVO) => {
         // 拒绝升级时只置灰按钮的话操作者不知道该做什么，所以把原因放在 Tooltip 里。
         const blockReason = upgradeBlockReason(record);
+        if (record.managementMode === 'managed') return <Button type="link" onClick={() => navigate(`/runtimes/${record.runtimeInstanceId}`)}>{t('instanceMaintenance')}</Button>;
         return (
           <Space size={2} className="executor-ops">
-            <Button type="link" size="small" onClick={() => setDetailId(record.id)}>{t('details')}</Button>
+            {!isMobile && <Button type="link" size="small" onClick={() => setDetailId(record.id)}>{t('details')}</Button>}
             <Button type="link" size="small"
               onClick={() => openStartupModal(record)}>{t('startup')}</Button>
             {/* 禁用状态的 button 不触发鼠标事件，包一层 span 才能让 Tooltip 浮出拒绝原因。 */}
@@ -1132,7 +1212,7 @@ export function ExecutorListPage() {
             <Descriptions.Item label={t('executorId')}><span className="executor-mono">{detail.id}</span></Descriptions.Item>
             <Descriptions.Item label={t('agent')}>{detail.agentName ?? '-'}</Descriptions.Item>
             <Descriptions.Item label={t('currentVersion')}>{detail.version ?? t('notReported')}</Descriptions.Item>
-            <Descriptions.Item label={t('currentModel')}>{detail.modelName ?? detail.model ?? t('notReported')}</Descriptions.Item>
+            <Descriptions.Item label={t('currentModel')}>{modelLabel(detail) ?? t('notReported')}</Descriptions.Item>
             <Descriptions.Item label={t('lastStartedTime')}>{formatTime(detail.lastStartedAt)}</Descriptions.Item>
             <Descriptions.Item label={t('lastHeartbeat')}>{formatTime(detail.lastHeartbeat)}</Descriptions.Item>
             <Descriptions.Item label={t('connectIp')}><span className="executor-mono">{detail.lastConnectIp ?? '-'}</span></Descriptions.Item>
@@ -1185,7 +1265,7 @@ export function ExecutorListPage() {
             value={squadFilter}
             onChange={setSquadFilter}
             loading={squadsLoading}
-            style={{ width: 160 }}
+            style={{ width: 220 }}
             single
           />
           <Select placeholder={t('selectAgent')} style={{ width: 180 }} value={selectedAgentId}
@@ -1261,23 +1341,24 @@ export function ExecutorListPage() {
         )}
         {squadGrouped ? (
           squadGroups.length > 0 ? (
-            <Collapse
+            <ExecutorGroups
               activeKey={expandedSquadKeys}
               onChange={handleSquadCollapseChange}
               className="aw-executor-groups"
+              destroyOnHidden
               bordered={false}
               expandIconPosition="start"
-              destroyOnHidden
               items={squadGroups.map((group) => ({
                 key: group.key,
                 label: <ExecutorSquadGroupHeader group={group} />,
                 children: (
                   <Table
                     rowKey="id"
+                    mobileOpen={openExecutor}
                     columns={columns}
                     dataSource={group.items}
                     pagination={false}
-                    scroll={{ x: 1120 }}
+                    scroll={{ x: 1180 }}
                   />
                 ),
               }))}
@@ -1285,32 +1366,34 @@ export function ExecutorListPage() {
           ) : (
             <Table
               rowKey="id"
+              mobileOpen={openExecutor}
               columns={columns}
               dataSource={visibleExecutors}
               loading={isLoading || staleForTarget}
               pagination={false}
-              scroll={{ x: 1120 }}
+              scroll={{ x: 1180 }}
               locale={{ emptyText: executorEmptyText }}
             />
           )
         ) : executorGroups.length > 0 ? (
-          <Collapse
+          <ExecutorGroups
             activeKey={expandedAgentKeys}
             onChange={handleAgentCollapseChange}
             className="aw-executor-groups"
+            destroyOnHidden
             bordered={false}
             expandIconPosition="start"
-            destroyOnHidden
             items={executorGroups.map((group) => ({
               key: group.key,
               label: <ExecutorGroupHeader group={group} />,
               children: (
                 <Table
                   rowKey="id"
+                  mobileOpen={openExecutor}
                   columns={columns}
                   dataSource={group.executors}
                   pagination={false}
-                  scroll={{ x: 1120 }}
+                  scroll={{ x: 1180 }}
                 />
               ),
             }))}
@@ -1318,11 +1401,12 @@ export function ExecutorListPage() {
         ) : (
           <Table
             rowKey="id"
+            mobileOpen={openExecutor}
             columns={columns}
             dataSource={visibleExecutors}
             loading={isLoading || staleForTarget}
             pagination={false}
-            scroll={{ x: 1120 }}
+            scroll={{ x: 1180 }}
             locale={{ emptyText: executorEmptyText }}
           />
         )}
@@ -1333,7 +1417,7 @@ export function ExecutorListPage() {
         onOk={handleCreate} onCancel={() => setCreateModalOpen(false)}
         confirmLoading={createMut.isPending}>
         <Form form={form} layout="vertical" className="executor-form" initialValues={{
-          clientKind: 'QODER_CLI', memoryMode: 'platform', maxConcurrentDispatches: 5, model: 'auto',
+          clientKind: 'QODER_CLI', memoryMode: 'platform', maxConcurrentDispatches: 10, model: 'auto',
           reasoningEffort: qoderOptionsForModel('auto').defaultReasoningEffort,
           contextWindow: qoderOptionsForModel('auto').defaultContextWindow,
         }}>
@@ -1353,9 +1437,9 @@ export function ExecutorListPage() {
           <div className="executor-form-row">
             {/* ponytail: typing/keyboard retained; restore pointer controls when rc-input-number supports localized handler labels. */}
             <Form.Item label={t('maxConcurrent')} name="maxConcurrentDispatches"
-              rules={[{ required: true, type: 'integer', min: 1, max: 10, message: t('concurrentValidation') }]}
+              rules={[{ required: true, type: 'integer', min: 1, max: 9999, message: t('concurrentValidation') }]}
               extra={t('concurrentHelp')}>
-              <InputNumber controls={false} min={1} max={10} precision={0} style={{ width: '100%' }} />
+              <InputNumber controls={false} min={1} max={9999} precision={0} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item label={t('memoryMode')} name="memoryMode" rules={[{ required: true, message: t('selectMemory') }]}>
               <Select options={[
@@ -1368,7 +1452,7 @@ export function ExecutorListPage() {
           {isQoderClientKind(clientKind) && (
             <div className="executor-form-row">
               <Form.Item label={t('qoderModel')} name="model" rules={[{ required: true, message: t('selectModel') }]}>
-                <Select options={createQoderModelOptions} onChange={(model) => {
+                <Select<string> options={createQoderModelOptions} onChange={(model) => {
                   form.setFieldsValue(resolveQoderLaunchOptions(model, form.getFieldsValue()));
                 }} />
               </Form.Item>
@@ -1430,8 +1514,12 @@ export function ExecutorListPage() {
           <Alert type="warning" showIcon style={{ marginBottom: 16 }}
             message={t('modelUnavailable')} />
         )}
+        {startupCeilingHint && (
+          <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+            message={t('concurrencyCeilingHint', startupCeilingHint)} />
+        )}
         <div hidden={commandDraft !== null}>
-        <Form form={startupForm} layout="vertical" className="executor-form" initialValues={{ maxConcurrentDispatches: 5 }}>
+        <Form form={startupForm} layout="vertical" className="executor-form" initialValues={{ maxConcurrentDispatches: 10 }}>
           {startupKindMissing && (
             <Form.Item label={t('clientKind')} name="clientKind"
               rules={[{ required: true, message: t('selectClient') }]}
@@ -1441,9 +1529,9 @@ export function ExecutorListPage() {
           )}
           <div className="executor-form-row">
             <Form.Item label={t('maxConcurrent')} name="maxConcurrentDispatches"
-              rules={[{ required: true, type: 'integer', min: 1, max: 10, message: t('concurrentValidation') }]}
+              rules={[{ required: true, type: 'integer', min: 1, max: 9999, message: t('concurrentValidation') }]}
               extra={t('concurrentHelp')}>
-              <InputNumber controls={false} min={1} max={10} precision={0} style={{ width: '100%' }} />
+              <InputNumber controls={false} min={1} max={9999} precision={0} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item label={t('memoryMode')} name="memoryMode" rules={[{ required: true, message: t('required') }]}>
               <Select options={[
@@ -1456,7 +1544,7 @@ export function ExecutorListPage() {
           {Boolean(startupQoderProvider) && (
             <div className="executor-form-row">
               <Form.Item label={t('qoderModel')} name="model" rules={[{ required: true, message: t('required') }]}>
-                <Select options={startupQoderModelOptions} onChange={(model) => {
+                <Select<string> options={startupQoderModelOptions} onChange={(model) => {
                   startupForm.setFieldsValue(resolveQoderLaunchOptions(model, startupForm.getFieldsValue()));
                 }} />
               </Form.Item>
@@ -1556,7 +1644,7 @@ export function ExecutorListPage() {
         onOk={() => updateAllMut.mutate()} onCancel={() => setUpdateAllOpen(false)}
         confirmLoading={updateAllMut.isPending}>
         <Alert type="warning" showIcon style={{ marginBottom: 16 }}
-          message={t('bulkWarning', { version: autoUpdateQuery.data?.targetVersion ?? '-', count: upgradableExecutors.length })}
+          message={t('bulkWarning', { version: [...new Set(upgradableExecutors.map(e => e.targetVersion).filter(Boolean))].join(' / ') || autoUpdateQuery.data?.targetVersion || '-', count: upgradableExecutors.length })}
           description={t('bulkUpdateHelp')} />
         {autoUpdateQuery.data?.executorAutoUpdateEnabled === false && (
           <Typography.Paragraph type="secondary">

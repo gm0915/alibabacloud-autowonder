@@ -9,6 +9,9 @@ export interface Skill {
   name: string;
   installSpec: string;
   description: string;
+  displayName?: string;
+  displayDescription?: string;
+  displayVersion?: number;
   categoryId?: number | null;
   categoryPath?: string | null;
   sourceType?: 'INSTALL_SPEC' | 'OSS_ZIP';
@@ -235,28 +238,56 @@ export async function inspectSkillPackage(file: File): Promise<SkillPackageInspe
   return resp.data;
 }
 
-export async function createSkillFromPackage(file: File, metadata?: { type?: string; name?: string; description?: string; providers?: string[] }): Promise<Skill> {
+export interface SkillPackageMetadata {
+  type?: string;
+  name?: string;
+  description?: string;
+  providers?: string[];
+  displayName?: string;
+  displayDescription?: string;
+  version?: number;
+  displayVersion?: number;
+}
+
+export async function createSkillFromPackage(file: File, metadata?: SkillPackageMetadata): Promise<Skill> {
   const formData = new FormData();
   formData.append('file', file);
   if (metadata?.type) formData.append('type', metadata.type);
   if (metadata?.name) formData.append('name', metadata.name);
   if (metadata?.description) formData.append('description', metadata.description);
   metadata?.providers?.forEach((provider) => formData.append('providers', provider));
+  // 展示字段与版本号按是否提供追加：空串与数字 0 均为有效值
+  if (metadata?.displayName !== undefined) formData.append('displayName', metadata.displayName);
+  if (metadata?.displayDescription !== undefined) formData.append('displayDescription', metadata.displayDescription);
   const resp = await apiClient.post<Skill>('/api/skills/package', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
   return resp.data;
 }
 
-export async function updateSkillPackage(id: number, file: File, metadata?: { name?: string; description?: string; providers?: string[] }): Promise<Skill> {
+export async function updateSkillPackage(id: number, file: File, metadata?: SkillPackageMetadata): Promise<Skill> {
   const formData = new FormData();
   formData.append('file', file);
   if (metadata?.name) formData.append('name', metadata.name);
   if (metadata?.description) formData.append('description', metadata.description);
   metadata?.providers?.forEach((provider) => formData.append('providers', provider));
+  if (metadata?.displayName !== undefined) formData.append('displayName', metadata.displayName);
+  if (metadata?.displayDescription !== undefined) formData.append('displayDescription', metadata.displayDescription);
+  if (metadata?.version !== undefined) formData.append('version', String(metadata.version));
+  if (metadata?.displayVersion !== undefined) formData.append('displayVersion', String(metadata.displayVersion));
   const resp = await apiClient.put<Skill>(`/api/skills/${id}/package`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
+  return resp.data;
+}
+
+export async function updateSkillDisplay(id: number, data: {
+  version: number;
+  displayVersion: number;
+  displayName: string;
+  displayDescription: string;
+}): Promise<Skill> {
+  const resp = await apiClient.put<Skill>(`/api/skills/${id}/display`, data);
   return resp.data;
 }
 
@@ -271,4 +302,30 @@ export async function updateSkill(id: number, data: {
 
 export async function deleteSkill(id: number): Promise<void> {
   await apiClient.delete(`/api/skills/${id}`);
+}
+
+export type SkillReferenceSource = 'ONLINE' | 'DRAFT' | 'PENDING_REVIEW';
+
+export interface SkillReferenceVersion {
+  source: SkillReferenceSource;
+  versionNo?: number | null;
+}
+
+export interface SkillReferenceAgent {
+  agentId: string;
+  agentName?: string | null;
+  editingStatus?: string | null;
+  references: SkillReferenceVersion[];
+}
+
+export interface SkillReferencesResult {
+  skillId: string;
+  agentCount: number;
+  agents: SkillReferenceAgent[];
+}
+
+/** 只读查询引用该能力的数字员工；失败由调用方分流，不触发任何写操作。 */
+export async function listSkillReferences(id: number, signal?: AbortSignal): Promise<SkillReferencesResult> {
+  const resp = await apiClient.get<SkillReferencesResult>(`/api/skills/${id}/references`, { signal });
+  return resp.data;
 }

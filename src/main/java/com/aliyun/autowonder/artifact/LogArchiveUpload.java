@@ -21,7 +21,7 @@ import java.util.List;
 import java.util.zip.GZIPInputStream;
 
 /** Resolves only immutable objects owned by this authenticated dispatch. */
-final class LogArchiveUpload {
+public final class LogArchiveUpload {
     private static final DecodeBudget BUDGET = new DecodeBudget();
 
     static long maxDecodedBytes(ObjectStorage storage) {
@@ -31,8 +31,54 @@ final class LogArchiveUpload {
     record Part(String path, String sha256, long sizeBytes) {}
     record Manifest(String schemaVersion, String path, String sha256, long sizeBytes, String encoding, List<Part> parts) {}
 
+    /** Only the verified decoder can mint a wire-to-decoded identity mapping. */
+    public static final class VerifiedArchive {
+        private final long tenant, dispatch, owner;
+        private final String sourceType, path, manifestSha256, decodedSha256;
+        private final long manifestSize;
+        private final StoredObject object;
+        private final byte[] usageBytes;
+
+        private VerifiedArchive(long tenant, long dispatch, ArtifactOwnerRef owner, String path,
+                                byte[] manifestBytes, Manifest manifest, StoredObject object, byte[] usageBytes) {
+            this.tenant = tenant; this.dispatch = dispatch; this.owner = owner == null ? 0 : owner.sourceId();
+            this.sourceType = owner == null ? null : owner.sourceType().name(); this.path = path;
+            this.manifestSha256 = hash(manifestBytes); this.manifestSize = manifestBytes.length;
+            this.decodedSha256 = manifest.sha256().substring(7);
+            this.object = new StoredObject(object.getOssRef(), object.getMd5(), object.getSize());
+            this.usageBytes = usageBytes;
+        }
+        public long tenant() { return tenant; }
+        public long dispatch() { return dispatch; }
+        public long owner() { return owner; }
+        public String sourceType() { return sourceType; }
+        public String path() { return path; }
+        public String manifestSha256() { return manifestSha256; }
+        public long manifestSize() { return manifestSize; }
+        public String decodedSha256() { return decodedSha256; }
+        public StoredObject object() { return object; }
+        public byte[] usageBytes() { return usageBytes == null ? null : usageBytes.clone(); }
+    }
+
     static StoredObject store(ObjectStorage storage, String bucket, String dispatchPrefix,
                               String logicalPath, byte[] manifestBytes) throws IOException {
+        return decode(storage, bucket, dispatchPrefix, logicalPath, manifestBytes, 0, 0, null).object();
+    }
+
+    static VerifiedArchive storeCompletion(ObjectStorage storage, String bucket, long tenant, long dispatch,
+                                           ArtifactOwnerRef owner, String logicalPath, byte[] manifestBytes) throws IOException {
+        String segment = switch (owner.sourceType()) {
+            case WORKITEM -> "workitem";
+            case SCHEDULED_TASK_RUN -> "scheduled-task-run";
+            default -> throw invalid();
+        };
+        String prefix = "t/" + tenant + "/" + segment + "/" + owner.sourceId() + "/dispatch/" + dispatch + "/";
+        return decode(storage, bucket, prefix, logicalPath, manifestBytes, tenant, dispatch, owner);
+    }
+
+    private static VerifiedArchive decode(ObjectStorage storage, String bucket, String dispatchPrefix,
+                                          String logicalPath, byte[] manifestBytes, long tenant, long dispatch,
+                                          ArtifactOwnerRef owner) throws IOException {
         if (!logicalPath.startsWith("observability/") || logicalPath.startsWith("observability/.log-archives/")
                 || manifestBytes.length > 1 << 20) throw invalid();
         Manifest manifest;
@@ -83,7 +129,12 @@ final class LogArchiveUpload {
                 } catch (java.util.zip.ZipException | java.io.EOFException failure) {
                     throw invalid();
                 }
-                return storage.putFile(bucket, dispatchPrefix + "objects/sha256/" + manifest.sha256().substring(7) + "/" + logicalPath, decoded);
+                StoredObject object = storage.putFile(bucket, dispatchPrefix + "objects/sha256/" + manifest.sha256().substring(7) + "/" + logicalPath, decoded);
+                if (owner != null && object.getSize() != manifest.sizeBytes()) throw invalid();
+                // Existing usage consumers already have a 50 MiB decoded limit; other logs stay streamed.
+                byte[] usageBytes = owner != null && DispatchAiUsageService.isUsageArtifact(logicalPath)
+                        ? Files.readAllBytes(decoded) : null;
+                return new VerifiedArchive(tenant, dispatch, owner, logicalPath, manifestBytes, manifest, object, usageBytes);
             } finally {
                 Files.deleteIfExists(decoded);
             }

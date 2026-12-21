@@ -1,14 +1,17 @@
+import { AgentRuntimePanel } from '@/features/runtime/AgentRuntimePanel';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
 import { getAgentRoleLabel, getEvolutionModeLabel, getAgentStatusLabel } from './constants';
+import { DetailDock, DetailTopAction } from '@/shared/ui/MobileDetail';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
-import { Alert, Tag, Button, Space, Popconfirm, message, Spin, Result, Tabs, Typography } from 'antd';
+import { Alert, Tag, Button, Dropdown, Modal, Space, Popconfirm, message, Spin, Result, Tabs, Typography } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { AiIdentity } from '@/shared/ui/AiIdentity';
 import { TableCard, TableFooter } from '@/shared/ui/TableCard';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { PoweroffOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -16,6 +19,10 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAgent, useAgentVersions, useAgentVersion, useRollback, useOfflineAgent, useOnlineAgent, useDeleteAgent, useAgentWorkitems, useAgentMemories } from './hooks';
 import { getVersion, type AgentVersionSummary, type RepoPermItem, type SkillItem, type AgentEnvironmentVariableRef } from './api';
+import {
+  diffEnvironmentBindings, hasPublishedEnvironmentBindings, uniqueEnvironmentBindings,
+  type EnvironmentBindingState,
+} from './environmentBindings';
 import { getSdlcTemplate } from '@/features/sdlc/api';
 import type { ColumnsType } from 'antd/es/table';
 import { AgentStatCards } from './components/AgentStatCards';
@@ -43,6 +50,10 @@ const agentStatusColorKeys: Record<string, StatusColorKey> = {
 const permLevelColorKeys: Record<string, StatusColorKey> = {
   READ: 'gray', WRITE: 'blue', ADMIN: 'violet',
 };
+
+interface EnvironmentBindingRow extends AgentEnvironmentVariableRef {
+  bindingState: EnvironmentBindingState;
+}
 
 /** 优先显示模板名称（当前生效值可复用已查到的 name）；未知/未加载时退回 #id。 */
 function sdlcLabel(sdlcId?: number | null, name?: string) {
@@ -92,7 +103,7 @@ export function AgentDetailPage() {
 
   const repoPermColumns: ColumnsType<RepoPermItem> = [
     { title: t('fields.repository'), dataIndex: 'repoName', render: (v: string, r) => v || `#${r.repoId}` },
-    { title: t('fields.permission'), dataIndex: 'permLevel', width: 100, render: (v: string) => <StatusTag label={permissionLabels.get(v) || v} colorKey={permLevelColorKeys[v] ?? 'gray'} /> },
+    { title: t('fields.permission'), align: 'center', dataIndex: 'permLevel', width: 100, render: (v: string) => <StatusTag label={permissionLabels.get(v) || v} colorKey={permLevelColorKeys[v] ?? 'gray'} /> },
     {
       title: t('fields.commitBranches'), dataIndex: 'allowedBranchPatterns',
       render: (patterns?: string[]) => !patterns || patterns.length === 0
@@ -109,11 +120,17 @@ export function AgentDetailPage() {
     { title: t('fields.capability'), dataIndex: 'skillName', render: (v: string, r) => v || `#${r.skillId}` },
   ];
 
-  const environmentVariableColumns: ColumnsType<AgentEnvironmentVariableRef> = [
-    { title: t('fields.variableName'), dataIndex: 'name', width: '36%' },
+  const environmentVariableColumns: ColumnsType<EnvironmentBindingRow> = [
+    { title: t('fields.variableName'), dataIndex: 'name', width: '30%' },
     {
-      title: t('fields.description'), dataIndex: 'description',
+      title: t('fields.description'), dataIndex: 'description', align: 'left',
       render: (description: string | null) => description || <Text type="secondary">{t('environment.noDescription')}</Text>,
+    },
+    {
+      title: t('fields.bindingStatus'), align: 'center', width: 100,
+      render: (_: unknown, row: EnvironmentBindingRow) => (row.bindingState === 'published'
+        ? <StatusTag size="sm" colorKey="green" label={t('environment.statusPublished')} />
+        : <StatusTag size="sm" colorKey="amber" label={t('environment.statusPending')} />),
     },
   ];
 
@@ -122,17 +139,19 @@ export function AgentDetailPage() {
   const accessCommand = useAccessCommand();
   const agentId = Number(id);
   const { data: agent, isLoading, isError, error } = useAgent(agentId);
-  const {
-    data: versions = [],
-    isLoading: versionsLoading,
-    isError: versionsError,
-  } = useAgentVersions(agentId);
-  const { data: workitems = [] } = useAgentWorkitems(agentId);
-  const { data: memories = [] } = useAgentMemories(agentId);
-  const sdlcName = useSdlcName(agent?.sdlcId);
   const [versionPageNo, setVersionPageNo] = useState(1);
   const [versionPageSize, setVersionPageSize] = usePageSizePreference(
     'autowonder.agentDetail.versions.pageSize', [10, 20, 50], 10);
+  const {
+    data: versionPage,
+    isLoading: versionsLoading,
+    isError: versionsError,
+  } = useAgentVersions(agentId, versionPageNo, versionPageSize);
+  const versions = versionPage?.list ?? [];
+  const versionTotal = versionPage?.total ?? 0;
+  const { data: workitems = [] } = useAgentWorkitems(agentId);
+  const { data: memories = [] } = useAgentMemories(agentId);
+  const sdlcName = useSdlcName(agent?.sdlcId);
   // 当前生效版本的完整绑定（仓库/能力/环境变量）：编辑页同一数据源，详情页只读展示。
   const { data: onlineVersion, isLoading: versionDetailLoading } = useAgentVersion(
     agentId, agent?.latestVersionNo ?? 0,
@@ -143,9 +162,10 @@ export function AgentDetailPage() {
   const remove = useDeleteAgent();
   const [actionFeedback, setActionFeedback] = useState<number | null>(null);
   const [rollbackConfirmVersion, setRollbackConfirmVersion] = useState<number | null>(null);
-  const [offlineConfirmOpen, setOfflineConfirmOpen] = useState(false);
-  const [onlineConfirmOpen, setOnlineConfirmOpen] = useState(false);
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const { isMobile } = useDisplayMode();
+  const [confirmAction, setConfirmAction] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState('workitems');
+  const tabRef = useRef<HTMLDivElement>(null);
   const [draftDiffOpen, setDraftDiffOpen] = useState(false);
 
   const draftVersionNo = agent?.hasDraft ? (agent.draftVersionNo ?? null) : null;
@@ -155,20 +175,24 @@ export function AgentDetailPage() {
     queryFn: () => getVersion(agentId, draftVersionNo as number),
     enabled: draftDiffOpen && draftVersionNo != null && draftVersionNo > 0,
   });
-  const onlineVersionNo = agent?.onlineVersionId == null
-    ? null
-    : versions.find((version) => version.id === agent.onlineVersionId)?.versionNo ?? null;
+  const onlineVersionNo = agent?.onlineVersionNo ?? null;
   // Baseline snapshot is only loaded while the comparison is expanded (versionNo 0 disables the query).
   const {
     data: draftBaseVersion,
     isLoading: draftBaseLoading,
     isError: draftBaseError,
   } = useAgentVersion(agentId, draftDiffOpen && onlineVersionNo != null ? onlineVersionNo : 0);
-  // While the version list is still loading we cannot know whether the baseline exists, so the
-  // degraded notice must wait; a failed list also means the baseline cannot be resolved.
   const draftBaselineUnavailable = agent?.onlineVersionId != null
-    && !versionsLoading
-    && (versionsError || onlineVersionNo == null || draftBaseError);
+    && (onlineVersionNo == null || draftBaseError);
+  useEffect(() => {
+    if (versionsLoading || versionsError) return;
+    if (versionTotal === 0) {
+      if (versionPageNo !== 1) setVersionPageNo(1);
+      return;
+    }
+    const lastPage = Math.max(1, Math.ceil(versionTotal / versionPageSize));
+    if (versionPageNo > lastPage) setVersionPageNo(lastPage);
+  }, [versionsLoading, versionsError, versionTotal, versionPageSize, versionPageNo]);
   if (!agentId || isNaN(agentId)) return (
     <Result status="404" title={t('errors.invalidId')} extra={<Button onClick={() => navigate(-1)}>{t('actions.back')}</Button>} />
   );
@@ -224,7 +248,7 @@ export function AgentDetailPage() {
   };
 
   const versionColumns: ColumnsType<AgentVersionSummary> = [
-    { title: t('display.versionNo'), dataIndex: 'versionNo', width: 80, render: (v: number) => `v${v}` },
+    { title: t('display.versionNo'), align: 'center', dataIndex: 'versionNo', width: 80, render: (v: number) => `v${v}` },
     {
       title: t('fields.roleName'), dataIndex: 'roleName', ellipsis: { showTitle: false },
       render: (_: string, row) => {
@@ -232,8 +256,8 @@ export function AgentDetailPage() {
         return <EllipsisText tooltip={label}>{label}</EllipsisText>;
       },
     },
-    { title: t('display.statusTitle'), dataIndex: 'status', width: 100, render: (s: string) => <StatusTag dot label={getAgentStatusLabel(s)} colorKey={versionStatusColorKeys[s] ?? 'gray'} /> },
-    { title: t('display.createdAt'), dataIndex: 'gmtCreate', width: 160, render: (t: string) => formatDateTime(t) },
+    { title: t('display.statusTitle'), align: 'center', dataIndex: 'status', width: 100, render: (s: string) => <StatusTag dot label={getAgentStatusLabel(s)} colorKey={versionStatusColorKeys[s] ?? 'gray'} /> },
+    { title: t('display.createdAt'), align: 'center', dataIndex: 'gmtCreate', width: 160, render: (t: string) => formatDateTime(t) },
     {
       title: t('display.submitNoteColumn'), dataIndex: 'submitNote', ellipsis: { showTitle: false },
       render: (note?: string | null) => (note
@@ -241,7 +265,7 @@ export function AgentDetailPage() {
         : <Text type="secondary">{EMPTY_CELL}</Text>),
     },
     {
-      title: t('fields.actions'), width: 100,
+      title: t('fields.actions'), align: 'center', width: 100,
       render: (_: unknown, record: AgentVersionSummary) =>
         record.status === 'ONLINE' || record.status === 'APPROVED' ? (
           <Popconfirm
@@ -268,77 +292,108 @@ export function AgentDetailPage() {
   const statusInfo = { colorKey: agentStatusColorKeys[agent.status] ?? 'gray', label: getAgentStatusLabel(agent.status) };
   const isPlatform = agent.kind === 'PLATFORM';
 
+  // The agent row only carries published bindings when a published version exists. The latest
+  // version is the pending (draft or in-review) version whenever one exists, so its bindings
+  // form the pending set shown with a badge.
+  const isPendingReview = agent.status === 'PENDING_REVIEW';
+  const publishedEnvironmentVariables = hasPublishedEnvironmentBindings(agent)
+    ? uniqueEnvironmentBindings(agent.environmentVariables)
+    : [];
+  const pendingVersionVisible = draftVersionNo != null || isPendingReview;
+  const draftEnvironmentVariables = pendingVersionVisible ? onlineVersion?.environmentVariables : undefined;
+  const environmentBindingDiff = draftEnvironmentVariables
+    ? diffEnvironmentBindings(publishedEnvironmentVariables, draftEnvironmentVariables)
+    : { added: [], removed: [], retained: [], hasChanges: false };
+  const environmentBindingRows: EnvironmentBindingRow[] = [
+    ...publishedEnvironmentVariables.map(variable => ({ ...variable, bindingState: 'published' as const })),
+    ...environmentBindingDiff.added.map(variable => ({ ...variable, bindingState: 'pending' as const })),
+  ];
+
   const sdlcNameOf = (sdlcId: number) => (sdlcId === agent.sdlcId ? sdlcName : undefined);
 
+  const actions = [
+    {
+      key: 'offline', visible: agent.status === 'ONLINE' && !isPlatform, icon: <PoweroffOutlined aria-hidden />,
+      label: t('display.offline'), command: t('display.offlineAction'), title: t('display.confirmOffline'),
+      okText: t('display.offline'), run: handleOffline,
+    },
+    {
+      key: 'online', visible: agent.status === 'OFFLINE', icon: <AwStrokeIcon name="play" />,
+      label: t('display.online'), command: t('display.onlineAction'), title: t('display.confirmOnline'),
+      okText: t('display.onlineButton'), run: handleOnline,
+    },
+    {
+      key: 'delete', visible: agent.status !== 'ONLINE' && !isPlatform, icon: <AwStrokeIcon name="trash" />, danger: true,
+      label: t('display.delete'), command: t('display.deleteAction'), title: t('display.confirmDelete'),
+      okText: t('display.deleteButton'), run: handleDelete,
+    },
+  ].filter(action => action.visible);
+  const currentAction = actions.find(action => action.key === confirmAction);
+  const edit = (
+    <Button type="primary" icon={<AwStrokeIcon name="edit" />}
+      onClick={() => accessCommand('READ_WRITE', t('display.editAction'), () => navigate(`/agents/${agentId}/edit`))}>
+      {t('display.editConfig')}
+    </Button>
+  );
+
   return (
-    <div>
-      {/* 原型 13 agent-head：返回 + AI 头像 + 名称/tags + 版本 sub，操作按钮右置 */}
+    <div className="aw-agent-detail">
       <div style={{ marginBottom: 16 }}>
-        <div className="aw-detail-title" style={{ gap: 10 }}>
+        <div className="aw-detail-title aw-agent-head" style={{ gap: 10 }}>
           <PageBackButton to="/agents" label={t('actions.backList')} />
-          <Typography.Title level={5} className="aw-agent-head-name" style={{ margin: 0, fontSize: 16, lineHeight: '24px', minWidth: 0, overflowWrap: 'anywhere' }}>
+          <Typography.Title level={5} className="aw-agent-head-name" style={{ margin: 0, fontSize: 'var(--aw-fs-page)', lineHeight: 'var(--aw-lh-page)', minWidth: 0, overflowWrap: 'anywhere' }}>
             <AiIdentity name={agent.name} avatar icon />
           </Typography.Title>
           <StatusTag dot label={statusInfo.label} colorKey={statusInfo.colorKey} />
           {!isPlatform && <StatusTag label={t('display.standard')} colorKey="outline" />}
           {isPlatform && <StatusTag label={t('display.platform')} colorKey="violet" />}
-          <Space style={{ marginLeft: 'auto' }}>
-            {agent.status === 'ONLINE' && !isPlatform && (
-              <Popconfirm
-                title={t('display.confirmOffline')}
-                okText={t('display.offline')}
-                cancelText={t('actions.cancel')}
-                open={offlineConfirmOpen}
-                onOpenChange={(open) => handleConfirmOpen(open, t('display.offlineAction'), setOfflineConfirmOpen)}
-                onConfirm={() => {
-                  setOfflineConfirmOpen(false);
-                  handleOffline();
-                }}
-              >
-                <Button icon={<PoweroffOutlined aria-hidden />}>{t('display.offline')}</Button>
-              </Popconfirm>
-            )}
-            {agent.status === 'OFFLINE' && (
-              <Popconfirm
-                title={t('display.confirmOnline')}
-                okText={t('display.onlineButton')}
-                cancelText={t('actions.cancel')}
-                open={onlineConfirmOpen}
-                onOpenChange={(open) => handleConfirmOpen(open, t('display.onlineAction'), setOnlineConfirmOpen)}
-                onConfirm={() => {
-                  setOnlineConfirmOpen(false);
-                  handleOnline();
-                }}
-              >
-                <Button icon={<AwStrokeIcon name="play" />}>{t('display.online')}</Button>
-              </Popconfirm>
-            )}
-            {agent.status !== 'ONLINE' && !isPlatform && (
-              <Popconfirm
-                title={t('display.confirmDelete')}
-                okText={t('display.deleteButton')}
-                cancelText={t('actions.cancel')}
-                open={deleteConfirmOpen}
-                onOpenChange={(open) => handleConfirmOpen(open, t('display.deleteAction'), setDeleteConfirmOpen)}
-                onConfirm={() => {
-                  setDeleteConfirmOpen(false);
-                  handleDelete();
-                }}
-              >
-                <Button danger icon={<AwStrokeIcon name="trash" />}>{t('display.delete')}</Button>
-              </Popconfirm>
-            )}
-            <Button type="primary" icon={<AwStrokeIcon name="edit" />}
-              onClick={() => accessCommand('READ_WRITE', t('display.editAction'), () => navigate(`/agents/${agentId}/edit`))}>
-              {t('display.editConfig')}
-            </Button>
-          </Space>
+          {isMobile ? (
+            <>
+              {actions.length > 0 && (
+                <DetailTopAction>
+                  <Dropdown trigger={['click']} menu={{ items: actions.map(({ key, label, icon, danger, command }) => ({
+                    key, label, icon, danger,
+                    onClick: () => accessCommand('READ_WRITE', command, () => setConfirmAction(key)),
+                  })) }}>
+                    <Button type="text" aria-label={t('actions.more')} aria-haspopup="menu" icon={<AwStrokeIcon name="more" />} />
+                  </Dropdown>
+                  <Modal
+                    centered open={!!currentAction} title={currentAction?.title}
+                    okText={currentAction?.okText} okButtonProps={{ danger: currentAction?.danger }}
+                    cancelText={t('actions.cancel')} onCancel={() => setConfirmAction(null)}
+                    onOk={() => { setConfirmAction(null); currentAction?.run(); }}
+                  />
+                </DetailTopAction>
+              )}
+              <DetailDock>
+                <Button className="aw-agent-workitems" onClick={() => {
+                  setActiveTab('workitems');
+                  tabRef.current?.scrollIntoView({ block: 'start' });
+                }}>{t('display.workitems')}</Button>
+                <div className="aw-agent-head-actions">{edit}</div>
+              </DetailDock>
+            </>
+          ) : (
+            <Space className="aw-agent-head-actions">
+              {actions.map(action => (
+                <Popconfirm
+                  key={action.key} title={action.title} okText={action.okText} cancelText={t('actions.cancel')}
+                  open={action.key === confirmAction}
+                  onOpenChange={open => handleConfirmOpen(open, action.command, value => setConfirmAction(value ? action.key : null))}
+                  onConfirm={() => { setConfirmAction(null); action.run(); }}
+                >
+                  <Button danger={action.danger} icon={action.icon}>{action.label}</Button>
+                </Popconfirm>
+              ))}
+              {edit}
+            </Space>
+          )}
         </div>
-        <div style={{ fontSize: 12, color: 'var(--aw-text-3)', marginTop: 4 }}>
+        <div style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)', marginTop: 4 }}>
           {t('display.versionDescription', { version: agent.latestVersionNo ? `v${agent.latestVersionNo}` : '-', date: formatDateTime(agent.gmtCreate) })}
         </div>
       </div>
-
+      <AgentRuntimePanel agentId={agentId} />
 
       {actionFeedback != null && (
         <Alert
@@ -470,7 +525,9 @@ export function AgentDetailPage() {
         <AgentIdentitySection title={t('diff.group.agentMd')} content={agent.officialConfiguration?.responsibilities ?? agent.responsibilities} />
       </div>
 
+      <div ref={tabRef} className="aw-agent-tab-anchor">
       <Tabs
+        activeKey={activeTab} onChange={setActiveTab}
         className="aw-agent-detail-tabs"
         items={[
           {
@@ -510,10 +567,33 @@ export function AgentDetailPage() {
                 <div className="aw-agent-sec" data-sec="env">
                   <div className="aw-agent-sec-title">
                     {t('environment.title')}
-                    <span className="aw-agent-sec-count">{agent.environmentVariables?.length ?? 0}</span>
+                    <span className="aw-agent-sec-count">{environmentBindingRows.length}</span>
                   </div>
+                  {environmentBindingDiff.hasChanges && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message={t('environment.pendingPublishTitle')}
+                      description={t(isPendingReview
+                        ? 'environment.pendingReviewDetail'
+                        : 'environment.pendingPublishDetail', {
+                        version: draftVersionNo ?? agent.latestVersionNo,
+                        added: environmentBindingDiff.added.length,
+                        removed: environmentBindingDiff.removed.length,
+                      })}
+                      action={isPendingReview ? undefined : (
+                        <Button
+                          size="small"
+                          onClick={() => accessCommand('READ_WRITE', t('display.editAction'), () => navigate(`/agents/${agentId}/edit`))}
+                        >
+                          {t('display.editDraft')}
+                        </Button>
+                      )}
+                    />
+                  )}
                   <Table rowKey="id" size="small" columns={environmentVariableColumns}
-                    dataSource={agent.environmentVariables ?? []} pagination={false}
+                    dataSource={environmentBindingRows} pagination={false}
                     locale={{ emptyText: <EmptyHint text={t('environment.empty')} /> }} />
                 </div>
               </>
@@ -527,15 +607,22 @@ export function AgentDetailPage() {
                 flush
                 footer={
                   <TableFooter
-                    total={versions.length}
+                    total={versionTotal}
                     page={versionPageNo}
                     pageSize={versionPageSize}
-                    totalText={t('display.total', { count: versions.length })}
+                    totalText={t('display.total', { count: versionTotal })}
                     onPageChange={(nextPage, nextSize) => {
-                      setVersionPageNo(nextPage);
-                      if (nextSize !== versionPageSize) setVersionPageSize(nextSize);
+                      if (nextSize !== versionPageSize) {
+                        setVersionPageNo(1);
+                        setVersionPageSize(nextSize);
+                      } else {
+                        setVersionPageNo(nextPage);
+                      }
                     }}
-                    onPageSizeChange={setVersionPageSize}
+                    onPageSizeChange={(size) => {
+                      setVersionPageNo(1);
+                      setVersionPageSize(size);
+                    }}
                   />
                 }
               >
@@ -545,6 +632,7 @@ export function AgentDetailPage() {
           },
         ]}
       />
+      </div>
     </div>
   );
 }

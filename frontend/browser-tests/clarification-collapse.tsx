@@ -74,15 +74,16 @@ function conversationPayload() {
     cancelSupported: false,
     acpInteractionSupported: true,
     cliSessionRef: null,
-    processingStatus: null,
-    processingTurnId: null,
-    // 每次详情返回新快照数组：面板 restoredElicitations 以引用为 memo 依赖，
+    processingStatus: pendingElicitations.length ? 'PROCESSING' : null,
+    processingTurnId: pendingElicitations.length ? 1 : null,
+    // 每次详情返回新快照数组：面板以引用为 memo 依赖，
     // 原地改同一数组会让依赖恒等、恢复路径永不重算（与真实后端每次新 JSON 一致）。
     pendingElicitations: [...pendingElicitations],
     lastTurnAt: null,
     gmtCreate: '2026-01-01T00:00:00',
     availableCommands: null,
-    turns: [],
+    turns: pendingElicitations.length
+      ? [{ id: 1, direction: 'IN', status: 'PROCESSING', content: 'Clarify', gmtCreate: '2026-01-01T00:00:00' }] : [],
   };
 }
 
@@ -147,16 +148,18 @@ function WizardHarness() {
     replyLog: () => [...replyLogRef.current],
   };
   return (
-    <ElicitationWizard
-      key={requestId}
-      requestId={requestId}
-      message="确认部署配置"
-      schema={WIZARD_SCHEMA}
-      submitting={submitting}
-      fullscreen={fullscreen}
-      collapsible
-      onReply={(reply) => { replyLogRef.current.push({ requestId, reply }); }}
-    />
+    <div className={fullscreen ? 'aw-clarification-panel is-fullscreen' : 'aw-clarification-panel'}>
+      <ElicitationWizard
+        key={requestId}
+        requestId={requestId}
+        message="确认部署配置"
+        schema={WIZARD_SCHEMA}
+        submitting={submitting}
+        fullscreen={fullscreen}
+        collapsible
+        onReply={(reply) => { replyLogRef.current.push({ requestId, reply }); }}
+      />
+    </div>
   );
 }
 

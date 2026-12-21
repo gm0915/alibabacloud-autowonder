@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Form, Input, Switch, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, Card, Form, Input, Segmented, Switch, Tag, Tooltip, Typography, message } from 'antd';
 import { EyeInvisibleOutlined, EyeOutlined } from '@ant-design/icons';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,6 +14,7 @@ import {
   groupChatQueryKey,
   updateGroupChatConfig,
   type GroupChatConfig,
+  type FeishuSubscriptionMode,
   type UpdateGroupChatConfigParams,
 } from './brandingApi';
 import './messageChannel.css';
@@ -22,6 +23,7 @@ interface GroupChatFormValues {
   appKey?: string;
   robotCode?: string;
   baseUrl?: string;
+  subscriptionMode?: FeishuSubscriptionMode;
   appSecret?: string;
   verificationToken?: string;
   encryptKey?: string;
@@ -32,6 +34,9 @@ interface GroupChatFormValues {
 const FEISHU_PROVIDER = 'FEISHU';
 const DINGTALK_PROVIDER = 'DINGTALK';
 const FEISHU_DEFAULT_BASE_URL = 'https://open.feishu.cn/open-apis';
+const SUBSCRIPTION_HTTP: FeishuSubscriptionMode = 'HTTP';
+const SUBSCRIPTION_LONG_CONNECTION: FeishuSubscriptionMode = 'LONG_CONNECTION';
+const CONNECTION_FAILED = 'FAILED';
 
 type GroupChatStatusLabelKey =
   | 'groupChatStatusActive'
@@ -54,6 +59,21 @@ const STATUS_LABEL_KEYS: ReadonlyMap<string, GroupChatStatusLabelKey> = new Map(
   ['ERROR', 'groupChatStatusError'],
 ]);
 
+type ConnectionLabelKey =
+  | 'groupChatConnectionConnecting'
+  | 'groupChatConnectionConnected'
+  | 'groupChatConnectionFailed'
+  | 'groupChatConnectionNotConnected'
+  | 'groupChatConnectionUnknown';
+
+const CONNECTION_LABELS: ReadonlyMap<string, { labelKey: ConnectionLabelKey; color?: string }> = new Map([
+  ['CONNECTING', { labelKey: 'groupChatConnectionConnecting' }],
+  ['CONNECTED', { labelKey: 'groupChatConnectionConnected', color: 'green' }],
+  ['FAILED', { labelKey: 'groupChatConnectionFailed', color: 'red' }],
+  ['NOT_CONNECTED', { labelKey: 'groupChatConnectionNotConnected' }],
+  ['UNKNOWN', { labelKey: 'groupChatConnectionUnknown' }],
+]);
+
 interface Props {
   provider: string;
   disabled?: boolean;
@@ -68,6 +88,7 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
   const [conflictError, setConflictError] = useState<unknown>(null);
   const [identityChanged, setIdentityChanged] = useState(false);
   const [applicationChanged, setApplicationChanged] = useState(false);
+  const [subscriptionMode, setSubscriptionMode] = useState<FeishuSubscriptionMode>('HTTP');
   const [draftDirtyState, setDraftDirtyState] = useState(false);
   const submitLock = useRef(false);
   const draftDirty = useRef(false);
@@ -99,16 +120,22 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
     setIdentityChanged(false);
     setApplicationChanged(false);
     if (config) {
+      const mode: FeishuSubscriptionMode =
+        config.subscriptionMode === 'LONG_CONNECTION' ? 'LONG_CONNECTION' : 'HTTP';
+      setSubscriptionMode(mode);
       form.setFieldsValue({
         appKey: config.appKey ?? '',
         robotCode: config.robotCode ?? '',
         baseUrl: config.baseUrl ?? '',
+        subscriptionMode: mode,
         appSecret: '',
         verificationToken: '',
         encryptKey: '',
         clearEncryptKey: false,
         enabled: config.desiredEnabled,
       });
+    } else {
+      setSubscriptionMode('HTTP');
     }
   }, [config, form, provider]);
 
@@ -179,9 +206,13 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
       if (targetProvider === FEISHU_PROVIDER) params.baseUrl = values.baseUrl ?? '';
       if (values.appSecret) params.appSecret = values.appSecret;
       if (targetProvider === FEISHU_PROVIDER) {
-        if (values.verificationToken) params.verificationToken = values.verificationToken;
-        if (values.encryptKey) params.encryptKey = values.encryptKey;
-        if (values.clearEncryptKey) params.clearEncryptKey = true;
+        const mode = values.subscriptionMode === 'LONG_CONNECTION' ? 'LONG_CONNECTION' : 'HTTP';
+        params.subscriptionMode = mode;
+        if (mode === 'HTTP') {
+          if (values.verificationToken) params.verificationToken = values.verificationToken;
+          if (values.encryptKey) params.encryptKey = values.encryptKey;
+          if (values.clearEncryptKey) params.clearEncryptKey = true;
+        }
       }
       await mutation.mutateAsync({ targetProvider, params });
     } catch {
@@ -198,6 +229,22 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
   const statusColor = STATUS_COLORS.get(status);
   const statusLabelKey = STATUS_LABEL_KEYS.get(status);
   const accessLabel = `${t('platformAccess')}: ${statusLabelKey ? t(statusLabelKey) : t('groupChatStatusUnknown')}`;
+  const connectionInfo = provider === FEISHU_PROVIDER
+    && config?.subscriptionMode === SUBSCRIPTION_LONG_CONNECTION
+    ? CONNECTION_LABELS.get(config.connectionStatus ?? '')
+    : undefined;
+  const connectionFailed = config?.connectionStatus === CONNECTION_FAILED;
+  const connectionLabel = connectionInfo
+    ? `${t('groupChatConnectionStatus')}: ${t(connectionInfo.labelKey)}`
+    : undefined;
+  const httpSubscription = subscriptionMode === SUBSCRIPTION_HTTP;
+  const subscriptionOptions = [
+    { label: t('feishuSubscriptionHttp'), value: SUBSCRIPTION_HTTP },
+    { label: t('feishuSubscriptionLong'), value: SUBSCRIPTION_LONG_CONNECTION },
+  ];
+  const subscriptionHint = subscriptionMode === SUBSCRIPTION_LONG_CONNECTION
+    ? t('feishuSubscriptionLongHint')
+    : t('feishuSubscriptionHttpHint');
 
   return (
     <Card
@@ -211,6 +258,21 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
                 {accessLabel}
               </Tag>
             </Tooltip>
+            {connectionInfo && (
+              <Tooltip
+                title={connectionFailed ? t('groupChatConnectionFailedHint') : undefined}
+                trigger={['hover', 'focus']}
+              >
+                <Tag
+                  color={connectionInfo.color}
+                  className={connectionInfo.color ? undefined : 'aw-tag-gray'}
+                  tabIndex={0}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {connectionLabel}
+                </Tag>
+              </Tooltip>
+            )}
             {config && <Tag color={config.desiredEnabled ? 'blue' : undefined} className={config.desiredEnabled ? undefined : 'aw-tag-gray'}>
               {config.desiredEnabled ? t('savedEnabled') : t('savedDisabled')}
             </Tag>}
@@ -254,12 +316,25 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
             layout="vertical"
             className="aw-im-form"
             disabled={formDisabled}
-            initialValues={{ enabled: false }}
+            initialValues={{ enabled: false, subscriptionMode: SUBSCRIPTION_HTTP }}
             onValuesChange={(_, all) => {
               draftDirty.current = true;
               setDraftDirtyState(true);
               setConflictError(null);
               onDirtyChange?.(true);
+              const nextMode: FeishuSubscriptionMode =
+                all.subscriptionMode === 'LONG_CONNECTION' ? 'LONG_CONNECTION' : 'HTTP';
+              if (nextMode !== subscriptionMode) {
+                setSubscriptionMode(nextMode);
+                if (nextMode === 'LONG_CONNECTION') {
+                  // Callback-only inputs stay stored on the server but never travel in this draft.
+                  form.setFieldsValue({
+                    verificationToken: '',
+                    encryptKey: '',
+                    clearEncryptKey: false,
+                  });
+                }
+              }
               setIdentityChanged(identityDiffers(all));
               setApplicationChanged(appKeyDiffers(all));
             }}
@@ -275,6 +350,25 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
               </label>
               <p className="aw-config-help">{draftDirtyState ? t('groupChatDirtyHint') : t('groupChatDraftHint')}</p>
             </div>
+            {provider === FEISHU_PROVIDER && (
+              <div className="aw-subscription-mode">
+                <Form.Item
+                  label={t('feishuSubscriptionModeLabel')}
+                  name="subscriptionMode"
+                  validateTrigger={[]}
+                  className="aw-subscription-mode-choice"
+                >
+                  <Segmented
+                    block
+                    disabled={formDisabled}
+                    options={subscriptionOptions}
+                  />
+                </Form.Item>
+                <p className="aw-config-help" role="note">
+                  {subscriptionHint}
+                </p>
+              </div>
+            )}
             <div className="aw-platform-message-fields">
               <Form.Item
                 label={provider === FEISHU_PROVIDER ? t('groupChatAppIdLabel') : t('groupChatAppKeyLabel')}
@@ -340,14 +434,16 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
                 />
               </Form.Item>
               {provider === FEISHU_PROVIDER && (
+                <Form.Item
+                  label={t('feishuBaseUrlLabel')}
+                  name="baseUrl"
+                  extra={t('feishuBaseUrlHint')}
+                >
+                  <Input placeholder={FEISHU_DEFAULT_BASE_URL} />
+                </Form.Item>
+              )}
+              {provider === FEISHU_PROVIDER && httpSubscription && (
                 <>
-                  <Form.Item
-                    label={t('feishuBaseUrlLabel')}
-                    name="baseUrl"
-                    extra={t('feishuBaseUrlHint')}
-                  >
-                    <Input placeholder={FEISHU_DEFAULT_BASE_URL} />
-                  </Form.Item>
                   <Form.Item
                     label={t('groupChatVerificationTokenLabel')}
                     name="verificationToken"
@@ -369,6 +465,9 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
                   >
                     <Input.Password
                       autoComplete="new-password"
+                      placeholder={config?.verificationTokenConfigured
+                        ? t('keepSecret')
+                        : t('verificationToken')}
                       iconRender={(visible) => (
                         <Button
                           type="text"
@@ -383,10 +482,32 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
                   <Form.Item
                     label={t('groupChatEncryptKeyLabel')}
                     name="encryptKey"
-                    extra={config?.encryptKeyConfigured ? t('groupChatEncryptConfiguredHint') : t('groupChatEncryptMissingHint')}
+                    extra={(
+                      <>
+                        <span>
+                          {config?.encryptKeyConfigured
+                            ? t('groupChatEncryptConfiguredHint')
+                            : t('groupChatEncryptMissingHint')}
+                        </span>
+                        {config?.encryptKeyConfigured && (
+                          <div className="aw-config-check-row aw-config-check-row-inline">
+                            <label className="aw-config-check">
+                              <Form.Item name="clearEncryptKey" valuePropName="checked" noStyle>
+                                <Switch size="small" aria-label={t('clearEncryption')} />
+                              </Form.Item>
+                              <span>{t('clearEncryptKeyLabel')}</span>
+                            </label>
+                            <p className="aw-config-help">{t('clearEncryptKeyHint')}</p>
+                          </div>
+                        )}
+                      </>
+                    )}
                   >
                     <Input.Password
                       autoComplete="new-password"
+                      placeholder={config?.encryptKeyConfigured
+                        ? t('keepSecret')
+                        : t('encryptKey')}
                       iconRender={(visible) => (
                         <Button
                           type="text"
@@ -398,17 +519,6 @@ export function GroupChatConfigPanel({ provider, disabled = false, onBeforeSubmi
                       )}
                     />
                   </Form.Item>
-                  {config?.encryptKeyConfigured && (
-                    <div className="aw-config-check-row">
-                      <label className="aw-config-check">
-                        <Form.Item name="clearEncryptKey" valuePropName="checked" noStyle>
-                          <Switch size="small" aria-label={t('clearEncryption')} />
-                        </Form.Item>
-                        <span>{t('clearEncryptKeyLabel')}</span>
-                      </label>
-                      <p className="aw-config-help">{t('clearEncryptKeyHint')}</p>
-                    </div>
-                  )}
                 </>
               )}
             </div>

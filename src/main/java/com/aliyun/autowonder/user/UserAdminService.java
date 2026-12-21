@@ -48,6 +48,9 @@ public class UserAdminService {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
     private static final String PASSWORD_RESET_TYPE = "PASSWORD_RESET_BY_ADMIN";
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private EnterpriseUserDisplayService enterpriseDisplay;
+
     private final UserDao userDao;
     private final UserService userService;
     private final UserDeletionService userDeletionService;
@@ -94,11 +97,20 @@ public class UserAdminService {
         result.setPageSize(pageSize);
         // 全部用户总数固定展示，不随筛选变化；筛选总数是分页器口径。
         result.setTotalAll(userDao.countAllUsers());
-        result.setTotal(userDao.countUsersForAdmin(kw, statusFilter, typeFilter,
-                canCreateWorkspace, defaultAllowed));
-        for (UserDO user : userDao.searchUsersForAdmin(kw, statusFilter, typeFilter,
-                canCreateWorkspace, defaultAllowed, (pageNum - 1) * pageSize, pageSize)) {
-            result.getList().add(toVO(user, defaultAllowed));
+        List<Long> enterpriseIds = enterpriseDisplay == null ? List.of() : enterpriseDisplay.searchUserIds(kw);
+        result.setTotal(enterpriseIds.isEmpty()
+                ? userDao.countUsersForAdmin(kw, statusFilter, typeFilter, canCreateWorkspace, defaultAllowed)
+                : userDao.countUsersForAdmin(kw, statusFilter, typeFilter, canCreateWorkspace, defaultAllowed, enterpriseIds));
+        List<UserDO> rows = enterpriseIds.isEmpty()
+                ? userDao.searchUsersForAdmin(kw, statusFilter, typeFilter, canCreateWorkspace, defaultAllowed,
+                        (pageNum - 1) * pageSize, pageSize)
+                : userDao.searchUsersForAdmin(kw, statusFilter, typeFilter, canCreateWorkspace, defaultAllowed,
+                        (pageNum - 1) * pageSize, pageSize, enterpriseIds);
+        var displays = enterpriseDisplay == null ? java.util.Map.<Long, EnterpriseUserDisplayService.Display>of()
+                : enterpriseDisplay.resolve(rows);
+        for (UserDO user : rows) {
+            result.getList().add(toVO(user, defaultAllowed,
+                    displays.getOrDefault(user.getId(), EnterpriseUserDisplayService.local(user))));
         }
         return result;
     }
@@ -108,7 +120,9 @@ public class UserAdminService {
         if (user == null) {
             throw BizException.keyed(ErrorCode.NOT_FOUND, "user.not_found", null, "用户不存在");
         }
-        return toVO(user, workspaceCreationPermissionService.globalDefaultAllowed());
+        var display = enterpriseDisplay == null ? EnterpriseUserDisplayService.local(user)
+                : enterpriseDisplay.resolve(List.of(user)).get(user.getId());
+        return toVO(user, workspaceCreationPermissionService.globalDefaultAllowed(), display);
     }
 
     /** 编辑昵称/邮箱/手机号：校验与个人中心一致，但管理员改邮箱不要求本人验证码，新邮箱标记未验证。 */
@@ -320,11 +334,14 @@ public class UserAdminService {
     }
 
     /** 列表页把全局开关一次性算出后下传，避免逐行读取开关产生 N+1 查询。 */
-    private UserAdminUserVO toVO(UserDO user, boolean defaultAllowed) {
+    private UserAdminUserVO toVO(UserDO user, boolean defaultAllowed, EnterpriseUserDisplayService.Display display) {
         String status = UserAccountStates.statusOf(user);
         UserAdminUserVO vo = new UserAdminUserVO();
         vo.setId(user.getId());
         vo.setUsername(UserAccountStates.isDeleted(user) ? user.getDeletedUsername() : user.getUsername());
+        vo.setDisplayUsername(display.username());
+        vo.setDisplayEmail(display.email());
+        vo.setEnterpriseIdentity(display.enterpriseIdentity());
         vo.setNickname(user.getNickname());
         vo.setEmail(UserAccountStates.isDeleted(user) ? user.getDeletedEmail() : user.getEmail());
         vo.setPhone(user.getPhone());

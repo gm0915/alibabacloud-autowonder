@@ -4,7 +4,14 @@ import java.util.Map;
 
 public record ConversationCapabilitySnapshot(Long agentVersionId, String downloadUrl,
         String sha256, String capabilityHash, String mcpToken, Map<String, String> mcpSecrets,
-        Integer conversationActorProtocolVersion, String officialSystemPrompt) {
+        Integer conversationActorProtocolVersion, String officialSystemPrompt, Long mcpPrincipalId) {
+    public ConversationCapabilitySnapshot(Long agentVersionId, String downloadUrl,
+            String sha256, String capabilityHash, String mcpToken, Map<String, String> mcpSecrets,
+            Integer conversationActorProtocolVersion, String officialSystemPrompt) {
+        this(agentVersionId, downloadUrl, sha256, capabilityHash, mcpToken, mcpSecrets,
+                conversationActorProtocolVersion, officialSystemPrompt, null);
+    }
+
     public ConversationCapabilitySnapshot(Long agentVersionId, String downloadUrl,
             String sha256, String capabilityHash, String mcpToken, Map<String, String> mcpSecrets) {
         this(agentVersionId, downloadUrl, sha256, capabilityHash, mcpToken, mcpSecrets, null, null);

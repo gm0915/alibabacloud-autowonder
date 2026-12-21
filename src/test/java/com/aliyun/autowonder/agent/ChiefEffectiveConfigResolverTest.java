@@ -12,6 +12,73 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ChiefEffectiveConfigResolverTest {
+    // Exact installSpec emitted by PlatformSkillCatalog at frozen master
+    // d308b6a4b6d9eff77d001d7fb2565417d18c525c, independent of mutable history/latest catalog.
+    static Map<String, Object> frozenMasterAgentManagerConfig() {
+        return Map.of("kind", "codex-skill", "id", "autowonder-agent-manager", "mcpServer", "autowonder",
+                "tools", List.of("autowonder.create_agent", "autowonder.update_agent",
+                        "autowonder.list_agents", "autowonder.get_agent",
+                        "autowonder.bind_agent_memories", "autowonder.unbind_agent_memories",
+                        "autowonder.bind_agent_environment_variables", "autowonder.unbind_agent_environment_variables"),
+                "instructions", "Create, update, list and inspect AutoWonder digital workers from MCP clients, including memory and "
+                        + "environment-variable bindings on the editing draft.");
+    }
+
+    @Test
+    void frozenMasterAgentManagerRemainsUsableWithoutRewritingInstalledRow() {
+        var oldConfig = frozenMasterAgentManagerConfig();
+        var row = Map.<String, Object>of("id", 478L, "type", "SKILL", "name", "AutoWonder Digital Worker Manager", "config", oldConfig);
+        var current = resolver();
+        var effective = current.resolve(List.of(row));
+        assertEquals(current.resolve(List.of()), effective);
+        assertEquals(effective, current.resolve(List.of(row)), "Repeated composition must be stable");
+        assertEquals(478L, row.get("id"));
+        assertEquals(8, ((List<?>) oldConfig.get("tools")).size());
+        assertFalse(((List<?>) oldConfig.get("tools")).contains("autowonder.list_runtimes"));
+        assertFalse(((List<?>) oldConfig.get("tools")).contains("autowonder.create_managed_executor"));
+
+        var custom = new LinkedHashMap<String, Object>(oldConfig);
+        custom.put("instructions", "Keep my own workspace instructions");
+        assertThrows(IllegalArgumentException.class, () -> current.resolve(List.of(
+                Map.of("id", 478L, "type", "SKILL", "name", "Custom manager", "config", custom))));
+        assertThrows(IllegalArgumentException.class, () -> current.resolve(List.of(
+                Map.of("id", 478L, "type", "SKILL", "name", "Package manager", "packageOssRef", "workspace/custom.zip", "config", oldConfig))));
+    }
+
+    @Test
+    void preTagsOfficialSourceUpgradesInMemoryWithoutChangingBindings() throws Exception {
+        List<?> history;
+        try (var input = getClass().getResourceAsStream("/agents/chief_official_skill_history.json")) {
+            history = (List<?>) com.aliyun.autowonder.json.JSON.parse(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var entry = history.stream().map(v -> (Map<?,?>)v)
+                .filter(v -> "bf58271dff5980cc9fd34e57070be30839eb5c91".equals(v.get("sourceCommit")))
+                .findFirst().orElseThrow();
+        var oldConfig = (Map<?,?>) entry.get("config");
+        assertFalse(((List<?>)oldConfig.get("tools")).contains("autowonder.update_workitem_tags"));
+        var oldRow = Map.<String,Object>of("id", 456L, "type", "SKILL", "name", "autowonder-workitem-operator", "config", oldConfig);
+        var current = resolver();
+        var upgraded = current.resolve(List.of(oldRow));
+        assertEquals(current.resolve(List.of()), upgraded);
+        assertEquals(upgraded, current.resolve(List.of(oldRow)), "Upgrade is deterministic and retry safe");
+        assertEquals(456L, oldRow.get("id"));
+        var workitem = upgraded.capabilities().stream().filter(c -> "official:autowonder-workitem-operator".equals(c.get("id"))).findFirst().orElseThrow();
+        assertTrue(((List<?>)((Map<?,?>)workitem.get("config")).get("tools")).containsAll(
+                List.of("autowonder.update_workitem_tags", "autowonder.start_workitem_clarification")));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            PlatformSkillCatalog.OPTIMIZER_SKILL_ID, PlatformSkillCatalog.CONFIGURATION_GUIDE_SKILL_ID})
+    void preservesCustomSkillByAliasingOnlyOfficialCopy(String key) {
+        var custom = Map.<String,Object>of("id", 457L, "type", "SKILL", "name", key,
+                "packageOssRef", "workspace/custom.zip", "config", Map.of("id", key, "instructions", "My optimization rules"));
+        var resolved = resolver().resolve(List.of(custom));
+        assertTrue(resolved.capabilities().contains(custom));
+        assertEquals("platform-" + key, resolved.capabilities().stream()
+                .filter(c -> ("official:"+key).equals(c.get("id"))).findFirst().orElseThrow().get("name"));
+    }
+
     @Test
     void recognizesPublishedHistoricalDefinitionsWithoutRevivingRemovedSkills() throws Exception {
         var catalog = new PlatformSkillCatalog().list();
@@ -111,6 +178,39 @@ class ChiefEffectiveConfigResolverTest {
         assertTrue(result.systemPrompt().contains("official soul"));
         assertTrue(result.capabilities().stream().allMatch(c -> "SKILL".equals(c.get("type"))));
         assertTrue(result.capabilities().stream().allMatch(c -> c.get("id").toString().startsWith("official:")));
+    }
+
+    @Test
+    void executionApprovalCapabilityIsSuppliedAndRefreshedWithoutWorkspaceBindings() {
+        var catalog = new PlatformSkillCatalog().list();
+        var withoutApproval = catalog.stream()
+                .filter(skill -> !PlatformSkillCatalog.EXECUTION_APPROVAL_SKILL_ID.equals(skill.getId())).toList();
+        var before = new ChiefEffectiveConfigResolver("agent", "soul", withoutApproval).resolve(List.of());
+        var current = new ChiefEffectiveConfigResolver("agent", "soul", catalog).resolve(List.of());
+        var capability = current.capabilities().stream()
+                .filter(value -> ("official:" + PlatformSkillCatalog.EXECUTION_APPROVAL_SKILL_ID).equals(value.get("id")))
+                .findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, capability.get("required"));
+        assertTrue(((Map<?, ?>) capability.get("config")).get("instructions").toString()
+                .contains("autowonder.propose_platform_actions"));
+        assertNotEquals(before.officialFingerprint(), current.officialFingerprint());
+        assertNotEquals(before.systemPrompt(), current.systemPrompt());
+    }
+
+    @Test
+    void executionApprovalInstructionChangeRefreshesTheOfficialFingerprint() {
+        var catalog = new ArrayList<>(new PlatformSkillCatalog().list());
+        var before = new ChiefEffectiveConfigResolver("agent", "soul", catalog).resolve(List.of());
+        var skill = catalog.stream()
+                .filter(value -> PlatformSkillCatalog.EXECUTION_APPROVAL_SKILL_ID.equals(value.getId()))
+                .findFirst().orElseThrow();
+        var changedConfig = new LinkedHashMap<>(com.aliyun.autowonder.json.JSON.parseObject(skill.getInstallSpec()));
+        changedConfig.put("instructions", changedConfig.get("instructions") + "\nOfficial instruction update.");
+        catalog.set(catalog.indexOf(skill), new PlatformSkillVO(skill.getId(), skill.getType(), skill.getName(),
+                skill.getDescription(), com.aliyun.autowonder.json.JSON.toJSONString(changedConfig)));
+        var after = new ChiefEffectiveConfigResolver("agent", "soul", catalog).resolve(List.of());
+        assertNotEquals(before.officialFingerprint(), after.officialFingerprint());
+        assertNotEquals(before.systemPrompt(), after.systemPrompt());
     }
 
     @Test

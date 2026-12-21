@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -175,8 +175,8 @@ describe('WorkitemDetailPage across projects', () => {
     expect(await screen.findByRole('heading', { name: '项目B的工单' })).toBeInTheDocument();
     expect(switchCalls).toBe(1);
     expect(screen.queryByText(PROMPT_TITLE)).not.toBeInTheDocument();
-    // 原地重载：不导航，工单 ID 与定位参数原样保留
-    expect(screen.getByTestId('location')).toHaveTextContent('/workitems/55698?from=notification');
+    // 原地重载：不导航，工单 ID 与定位参数原样保留；归属空间写进地址栏，复制出去可直接打开
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/workitems/55698?from=notification&workspaceId=250'));
     const state = useAuthStore.getState();
     expect(state.accessToken).toBe('project-b-access');
     expect(state.currentWorkspace?.id).toBe(OTHER_WORKSPACE_ID);

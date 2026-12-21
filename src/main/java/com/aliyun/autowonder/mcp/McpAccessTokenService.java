@@ -213,9 +213,23 @@ public class McpAccessTokenService {
      * resolved per tool call from the caller's live membership in the requested workspace.
      * Task-scoped credentials stay pinned to the workspace they were issued for.
      */
+    /** Immutable signed execution identity; never an execution lease or result authorization. */
+    public record ManagedExecution(
+            com.aliyun.autowonder.runtimeinstance.ManagedProtocol.InstanceRef instanceRef,
+            com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence fence) {
+        public ManagedExecution {
+            com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("instanceRef/v1", instanceRef);
+            com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionFence/v1", fence);
+        }
+    }
+
     public record Principal(Long workspaceId, long userId, long tokenId,
                             WorkspaceAccessLevel accessLevel,
-                            CredentialType credentialType, ExecutionScope executionScope) {
+                            CredentialType credentialType, ExecutionScope executionScope, ManagedExecution managedExecution) {
+        public Principal(Long workspaceId, long userId, long tokenId,
+                WorkspaceAccessLevel accessLevel, CredentialType credentialType, ExecutionScope executionScope) {
+            this(workspaceId, userId, tokenId, accessLevel, credentialType, executionScope, null);
+        }
         public Principal(Long workspaceId, long userId, long tokenId,
                 WorkspaceAccessLevel accessLevel, CredentialType credentialType) {
             this(workspaceId, userId, tokenId, accessLevel, credentialType, null);

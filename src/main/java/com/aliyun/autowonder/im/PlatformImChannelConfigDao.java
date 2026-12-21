@@ -35,4 +35,10 @@ public interface PlatformImChannelConfigDao {
             @Param("userId") long userId);
 
     int upsert(PlatformImChannelConfigDO config);
+
+    /**
+     * Upsert used by the atomic channel save: unlike {@link #upsert}, an empty credential reference
+     * clears the stored value so a brand-new combined bot never inherits old secrets.
+     */
+    int upsertExplicit(PlatformImChannelConfigDO config);
 }

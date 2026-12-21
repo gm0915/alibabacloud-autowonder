@@ -130,6 +130,35 @@
         LIMIT #{limit}
     </select>
 
+    <!-- Advance over at most one index page even if none of its turns need Managed admission. -->
+    <select id="managedRecoveryPageIds" resultType="java.lang.Long">
+        SELECT id FROM agent_conversation_turn FORCE INDEX (idx_turn_recovery_cursor)
+        WHERE status = 'PROCESSING' AND direction = 'IN' AND id &gt; #{afterId}
+        ORDER BY id LIMIT #{limit}
+    </select>
+
+    <sql id="UnownedPendingAdmission">
+        execution_epoch IS NULL AND owner_executor_id IS NULL AND owner_worker_generation IS NULL
+        AND (last_dispatch_at &lt;= (NOW() - INTERVAL #{retrySeconds} SECOND) OR (last_dispatch_at IS NULL AND gmt_create &lt;= (NOW() - INTERVAL #{retrySeconds} SECOND)))
+    </sql>
+
+    <select id="listPendingManagedAdmissions" resultMap="BaseResultMap">
+        SELECT t.* FROM agent_conversation_turn t
+        WHERE t.status = 'PROCESSING' AND t.direction = 'IN' AND t.id IN
+          <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+          AND <include refid="UnownedPendingAdmission"/>
+          AND EXISTS (SELECT 1 FROM agent_conversation c JOIN executor e ON e.tenant_id=c.tenant_id AND e.id=c.executor_id
+                      WHERE c.tenant_id=t.tenant_id AND c.id=t.conversation_id AND e.management_mode='managed')
+        ORDER BY t.id
+    </select>
+
+    <update id="touchPendingManagedAdmission">
+        UPDATE agent_conversation_turn SET last_dispatch_at = NOW()
+        WHERE tenant_id = #{tenantId} AND conversation_id = #{conversationId} AND id = #{id}
+          AND status = 'PROCESSING' AND direction = 'IN' AND dispatch_attempt = #{attempt}
+          AND <include refid="UnownedPendingAdmission"/>
+    </update>
+
     <select id="listStaleProcessingInboundAfter" resultMap="BaseResultMap">
         SELECT * FROM agent_conversation_turn
         WHERE direction = 'IN' AND status = 'PROCESSING' AND id &gt; #{afterId}
@@ -246,7 +275,8 @@
                OCTET_LENGTH(<include refid="HistoryContent"/>) &gt; 2048 AS content_has_more,
                <choose><when test="prd">CASE WHEN JSON_VALID(source_context) THEN
                    JSON_OBJECT('element', JSON_EXTRACT(source_context, '$.element'),
-                               'browser', JSON_EXTRACT(source_context, '$.browser'))
+                               'browser', JSON_EXTRACT(source_context, '$.browser'),
+                               'reviewComments', JSON_EXTRACT(source_context, '$.reviewCommentsDisplay'))
                    ELSE NULL END</when><otherwise>CASE WHEN JSON_VALID(source_context) THEN
                    JSON_OBJECT('conversationImageIds', JSON_EXTRACT(source_context, '$.conversationImageIds'),
                                'conversationDisplay', JSON_EXTRACT(source_context, '$.conversationDisplay'))
@@ -273,7 +303,7 @@
         LIMIT 1
     </select>
     <select id="findActiveHistoryTurn" resultMap="BaseResultMap">
-        SELECT id, direction, status, gmt_create FROM agent_conversation_turn
+        SELECT id, direction, status, dispatch_attempt, gmt_create FROM agent_conversation_turn
         WHERE tenant_id = #{tenantId} AND conversation_id = #{conversationId}
           AND direction = 'IN' AND status IN ('PROCESSING', 'QUEUED')
         ORDER BY CASE WHEN status = 'PROCESSING' THEN 0 ELSE 1 END, gmt_create, id LIMIT 1
@@ -360,4 +390,31 @@
           AND delivery_status IN ('PENDING', 'SENDING')
     </update>
 
+
+    <!-- P1 managed-only entry points. Never use on an unupgraded schema. -->
+    <resultMap id="managedMap" type="com.aliyun.autowonder.conversation.AgentConversationTurnDO" extends="BaseResultMap">
+        <result column="owner_executor_id" property="ownerExecutorId"/>
+        <result column="execution_epoch" property="executionEpoch"/>
+        <result column="owner_worker_generation" property="ownerWorkerGeneration"/>
+        <result column="lease_expires_at" property="leaseExpiresAt"/>
+        <result column="provider_config_snapshot" property="providerConfigSnapshot"/>
+    </resultMap>
+    <select id="findManagedById" resultMap="managedMap">SELECT * FROM agent_conversation_turn WHERE tenant_id=#{tenantId} AND id=#{id}</select>
+    <update id="compareAndSetManagedOwner">UPDATE agent_conversation_turn SET owner_executor_id=#{row.ownerExecutorId}, execution_epoch=COALESCE(execution_epoch,0)+1, owner_worker_generation=#{row.ownerWorkerGeneration}, lease_expires_at=#{row.leaseExpiresAt}, provider_config_snapshot=#{row.providerConfigSnapshot} WHERE tenant_id=#{row.tenantId} AND id=#{row.id} AND status=#{expectedStatus} AND dispatch_attempt=#{expectedAttempt} AND execution_epoch &lt;=&gt; #{expectedEpoch} AND owner_executor_id &lt;=&gt; #{expectedExecutorId} AND direction='IN' AND (execution_epoch IS NULL OR execution_epoch &lt; 9223372036854775807)
+AND #{row.ownerExecutorId} &gt; 0 AND #{row.ownerWorkerGeneration} &gt; 0 AND #{row.leaseExpiresAt} IS NOT NULL
+AND EXISTS (SELECT 1 FROM executor e WHERE e.tenant_id=#{row.tenantId} AND e.id=#{row.ownerExecutorId} AND e.is_deleted=0 AND e.management_mode='managed' AND e.worker_generation=#{row.ownerWorkerGeneration})
+</update>
+    <select id="listManagedActive" resultMap="managedMap">SELECT * FROM agent_conversation_turn WHERE tenant_id=#{tenantId} AND owner_executor_id=#{executorId} AND status=#{status} AND lease_expires_at &lt; #{before} <if test="afterLease != null">AND (lease_expires_at &gt; #{afterLease} OR (lease_expires_at=#{afterLease} AND id &gt; #{afterId}))</if> ORDER BY lease_expires_at,id LIMIT #{limit}</select>
+
+    <!-- A failed attempt with an outstanding stop intent cannot be restarted. -->
+    <select id="recoverableTurnId" resultType="long">
+        SELECT t.id FROM agent_conversation_turn t
+        WHERE t.tenant_id = #{tenantId} AND t.conversation_id = #{conversationId}
+          AND t.direction = 'IN' AND t.status = 'FAILED' AND t.submitted_user_id = #{userId}
+          AND t.id = (SELECT MAX(x.id) FROM agent_conversation_turn x
+            WHERE x.tenant_id = #{tenantId} AND x.conversation_id = #{conversationId} AND x.direction = 'IN')
+          AND NOT EXISTS (SELECT 1 FROM agent_conversation_elicitation q
+            WHERE q.tenant_id = #{tenantId} AND q.conversation_id = #{conversationId} AND q.turn_id = t.id
+              AND q.next_delivery_at IS NOT NULL AND q.delivery_status IN ('UNAVAILABLE','UNKNOWN','SAVED','RECEIVED'))
+    </select>
 </mapper>

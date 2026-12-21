@@ -120,6 +120,7 @@ class DispatchStepTimingsTest {
                 long wait = ("dispatch.paused".equals(stop) || "session.interrupted".equals(stop))
                         && !Integer.valueOf(2).equals(nextAttempt) ? 40_000L : 0L;
                 assertEquals(wait, row.getOtherWaitMs());
+                assertEquals(wait, row.getPauseResumeWaitMs());
                 assertEquals(20_000L + wait, row.getDurationMs());
             }
         }
@@ -282,10 +283,52 @@ class DispatchStepTimingsTest {
         assertEquals("done", row.getStatus());
         assertTrue(row.isInstrumented());
         assertEquals(4_000L, row.getExternalWaitMs());
+        assertEquals(0, row.getHumanApprovalWaitMs());
+        assertFalse(row.isHumanApprovalWaitPartial());
         assertEquals(4_000L, row.getProcessingMs());
         assertEquals(2_000L, row.getUnknownMs());
         assertEquals(6_000L, row.getAfterKnownWaitMs());
         assertEquals(10_000L, row.getDurationMs());
+    }
+
+    @Test
+    void namedWaitsStayWithinTheExistingTotalAcrossPauseAndLegacySegments() {
+        var first = event(2, 10, 1, "step.timing", 2_000);
+        first.setDetailJson("""
+                {"timing":{"version":1,"segmentId":"first","elapsedMs":2000,"otherWaitMs":1000,
+                "humanApprovalWaitMs":900,"externalWaitMs":0,"unknownMs":0,"processingMs":1000}}
+                """);
+        var second = event(5, 10, 1, "step.timing", 10_000);
+        var history = List.of(event(1, 10, 1, "step.started", 0), first,
+                event(3, 10, 1, "dispatch.paused", 2_000), event(4, 10, 1, "dispatch.resumed", 6_000),
+                second, event(6, 10, 1, "step.completed", 10_000));
+        for (String extra : List.of("", "\"humanApprovalWaitMs\":2001,", "\"humanApprovalWaitMs\":-1,", "\"humanApprovalWaitMs\":\"100\",")) {
+            second.setDetailJson("""
+                    {"timing":{"version":1,"segmentId":"second","elapsedMs":4000,"otherWaitMs":2000,
+                    %s"externalWaitMs":0,"unknownMs":1000,"processingMs":1000}}
+                    """.formatted(extra));
+            var row = DispatchStepTimings.build(dispatch("SUCCEEDED", 10_000L), history, List.of(step(1)), new Date(10_000)).getFirst();
+            assertEquals(4_000, row.getPauseResumeWaitMs());
+            assertEquals(900, row.getHumanApprovalWaitMs());
+            assertTrue(row.isHumanApprovalWaitPartial());
+            assertEquals(7_000, row.getOtherWaitMs());
+            assertEquals(3_000, row.getAfterKnownWaitMs());
+        }
+    }
+
+    @Test
+    void legacyOtherWaitWithoutApprovalEvidenceKeepsApprovalUnknown() {
+        var legacy = event(2, 10, 1, "step.timing", 2_000);
+        legacy.setDetailJson("""
+                {"timing":{"version":1,"segmentId":"legacy","elapsedMs":2000,"otherWaitMs":1000,
+                "externalWaitMs":0,"unknownMs":0,"processingMs":1000}}
+                """);
+        var row = DispatchStepTimings.build(dispatch("SUCCEEDED", 2_000L), List.of(
+                event(1, 10, 1, "step.started", 0), legacy, event(3, 10, 1, "step.completed", 2_000)),
+                List.of(step(1)), new Date(2_000)).getFirst();
+        assertEquals(1_000, row.getOtherWaitMs());
+        assertNull(row.getHumanApprovalWaitMs());
+        assertTrue(row.isHumanApprovalWaitPartial());
     }
 
     @Test

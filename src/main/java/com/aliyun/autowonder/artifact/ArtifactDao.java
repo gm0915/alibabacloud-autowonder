@@ -14,6 +14,8 @@ public interface ArtifactDao {
                                  @Param("sourceType") String sourceType,
                                  @Param("sourceId") Long sourceId,
                                  @Param("id") Long id);
+    List<ArtifactDO> listDocumentsForUpdate(@Param("tenantId") long tenantId,@Param("sourceType") String sourceType,
+                                              @Param("sourceId") long sourceId,@Param("type") String type);
     List<ArtifactDO> listBySource(@Param("tenantId") Long tenantId,
                                   @Param("sourceType") String sourceType,
                                   @Param("sourceId") Long sourceId,
@@ -42,7 +44,12 @@ public interface ArtifactDao {
      * 因此以下分享查询无需 source_type 过滤，scheduled-run 产物不可能带标记匹配工单。
      * 快照 ref 只在首次暴露时写入（external_share_ref IS NULL 条件），重复暴露不覆盖。
      */
-    int markExternalExposed(@Param("tenantId") Long tenantId,
+    default int markExternalExposed(Long tenantId,Long workitemId,Long id,String externalShareRef) {
+        ManagedRequirementStaging.rejectGenericReference(externalShareRef);
+        return markExternalExposedChecked(tenantId,workitemId,id,externalShareRef);
+    }
+
+    int markExternalExposedChecked(@Param("tenantId") Long tenantId,
                             @Param("workitemId") Long workitemId,
                             @Param("id") Long id,
                             @Param("externalShareRef") String externalShareRef);

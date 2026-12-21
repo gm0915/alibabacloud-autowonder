@@ -9,6 +9,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class WsDispatchControlTransport implements DispatchControlTransport {
 
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setExecutionOwnership(com.aliyun.autowonder.dispatch.ExecutionOwnershipService value) { executionOwnership=value; }
     private final SessionRegistry sessionRegistry;
     private final RedisManager redisManager;
 
@@ -37,6 +40,11 @@ public class WsDispatchControlTransport implements DispatchControlTransport {
         frame.put("executorId", dispatch.getExecutorId());
         // Older runtimes ignore the additive field and retain pause semantics.
         if (cancel) frame.put("cancel", true);
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(dispatch.getTenantId(),dispatch.getExecutorId())) {
+            var fence=executionOwnership.currentFence(dispatch.getTenantId(),dispatch.getId(),null);
+            frame.put("executionFence",com.aliyun.autowonder.json.JSON.parseObject(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.encode(
+                    com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionFence/v1",fence))).getJSONObject("payload"));
+        }
         String payload = frame.toJSONString();
         ExecutorSession session = sessionRegistry.findByExecutorId(dispatch.getExecutorId());
         try {

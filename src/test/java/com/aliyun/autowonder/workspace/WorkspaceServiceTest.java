@@ -8,6 +8,7 @@ import com.aliyun.autowonder.audit.AuditLogService;
 import com.aliyun.autowonder.auth.jwt.JwtProperties;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.jwt.TokenPayload;
+import com.aliyun.autowonder.auth.session.AuthMethod;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.workspace.dto.CreateWorkspaceRequest;
@@ -257,6 +258,52 @@ class WorkspaceServiceTest {
     }
 
     @Test
+    void switchWorkspaceCarriesTheSessionAuthMethodIntoTheNewToken() {
+        when(workspaceDao.countUsable(100L)).thenReturn(1L);
+        when(workspaceMemberDao.findByWorkspaceAndUser(100L, 7L))
+                .thenReturn(activeMember(100L, 7L, WorkspaceAccessLevel.READ_WRITE, "[]"));
+        AutoWonderContext.get().setAuthMethod(AuthMethod.SSO);
+
+        SwitchWorkspaceResponse response = service.switchWorkspace(100L, 7L);
+
+        assertEquals(AuthMethod.SSO, jwtService.parse(response.getAccessToken()).getAuthMethod());
+    }
+
+    @Test
+    void switchWorkspacePreservesSessionRevocationIdentityInNewToken() {
+        when(workspaceDao.countUsable(100L)).thenReturn(1L);
+        when(workspaceMemberDao.findByWorkspaceAndUser(100L, 7L))
+                .thenReturn(activeMember(100L, 7L, WorkspaceAccessLevel.READ_WRITE, "[]"));
+        Date sessionIssuedAt = new Date(1_700_000_000_000L);
+        AutoWonderContext context = AutoWonderContext.get();
+        context.setAuthMethod(AuthMethod.SSO);
+        context.setSessionId("federated-sid-1");
+        context.setSessionIssuedAt(sessionIssuedAt);
+
+        SwitchWorkspaceResponse response = service.switchWorkspace(100L, 7L);
+
+        TokenPayload reissued = jwtService.parse(response.getAccessToken());
+        assertEquals("federated-sid-1", reissued.getSessionId());
+        assertEquals(sessionIssuedAt.getTime(), reissued.getSessionIssuedAt().getTime());
+        assertEquals(AuthMethod.SSO, reissued.getAuthMethod());
+        assertEquals(Long.valueOf(100L), reissued.getCurrentWorkspaceId());
+        assertEquals(Long.valueOf(7L), reissued.getUserId());
+    }
+
+    @Test
+    void switchWorkspaceWithoutSessionContextKeepsPasswordTokenWithoutSid() {
+        when(workspaceDao.countUsable(100L)).thenReturn(1L);
+        when(workspaceMemberDao.findByWorkspaceAndUser(100L, 7L))
+                .thenReturn(activeMember(100L, 7L, WorkspaceAccessLevel.READ_WRITE, "[]"));
+
+        SwitchWorkspaceResponse response = service.switchWorkspace(100L, 7L);
+
+        TokenPayload reissued = jwtService.parse(response.getAccessToken());
+        assertNull(reissued.getSessionId());
+        assertEquals(AuthMethod.PASSWORD, reissued.getAuthMethod());
+    }
+
+    @Test
     void switchWorkspaceRejectsARevokedPlatformAdminWhoIsNotAMember() {
         when(workspaceDao.countUsable(100L)).thenReturn(1L);
         when(systemAdminService.isSystemAdmin(7L)).thenReturn(false);
@@ -299,6 +346,53 @@ class WorkspaceServiceTest {
         verify(workspaceMemberDao, never()).findByWorkspaceAndUser(100L, 7L);
         assertEquals(200L, AutoWonderContext.get().getCurrentWorkspaceId());
         assertNull(AutoWonderContext.get().getWorkspaceAccessLevel());
+    }
+
+    @Test
+    void describeWorkspaceReturnsDetailWithLiveAccessWithoutSwitchingContext() {
+        when(workspaceDao.countUsable(100L)).thenReturn(1L);
+        when(workspaceMemberDao.findByWorkspaceAndUser(100L, 7L))
+                .thenReturn(activeMember(100L, 7L, WorkspaceAccessLevel.READ_WRITE, "[]"));
+        WorkspaceDO row = workspace(100L, 7L);
+        row.setName("Acme");
+        row.setDescription("desc");
+        row.setBackground("bg");
+        row.setVersion(4);
+        when(workspaceDao.findById(100L)).thenReturn(row);
+        AutoWonderContext.get().setCurrentWorkspaceId(200L);
+
+        WorkspaceVO detail = service.describeWorkspace(100L, 7L);
+
+        assertEquals(100L, detail.getId());
+        assertEquals("Acme", detail.getName());
+        assertEquals("desc", detail.getDescription());
+        assertEquals("bg", detail.getBackground());
+        assertEquals(4, detail.getVersion());
+        assertEquals(WorkspaceAccessLevel.READ_WRITE, detail.getAccessLevel());
+        assertEquals(200L, AutoWonderContext.get().getCurrentWorkspaceId());
+        assertNull(AutoWonderContext.get().getWorkspaceAccessLevel());
+    }
+
+    @Test
+    void describeWorkspaceAllowsPlatformAdminAndRejectsNonMembers() {
+        when(workspaceDao.countUsable(100L)).thenReturn(1L);
+        when(workspaceDao.findById(100L)).thenReturn(workspace(100L, 7L));
+        when(systemAdminService.isSystemAdmin(12L)).thenReturn(true);
+
+        assertEquals(WorkspaceAccessLevel.ADMIN, service.describeWorkspace(100L, 12L).getAccessLevel());
+
+        when(systemAdminService.isSystemAdmin(11L)).thenReturn(false);
+        assertCode("11001", () -> service.describeWorkspace(100L, 11L));
+    }
+
+    @Test
+    void describeWorkspaceRejectsUnusableWorkspaceBeforeReadingTheRow() {
+        when(workspaceDao.countUsable(100L)).thenReturn(0L);
+
+        assertCode("11005", () -> service.describeWorkspace(100L, 7L));
+
+        verify(workspaceDao, never()).findById(100L);
+        verify(workspaceMemberDao, never()).findByWorkspaceAndUser(100L, 7L);
     }
 
     @Test

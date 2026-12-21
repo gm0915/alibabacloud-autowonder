@@ -158,7 +158,7 @@ describe('RegisterPage', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'AuthEntryShell.css'), 'utf8');
     expect(css).toContain('.auth-entry-link { text-align: center; }');
     expect(css).toContain('.auth-entry-link a { color: var(--aw-primary); font-weight: 500; }');
-    expect(css).toContain('.auth-register-form .auth-entry-link { color: var(--aw-text-3); font-size: 12px; line-height: 20px; }');
+    expect(css).toContain('.auth-register-form .auth-entry-link { color: var(--aw-text-3); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }');
     expect(css).toContain('.auth-register-form .auth-entry-link a { font-weight: 400; }');
     expect(css).toContain('.auth-register-form .auth-register-submit { margin-bottom: 16px; }');
     expect(css).toContain('.auth-register-form .ant-form-item { margin-bottom: 24px; }');
@@ -170,11 +170,11 @@ describe('RegisterPage', () => {
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'AuthEntryShell.css'), 'utf8');
     expect(css).toContain('.auth-register-form .ant-form-item { margin-bottom: 24px; }');
     expect(css).toContain('.auth-register-form .ant-form-item-label { padding-bottom: 6px; }');
-    expect(css).toContain('.auth-register-form .ant-form-item-label > label { height: 20px; font-size: 12px; line-height: 20px; }');
+    expect(css).toContain('.auth-register-form .ant-form-item-label > label { height: var(--aw-lh-body); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }');
     expect(css).toContain('.auth-register-form .ant-form-item-additional { min-height: 0 !important; }');
     expect(css).toContain('.auth-register-form .ant-form-item-margin-offset { display: none; }');
     expect(css).toContain('.auth-register-form .ant-form-item-with-help .ant-form-item-explain { margin-top: 6px; }');
-    expect(css).toContain('.auth-register-form .ant-form-item-explain-error { font-size: 12px; line-height: 20px; }');
+    expect(css).toContain('.auth-register-form .ant-form-item-explain-error { font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }');
     expect(css).toContain('.auth-entry-card .auth-register-form .ant-btn-primary { margin-top: 0; }');
   });
 

@@ -5,6 +5,7 @@ import { ChiefGuidedSetup, type ChiefGuidedSetupProps } from './ChiefGuidedSetup
 import * as api from './api';
 import { buildExecutorLaunchCommand, type ExecutorLaunchCommandVO } from '@/features/executor/api';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
+import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('./api');
 vi.mock('@/features/executor/api');
@@ -56,7 +57,7 @@ function renderGuided(overrides: Partial<ChiefGuidedSetupProps> = {}) {
     ...handlers,
     ...overrides,
   };
-  return { ...render(<ChiefGuidedSetup {...props} />), handlers };
+  return { ...render(<MemoryRouter><ChiefGuidedSetup {...props} /></MemoryRouter>), handlers };
 }
 
 beforeEach(() => {
@@ -64,6 +65,16 @@ beforeEach(() => {
 });
 
 describe('ChiefGuidedSetup', () => {
+  it.each([0, 1])('shows managed maintenance without legacy commands at substep %i', async (substep) => {
+    const { handlers } = renderGuided({ substep, setup: { ...baseSetup, managementMode: 'managed', runtimeInstanceId: '9', readinessReason: 'EXECUTOR_OFFLINE' } });
+    expect(screen.getByRole('link', { name: '实例维护' })).toHaveAttribute('href', '/runtimes/9');
+    expect(screen.queryByRole('button', { name: '生成并复制命令' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Windows' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '手动检查' }));
+    expect(handlers.onCheckStatus).toHaveBeenCalledOnce();
+    expect(buildExecutorLaunchCommand).not.toHaveBeenCalled();
+  });
+
   it('completes setup, generates, and copies in one click', async () => {
     vi.mocked(api.completeSetup).mockResolvedValue({ ...baseSetup, executorConfigured: true });
     vi.mocked(buildExecutorLaunchCommand).mockResolvedValue(launchCommand);

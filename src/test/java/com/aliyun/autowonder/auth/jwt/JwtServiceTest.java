@@ -17,6 +17,17 @@ class JwtServiceTest {
     }
 
     @Test
+    void refreshRetainsOriginalAuthenticationTimeWithMillisecondPrecision() {
+        JwtService service = newService();
+        java.util.Date authenticationTime = new java.util.Date(System.currentTimeMillis() - 9876);
+        TokenPayload refresh = new TokenPayload(42L, null, "new-access");
+        refresh.setSessionIssuedAt(authenticationTime);
+        TokenPayload parsed = service.parse(service.signAccess(refresh));
+        assertEquals(authenticationTime, parsed.getSessionIssuedAt());
+        assertTrue(parsed.getIssuedAt().after(authenticationTime));
+    }
+
+    @Test
     void signAndParseRoundTrip() {
         JwtService svc = newService();
         TokenPayload in = new TokenPayload(123456789012345L, 987654321098765L, "jti-1");
@@ -26,6 +37,18 @@ class JwtServiceTest {
         assertEquals(123456789012345L, out.getUserId());
         assertEquals(987654321098765L, out.getCurrentWorkspaceId());
         assertEquals("jti-1", out.getJti());
+    }
+
+    @Test
+    void authMethodRoundTripsAndDefaultsToPassword() {
+        JwtService svc = newService();
+        String sso = svc.signAccess(new TokenPayload(42L, null, "jti-sso",
+                com.aliyun.autowonder.auth.session.AuthMethod.SSO));
+        assertEquals(com.aliyun.autowonder.auth.session.AuthMethod.SSO, svc.parse(sso).getAuthMethod());
+
+        String legacy = svc.signAccess(new TokenPayload(42L, null, "jti-legacy"));
+        assertEquals(com.aliyun.autowonder.auth.session.AuthMethod.PASSWORD,
+                svc.parse(legacy).getAuthMethod());
     }
 
     @Test

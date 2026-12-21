@@ -26,8 +26,9 @@ public class PresenceManager implements ConversationRuntimePresence {
     private static final long TTL_SEC = 90L;
     private static final int LEGACY_DEFAULT_CAPACITY = 3;
     private static final int INVALID_CAPACITY = 1;
-    private static final int MAX_CAPACITY = 50;
+    static final int MAX_CAPACITY = com.aliyun.autowonder.executor.ExecutorConcurrencyPolicy.MAX_CONCURRENT_DISPATCHES;
     private static final int MAX_VERSION_LENGTH = 64;
+    private static final int MAX_MANAGED_VERSION_LENGTH = 128;
     private static final int MAX_MODEL_LENGTH = 128;
     private static final String BROADCAST_CHANNEL = "node:dispatch:broadcast";
 
@@ -44,6 +45,53 @@ public class PresenceManager implements ConversationRuntimePresence {
         STALE_SESSION,
         DELETED,
         RETRY
+    }
+
+    private static String runtimePresenceKey(long tenantId, long instanceId) {
+        return "runtime:presence:" + tenantId + ":" + instanceId;
+    }
+
+    /**
+     * Separate Manager control presence. Never overwrites or unregisters a Worker business session.
+     */
+    public void recordRuntimeManagerPresence(long tenantId, long instanceId, long managerEpoch) {
+        if (tenantId <= 0 || instanceId <= 0 || managerEpoch <= 0)
+            throw new IllegalArgumentException("invalid runtime presence identity");
+        redisManager.set(
+                runtimePresenceKey(tenantId, instanceId), Long.toString(managerEpoch), 90);
+    }
+
+    public boolean runtimeManagerOnline(long tenantId, long instanceId) {
+        return redisManager.get(runtimePresenceKey(tenantId, instanceId)) != null;
+    }
+
+    /** Batch form of {@link #runtimeManagerOnline} so list views read every manager key in one MGET. */
+    public Map<Long, Boolean> runtimeManagersOnline(long tenantId, Collection<Long> instanceIds) {
+        Map<Long, Boolean> result = new HashMap<>();
+        if (instanceIds == null || instanceIds.isEmpty()) {
+            return result;
+        }
+        List<Long> ids = instanceIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) {
+            return result;
+        }
+        List<String> keys = new ArrayList<>(ids.size());
+        for (Long id : ids) {
+            keys.add(runtimePresenceKey(tenantId, id));
+        }
+        List<byte[]> values = redisManager.mget(keys);
+        for (int index = 0; index < ids.size(); index++) {
+            result.put(ids.get(index), index < values.size() && values.get(index) != null);
+        }
+        return result;
+    }
+
+    /** A late shutdown callback must never delete a newer Manager's presence. */
+    public void unregisterRuntimeManagerPresence(long tenantId, long instanceId, long managerEpoch) {
+        if (tenantId <= 0 || instanceId <= 0 || managerEpoch <= 0)
+            throw new IllegalArgumentException("invalid runtime presence identity");
+        redisManager.compareAndDelete(runtimePresenceKey(tenantId, instanceId),
+                Long.toString(managerEpoch));
     }
 
     public void unregister(long executorId, long agentId) {
@@ -104,12 +152,16 @@ public class PresenceManager implements ConversationRuntimePresence {
 
     /** Records the daemon-reported runtime version; heartbeats renew the TTL like other presence keys. */
     public void recordVersion(long executorId, String version) {
+        recordVersion(executorId, version, MAX_VERSION_LENGTH);
+    }
+
+    private void recordVersion(long executorId, String version, int maxLength) {
         if (version == null || version.isBlank()) {
             return;
         }
         String trimmed = version.trim();
-        if (trimmed.length() > MAX_VERSION_LENGTH) {
-            trimmed = trimmed.substring(0, MAX_VERSION_LENGTH);
+        if (trimmed.length() > maxLength) {
+            trimmed = trimmed.substring(0, maxLength);
         }
         redisManager.setWithExpire(versionKey(executorId), trimmed, TTL_SEC);
     }
@@ -298,7 +350,7 @@ public class PresenceManager implements ConversationRuntimePresence {
                 snapshot.inventoryReady(), snapshot.runningDispatchIds(), snapshot.ownedDispatchIds(),
                 snapshot.hasConversationActivityReport() ? snapshot.runningConversationTurnIds() : null,
                 Set.copyOf(features), snapshot.inventoryError(),
-                snapshot.reportedAt(), snapshot.computingConversationTurnIds());
+                snapshot.reportedAt(), snapshot.computingConversationTurnIds(), snapshot.workerGeneration());
         if (!redisManager.set(ExecutorDispatchSnapshot.key(executorId), storedSnapshot,
                 (int) TTL_SEC)) {
             return SessionMutationResult.RETRY;
@@ -309,7 +361,11 @@ public class PresenceManager implements ConversationRuntimePresence {
             redisManager.setWithExpire(conversationTurnReportKey(executorId), "1", TTL_SEC);
         }
         redisManager.replaceSetWithExpire(protocolFeaturesKey(executorId), features, TTL_SEC);
-        recordVersion(executorId, version);
+        // Managed local releases include the workspace, instance and full source
+        // fingerprint. The generation is set from the authenticated principal,
+        // never a frame field; preserve legacy clients' existing 64-char bound.
+        recordVersion(executorId, version, snapshot.workerGeneration() != null
+                && snapshot.workerGeneration() > 0 ? MAX_MANAGED_VERSION_LENGTH : MAX_VERSION_LENGTH);
         recordModel(executorId, model);
         redisManager.setWithExpire(capacityKey(executorId),
                 String.valueOf(normalizeCapacity(String.valueOf(snapshot.capacity()))), TTL_SEC);

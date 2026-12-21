@@ -6,7 +6,8 @@ import { WorkspaceRankCard, RANK_DISPLAY_LIMIT, type RankEntry } from './Workspa
 const entries: RankEntry[] = Array.from({ length: 12 }, (_, index) => ({
   id: index + 1,
   name: `空间${index + 1}`,
-  value: '0',
+  value: String(12 - index),
+  num: 12 - index,
 }));
 
 function renderCard(props: Partial<Parameters<typeof WorkspaceRankCard>[0]> = {}) {
@@ -16,7 +17,7 @@ function renderCard(props: Partial<Parameters<typeof WorkspaceRankCard>[0]> = {}
       testId="rank"
       title="已完成工单最多的空间"
       entries={entries}
-      total={entries.length}
+      footer="共 12 个空间有已完成工单"
       emptyText="暂无数据"
       onSelect={onSelect}
       {...props}
@@ -26,24 +27,36 @@ function renderCard(props: Partial<Parameters<typeof WorkspaceRankCard>[0]> = {}
 }
 
 describe('WorkspaceRankCard', () => {
-  it('shows the first ten tied workspaces and summarises the rest', async () => {
+  it('shows the first ten ranked workspaces with per-card 1-based indexes', () => {
     renderCard();
 
-    expect(screen.getAllByTestId(/^rank-item-/)).toHaveLength(RANK_DISPLAY_LIMIT);
+    const rows = screen.getAllByTestId(/^rank-item-/);
+    expect(rows).toHaveLength(RANK_DISPLAY_LIMIT);
     expect(screen.queryByTestId('rank-item-11')).toBeNull();
-    expect(screen.getByTestId('rank-more')).toHaveTextContent('等 12 个空间');
-
-    await userEvent.hover(screen.getByTestId('rank-more'));
-    const tooltip = await screen.findByText(/并列共 12 个空间/);
-    expect(tooltip).toHaveTextContent('空间1');
-    expect(tooltip).toHaveTextContent('空间12');
+    rows.forEach((row, index) => {
+      expect(row.querySelector('.space-dashboard-rank-index')).toHaveTextContent(String(index + 1));
+    });
   });
 
-  it('prefers the backend tie total over the rendered rows', () => {
-    renderCard({ entries: entries.slice(0, 2), total: 7 });
+  it('always renders the footer independently of the rendered row count', () => {
+    renderCard({ entries: entries.slice(0, 2), footer: '共 7 个空间纳入统计（含 0 单）' });
 
     expect(screen.getAllByTestId(/^rank-item-/)).toHaveLength(2);
-    expect(screen.getByTestId('rank-more')).toHaveTextContent('等 7 个空间');
+    expect(screen.getByTestId('rank-total')).toHaveTextContent('共 7 个空间纳入统计（含 0 单）');
+    expect(screen.queryByTestId('rank-more')).toBeNull();
+    expect(document.querySelector('.space-dashboard-rank-more')).toBeNull();
+  });
+
+  it('renders the numbered row as four cells for layout grids', () => {
+    renderCard();
+
+    const row = screen.getByTestId('rank-item-1');
+    expect(Array.from(row.children).map(child => child.className)).toEqual([
+      'space-dashboard-rank-index',
+      'space-dashboard-rank-name',
+      'space-dashboard-rank-track',
+      'space-dashboard-rank-value',
+    ]);
   });
 
   it('drills into the workspace on click', async () => {
@@ -54,45 +67,41 @@ describe('WorkspaceRankCard', () => {
     expect(onSelect).toHaveBeenCalledWith(3);
   });
 
-  it('renders the empty text and no summary when nothing ties', () => {
-    renderCard({ entries: [], total: 0 });
+  it('renders the caller-supplied empty text together with the footer', () => {
+    renderCard({ entries: [], footer: '共 0 个空间有已完成工单' });
 
     expect(screen.getByText('暂无数据')).toBeInTheDocument();
-    expect(screen.queryByTestId('rank-more')).toBeNull();
+    expect(screen.getByTestId('rank-total')).toHaveTextContent('共 0 个空间有已完成工单');
+    expect(screen.queryByTestId(/^rank-item-/)).toBeNull();
   });
 
-  it('formats each chip as name plus value', () => {
-    renderCard({ entries: [{ id: 9, name: '数据中台', value: '1,234' }], total: 1 });
+  it('formats each row as name plus value', () => {
+    renderCard({ entries: [{ id: 9, name: '数据中台', value: '1,234' }], footer: '共 1 个空间有已完成工单' });
 
-    const chip = screen.getByTestId('rank-item-9');
-    expect(within(chip).getByText('数据中台')).toBeInTheDocument();
-    expect(within(chip).getByText('1,234')).toBeInTheDocument();
+    const row = screen.getByTestId('rank-item-9');
+    expect(within(row).getByText('数据中台')).toBeInTheDocument();
+    expect(within(row).getByText('1,234')).toBeInTheDocument();
   });
 
   it('exposes the complete long raw name and numeric value in titles and the tooltip', async () => {
     const name = 'Long workspace <script>original</script> 名称'.repeat(4);
     const value = '123,456,789,012,345.67';
-    renderCard({ entries: [{ id: 9, name, value }], total: 1 });
-    const chip = screen.getByTestId('rank-item-9');
-    expect(within(chip).getByText(name)).toHaveAttribute('title', name);
-    expect(within(chip).getByText(value)).toHaveAttribute('title', value);
-    expect(chip).toHaveAccessibleName(`${name} ${value}`);
-    expect(chip.querySelector('script')).toBeNull();
-    await userEvent.hover(chip);
+    renderCard({ entries: [{ id: 9, name, value }], footer: '共 1 个空间有已完成工单' });
+    const row = screen.getByTestId('rank-item-9');
+    expect(within(row).getByText(name)).toHaveAttribute('title', name);
+    expect(within(row).getByText(value)).toHaveAttribute('title', value);
+    expect(row.querySelector('script')).toBeNull();
+    await userEvent.hover(row);
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent(name);
     expect(tooltip).toHaveTextContent(value);
   });
 
-  it('retains all zero ties and the full backend total in the summary tooltip', async () => {
-    renderCard();
-    for (const chip of screen.getAllByTestId(/^rank-item-/)) {
-      expect(chip.querySelector('.space-dashboard-rank-value')).toHaveTextContent(/^0$/);
-    }
-    await userEvent.hover(screen.getByTestId('rank-more'));
-    const tooltip = await screen.findByRole('tooltip');
-    for (const entry of entries) expect(tooltip).toHaveTextContent(entry.name);
-    expect(tooltip).toHaveTextContent('并列共 12 个空间，仅展示前 10 个');
+  it('renders the optional caliber tooltip trigger and hint when provided', () => {
+    renderCard({ tooltip: '统计窗口内最近一次进入完成节点的工单数', hint: '按窗口内已完成工单数降序' });
+
+    expect(screen.getByRole('img', { name: '统计窗口内最近一次进入完成节点的工单数' })).toBeInTheDocument();
+    expect(screen.getByText('按窗口内已完成工单数降序')).toBeInTheDocument();
   });
 
   it('scales bar widths against the largest value in the card', () => {
@@ -102,7 +111,7 @@ describe('WorkspaceRankCard', () => {
         { id: 2, name: '空间二', value: '25', num: 25 },
         { id: 3, name: '空间三', value: '0', num: 0 },
       ],
-      total: 3,
+      footer: '共 3 个空间纳入统计（含 0 单）',
     });
 
     const widths = screen.getAllByTestId(/^rank-item-/).map(
@@ -113,8 +122,8 @@ describe('WorkspaceRankCard', () => {
     expect(widths[2]).toBe('0%');
   });
 
-  it('keeps every bar at zero width when all tied values are zero or missing', () => {
-    renderCard({ entries: [{ id: 1, name: '空间一', value: '0' }, { id: 2, name: '空间二', value: '0', num: 0 }], total: 2 });
+  it('keeps every bar at zero width when all values are zero or missing', () => {
+    renderCard({ entries: [{ id: 1, name: '空间一', value: '0' }, { id: 2, name: '空间二', value: '0', num: 0 }], footer: '共 2 个空间纳入统计（含 0 单）' });
 
     for (const row of screen.getAllByTestId(/^rank-item-/)) {
       expect(row.querySelector<HTMLElement>('.space-dashboard-rank-fill')?.style.width).toBe('0%');
@@ -122,7 +131,7 @@ describe('WorkspaceRankCard', () => {
   });
 
   it('marks the bottom-rank card with the low tone for the neutral bar colour', () => {
-    renderCard({ entries: [{ id: 9, name: '数据中台', value: '1,234', num: 1234 }], total: 1, tone: 'low' });
+    renderCard({ entries: [{ id: 9, name: '数据中台', value: '1,234', num: 1234 }], footer: '共 1 个空间纳入统计（含 0 单）', tone: 'low' });
 
     expect(screen.getByTestId('rank').closest('.space-dashboard-rank--low')).not.toBeNull();
   });

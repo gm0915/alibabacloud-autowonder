@@ -55,19 +55,32 @@ public class AgentEnvironmentVariableResolver {
 
         Map<String, String> snapshot = new LinkedHashMap<>();
         for (AgentEnvironmentVariableSnapshotRow variable : variables.values()) {
-            try {
-                String value = secretCrypto.decrypt(variable.getCredentialRef());
-                if (value == null) {
-                    throw new EnvironmentSnapshotResolutionException(
-                            "Agent environment variable decryption failed");
-                }
-                snapshot.put(variable.getName(), value);
-            } catch (RuntimeException e) {
-                throw new EnvironmentSnapshotResolutionException(
-                        "Agent environment variable decryption failed");
-            }
+            snapshot.put(variable.getName(), resolveValue(variable));
         }
         return Collections.unmodifiableMap(snapshot);
+    }
+
+    private String resolveValue(AgentEnvironmentVariableSnapshotRow variable) {
+        if (variable.isPlainValue()) {
+            String plain = variable.getPlainValue();
+            if (plain == null) {
+                throw new EnvironmentSnapshotResolutionException(
+                        "Agent environment variable plain value is unavailable");
+            }
+            return plain;
+        }
+        String value;
+        try {
+            value = secretCrypto.decrypt(variable.getCredentialRef());
+        } catch (RuntimeException e) {
+            throw new EnvironmentSnapshotResolutionException(
+                    "Agent environment variable decryption failed");
+        }
+        if (value == null) {
+            throw new EnvironmentSnapshotResolutionException(
+                    "Agent environment variable decryption failed");
+        }
+        return value;
     }
 
     private void validateName(String name) {

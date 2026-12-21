@@ -1,13 +1,17 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { StageMobileOverview } from './StageMobileOverview';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Select, Space, Statistic, Tag, Typography } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Card, Space, Statistic, Tag, Typography } from 'antd';
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
 import { Table } from '@/shared/theme/ThemedTable';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { useAuthStore } from '@/shared/auth/store';
 import { formatNumber } from '@/shared/i18n/format';
-import { formatStageDateTime, formatStageDuration } from './StageDurationDetails';
+import { formatKnownWait, formatStageDateTime, formatStageDuration, waitCategoryColumns } from './StageDurationDetails';
 import { stageLabelKey, stageStatusKeys as STATUS_KEYS } from '../stageVersionComparison';
 import { listAllSquads } from '@/features/squad/api';
 import { listAllSdlcTemplates } from '@/features/sdlc/api';
@@ -24,6 +28,7 @@ export function WorkspaceStageDuration({ startDate, endDate, excludeCanceled }: 
   startDate: string; endDate: string; excludeCanceled: boolean;
 }) {
   const { t } = useTranslation('insights');
+  const { isMobile } = useDisplayMode();
   const workspaceId = useAuthStore(s => s.currentWorkspace?.id);
   const [squadId, setSquadId] = useInsightPreference<number | undefined>('stages.squad', undefined, positiveId);
   const [sdlcId, setSdlcId] = useInsightPreference<string | number | undefined>('stages.flow', undefined,
@@ -77,25 +82,30 @@ export function WorkspaceStageDuration({ startDate, endDate, excludeCanceled }: 
   const refreshing = planQuery.isFetching || singleQuery.isFetching || shardQueries.some(shard => shard.isFetching);
   const samples = (stage: StageDurationStage) => <div>
     <p className="insight-caption">{t('stages.slowestNote')}</p>
-    <Table<StageDurationSample> rowKey={sample => sample.dispatchId} pagination={false} dataSource={stage.slowest} scroll={{ x: 850 }} columns={[
+    <Table<StageDurationSample> rowKey={sample => sample.dispatchId} pagination={false} dataSource={stage.slowest} tableLayout="fixed" scroll={{ x: 1310 }} columns={[
       { title: t('stages.workitem'), width: 260, render: (_, sample) => <a href={`/workitems/${sample.workitemId}`}><EllipsisText>{t('stages.workitemLabel', { id: sample.workitemId, title: sample.title })}</EllipsisText></a> },
-      { title: t('stages.execution'), dataIndex: 'dispatchId', width: 100, render: (id: number) => t('stages.id', { id }) },
-      { title: t('stages.agent'), dataIndex: 'agentName', width: 160, render: (name: string | null) => name || '—' },
-      { title: t('stages.createdAt'), dataIndex: 'createdAt', width: 160, render: formatStageDateTime },
-      { title: t('stages.state'), dataIndex: 'status', width: 110, render: (status: string) => <Tag>{t(stageLabelKey(STATUS_KEYS, status) ?? 'stages.status.unknown')}</Tag> },
-      { title: t('stages.duration'), dataIndex: 'durationMs', width: 130, render: (ms: number | null) => duration(ms) },
+      { title: t('stages.execution'), align: 'center', dataIndex: 'dispatchId', width: 100, render: (id: number) => t('stages.id', { id }) },
+      { title: t('stages.knownWait'), align: 'center', width: 140, render: (_, sample) => formatKnownWait(sample.timing) },
+      ...waitCategoryColumns<StageDurationSample>(sample => sample.timing),
+      { title: t('stages.agent'), dataIndex: 'agentName', width: 160, render: (name: string | null) => {
+        const agent = name || '—';
+        return <EllipsisText tooltip={agent}>{agent}</EllipsisText>;
+      } },
+      { title: t('stages.createdAt'), align: 'center', dataIndex: 'createdAt', width: 160, render: formatStageDateTime },
+      { title: t('stages.state'), align: 'center', dataIndex: 'status', width: 110, render: (status: string) => <Tag>{t(stageLabelKey(STATUS_KEYS, status) ?? 'stages.status.unknown')}</Tag> },
+      { title: t('stages.duration'), align: 'center', dataIndex: 'durationMs', width: 130, render: (ms: number | null) => duration(ms) },
     ]} />
   </div>;
 
   return <>
     <div className="insight-toolbar">
       <Select aria-label={t('stages.squad')} placeholder={t('stages.allSquads')} allowClear showSearch optionFilterProp="label"
-        value={squadId} onChange={setSquadId} loading={squads.isLoading} style={{ minWidth: 180 }}
+        value={squadId} onChange={setSquadId} loading={squads.isLoading} style={isMobile ? undefined : { minWidth: 180 }}
         options={squads.data?.map(squad => ({ value: squad.id, label: squad.name }))} />
       <Select aria-label={t('stages.flow')} placeholder={t('stages.allFlows')} allowClear showSearch optionFilterProp="label"
-        value={sdlcId == null ? undefined : String(sdlcId)} onChange={setSdlcId} loading={flows.isLoading} style={{ minWidth: 220 }}
+        value={sdlcId == null ? undefined : String(sdlcId)} onChange={setSdlcId} loading={flows.isLoading} style={isMobile ? undefined : { minWidth: 220 }}
         options={flows.data?.items.map(flow => ({ value: String(flow.id), label: flow.name }))} />
-      <Button aria-label={t('stages.refresh')} onClick={() => setRefreshNonce(nonce => nonce + 1)} loading={refreshing}>{t('stages.refresh')}</Button>
+      <Button aria-label={t('stages.refresh')} onClick={() => setRefreshNonce(nonce => nonce + 1)} loading={refreshing}>{isMobile ? <AwStrokeIcon name="refresh" /> : t('stages.refresh')}</Button>
     </div>
     {(squads.isError || flows.isError) && <Alert type="warning" showIcon message={t('stages.filtersFailure')}
       action={<Button aria-label={t('stages.retry')} onClick={() => { void squads.refetch(); void flows.refetch(); }}>{t('stages.retry')}</Button>} />}
@@ -109,6 +119,8 @@ export function WorkspaceStageDuration({ startDate, endDate, excludeCanceled }: 
     {failedShards.map(shard => <Alert key={shard.sdlcId} type="error" showIcon
       message={t('stages.shardFailed', { name: shard.sdlcName || t('stages.flowFallback', { id: shard.sdlcId }) })}
       action={<Button aria-label={t('stages.retryShard')} onClick={() => { void shardQueries[shards.findIndex(row => row.sdlcId === shard.sdlcId)]?.refetch(); }}>{t('stages.retryShard')}</Button>} />)}
+    {isMobile ? <StageMobileOverview key={JSON.stringify([workspaceId, filters, maxDispatchId])} data={data}
+      plan={plan} loading={tableLoading} failed={allShardsFailed} emptyText={emptyText} /> : <>
     <p className="insight-caption">{t('stages.scope')}</p>
     <div className="participation-stats">
       <Card className="participation-stat"><Statistic loading={loading} title={t('stages.executions')} value={plan ? formatNumber(plan.executionCount) : data ? formatNumber(data.executionCount) : '—'} /></Card>
@@ -120,27 +132,36 @@ export function WorkspaceStageDuration({ startDate, endDate, excludeCanceled }: 
     <Card title={t('stages.breakdown')} extra={data ? t('stages.calculatedAt', { time: formatStageDateTime(data.calculatedAt) }) : undefined}>
       <p className="insight-caption">{t('stages.method')}</p>
       <Table<StageDurationStage> key={`${workspaceId}-${startDate}-${endDate}-${squadId}-${sdlcId}-${excludeCanceled}-${maxDispatchId}`} rowKey={stage => stage.key} dataSource={data?.stages ?? []}
-        loading={tableLoading} locale={{ emptyText: allShardsFailed ? null : emptyText }} pagination={{ pageSize: 20, showSizeChanger: false }} scroll={{ x: 1320 }}
+        loading={tableLoading} locale={{ emptyText: allShardsFailed ? null : emptyText }} pagination={{ pageSize: 20, showSizeChanger: false }} scroll={{ x: 1790 }}
         expandable={{ expandedRowRender: samples, rowExpandable: stage => stage.slowest.length > 0,
           expandIcon: ({ expanded, onExpand, record }) => <Button size="small" type="text" aria-expanded={expanded}
             aria-label={t(expanded ? 'stages.hideSamples' : 'stages.showSamples', { stage: stageName(record) })}
             onClick={event => onExpand(record, event)} icon={expanded ? <MinusOutlined aria-hidden="true" /> : <PlusOutlined aria-hidden="true" />} /> }}
-        columns={[
+        tableLayout="fixed" columns={[
           { title: t('stages.flow'), dataIndex: 'sdlcName', width: 210, render: (name: string | null, stage) => <EllipsisText>{name || t('stages.flowFallback', { id: stage.sdlcId })}</EllipsisText> },
           { title: t('stages.stage'), width: 240, render: (_, stage) => <EllipsisText>{stageName(stage)}</EllipsisText> },
-          { title: t('stages.totalDuration'), width: 170, sorter: (a, b) => a.totalDurationMs - b.totalDurationMs, defaultSortOrder: 'descend', render: (_, stage) => {
+          { title: t('stages.knownWait'), align: 'center', width: 140, render: (_, stage) => <Space direction="vertical" size={0}>
+            <span>{formatKnownWait(stage)}</span>
+            {stage.instrumentedSampleCount != null && stage.instrumentedSampleCount < stage.sampleCount &&
+              <Typography.Text type="secondary">{t('stages.knownWaitCoverage', {
+                measured: formatNumber(stage.instrumentedSampleCount), total: formatNumber(stage.sampleCount),
+              })}</Typography.Text>}
+          </Space> },
+          ...waitCategoryColumns<StageDurationStage>(stage => stage),
+          { title: t('stages.totalDuration'), align: 'center', width: 170, sorter: (a, b) => a.totalDurationMs - b.totalDurationMs, defaultSortOrder: 'descend', render: (_, stage) => {
             const share = data?.totalDurationMs ? stage.totalDurationMs / data.totalDurationMs * 100 : 0;
             return <div className="stage-duration-bar"><span>{duration(stage.totalDurationMs)} <small>{formatNumber(share / 100, { style: 'percent', maximumFractionDigits: 1 })}</small></span><progress max={100} value={share} aria-label={t('stages.share', { stage: stageName(stage) })} /></div>;
           } },
-          { title: t('stages.average'), dataIndex: 'averageDurationMs', width: 130, render: duration },
-          { title: t('stages.median'), dataIndex: 'medianDurationMs', width: 130, render: duration },
-          { title: t('stages.p90'), dataIndex: 'p90DurationMs', width: 130, render: duration },
-          { title: t('stages.samples'), dataIndex: 'sampleCount', width: 100, render: (count: number) => formatNumber(count) },
-          { title: t('stages.state'), width: 240, render: (_, stage) => <Space direction="vertical" size={0}>
+          { title: t('stages.average'), align: 'center', dataIndex: 'averageDurationMs', width: 130, render: duration },
+          { title: t('stages.median'), align: 'center', dataIndex: 'medianDurationMs', width: 130, render: duration },
+          { title: t('stages.p90'), align: 'center', dataIndex: 'p90DurationMs', width: 130, render: duration },
+          { title: t('stages.samples'), align: 'center', dataIndex: 'sampleCount', width: 100, render: (count: number) => formatNumber(count) },
+          { title: t('stages.state'), align: 'center', width: 240, render: (_, stage) => <Space direction="vertical" size={0}>
             <span>{t('stages.progressDetail', { completed: stage.completedCount, active: stage.activeCount, incomplete: stage.incompleteCount })}</span>
             <Typography.Text type="secondary">{t('stages.reuseDetail', { reused: stage.reusedCount, skipped: stage.skippedCount, missing: stage.missingDurationCount })}</Typography.Text>
           </Space> },
         ]} />
     </Card>
+    </>}
   </>;
 }

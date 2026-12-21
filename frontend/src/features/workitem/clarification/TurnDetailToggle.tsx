@@ -37,7 +37,7 @@ export function TurnDetailToggle({ workitemId, conversationId, turnId, eventTurn
     || !coveredQuestionIds?.has(questionIdentity(node.turnId, node.elicitation.requestId)));
   return <div style={{ marginTop: 4 }}>
     <Button type="link" size="small" data-testid={`turn-detail-toggle-${turnId}`}
-      style={{ padding: 0, height: 'auto', fontSize: 13 }} onClick={() => setOpen(previous => !previous)}>
+      style={{ padding: 0, height: 'auto', fontSize: 'var(--aw-fs-body)' }} onClick={() => setOpen(previous => !previous)}>
       {open ? t('clarification.hideDetails') : t('clarification.showDetails')}
     </Button>
     {open && <div data-testid={`turn-detail-${turnId}`} style={{ marginTop: 4 }}>

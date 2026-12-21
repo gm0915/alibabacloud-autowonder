@@ -19,6 +19,8 @@ class ImNotificationPreferenceServiceTest {
         assertFalse(service.isDisabled(1L, 2L, "WORKITEM_ASSIGNED", "DINGTALK"));
         pref.setFeishu(1);
         assertFalse(service.isDisabled(1L, 2L, "WORKITEM_ASSIGNED", "FEISHU"));
+        pref.setDingtalk(0);
+        assertFalse(service.isDisabled(1L, 2L, "WORKITEM_ASSIGNED", "WECOM"));
         when(settings.getDecryptedValue("NOTIFY", "feishu_enabled", 1L)).thenReturn("false");
         assertTrue(service.isDisabled(1L, 2L, "WORKITEM_ASSIGNED", "FEISHU"));
     }

@@ -45,6 +45,7 @@ export type WorkitemStatusCategory = 'NEW' | 'IN_PROGRESS' | 'PENDING_DECISION' 
 
 export interface Workitem {
   executionStatus?: string | null;
+  progressAvailable?: boolean;
   id: number;
   workType: string;
   title: string;
@@ -56,6 +57,7 @@ export interface Workitem {
   statusLabelKey?: string | null;
   sdlcId: number | null;
   sdlcName: string | null;
+  currentStepId?: number | null;
   assigneeType: 'HUMAN' | 'AGENT' | 'EXTERNAL';
   assigneeRef: number | null;
   assigneeName: string | null;
@@ -130,6 +132,12 @@ export interface TimelineEvent {
 }
 
 export interface Comment {
+  interactionWarnings?: Array<{
+    code: string;
+    reason: string;
+    discussionKey: string | null;
+    message: string;
+  }>;
   id: number;
   workitemId: number;
   authorType: string;
@@ -139,7 +147,10 @@ export interface Comment {
 }
 
 export interface WorkitemDetail {
+  currentStepId?: number | null;
   id: number;
+  executionStatus?: string | null;
+  progressAvailable?: boolean;
   workType: string;
   title: string;
   contentMd: string;
@@ -204,6 +215,21 @@ export interface Participant {
   currentSquad?: boolean | null;
 }
 
+export interface HandoffFailureDetail {
+  reasonCode: string;
+  targetType?: string | null;
+  targetRef?: number | null;
+  targetName?: string | null;
+  targetRoleCode?: string | null;
+  missingItems?: string[] | null;
+  suggestionKey?: string | null;
+  candidateCount?: number | null;
+  /** Server-rendered message in the viewer's language; null when the reason has no guided text. */
+  message?: string | null;
+  /** Server-rendered repair hint localized for the viewer, when a suggestion applies. */
+  suggestion?: string | null;
+}
+
 export interface DeliveryStep {
   currentDispatchId?: number | null;
   executionStatus?: string | null;
@@ -218,6 +244,7 @@ export interface DeliveryStep {
   executorId?: number | null;
   executorName: string | null;
   error?: string | null;
+  failureDetail?: HandoffFailureDetail | null;
   subSteps: SubStep[] | null;
   durationMs: number | null;
   attempts: DispatchAttempt[] | null;
@@ -254,6 +281,7 @@ export interface DispatchAttempt {
   status: string | null;
   resumeMode?: string | null;
   error?: string | null;
+  failureDetail?: HandoffFailureDetail | null;
   startedAt: string | null;
   durationMs: number | null;
   stepTimings?: StepTiming[] | null;
@@ -307,7 +335,8 @@ export interface AgentDeliveryProgress {
   executionStatus?: string | null;
   waitingReason?: string | null;
   agentId: number;
-  agentName: string;
+  /** 数字员工被删除或查不到名称时为 null，前端需按缺失展示。 */
+  agentName?: string | null;
   status: 'cancelled' | 'finished' | 'active' | 'paused' | 'pending' | 'failed';
   durationMs: number | null;
   currentActivity?: string | null;
@@ -330,6 +359,13 @@ export interface DeliveryProgress {
   reopenReasonArgs?: string[] | null;
 }
 
+export interface DeliveryProgressSummary {
+  /** 不透明游标：生命周期事件或交付状态变化时改变；缺失表示服务端不支持摘要通道。 */
+  revision?: string | null;
+  active?: boolean | null;
+  closed?: boolean | null;
+}
+
 export interface ProcessGraphNode {
   key: string;
   agentNameFallback?: string | null;
@@ -342,13 +378,15 @@ export interface ProcessGraphNode {
   startedAt?: string | null;
   durationMs?: number | null;
   error?: string | null;
+  /** Localized handoff rejection explanation; raw error stays behind a details toggle. */
+  failureMessage?: string | null;
   triggerCommentId?: number | null;
 }
 
 export interface ProcessGraphEdge {
   sourceKey: string;
   targetKey: string;
-  type: 'HANDOFF' | 'COMMENT_REWORK' | 'CONTINUE' | 'HUMAN_HANDOFF' | 'RESTART';
+  type: 'HANDOFF' | 'COMMENT_REWORK' | 'CONTINUE' | 'HUMAN_HANDOFF' | 'HUMAN_RETURN' | 'RESTART';
   sourceDispatchId?: number | null;
   targetDispatchId?: number | null;
   commentId?: number | null;
@@ -520,16 +558,21 @@ export interface RuntimeActivity {
   seq?: number | null;
   eventTime?: string | null;
   eventType: string;
-  level: 'INFO' | 'ERROR';
+  level: 'INFO' | 'WARN' | 'ERROR';
   content: string;
 }
 
 export interface RuntimeActivityTimeline {
   dispatchId: number;
+  nextBeforeId?: number | null;
+  /** Arrival row IDs, corresponding to activity.seq. */
+  omittedPayloadEventIds?: number[];
   activities: RuntimeActivity[];
 }
 
 export interface RuntimeTrace {
+  dispatchTokenUsage?: RuntimeTraceTokenUsage | null;
+  nextBeforeId?: number | null;
   schemaVersion?: string | null;
   source?: 'OSS' | 'LIVE' | string | null;
   dispatchId: number;
@@ -677,6 +720,36 @@ export interface LiveActivityAction {
 
 export type DispatchRuntimeState = 'RUNNING' | 'RECOVERING' | 'UNKNOWN';
 
+/**
+ * Artifact delivery state, not task status. Present only while a stopped
+ * delivery diagnostic applies to the current dispatch attempt.
+ */
+export interface LiveActivityDelivery {
+  state: string;
+  code: string | null;
+  message: string | null;
+  attempts: number | null;
+  maxAttempts: number | null;
+  lastFailureAt: string | null;
+  autoRetryStopped: boolean;
+}
+
+/**
+ * Model/credential failure diagnosis for a terminal dispatch attempt. Present
+ * only when the runtime error carries a session/set_model or empty-catalog
+ * signature; the stage drives the panel headline instead of a stale action.
+ */
+export interface LiveActivityFailure {
+  state: string;
+  category: string | null;
+  stage: 'MODEL_CATALOG_EMPTY' | 'MODEL_UNAVAILABLE' | string | null;
+  catalogEmpty: boolean;
+  retryable: boolean;
+  manualActionRequired: boolean;
+  message: string | null;
+  occurredAt: string | null;
+}
+
 export interface DispatchLiveActivity {
   schemaVersion: string;
   dispatchId: number;
@@ -691,7 +764,11 @@ export interface DispatchLiveActivity {
   lastUpdatedAt: string | null;
   currentAction: LiveActivityAction | null;
   actions: LiveActivityAction[];
+  /** Projected actions in this response; a first page is bounded, so this is not a full count. */
   totalActions: number;
+  /** Older events exist outside the returned window. */
   truncated: boolean;
   awaitingRuntime: boolean;
+  delivery?: LiveActivityDelivery | null;
+  failure?: LiveActivityFailure | null;
 }

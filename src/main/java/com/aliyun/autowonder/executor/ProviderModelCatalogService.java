@@ -466,6 +466,7 @@ public class ProviderModelCatalogService implements DisposableBean {
     }
 
     public static String providerForClientKind(String clientKind) {
+        if ("QODER_CLOUD_AGENT".equals(clientKind)) return "qca";
         if ("QODER_CLI".equals(clientKind)) {
             return QODER;
         }
@@ -476,6 +477,7 @@ public class ProviderModelCatalogService implements DisposableBean {
     }
 
     private static String clientKindForProvider(String provider) {
+        if ("qca".equals(provider)) return "QODER_CLOUD_AGENT";
         if (QODER.equals(provider)) {
             return "QODER_CLI";
         }

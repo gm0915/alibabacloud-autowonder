@@ -11,6 +11,7 @@ spring:
       connection-timeout: ${AW_DB_POOL_WAIT_MS:3000}
       idle-timeout: 600000
   redis-meta:
+    pollSocketTimeoutMs: ${REDIS_POLL_SOCKET_TIMEOUT_MS:0}
     poolMaxTotal: ${AW_REDIS_POOL_MAX:${REDIS_POOL_MAX_TOTAL:200}}
     poolMaxIdle: ${AW_REDIS_POOL_MAX_IDLE:100}
     poolMinIdle: ${AW_REDIS_POOL_MIN_IDLE:8}
@@ -52,6 +53,13 @@ oss:
   artifact-bucket: ${OSS_ARTIFACT_BUCKET:${OSS_BUCKET:}}
   skill-bucket: ${OSS_SKILL_BUCKET:${OSS_BUCKET:}}
   backup-bucket: ${OSS_BACKUP_BUCKET:}
+  presign:
+    sts:
+      enabled: ${OSS_PRESIGN_STS_ENABLED:false}
+      role-arn: ${OSS_PRESIGN_STS_ROLE_ARN:}
+      role-session-name: ${OSS_PRESIGN_STS_ROLE_SESSION_NAME:autowonder-presign}
+      duration-seconds: ${OSS_PRESIGN_STS_DURATION_SECONDS:7200}
+      endpoint: ${OSS_PRESIGN_STS_ENDPOINT:sts.aliyuncs.com}
 
 # S3-compatible object storage (AWS S3, MinIO, etc.). Mutually exclusive with oss.enabled.
 # endpoint is used server-side; public-endpoint signs download URLs handed to clients.
@@ -65,8 +73,42 @@ s3:
   force-path-style: true
   # Bucket names are configured under oss.* (shared across backends), not here.
 
+# Native local-development backend. Explicit opt-in only; do not use outside a trusted local host.
+local-object-storage:
+  enabled: ${LOCAL_OBJECT_STORAGE_ENABLED:false}
+  base-url: ${LOCAL_OBJECT_STORAGE_BASE_URL:http://127.0.0.1:7001}
+
 autowonder:
-  version: ${AUTOWONDER_VERSION:1.4.1}
+  autopilot:
+    initial-delay-ms: ${AUTOWONDER_AUTOPILOT_INITIAL_DELAY_MS:15000}
+    scan-ms: ${AUTOWONDER_AUTOPILOT_SCAN_MS:10000}
+    schema-check-ms: ${AUTOWONDER_AUTOPILOT_SCHEMA_CHECK_MS:60000}
+  feishu:
+    long-connection:
+      reconcile-fixed-delay-ms: ${AUTOWONDER_FEISHU_LONG_CONNECTION_RECONCILE_FIXED_DELAY_MS:30000}
+      enabled: ${AUTOWONDER_FEISHU_LONG_CONNECTION_ENABLED:true}
+      handshake-timeout-ms: ${AUTOWONDER_FEISHU_LONG_CONNECTION_HANDSHAKE_TIMEOUT_MS:8000}
+  quick-decision:
+    poll-ms: ${AUTOWONDER_QUICK_DECISION_POLL_MS:1500}
+    revive-ms: ${AUTOWONDER_QUICK_DECISION_REVIVE_MS:300000}
+    schema-check-ms: ${AUTOWONDER_QUICK_DECISION_SCHEMA_CHECK_MS:60000}
+  wecom:
+    long-connection:
+      ack-timeout-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_ACK_TIMEOUT_MS:5000}
+      backoff-base-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_BACKOFF_BASE_MS:2000}
+      backoff-max-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_BACKOFF_MAX_MS:60000}
+      enabled: ${AUTOWONDER_WECOM_LONG_CONNECTION_ENABLED:true}
+      heartbeat-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_HEARTBEAT_MS:25000}
+      idle-timeout-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_IDLE_TIMEOUT_MS:90000}
+      lease-ttl-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_LEASE_TTL_MS:30000}
+      reconcile-fixed-delay-ms: ${AUTOWONDER_WECOM_LONG_CONNECTION_RECONCILE_FIXED_DELAY_MS:5000}
+      url: ${AUTOWONDER_WECOM_LONG_CONNECTION_URL:wss://openws.work.weixin.qq.com}
+    outbound:
+      drain-ms: ${AUTOWONDER_WECOM_OUTBOUND_DRAIN_MS:1000}
+      initial-delay-ms: ${AUTOWONDER_WECOM_OUTBOUND_INITIAL_DELAY_MS:10000}
+      poll-ms: ${AUTOWONDER_WECOM_OUTBOUND_POLL_MS:50}
+      wait-ms: ${AUTOWONDER_WECOM_OUTBOUND_WAIT_MS:10000}
+  version: ${AUTOWONDER_VERSION:1.5.1}
   public-base-url: ${AUTOWONDER_PUBLIC_BASE_URL:http://localhost:7001}
   # 社区版本：为 true 时前端隐藏新建 MCP 令牌入口中的「更多客户端接入」。
   # 支持环境变量 AUTOWONDER_COMMUNITY_EDITION 覆盖。
@@ -114,7 +156,22 @@ autowonder:
       retention-success-days: ${AUTOWONDER_SQUAD_WORKFLOW_RETENTION_SUCCESS_DAYS:30}
       max-input-bytes: ${AUTOWONDER_SQUAD_WORKFLOW_MAX_INPUT_BYTES:2097152}
   runtime:
-    recommended-version: ${AUTOWONDER_RUNTIME_RECOMMENDED_VERSION:0.3.48}
+    execution-lease-seconds: ${AUTOWONDER_RUNTIME_EXECUTION_LEASE_SECONDS:90}
+    execution-signing-key-file: ${AUTOWONDER_RUNTIME_EXECUTION_SIGNING_KEY_FILE:}
+    managed-artifact-base-url: ${AUTOWONDER_RUNTIME_MANAGED_ARTIFACT_BASE_URL:}
+    managed-bootstrap-catalog: ${AUTOWONDER_RUNTIME_MANAGED_BOOTSTRAP_CATALOG:}
+    managed-npm-registry: ${AUTOWONDER_RUNTIME_MANAGED_NPM_REGISTRY:https://registry.npmjs.org}
+    managed-protocols: ${AUTOWONDER_RUNTIME_MANAGED_PROTOCOLS:v1}
+    managed-release-catalog: ${AUTOWONDER_RUNTIME_MANAGED_RELEASE_CATALOG:}
+    managed-requirement-cleanup-ms: ${AUTOWONDER_RUNTIME_MANAGED_REQUIREMENT_CLEANUP_MS:60000}
+    managed-requirement-namespace-qualified: ${AUTOWONDER_RUNTIME_MANAGED_REQUIREMENT_NAMESPACE_QUALIFIED:false}
+    managed-signing-key-file: ${AUTOWONDER_RUNTIME_MANAGED_SIGNING_KEY_FILE:}
+    managed-signing-public-key-file: ${AUTOWONDER_RUNTIME_MANAGED_SIGNING_PUBLIC_KEY_FILE:}
+    result-verification-key-files: ${AUTOWONDER_RUNTIME_RESULT_VERIFICATION_KEY_FILES:}
+    managed-enabled: ${AUTOWONDER_RUNTIME_MANAGED_ENABLED:true}
+    new-runtime-recommended-version: ${AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION:0.4.15}
+    new-runtime-auto-update-enabled: ${AUTOWONDER_NEW_RUNTIME_AUTO_UPDATE_ENABLED:true}
+    recommended-version: ${AUTOWONDER_RUNTIME_RECOMMENDED_VERSION:0.3.63}
     # 全局自动升级开关：开启后服务端发现执行器版本落后就自动下发升级指令。默认开启；
     # 关闭请改这里（或设同名环境变量）后重启服务端，手动与批量升级不受它影响。
     executor-auto-update-enabled: ${AUTOWONDER_RUNTIME_EXECUTOR_AUTO_UPDATE_ENABLED:true}
@@ -123,6 +180,13 @@ autowonder:
       fixed-delay-ms: ${AUTOWONDER_FRONTEND_PROJECT_PROBE_FIXED_DELAY_MS:5000}
       sweep-delay-ms: ${AUTOWONDER_FRONTEND_PROJECT_PROBE_SWEEP_DELAY_MS:60000}
   workitem:
+    execution-alert:
+      batch-size: ${AUTOWONDER_WORKITEM_EXECUTION_ALERT_BATCH_SIZE:100}
+      enabled: ${AUTOWONDER_WORKITEM_EXECUTION_ALERT_ENABLED:false}
+      initial-delay-ms: ${AUTOWONDER_WORKITEM_EXECUTION_ALERT_INITIAL_DELAY_MS:60000}
+      open-episode-recheck-ms: ${AUTOWONDER_WORKITEM_EXECUTION_ALERT_OPEN_EPISODE_RECHECK_MS:300000}
+      scan-interval-ms: ${AUTOWONDER_WORKITEM_EXECUTION_ALERT_SCAN_INTERVAL_MS:30000}
+    stuck-threshold-ms: ${AUTOWONDER_WORKITEM_STUCK_THRESHOLD_MS:3600000}
     duplicate-intent:
       scan-ms: ${AUTOWONDER_WORKITEM_DUPLICATE_INTENT_SCAN_MS:5000}
       expire-ms: ${AUTOWONDER_WORKITEM_DUPLICATE_INTENT_EXPIRE_MS:5000}
@@ -130,6 +194,8 @@ autowonder:
       max-prompt-bytes: ${AUTOWONDER_WORKITEM_DUPLICATE_INTENT_MAX_PROMPT_BYTES:65536}
   # Public OIDC/SAML federation. Connections remain disabled until an administrator configures them.
   federation:
+    allowed-endpoint-hosts: ${AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS:}
+    directory-allowed-hosts: ${AUTOWONDER_FEDERATION_DIRECTORY_ALLOWED_HOSTS:}
     sp-entity-id: ${AUTOWONDER_FEDERATION_SP_ENTITY_ID:autowonder}
     login-state-ttl-seconds: ${AUTOWONDER_FEDERATION_LOGIN_STATE_TTL_SECONDS:600}
     ticket-ttl-seconds: ${AUTOWONDER_FEDERATION_TICKET_TTL_SECONDS:300}
@@ -204,6 +270,11 @@ autowonder:
       refresh-max-pool-size: 2
       refresh-queue-capacity: 20
       tail-cache-ttl-seconds: ${AUTOWONDER_INSIGHTS_HUMAN_AGENT_TAIL_CACHE_TTL_SECONDS:60}
+
+wecom:
+  inbox:
+    initial-delay-ms: ${WECOM_INBOX_INITIAL_DELAY_MS:15000}
+    poll-ms: ${WECOM_INBOX_POLL_MS:3000}
 
 feishu:
   inbox:

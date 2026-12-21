@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/shared/i18n';
 import { server } from '@/test/mocks/server';
 import PipelineHealthPanel from './PipelineHealthPanel';
@@ -51,6 +51,12 @@ function useFixedDate() {
   vi.setSystemTime(fixedNow);
 }
 
+beforeEach(() => {
+  server.use(http.get('/api/insights/work-hours', () => ok({
+    workStart: '09:00', workEnd: '18:00', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026',
+  })));
+});
+
 afterEach(async () => {
   cleanup();
   vi.useRealTimers();
@@ -82,7 +88,7 @@ it('opens on today, renders one-decimal metrics and spells out the Shanghai wind
     { label: '成功率', value: '86.7%', sub: '13 / 15 次执行' },
     { label: '失败/超时', value: '2', sub: '含超时中断的执行' },
     { label: '返工重试率', value: '12.5%', sub: '1 / 8 工单有返工' },
-    { label: '平均耗时', value: '1h 30m', sub: '工单口径 · 创建→首次完成' },
+    { label: '平均耗时', value: '1h 30m', sub: '工单口径 · 人工有效 + Agent 自然' },
   ]);
   expect(panel.getByText('实时')).toBeInTheDocument();
 });
@@ -158,7 +164,7 @@ it('renders em dashes for missing rates and durations', async () => {
     { label: '成功率', value: '—', sub: '0 / 0 次执行' },
     { label: '失败/超时', value: '0', sub: '含超时中断的执行' },
     { label: '返工重试率', value: '—', sub: '0 / 0 工单有返工' },
-    { label: '平均耗时', value: '—', sub: '工单口径 · 创建→首次完成' },
+    { label: '平均耗时', value: '—', sub: '工单口径 · 人工有效 + Agent 自然' },
   ]);
   expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
 });
@@ -223,8 +229,8 @@ it('explains the shared completion caliber on the average duration card', async 
   expect(avgCard).toHaveAttribute('tabindex', '0');
   await user.hover(avgCard);
   const tooltip = await screen.findByRole('tooltip');
-  expect(tooltip).toHaveTextContent('平均耗时 = 首次完成时刻 − 创建时刻，按分钟四舍五入。');
-  expect(tooltip).toHaveTextContent('与人机协作「平均完成时长」同源：共享 T+1 快照事实层，今日窗口使用实时尾数据。');
+  expect(tooltip).toHaveTextContent('平均耗时 = 人工负责有效时长（仅累计工作时段 09:00–18:00，剔除夜间、周末及法定节假日；仅 2026 年含法定节假日与调休） + Agent 负责自然时长（不剔除），按分钟四舍五入。');
+  expect(tooltip).toHaveTextContent('与人机协作「平均完成时长」同源：共享 T+1 快照事实层，今日窗口使用实时尾数据；总时长 = 人工有效时长 + Agent 自然时长。');
 });
 
 it('keeps the panel usable when the query fails and recovers on retry', async () => {
@@ -273,7 +279,7 @@ it('switches the whole panel to the current language without losing the range', 
   expect(screen.getByText('Success rate')).toBeInTheDocument();
   expect(screen.getByText('Rework rate')).toBeInTheDocument();
   expect(screen.getByText('Average duration')).toBeInTheDocument();
-  expect(screen.getByText('Work item scope · created → first completion')).toBeInTheDocument();
+  expect(screen.getByText('Work item scope · effective Human + elapsed Agent')).toBeInTheDocument();
   expect(screen.getByRole('radio', { name: 'Last 7 days' })).toBeChecked();
   const chip = container.querySelector('.insight-pl-chip') as HTMLElement;
   expect(chip).toHaveAttribute('title', 'Last 7 days window: 2026-10-06 00:00 — 2026-10-13 00:00 (Asia/Shanghai, excluding today)');

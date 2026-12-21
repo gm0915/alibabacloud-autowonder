@@ -116,6 +116,7 @@ class ConversationCapabilityServiceTest {
         when(tokenService.issueForTurn(conversation, TURN_ID)).thenReturn("scoped-token");
         var snapshot = service.prepare(conversation, TURN_ID);
         assertEquals("scoped-token", snapshot.mcpToken());
+        assertEquals(7002L, snapshot.mcpPrincipalId());
         assertEquals(1, snapshot.conversationActorProtocolVersion());
         verify(tokenService, never()).issue(any(), anyLong());
     }
@@ -224,6 +225,60 @@ class ConversationCapabilityServiceTest {
         verify(tokenService).issue(any(), eq(CHIEF_CREATOR));
     }
 
+    @Test
+    void discussionChiefChannelIsRestrictedToTheTriggeringActor() {
+        agent(CHIEF_CREATOR, CHIEF_MODIFIER).setKind(PlatformAgentSeeder.PLATFORM_KIND);
+
+        var snapshot = prepareAsPersistedActor(WorkitemChiefChannel.DISCUSSION);
+
+        org.junit.jupiter.api.Assertions.assertNull(snapshot.officialSystemPrompt());
+        verify(packager).buildConversationCapabilities(eq(TENANT), eq(CONVERSATION_ID), eq(TURN_ID),
+                eq(AGENT_ID), eq(AGENT_VERSION_ID), eq(List.of()), eq(List.of()), isNull());
+        verify(tokenService).issueForTurn(any(), eq(TURN_ID));
+        verify(tokenService, never()).issue(any(), anyLong());
+    }
+
+    @Test
+    void approvalClassificationChannelIsRestrictedToTheTriggeringActor() {
+        agent(CHIEF_CREATOR, CHIEF_MODIFIER).setKind(PlatformAgentSeeder.PLATFORM_KIND);
+
+        var snapshot = prepareAsPersistedActor(WorkitemChiefChannel.APPROVAL_CLASSIFICATION);
+
+        org.junit.jupiter.api.Assertions.assertNull(snapshot.officialSystemPrompt());
+        verify(packager).buildConversationCapabilities(eq(TENANT), eq(CONVERSATION_ID), eq(TURN_ID),
+                eq(AGENT_ID), eq(AGENT_VERSION_ID), eq(List.of()), eq(List.of()), isNull());
+        verify(tokenService).issueForTurn(any(), eq(TURN_ID));
+        verify(tokenService, never()).issue(any(), anyLong());
+    }
+
+    @Test
+    void workitemChiefChannelWithoutPersistedActorIsRejectedInsteadOfFallingBack() {
+        agent(CHIEF_CREATOR, CHIEF_MODIFIER).setKind(PlatformAgentSeeder.PLATFORM_KIND);
+        var turns = mock(AgentConversationTurnDao.class);
+        service = new ConversationCapabilityService(bindingDao, skillDao, agentDao,
+                contextAssembler, packager, tokenService, secretCrypto, turns);
+        var turn = new AgentConversationTurnDO();
+
+        when(turns.findByConversationTurn(TENANT, CONVERSATION_ID, TURN_ID)).thenReturn(turn);
+
+        assertThrows(RuntimeException.class,
+                () -> service.prepare(conversation(WorkitemChiefChannel.DISCUSSION, null), TURN_ID));
+        verify(tokenService, never()).issue(any(), anyLong());
+        verify(tokenService, never()).issueForTurn(any(), anyLong());
+    }
+
+    private ConversationCapabilitySnapshot prepareAsPersistedActor(String channel) {
+        var turns = mock(AgentConversationTurnDao.class);
+        service = new ConversationCapabilityService(bindingDao, skillDao, agentDao,
+                contextAssembler, packager, tokenService, secretCrypto, turns);
+        var conversation = conversation(channel, null);
+        var turn = new AgentConversationTurnDO();
+        turn.setSubmittedUserId(OWNER);
+        when(turns.findByConversationTurn(TENANT, CONVERSATION_ID, TURN_ID)).thenReturn(turn);
+        when(tokenService.issueForTurn(conversation, TURN_ID)).thenReturn("actor-token");
+        return service.prepare(conversation, TURN_ID);
+    }
+
     private AgentConversationDO conversation(String channel, Long ownerUserId) {
         AgentConversationDO row = new AgentConversationDO();
         row.setId(CONVERSATION_ID);
@@ -318,7 +373,7 @@ class ConversationCapabilityServiceTest {
             agent(CHIEF_CREATOR, CHIEF_MODIFIER);
             AgentConversationDO conversation = conversation(channel, null);
 
-            service.prepare(conversation, TURN_ID);
+            assertEquals(CHIEF_CREATOR, service.prepare(conversation, TURN_ID).mcpPrincipalId());
 
             verify(tokenService).issue(conversation, CHIEF_CREATOR);
         }

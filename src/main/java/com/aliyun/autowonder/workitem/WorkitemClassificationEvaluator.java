@@ -50,6 +50,11 @@ public final class WorkitemClassificationEvaluator {
         return dispatchStarted(dispatchStatus) && !DispatchStatus.isTerminal(dispatchStatus);
     }
 
+    public static boolean canOfferProgress(String classification, List<DispatchDO> dispatches) {
+        return CATEGORY_IN_PROGRESS.equals(classification) && (dispatches == null || dispatches.stream()
+                .noneMatch(d -> d != null && DispatchStatus.RUNNING.equals(d.getStatus())));
+    }
+
     /** 已结束（供统计/清理等消费者复用）：节点类别 DONE 或 CANCELED。 */
     public static boolean isFinishedCategory(String nodeCategory) {
         String category = normalize(nodeCategory);

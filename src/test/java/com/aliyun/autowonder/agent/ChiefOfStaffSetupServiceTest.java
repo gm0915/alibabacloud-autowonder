@@ -10,6 +10,62 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import java.util.*;
 class ChiefOfStaffSetupServiceTest {
+    @Test void frozenMasterAgentManagerKeepsLegacyChiefReadyWithoutManagedRuntimeSetup() {
+        var agents = mock(AgentDao.class); var bindings = mock(AgentSkillDao.class); var skills = mock(SkillDao.class);
+        var executors = mock(ExecutorDao.class); var presence = mock(ConversationRuntimePresence.class);
+        var configs = mock(ExecutorLaunchConfigService.class);
+        var agent = new AgentDO(); agent.setId(10L); agent.setOnlineVersionId(11L);
+        when(agents.findPlatformAgent(1L)).thenReturn(agent);
+        var row = new SkillDO(); row.setId(78L); row.setTenantId(1L); row.setType("SKILL");
+        row.setName("AutoWonder Digital Worker Manager");
+        row.setInstallSpec(com.aliyun.autowonder.json.JSON.toJSONString(ChiefEffectiveConfigResolverTest.frozenMasterAgentManagerConfig()));
+        String originalSpec = row.getInstallSpec();
+        var bound = new AgentSkillDO(); bound.setTenantId(1L); bound.setSkillId(78L);
+        when(bindings.listByVersion(11L)).thenReturn(List.of(bound)); when(skills.findById(78L)).thenReturn(row);
+        var executor = new ExecutorDO(); executor.setId(20L); executor.setTenantId(1L); executor.setClientKind("QODER_CLI");
+        when(executors.listByAgent(1L, 10L)).thenReturn(List.of(executor));
+        var config = new ExecutorLaunchConfigVO(); config.setMemoryMode("platform"); config.setModel("auto");
+        config.setReasoningEffort("medium"); config.setContextWindow("260000");
+        when(configs.readStoredConfig(20L, 1L)).thenReturn(config);
+        when(presence.isExecutorOnline(20L)).thenReturn(true);
+        when(presence.supportsProtocolFeature(20L, ConversationProtocolFeatures.TURN_EVENT)).thenReturn(true);
+        var setup = new ChiefOfStaffSetupService(agents, bindings, skills, new PlatformSkillCatalog(), mock(PlatformAgentSeeder.class),
+                executors, mock(ExecutorService.class), presence, mock(WorkspaceDao.class), configs,
+                mock(ExecutorLaunchOptionsService.class), mock(AgentEnvironmentVariableRefDao.class));
+        var first = setup.inspect(1L);
+        assertTrue(first.ready()); assertTrue(first.skillsConfigured()); assertTrue(first.missingSkills().isEmpty());
+        assertEquals(first, setup.inspect(1L));
+        assertEquals(78L, bound.getSkillId()); assertEquals(originalSpec, row.getInstallSpec());
+        assertFalse(row.getInstallSpec().contains("autowonder.list_runtimes"));
+        assertFalse(row.getInstallSpec().contains("autowonder.create_managed_executor"));
+        assertNull(executor.getManagementMode()); assertNull(executor.getRuntimeInstanceId());
+    }
+
+    @Test void historicalInstalledOfficialChiefRemainsReadyWithOptionalRuntimeToolsUnavailable() throws Exception {
+        var agents=mock(AgentDao.class); var bindings=mock(AgentSkillDao.class); var skills=mock(SkillDao.class);
+        var executors=mock(ExecutorDao.class); var presence=mock(ConversationRuntimePresence.class);
+        var configs=mock(ExecutorLaunchConfigService.class);
+        var agent=new AgentDO(); agent.setId(10L); agent.setOnlineVersionId(11L);
+        when(agents.findPlatformAgent(1L)).thenReturn(agent);
+        List<?> history;
+        try(var in=getClass().getResourceAsStream("/agents/chief_official_skill_history.json")) {
+            history=(List<?>)com.aliyun.autowonder.json.JSON.parse(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }
+        var historic=history.stream().map(v->(Map<?,?>)v).filter(v->"bf58271dff5980cc9fd34e57070be30839eb5c91".equals(v.get("sourceCommit"))).findFirst().orElseThrow();
+        var row=new SkillDO(); row.setId(77L); row.setTenantId(1L); row.setType("SKILL"); row.setName("autowonder-workitem-operator");
+        row.setInstallSpec(com.aliyun.autowonder.json.JSON.toJSONString(historic.get("config")));
+        var bound=new AgentSkillDO(); bound.setTenantId(1L); bound.setSkillId(77L);
+        when(bindings.listByVersion(11L)).thenReturn(List.of(bound)); when(skills.findById(77L)).thenReturn(row);
+        var executor=new ExecutorDO(); executor.setId(20L); executor.setTenantId(1L); executor.setClientKind("QODER_CLI");
+        when(executors.listByAgent(1L,10L)).thenReturn(List.of(executor));
+        var config=new ExecutorLaunchConfigVO(); config.setMemoryMode("platform"); config.setModel("auto"); config.setReasoningEffort("medium"); config.setContextWindow("260000");
+        when(configs.readStoredConfig(20L,1L)).thenReturn(config);
+        when(presence.isExecutorOnline(20L)).thenReturn(true); when(presence.supportsProtocolFeature(20L,ConversationProtocolFeatures.TURN_EVENT)).thenReturn(true);
+        var setup=new ChiefOfStaffSetupService(agents,bindings,skills,new PlatformSkillCatalog(),mock(PlatformAgentSeeder.class),executors,mock(ExecutorService.class),presence,mock(WorkspaceDao.class),configs,mock(ExecutorLaunchOptionsService.class),mock(AgentEnvironmentVariableRefDao.class));
+        assertTrue(setup.inspect(1L).ready()); assertTrue(setup.inspect(1L).skillsConfigured());
+        assertEquals(77L,bound.getSkillId()); assertFalse(row.getInstallSpec().contains("update_workitem_tags"));
+    }
+
     @Test void officialSkillsDoNotRequireCopiesOrPublishingWorkspaceDrafts() {
         var agents=mock(AgentDao.class); var bindings=mock(AgentSkillDao.class); var skills=mock(SkillDao.class);
         var executors=mock(ExecutorDao.class); var executorService=mock(ExecutorService.class);

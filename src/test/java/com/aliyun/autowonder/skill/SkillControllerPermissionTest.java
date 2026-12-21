@@ -26,6 +26,30 @@ class SkillControllerPermissionTest {
     }
 
     @Test
+    void referencesQueryRequiresReadWriteAccess() throws NoSuchMethodException {
+        RequireWorkspaceAccess access = SkillController.class
+                .getMethod("listReferences", Long.class)
+                .getAnnotation(RequireWorkspaceAccess.class);
+
+        assertNotNull(access);
+        assertEquals(WorkspaceAccessLevel.READ_WRITE, access.value());
+        assertEquals("查看技能引用", access.action());
+        assertEquals("access.action.view_skill_references", access.actionKey());
+    }
+
+    @Test
+    void displayUpdateRequiresReadWriteAccess() throws NoSuchMethodException {
+        RequireWorkspaceAccess access = SkillController.class
+                .getMethod("updateDisplay", Long.class, com.aliyun.autowonder.skill.dto.UpdateSkillDisplayRequest.class)
+                .getAnnotation(RequireWorkspaceAccess.class);
+
+        assertNotNull(access);
+        assertEquals(WorkspaceAccessLevel.READ_WRITE, access.value());
+        assertEquals("更新能力展示信息", access.action());
+        assertEquals("access.action.update_skill_display", access.actionKey());
+    }
+
+    @Test
     void packageContentEndpointsInheritReadOnlyVisibilityOfSkillDetail() throws NoSuchMethodException {
         RequireWorkspaceAccess classLevel = SkillController.class.getAnnotation(RequireWorkspaceAccess.class);
         assertNotNull(classLevel);

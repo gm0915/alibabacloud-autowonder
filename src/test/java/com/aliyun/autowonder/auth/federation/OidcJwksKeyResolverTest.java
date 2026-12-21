@@ -197,6 +197,26 @@ class OidcJwksKeyResolverTest {
         assertThrows(RuntimeException.class, () -> resolver.resolve(connection, "kid-1"));
     }
 
+    @Test
+    void changingConnectionVersionImmediatelyDropsCachedSigningKeys() throws Exception {
+        connection.setVersion(1L);
+        stub("{\"keys\":[" + jwk("kid-1") + "]}");
+        resolver.resolve(connection, "kid-1");
+        connection.setVersion(2L);
+        stub("{\"keys\":[" + jwk("kid-2") + "]}");
+        assertNull(resolver.resolve(connection, "kid-1"));
+    }
+
+    @Test
+    void changingJwksEndpointImmediatelyDropsCachedSigningKeys() throws Exception {
+        stub("{\"keys\":[" + jwk("kid-1") + "]}");
+        resolver.resolve(connection, "kid-1");
+        connection.setOidcJwksUrl("https://other.test/jwks");
+        when(transport.get(eq("https://other.test/jwks"), eq(Map.of("Accept", "application/json"))))
+                .thenReturn("{\"keys\":[" + jwk("kid-2") + "]}");
+        assertNull(resolver.resolve(connection, "kid-1"));
+    }
+
     private void stub(String body) throws IOException {
         when(transport.get(eq(JWKS_URL), eq(Map.of("Accept", "application/json")))).thenReturn(body);
     }

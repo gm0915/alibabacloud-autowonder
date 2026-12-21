@@ -1,0 +1,87 @@
+.auth-login-policy {
+  min-width: 0;
+  color: var(--aw-text);
+}
+
+.auth-login-policy-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-bottom: 0;
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-body);
+}
+
+.auth-login-policy-back:hover {
+  color: var(--aw-link);
+  text-decoration: underline;
+}
+
+.auth-login-policy-title {
+  margin-bottom: 4px;
+}
+
+.auth-login-policy-fields {
+  display: grid;
+  margin-top: 20px;
+  border-top: 1px solid var(--aw-border);
+}
+
+.auth-login-policy-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 24px;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--aw-border);
+}
+
+.auth-login-policy-label {
+  min-width: 0;
+  line-height: 1.5;
+}
+
+.auth-login-policy-field > .ant-switch {
+  justify-self: end;
+}
+
+.auth-login-policy-select {
+  width: 320px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.auth-login-policy-save {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.auth-login-policy-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 600px) {
+  .auth-login-policy-field-connection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auth-login-policy-select {
+    width: 100%;
+  }
+}
+
+html[data-ui-layout='mobile'] .auth-login-policy-back { min-height: 44px; }
+html[data-ui-layout='mobile'] .auth-login-policy-field { min-width: 0; }
+html[data-ui-layout='mobile'] .auth-login-policy-field:has(.ant-switch) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: 44px;
+  align-items: center;
+  gap: 12px;
+}
+html[data-ui-layout='mobile'] .auth-login-policy-select { max-width: 100%; }
+html[data-ui-layout='mobile'] .auth-login-policy-save .ant-btn { width: 100%; }

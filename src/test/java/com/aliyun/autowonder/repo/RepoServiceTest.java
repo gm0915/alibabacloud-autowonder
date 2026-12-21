@@ -4,6 +4,7 @@ import com.aliyun.autowonder.agent.AgentRepoPermDao;
 import com.aliyun.autowonder.agent.AgentRepoRefDO;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.common.result.PageResult;
 
 import com.aliyun.autowonder.repo.dto.CreateRelationRequest;
 import com.aliyun.autowonder.repo.dto.CreateRepoRequest;
@@ -55,6 +56,51 @@ class RepoServiceTest {
         assertEquals("https://github.com/workspace/repo.git", vo.getUrl());
         assertEquals("UNSCANNED", vo.getScanStatus());
         verify(repoDao).insert(any());
+    }
+
+    @Test
+    void pageReturnsWindowWithRealTotalAndClampsArguments() {
+        RepoDO first = new RepoDO();
+        first.setId(2L);
+        first.setTenantId(7L);
+        first.setName("repo-b");
+        RepoDO second = new RepoDO();
+        second.setId(1L);
+        second.setTenantId(7L);
+        second.setName("repo-a");
+        when(repoDao.list(7L, 0, 100)).thenReturn(List.of(first, second));
+        when(repoDao.countByTenant(7L)).thenReturn(145L);
+
+        PageResult<RepoVO> page = service.page(7L, 0, 500);
+
+        assertEquals(List.of(2L, 1L), page.getList().stream().map(RepoVO::getId).toList());
+        assertEquals(145L, page.getTotal());
+        assertEquals(1, page.getPageNum());
+        assertEquals(100, page.getPageSize());
+    }
+
+    @Test
+    void pageKeepsTotalWhenRequestedWindowIsEmpty() {
+        when(repoDao.list(7L, 40, 20)).thenReturn(List.of());
+        when(repoDao.countByTenant(7L)).thenReturn(21L);
+
+        PageResult<RepoVO> page = service.page(7L, 3, 20);
+
+        assertEquals(List.of(), page.getList());
+        assertEquals(21L, page.getTotal());
+        assertEquals(3, page.getPageNum());
+        assertEquals(20, page.getPageSize());
+    }
+
+    @Test
+    void pageReturnsZeroTotalForEmptyWorkspace() {
+        when(repoDao.list(7L, 0, 20)).thenReturn(List.of());
+        when(repoDao.countByTenant(7L)).thenReturn(0L);
+
+        PageResult<RepoVO> page = service.page(7L, 1, 20);
+
+        assertEquals(List.of(), page.getList());
+        assertEquals(0L, page.getTotal());
     }
 
     @Test

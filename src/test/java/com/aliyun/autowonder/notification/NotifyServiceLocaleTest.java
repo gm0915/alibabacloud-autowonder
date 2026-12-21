@@ -74,7 +74,7 @@ class NotifyServiceLocaleTest {
                     .onHumanAssigned(new WorkitemHumanAssignedEvent(8, 42, "{0} <raw>", 9, 5, "AGENT", 7, "数字人", null));
             var rows = context.getBean(CaptureChannel.class).delivered;
             assertEquals(2, rows.size()); assertEquals("数字人 将「{0} <raw>」指派给了 用户", rows.get(0).getContent());
-            assertEquals("/workitems/42", rows.get(1).getLink());
+            assertEquals("/workitems/42?workspaceId=8", rows.get(1).getLink());
             assertEquals("数字人 assigned work item “{0} <raw>” to 用户.", rows.get(1).getContent());
         }
     }
@@ -202,7 +202,7 @@ class NotifyServiceLocaleTest {
         assertEquals(2,f.rows.size());
         assertEquals("用户 在「original {0} <b>」发表了新评论："+"x".repeat(100)+"...",f.rows.get(0).getContent());
         assertEquals("用户 posted a new comment on work item “original {0} <b>”: "+"x".repeat(100)+"...",f.rows.get(1).getContent());
-        assertEquals("WATCHED_COMMENT",f.rows.get(1).getType());assertEquals("/workitems/42",f.rows.get(1).getLink());
+        assertEquals("WATCHED_COMMENT",f.rows.get(1).getType());assertEquals("/workitems/42?workspaceId=8",f.rows.get(1).getLink());
         verify(users,times(1)).findByIdIncludingDeleted(1L); verifyNoMoreInteractions(users);
     }
 

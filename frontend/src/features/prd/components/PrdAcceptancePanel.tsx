@@ -149,11 +149,13 @@ function buildColumns(
     },
     {
       title: t('acceptance.implementation'),
+      align: 'center',
       dataIndex: 'implementation',
       render: (value: string) => <ImplementationTag value={value} />,
     },
     {
       title: t('acceptance.verdict'),
+      align: 'center',
       dataIndex: 'verdict',
       render: (value: string, record) => <VerdictTag verdict={value} verified={record.verified} />,
     },

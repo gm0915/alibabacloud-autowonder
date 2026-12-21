@@ -1,10 +1,10 @@
 import { externalPrincipalName, timelineSystemContent } from '../runtimeLabels';
 import { Trans, useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
-import { formatDateTime } from '@/shared/i18n/format';
+import { formatDateTime, formatNumber } from '@/shared/i18n/format';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { Button, Typography, Spin, Segmented } from 'antd';
+import { Button, Drawer, Typography, Spin, Segmented } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { AgentInitial } from './SquadMembers';
 import { MarkdownView } from '@/shared/ui/MarkdownView';
@@ -34,6 +34,8 @@ const EMPTY_PARTICIPANTS: Participant[] = [];
 const EMPTY_ARTIFACTS: Artifact[] = [];
 
 interface UnifiedTimelineProps {
+  mobile?: boolean;
+  hidden?: boolean;
   items: TimelineItem[];
   participants?: Participant[];
   artifacts?: Artifact[];
@@ -48,7 +50,14 @@ interface UnifiedTimelineProps {
   composer?: ReactNode;
 }
 
-function formatTime(gmtCreate: string): string {
+function formatTime(gmtCreate: string, mobile = false): string {
+  if (mobile) {
+    const today = new Date(gmtCreate).toDateString() === new Date().toDateString();
+    return formatDateTime(gmtCreate, today
+      ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }
+      : { month: '2-digit', day: '2-digit' });
+  }
+
   const now = Date.now();
   const ts = new Date(gmtCreate).getTime();
   const diffMs = now - ts;
@@ -63,12 +72,14 @@ function formatTime(gmtCreate: string): string {
 }
 
 const CommentCard = memo(function CommentCard({
+  mobile,
   item,
   mentionNames,
   artifacts,
   onArtifactClick,
   renderInteractionActions,
 }: {
+  mobile: boolean;
   item: TimelineItem;
   mentionNames: string[];
   artifacts?: Artifact[];
@@ -84,12 +95,15 @@ const CommentCard = memo(function CommentCard({
   const bodyRef = useRef<HTMLDivElement>(null);
   const [collapsible, setCollapsible] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const bodyOverflows = (element: HTMLDivElement | null) =>
-    element != null && element.isConnected && element.scrollHeight > COMMENT_CLAMP_MAX + COMMENT_CLAMP_GUARD;
+  const bodyOverflows = useCallback((element: HTMLDivElement | null) => {
+    if (!element?.isConnected) return false;
+    const limit = mobile ? 4 * parseFloat(getComputedStyle(element).lineHeight) : COMMENT_CLAMP_MAX + COMMENT_CLAMP_GUARD;
+    return element.scrollHeight > limit;
+  }, [mobile]);
   // MarkdownView 同步渲染，挂载即可测高；折叠态 overflow:hidden 不影响 scrollHeight。展开折叠钮会卸载正文，重挂时需重测。
   useLayoutEffect(() => {
     setCollapsible(bodyOverflows(bodyRef.current));
-  }, [item.content, mentionNames, artifacts, folded]);
+  }, [item.content, mentionNames, artifacts, folded, bodyOverflows]);
   // 列宽变化后重测，避免挂载瞬间的宽度污染折叠判定。
   useEffect(() => {
     const element = bodyRef.current;
@@ -99,7 +113,7 @@ const CommentCard = memo(function CommentCard({
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [item.content, mentionNames, artifacts, folded]);
+  }, [item.content, mentionNames, artifacts, folded, bodyOverflows]);
   const clamped = collapsible && !expanded;
 
   return (
@@ -123,7 +137,9 @@ const CommentCard = memo(function CommentCard({
           <span className="aw-tlc-ops">
             <CopyContentMenu contentMd={item.content} tooltip={t('timeline.copyComment')} />
           </span>
-          <span className="aw-tlc-time">{formatTime(item.gmtCreate)}</span>
+          <time className="aw-tlc-time" dateTime={item.gmtCreate} title={mobile ? formatDateTime(item.gmtCreate) : undefined}>
+            {formatTime(item.gmtCreate, mobile)}
+          </time>
         </div>
         {!folded && (
           <>
@@ -191,16 +207,73 @@ function eventIconName(eventType?: string | null) {
   return 'history' as const;
 }
 
-const SystemCard = memo(function SystemCard({ item, participants }: { item: TimelineItem; participants?: Participant[] }) {
+function transitionLabels(item: TimelineItem) {
+  return {
+    from: externalPrincipalName(item.fromValDisplay, item.fromValNameFallback),
+    to: externalPrincipalName(item.toValDisplay, item.toValNameFallback),
+    operator: externalPrincipalName(item.operatorDisplayName, item.operatorNameFallback),
+  };
+}
+
+function TransitionDetails({ item, onClose }: { item: TimelineItem | null; onClose: () => void }) {
+  const { t } = useTranslation('workitem');
+  const labels = item && transitionLabels(item);
+  return (
+    <Drawer title={t('timeline.transitionDetails')} open={!!item} onClose={onClose}
+      placement="bottom" height="auto" rootClassName="aw-tl-transition-sheet">
+      {item && labels && (
+        <dl>
+          <div><dt>{t('timeline.fromStatus')}</dt><dd>{labels.from || t('timeline.unknown')}</dd></div>
+          <div><dt>{t('timeline.toStatus')}</dt><dd>{labels.to || t('timeline.unknown')}</dd></div>
+          <div><dt>{t('timeline.operator')}</dt><dd>{labels.operator || t('timeline.unknown')}</dd></div>
+          <div><dt>{t('timeline.time')}</dt><dd>{formatDateTime(item.gmtCreate)}</dd></div>
+          <div><dt>{t('transition.reason')}</dt><dd>{item.note?.trim() || t('timeline.noNote')}</dd></div>
+        </dl>
+      )}
+    </Drawer>
+  );
+}
+
+const SystemCard = memo(function SystemCard({ item, participants, onTransitionDetails }: {
+  item: TimelineItem;
+  participants?: Participant[];
+  onTransitionDetails?: (item: TimelineItem) => void;
+}) {
   // renderSystemItem 走 i18n 单例，需订阅语言变化才能让 memo 卡片随切换重渲染
   const { t } = useTranslation('workitem');
   const note = item.eventType === 'STATUS_CHANGE' ? item.note?.trim() : '';
+  const mobile = !!onTransitionDetails;
+  const time = (
+    <time className="aw-tle-time" dateTime={item.gmtCreate} title={mobile ? formatDateTime(item.gmtCreate) : undefined}>
+      {formatTime(item.gmtCreate, mobile)}
+    </time>
+  );
+  // Older records can lack structured states. Keep the localized event label rather than parsing content.
+  if (onTransitionDetails && item.eventType === 'STATUS_CHANGE' &&
+    (item.fromValDisplay || item.toValDisplay || item.fromValNameFallback || item.toValNameFallback)) {
+    const { from, to, operator } = transitionLabels(item);
+    return (
+      <button type="button" className="aw-tl-transition" aria-haspopup="dialog"
+        aria-label={timelineSystemContent(item)} onClick={() => onTransitionDetails(item)}>
+        <span>{operator || t('timeline.unknown')}</span>
+        <span className="aw-tl-path">
+          <bdi>{from || t('timeline.unknown')}</bdi>
+          <svg width="20" height="16" viewBox="0 0 20 16" aria-hidden="true">
+            <path d="M2 8h15m-5-5 5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <bdi>{to || t('timeline.unknown')}</bdi>
+        </span>
+        {time}
+        <AwStrokeIcon name="chev-r" size={14} />
+      </button>
+    );
+  }
   return (
     <div className="aw-tle">
       <span className="aw-event-icon"><AwStrokeIcon name={eventIconName(item.eventType)} size={12} /></span>
       <div className="aw-tle-head">
         <span className="aw-tle-title">{renderSystemItem(item, participants)}</span>
-        <span className="aw-tle-time">{formatTime(item.gmtCreate)}</span>
+        {time}
       </div>
       {note ? <div className="aw-tle-note">{t('projection.event.status_change.note', { note })}</div> : null}
     </div>
@@ -208,6 +281,8 @@ const SystemCard = memo(function SystemCard({ item, participants }: { item: Time
 });
 
 export const UnifiedTimeline = memo(function UnifiedTimeline({
+  mobile = false,
+  hidden,
   items,
   participants = EMPTY_PARTICIPANTS,
   artifacts = EMPTY_ARTIFACTS,
@@ -221,6 +296,7 @@ export const UnifiedTimeline = memo(function UnifiedTimeline({
   composer,
 }: UnifiedTimelineProps) {
   const { t } = useTranslation('workitem');
+  const [transition, setTransition] = useState<TimelineItem | null>(null);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [visibleCount, setVisibleCount] = useState(TIMELINE_PAGE_SIZE);
   const sectionRef = useRef<HTMLDivElement>(null);
@@ -253,7 +329,7 @@ export const UnifiedTimeline = memo(function UnifiedTimeline({
   loadRef.current = { loading, loadingMore, more, onLoadMore, count: filteredItems.length };
   useEffect(() => {
     const end = endRef.current;
-    if (!end || !more || typeof IntersectionObserver === 'undefined') return;
+    if (hidden || !end || !more || typeof IntersectionObserver === 'undefined') return;
     let root = scrollContainerRef?.current ?? sectionRef.current?.parentElement ?? null;
     while (root && !/(auto|scroll)/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
     let requested = false;
@@ -283,43 +359,63 @@ export const UnifiedTimeline = memo(function UnifiedTimeline({
       root?.removeEventListener('scroll', onScroll);
       root?.removeEventListener('wheel', onScroll);
     };
-  }, [filteredItems.length, visibleCount, more, scrollContainerRef, loadedPageCount]);
+  }, [hidden, filteredItems.length, visibleCount, more, scrollContainerRef, loadedPageCount]);
 
   const visibleItems = onLoadMore ? filteredItems : filteredItems.slice(0, visibleCount);
 
   return (
-    <section ref={sectionRef} data-testid="workitem-timeline-section" className="aw-wi-section aw-tl-section">
-      <div className="aw-wi-section-head aw-tl-head">
-        <span className="aw-wi-section-title">{t('timeline.title')}</span>
-        <span className="aw-tl-count">
-          {t('timeline.sectionSub', { commentCount, eventCount })}
-        </span>
-        <Segmented
-          size="small"
-          style={{ marginLeft: 'auto' }}
-          value={filter}
-          onChange={(value) => setFilter(value as TimelineFilter)}
-          options={FILTER_OPTIONS.map(({ value }) => ({
-            value,
-            label: value === FILTER_ALL
-              ? t('timeline.filterAll')
-              : value === FILTER_COMMENTS
-                ? t('timeline.filterComments')
-                : t('timeline.filterEvents'),
-          }))}
-        />
-      </div>
+    <section hidden={hidden} ref={sectionRef} data-testid="workitem-timeline-section"
+      className="aw-wi-section aw-tl-section" data-mobile-timeline={mobile || undefined}>
+      {mobile ? (
+        <div className="aw-tl-filters" role="group" aria-label={t('timeline.title')}>
+          {FILTER_OPTIONS.map(({ value }) => {
+            const count = value === FILTER_ALL ? items.length : value === FILTER_COMMENTS ? commentCount : eventCount;
+            const label = value === FILTER_ALL ? t('timeline.filterAll') : value === FILTER_COMMENTS ? t('timeline.comments') : t('timeline.events');
+            return (
+              <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>
+                <span>{label}</span><small>{formatNumber(count)}</small>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="aw-wi-section-head aw-tl-head">
+          <span className="aw-wi-section-title">{t('timeline.title')}</span>
+          <span className="aw-tl-count">
+            {t('timeline.sectionSub', { commentCount, eventCount })}
+          </span>
+          <Segmented
+            size="small"
+            style={{ marginLeft: 'auto' }}
+            value={filter}
+            onChange={(value) => setFilter(value as TimelineFilter)}
+            options={FILTER_OPTIONS.map(({ value }) => ({
+              value,
+              label: value === FILTER_ALL
+                ? t('timeline.filterAll')
+                : value === FILTER_COMMENTS
+                  ? t('timeline.filterComments')
+                  : t('timeline.filterEvents'),
+            }))}
+          />
+        </div>
+      )}
       <div className="aw-wi-section-body">
         {loading && items.length === 0 ? (
           <div style={{ textAlign: 'center', padding: 24 }}><Spin /></div>
         ) : (
           <div className="aw-tl-feed">
+            {mobile && !visibleItems.length && !more && (
+              <p className="aw-tl-empty">{filter === FILTER_ALL ? t('timeline.empty')
+                : filter === FILTER_COMMENTS ? t('timeline.emptyComments') : t('timeline.emptyEvents')}</p>
+            )}
             {visibleItems.map((item) => (
               // 评论与系统事件的 ID 序列重叠，key 需带类型限定，否则切换过滤器会错位复用节点。
               <div key={`${item.type}-${item.id}`} data-testid="timeline-item" className="aw-tl-entry">
                 {item.type === 'comment'
                   ? (
                     <CommentCard
+                      mobile={mobile}
                       item={item}
                       mentionNames={mentionNames}
                       artifacts={artifacts}
@@ -327,7 +423,7 @@ export const UnifiedTimeline = memo(function UnifiedTimeline({
                       renderInteractionActions={renderInteractionActions}
                     />
                   )
-                  : <SystemCard item={item} participants={participants} />}
+                  : <SystemCard item={item} participants={participants} onTransitionDetails={mobile ? setTransition : undefined} />}
               </div>
             ))}
           </div>
@@ -349,6 +445,7 @@ export const UnifiedTimeline = memo(function UnifiedTimeline({
         )}
         {composer ? <div className="aw-review-composer">{composer}</div> : null}
       </div>
+      {mobile && <TransitionDetails item={transition} onClose={() => setTransition(null)} />}
       <ArtifactPreviewModal
         open={previewArtifact != null}
         artifact={previewArtifact}

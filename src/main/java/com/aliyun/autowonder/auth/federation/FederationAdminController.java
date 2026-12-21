@@ -9,6 +9,7 @@ import com.aliyun.autowonder.auth.federation.dto.PlatformAuthConfigVO;
 import com.aliyun.autowonder.auth.federation.dto.UpdateConnectionRequest;
 import com.aliyun.autowonder.auth.federation.dto.UpdateIdpRequest;
 import com.aliyun.autowonder.auth.federation.dto.UpdatePlatformAuthConfigRequest;
+import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.result.Result;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -33,13 +34,16 @@ public class FederationAdminController {
     private final FederationRegistryService registryService;
     private final PlatformAuthConfigService authConfigService;
     private final SystemAdminService systemAdminService;
+    private final PlatformAuthAudit authAudit;
 
     public FederationAdminController(FederationRegistryService registryService,
                                      PlatformAuthConfigService authConfigService,
-                                     SystemAdminService systemAdminService) {
+                                     SystemAdminService systemAdminService,
+                                     PlatformAuthAudit authAudit) {
         this.registryService = registryService;
         this.authConfigService = authConfigService;
         this.systemAdminService = systemAdminService;
+        this.authAudit = authAudit;
     }
 
     @GetMapping("/auth-config")
@@ -51,8 +55,18 @@ public class FederationAdminController {
     @PutMapping("/auth-config")
     public Result<PlatformAuthConfigVO> updateAuthConfig(
             @RequestBody(required = false) UpdatePlatformAuthConfigRequest request) {
-        requireAdmin("更新平台认证配置");
-        return Result.ok(authConfigService.update(request));
+        Long operatorId = requireAdmin("更新平台认证配置");
+        PlatformAuthConfigVO before = authConfigService.current();
+        try {
+            PlatformAuthConfigVO updated = authConfigService.update(request);
+            authAudit.record(operatorId, PlatformAuthAudit.ACTION_CONFIG_UPDATED, before, updated,
+                    PlatformAuthAudit.RESULT_SUCCEEDED, null);
+            return Result.ok(updated);
+        } catch (BizException e) {
+            authAudit.record(operatorId, PlatformAuthAudit.ACTION_CONFIG_UPDATED,
+                    authConfigService.current(), null, PlatformAuthAudit.RESULT_REJECTED, e.getCode());
+            throw e;
+        }
     }
 
     @GetMapping("/idps")
@@ -86,6 +100,13 @@ public class FederationAdminController {
         return Result.ok(registryService.listConnections());
     }
 
+    @PostMapping("/connections/reservations")
+    public Result<FederationConnectionVO> reserveConnection(
+            @RequestBody CreateConnectionRequest request) {
+        requireAdmin("创建 SSO 登录方式");
+        return Result.ok(registryService.reserveConnection(request));
+    }
+
     @PostMapping("/connections")
     public Result<FederationConnectionVO> createConnection(
             @RequestBody(required = false) CreateConnectionRequest request) {
@@ -103,9 +124,18 @@ public class FederationAdminController {
 
     @DeleteMapping("/connections/{id}")
     public Result<Void> deleteConnection(@PathVariable("id") Long id) {
-        requireAdmin("删除 SSO 登录方式");
-        registryService.deleteConnection(id);
-        return Result.ok(null);
+        Long operatorId = requireAdmin("删除 SSO 登录方式");
+        FederationConnectionVO before = registryService.snapshotConnection(id);
+        try {
+            registryService.deleteConnection(id);
+            authAudit.recordConnectionDeleted(operatorId, id, before,
+                    PlatformAuthAudit.RESULT_SUCCEEDED, null);
+            return Result.ok(null);
+        } catch (BizException e) {
+            authAudit.recordConnectionDeleted(operatorId, id, before,
+                    PlatformAuthAudit.RESULT_REJECTED, e.getCode());
+            throw e;
+        }
     }
 
     private Long requireAdmin(String action) {

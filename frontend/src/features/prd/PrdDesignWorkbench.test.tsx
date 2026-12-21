@@ -144,7 +144,7 @@ describe('PrdDesignWorkbench', () => {
     server.use(
       http.post('/api/repos/frontend-projects/discover', () => { discoveries++; return ok([]); }),
       http.post('/api/repos/:id/frontend-projects/probe', () => { discoveries++; return ok({}); }),
-      http.get('/api/repos', () => ok([{ id: 42, name: 'fixture' }])),
+      http.get('/api/repos', () => ok({ list: [{ id: 42, name: 'fixture' }], total: 1, pageNum: 1, pageSize: 100 })),
       http.get('/api/workitems/10/prd', () => ok(design({ targetProfileId: null, targetCommitSha: null }))),
       http.put('/api/workitems/10/prd/target', async ({ request }) => {
         saved = await request.json();

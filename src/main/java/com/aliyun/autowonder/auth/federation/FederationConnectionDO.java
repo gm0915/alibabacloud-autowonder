@@ -12,6 +12,10 @@ import java.util.Date;
 @Getter
 @Setter
 public class FederationConnectionDO {
+    private Long authenticationVersion;
+    private Long testedVersion;
+    private Integer verificationRequired;
+    private Long version;
     private Long id;
     private Long idpId;
     private String name;
@@ -25,6 +29,8 @@ public class FederationConnectionDO {
     private String oidcJwksUrl;
     private String clientId;
     private String clientSecret;
+    /** JSON public protocol settings; never contains credentials. */
+    private String protocolConfig;
     private String scopes;
     /** 稳定 subject 的取值方式：OIDC 支持 "sub"、"tid:oid"（Entra）等 claim 组合；SAML 为属性名，"nameid" 表示 NameID。 */
     private String subjectClaim;

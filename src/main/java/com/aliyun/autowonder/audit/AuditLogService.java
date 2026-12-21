@@ -4,8 +4,10 @@ import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.agent.AgentDO;
 import com.aliyun.autowonder.agent.AgentDao;
+import com.aliyun.autowonder.audit.dto.AuditLogPageVO;
 import com.aliyun.autowonder.audit.dto.AuditLogQuery;
 import com.aliyun.autowonder.audit.dto.AuditLogVO;
+import com.aliyun.autowonder.common.error.KeyedIllegalArgumentException;
 import com.aliyun.autowonder.user.UserAccountStates;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
@@ -18,6 +20,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,20 +65,70 @@ public class AuditLogService {
         auditLogDao.insert(logDO);
     }
 
-    public List<AuditLogVO> search(AuditLogQuery query, long tenantId, int page, int size) {
-        int p = Math.max(page, 1);
+    /**
+     * 列表分页：带 cursor 时走键集分页，否则保留 page/offset 语义以兼容旧客户端。
+     * 无论哪种模式都多取一行判断 hasMore，列表页不再单独执行全量 COUNT。
+     */
+    public AuditLogPageVO searchPage(AuditLogQuery query, long tenantId, int page, int size, String cursor) {
         int sz = Math.min(Math.max(size, 1), 100);
-        int offset = (p - 1) * sz;
+        Cursor decoded = decodeCursor(cursor);
         LocalDateTime startTime = toShanghaiWallClock(query.getStartTime());
         LocalDateTime endTime = toShanghaiWallClock(query.getEndTime());
-        List<AuditLogVO> result = new ArrayList<>();
-        for (AuditLogDO log : auditLogDao.search(tenantId, query.getModule(), query.getAction(),
-                query.getRiskLevel(), query.getActorType(), query.getActorId(),
-                query.getTargetType(), query.getTargetId(),
-                startTime, endTime, query.getKeyword(), offset, sz)) {
+        List<AuditLogDO> fetched;
+        if (decoded != null) {
+            fetched = auditLogDao.searchByCursor(tenantId, query.getModule(), query.getAction(),
+                    query.getRiskLevel(), query.getActorType(), query.getActorId(),
+                    query.getTargetType(), query.getTargetId(),
+                    startTime, endTime, query.getKeyword(),
+                    decoded.createdAt(), decoded.id(), sz + 1);
+        } else {
+            int offset = (Math.max(page, 1) - 1) * sz;
+            fetched = auditLogDao.search(tenantId, query.getModule(), query.getAction(),
+                    query.getRiskLevel(), query.getActorType(), query.getActorId(),
+                    query.getTargetType(), query.getTargetId(),
+                    startTime, endTime, query.getKeyword(), offset, sz + 1);
+        }
+        boolean hasMore = fetched.size() > sz;
+        List<AuditLogDO> pageRows = hasMore ? fetched.subList(0, sz) : fetched;
+        List<AuditLogVO> result = new ArrayList<>(pageRows.size());
+        for (AuditLogDO log : pageRows) {
             result.add(toVO(log));
         }
-        return result;
+        AuditLogPageVO pageVO = new AuditLogPageVO();
+        pageVO.setList(result);
+        pageVO.setHasMore(hasMore);
+        pageVO.setNextCursor(hasMore && !pageRows.isEmpty() ? nextCursorOf(pageRows.get(pageRows.size() - 1)) : null);
+        return pageVO;
+    }
+
+    private String nextCursorOf(AuditLogDO last) {
+        if (last.getGmtCreate() == null || last.getId() == null) {
+            return null;
+        }
+        return last.getGmtCreate().getTime() + ":" + last.getId();
+    }
+
+    static Cursor decodeCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return null;
+        }
+        try {
+            String[] parts = cursor.split(":", -1);
+            if (parts.length != 2) {
+                throw new IllegalArgumentException("cursor must contain time and id");
+            }
+            long millis = Long.parseLong(parts[0]);
+            long id = Long.parseLong(parts[1]);
+            if (millis < 0 || id <= 0) {
+                throw new IllegalArgumentException("cursor out of range");
+            }
+            return new Cursor(new Date(millis), id);
+        } catch (RuntimeException e) {
+            throw new KeyedIllegalArgumentException("audit.log.cursor_invalid", null, "invalid audit log cursor");
+        }
+    }
+
+    record Cursor(Date createdAt, long id) {
     }
 
     public int count(AuditLogQuery query, long tenantId) {

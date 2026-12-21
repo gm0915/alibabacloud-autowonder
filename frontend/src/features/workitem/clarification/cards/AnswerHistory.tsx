@@ -27,7 +27,7 @@ export function AnswerHistory({ entries, onContinue, canContinue = false }: {
       </div>}
       {expired && onContinue && <div className="aw-cl-qa-foot">
         <Button size="small" disabled={!canContinue} onClick={() => onContinue(entry)}>{t('clarification.history.continue')}</Button>
-        {!canContinue && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{t('clarification.history.continueUnavailable')}</Typography.Text>}
+        {!canContinue && <Typography.Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('clarification.history.continueUnavailable')}</Typography.Text>}
       </div>}
     </ElicitationCard>
   </div>; });

@@ -1,0 +1,88 @@
+html[data-ui-layout='mobile'] .ant-select {
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-ui-layout='mobile'] .ant-select:not(.ant-select-customize-input) .ant-select-selector {
+  border-radius: 11px;
+}
+html[data-ui-layout='mobile'] .ant-select .ant-select-arrow {
+  inset-inline-end: 12px;
+  width: 17px;
+  height: 17px;
+  margin-top: -8.5px;
+  color: var(--aw-text-3);
+}
+html[data-ui-layout='mobile'] .ant-select-open .ant-select-arrow {
+  color: var(--aw-accent-text);
+  transform: rotate(180deg);
+}
+html[data-ui-layout='mobile'] .ant-select-single.ant-select-show-arrow .ant-select-selection-wrap {
+  padding-inline-end: 22px;
+}
+html[data-ui-layout='mobile'] .ant-select-dropdown.aw-choice-sheet {
+  position: fixed !important;
+  inset: auto 0 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 540px;
+  margin: auto;
+  padding: 6px 14px max(14px, env(safe-area-inset-bottom));
+  border-radius: 22px 22px 0 0;
+  overflow: visible;
+  background: var(--aw-panel);
+  box-shadow: 0 0 0 150vmax rgb(18 17 32 / 38%);
+  transform: none !important;
+  animation: none !important;
+}
+.aw-choice-mask {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  touch-action: none;
+}
+.aw-choice-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-start: 12px;
+  gap: 8px;
+  color: var(--aw-text);
+  border-bottom: 1px solid var(--aw-border);
+  padding-bottom: 5px;
+  margin-bottom: 8px;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.aw-choice-heading button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  color: var(--aw-text-2);
+  height: 44px;
+  width: 44px;
+}
+html[data-ui-layout='mobile'] .aw-choice-sheet .ant-select-item-option {
+  min-height: 48px;
+  align-items: center;
+  border-radius: 11px;
+  font-size: var(--aw-fs-body);
+}
+html[data-ui-layout='mobile']
+  .aw-choice-sheet
+  .ant-select-item-option-selected:not(.ant-select-item-option-disabled) {
+  background: var(--aw-primary-weak);
+  color: var(--aw-accent-text);
+  font-weight: 600;
+}
+.aw-choice-sheet .ant-select-item-option-selected:not(:has(.ant-select-item-option-state:not(:empty)))::after {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 13px;
+  margin-inline: 12px 5px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}

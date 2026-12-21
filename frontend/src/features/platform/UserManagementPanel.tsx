@@ -1,6 +1,8 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Button, Input, Modal, Select, Space, Tag, Typography, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Input, Modal, Segmented, Space, Tag, Typography, message } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import type { ColumnsType } from 'antd/es/table';
@@ -28,6 +30,9 @@ import {
 } from './userAdminApi';
 import { UserDetailDrawer, type UserDetailInitialAction } from './UserDetailDrawer';
 import { WorkspaceCreationPermissionSwitch } from './WorkspaceCreationPermissionSwitch';
+import { IdpSyncedUsersPanel } from './IdpSyncedUsersPanel';
+import { RegisteredUsersPanel } from './RegisteredUsersPanel';
+import { userDisplayEmail, userDisplayUsername } from './userIdentityDisplay';
 
 const { Text } = Typography;
 
@@ -41,9 +46,44 @@ const statusKeys = {
   DEACTIVATED: { labelKey: 'statusDeactivated', color: 'orange' },
 } as const;
 
+type UserManagementView = 'all' | 'idp' | 'registered';
+
+/**
+ * 平台用户管理的视图切换容器：三个视图各自持有筛选、分页与查询键，
+ * 切换时卸载旧视图，避免把上一个视图的筛选条件或缓存行带进来。
+ */
 export function UserManagementPanel() {
   const { t } = useTranslation('userManagement');
+  const [view, setView] = useState<UserManagementView>('all');
+
+  const renderView = () => {
+    if (view === 'idp') return <IdpSyncedUsersPanel />;
+    if (view === 'registered') return <RegisteredUsersPanel />;
+    return <AllUsersView />;
+  };
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 }}>
+      <Segmented<UserManagementView>
+        className="aw-platform-user-views"
+        aria-label={t('viewTabs')}
+        value={view}
+        onChange={(value) => setView(value)}
+        options={[
+          { value: 'all', label: t('viewAll') },
+          { value: 'idp', label: t('viewIdpSynced') },
+          { value: 'registered', label: t('viewRegistered') },
+        ]}
+      />
+      {renderView()}
+    </div>
+  );
+}
+
+function AllUsersView() {
+  const { t } = useTranslation('userManagement');
   const { locale } = useLocale();
+  const { isMobile } = useDisplayMode();
   const filterWidths = locale === 'zh-CN'
     ? { status: 104, permission: 104, type: 132 }
     : { status: 146, permission: 146, type: 144 };
@@ -142,34 +182,42 @@ export function UserManagementPanel() {
       title: t('colUsername'),
       dataIndex: 'username',
       width: 140,
-      render: (value: string) => <EllipsisText tooltip={value || undefined}>{value || EMPTY_TEXT}</EllipsisText>,
+      render: (_, record) => {
+        const username = userDisplayUsername(record);
+        return <EllipsisText tooltip={username || undefined}>{username || EMPTY_TEXT}</EllipsisText>;
+      },
     },
     {
       title: t('colNickname'),
-      dataIndex: 'nickname',
+      dataIndex: 'nickname', className: 'aw-mobile-meta',
       width: 120,
       render: (value: string | null) => <EllipsisText tooltip={value ?? undefined}>{value || EMPTY_TEXT}</EllipsisText>,
     },
     {
       title: t('colEmail'),
-      dataIndex: 'email',
+      dataIndex: 'email', hidden: isMobile,
       width: 180,
-      render: (value: string | null) => <EllipsisText tooltip={value ?? undefined}>{value || EMPTY_TEXT}</EllipsisText>,
+      render: (_, record) => {
+        const email = userDisplayEmail(record);
+        return <EllipsisText tooltip={email ?? undefined}>{email || EMPTY_TEXT}</EllipsisText>;
+      },
     },
     {
       title: t('colPhone'),
-      dataIndex: 'phone',
+      dataIndex: 'phone', hidden: isMobile,
       width: 130,
       render: (value: string | null) => <EllipsisText tooltip={value ?? undefined}>{value || EMPTY_TEXT}</EllipsisText>,
     },
     {
       title: t('colStatus'),
+      align: 'center',
       key: 'status',
       width: 110,
       render: (_, record) => renderStatus(record.status),
     },
     {
       title: t('colCanCreate'),
+      align: 'center',
       key: 'canCreate',
       width: 200,
       render: (_, record) => (
@@ -182,6 +230,7 @@ export function UserManagementPanel() {
     },
     {
       title: t('colType'),
+      align: 'center',
       key: 'type',
       width: 120,
       render: (_, record) => (
@@ -190,18 +239,21 @@ export function UserManagementPanel() {
     },
     {
       title: t('colCreatedAt'),
-      dataIndex: 'createdAt',
+      align: 'center',
+      dataIndex: 'createdAt', hidden: isMobile,
       width: 160,
       render: (value: string | null) => renderDateTime(value),
     },
     {
       title: t('colLastLoginAt'),
-      dataIndex: 'lastLoginAt',
+      align: 'center',
+      dataIndex: 'lastLoginAt', hidden: isMobile,
       width: 160,
       render: (value: string | null) => renderDateTime(value),
     },
     {
       title: t('colActions'),
+      align: 'center',
       key: 'actions',
       width: 220,
       fixed: 'right',
@@ -266,10 +318,10 @@ export function UserManagementPanel() {
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 }}>
-      <NoticeTip kind="info" title={t('totalAll', { total: data?.totalAll ?? 0 })} />
-
-      <Space wrap>
+      <Space wrap className="aw-platform-filter-row">
         <Input.Search
+          className="aw-list-search"
+          enterKeyHint="search"
           aria-label={t('search')}
           placeholder={t('searchPlaceholder')}
           style={{ width: 320 }}
@@ -343,6 +395,7 @@ export function UserManagementPanel() {
       <Table<UserAdminUser>
         rowKey="id"
         columns={columns}
+        mobileOpen={record => openDrawer(record.id)}
         dataSource={rows}
         loading={listQuery.isLoading}
         scroll={{ x: 1540 }}
@@ -370,7 +423,7 @@ export function UserManagementPanel() {
 
       <Modal
         open={reviewTarget !== null}
-        title={reviewTarget ? t('reviewTitle', { username: reviewTarget.username }) : t('review')}
+        title={reviewTarget ? t('reviewTitle', { username: userDisplayUsername(reviewTarget) }) : t('review')}
         onCancel={() => setReviewTarget(null)}
         footer={[
           <Button key="cancel" onClick={() => setReviewTarget(null)}>{t('cancel')}</Button>,

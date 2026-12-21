@@ -25,6 +25,16 @@ class InboundFrameSchedulerTest {
     }
 
     @Test
+    void queuedFramesAreDiscardedAfterDeletionEvenIfSocketIsStillOpen() {
+        var registry=new SessionRegistry();var tasks=new ArrayDeque<Runnable>();
+        var scheduler=new InboundFrameScheduler(registry,tasks::add,tasks::add,tasks::add,8);
+        var executor=session(100,1,"old");var live=new AtomicBoolean(true);executor.setCurrentBinding(live::get);registry.register(executor);
+        scheduler.dispatch(executor,55,"TASK_ACK",()->fail("deleted frame executed"));
+        scheduler.heartbeat(executor,()->fail("deleted heartbeat executed"));
+        live.set(false);
+        while(!tasks.isEmpty())tasks.remove().run();
+    }
+    @Test
     void boundsQueuedFramesAndRecoversCapacityWithoutRunningRejectedWorkOnTheReader() throws Exception {
         var registry = mock(SessionRegistry.class);
         when(registry.isCurrent(any())).thenReturn(true);
@@ -124,7 +134,7 @@ class InboundFrameSchedulerTest {
             scheduler.heartbeat(session, () -> values.add(value));
         }
         while (!tasks.isEmpty()) tasks.remove().run();
-        assertEquals(List.of(0, 99), values);
+        assertEquals(List.of(99), values);
     }
 
     @Test
@@ -144,14 +154,95 @@ class InboundFrameSchedulerTest {
         assertEquals(1, frames.size());
         assertEquals(1, heartbeats.size());
         assertTrue(completed.isEmpty());
-        scheduler.heartbeat(excess, () -> fail("heartbeat lane must remain bounded"));
-        verify(excess.getSession()).close(argThat(reason -> reason.getCloseCode().getCode() == 1013));
+        scheduler.heartbeat(excess, () -> fail("superseded snapshot"));
+        scheduler.heartbeat(excess, () -> completed.add("deferred"));
+        verify(excess.getSession(), never()).close(any(CloseReason.class));
+        assertEquals(1, heartbeats.size());
         frames.remove().run();
         scheduler.dispatch(noisy, 56, "TASK_ACK", () -> completed.add("ack"));
         frames.remove().run();
         heartbeats.remove().run();
+        scheduler.retryHeartbeats();
+        heartbeats.remove().run();
         scheduler.heartbeat(healthy, () -> completed.add("next-heartbeat"));
         heartbeats.remove().run();
-        assertEquals(List.of("progress", "ack", "heartbeat", "next-heartbeat"), completed);
+        assertEquals(List.of("progress", "ack", "heartbeat", "deferred", "next-heartbeat"), completed);
+    }
+
+    @Test
+    void rejectedHeartbeatResumesOnRecoveryWithoutClosingSocketOrExecutingOnReader() throws Exception {
+        var registry = mock(SessionRegistry.class);
+        when(registry.isCurrent(any())).thenReturn(true);
+        var rejecting = new AtomicBoolean(true);
+        var tasks = new ArrayDeque<Runnable>();
+        Executor pool = task -> {
+            if (rejecting.get()) throw new RejectedExecutionException("full");
+            tasks.add(task);
+        };
+        var scheduler = new InboundFrameScheduler(registry, pool, pool, pool, 2);
+        var session = session(100, 1, "current");
+        var completed = new ArrayList<Integer>();
+        scheduler.heartbeat(session, () -> completed.add(1));
+        scheduler.heartbeat(session, () -> completed.add(2));
+        verify(session.getSession(), never()).close(any(CloseReason.class));
+        rejecting.set(false);
+        scheduler.retryHeartbeats();
+        assertTrue(completed.isEmpty());
+        tasks.remove().run();
+        scheduler.retryHeartbeats();
+        assertEquals(List.of(2), completed);
+        assertTrue(tasks.isEmpty());
+    }
+
+    @Test
+    void deferredHeartbeatsAreBoundedAndNeverRunForReplacedSocket() {
+        var registry = new SessionRegistry();
+        var tasks = new ArrayDeque<Runnable>();
+        var scheduler = new InboundFrameScheduler(registry, tasks::add, tasks::add, tasks::add, 1);
+        for (int i = 1; i <= 6; i++) {
+            var session = session(100, i, "socket-" + i);
+            registry.register(session);
+            scheduler.heartbeat(session, () -> {});
+        }
+        assertEquals(1, tasks.size());
+        tasks.remove().run();
+        scheduler.retryHeartbeats();
+        assertEquals(1, tasks.size());
+        tasks.remove().run();
+        scheduler.retryHeartbeats();
+        assertTrue(tasks.isEmpty());
+
+        var current = session(100, 7, "original");
+        var replaced = session(100, 8, "replace");
+        registry.register(current);
+        registry.register(replaced);
+        scheduler.heartbeat(current, () -> {});
+        scheduler.heartbeat(replaced, () -> fail("stale heartbeat"));
+        registry.register(session(100, 8, "replacement"));
+        tasks.remove().run();
+        scheduler.retryHeartbeats();
+        while (!tasks.isEmpty()) tasks.remove().run();
+    }
+
+    @Test
+    void queuedHeartbeatCannotStarveLeaseRenewalWhenEveryWorkerWaitExceedsOnePeriod() {
+        var registry = new SessionRegistry();
+        var tasks = new ArrayDeque<Runnable>();
+        var scheduler = new InboundFrameScheduler(registry, tasks::add, tasks::add, tasks::add, 1);
+        var es = session(100, 13541, "busy");
+        registry.register(es);
+        var renewed = new ArrayList<Long>();
+        for (int cycle = 0; cycle < 5; cycle++) {
+            for (int interval = 0; interval < 3; interval++) {
+                long revision = es.receivedHeartbeat();
+                scheduler.heartbeat(es, () -> {
+                    if (es.isLatestHeartbeat(revision)) renewed.add(revision);
+                });
+            }
+            tasks.remove().run();
+            scheduler.retryHeartbeats();
+        }
+        assertEquals(List.of(3L, 6L, 9L, 12L, 15L), renewed);
+        assertTrue(tasks.isEmpty());
     }
 }

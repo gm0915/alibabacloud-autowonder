@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { WorkflowEdge, WorkflowNode } from './api';
 import {
   layoutWorkflow, routeWorkflowEdges, CARD_WIDTH, CARD_HEIGHT,
-  type WorkflowPosition, type WorkflowRoute,
+  type WorkflowCardSize, type WorkflowPosition, type WorkflowRoute,
 } from './workflowLayout';
+
+const DEFAULT_SIZE: WorkflowCardSize = { width: CARD_WIDTH, height: CARD_HEIGHT };
+/** Same size WorkflowGraphCanvas renders at the xlarge font level. */
+const XLARGE_SIZE: WorkflowCardSize = { width: CARD_WIDTH + 8, height: CARD_HEIGHT + 8 };
 
 const node = (id: string): WorkflowNode => ({ id, label: id, kind: 'MEMBER', agentId: id, responsibility: id });
 const edge = (id: string, source: string, target: string, kind: WorkflowEdge['kind'] = 'HANDOFF'): WorkflowEdge => ({
@@ -14,12 +18,12 @@ const EPSILON = 1e-7;
 const intervalOverlap = (a: number, b: number, c: number, d: number) =>
   Math.min(Math.max(a, b), Math.max(c, d)) - Math.max(Math.min(a, b), Math.min(c, d));
 
-function portPoint(position: WorkflowPosition, side: string, offset = 0): Point {
+function portPoint(position: WorkflowPosition, side: string, offset = 0, size: WorkflowCardSize = DEFAULT_SIZE): Point {
   switch (side) {
-    case 'top': return [position.x + offset, position.y - CARD_HEIGHT / 2];
-    case 'bottom': return [position.x + offset, position.y + CARD_HEIGHT / 2];
-    case 'left': return [position.x - CARD_WIDTH / 2, position.y + offset];
-    case 'right': return [position.x + CARD_WIDTH / 2, position.y + offset];
+    case 'top': return [position.x + offset, position.y - size.height / 2];
+    case 'bottom': return [position.x + offset, position.y + size.height / 2];
+    case 'left': return [position.x - size.width / 2, position.y + offset];
+    case 'right': return [position.x + size.width / 2, position.y + offset];
     default: throw new Error(`Unexpected port: ${side}`);
   }
 }
@@ -29,13 +33,14 @@ function assertClearRoutes(
   edges: WorkflowEdge[],
   positions: Record<string, WorkflowPosition>,
   routes: Record<string, WorkflowRoute>,
+  size: WorkflowCardSize = DEFAULT_SIZE,
 ) {
   const segments: { edgeId: string; from: Point; to: Point }[] = [];
   const attachments = new Map<string, { half: number; offsets: number[] }>();
   const attach = (id: string, side: string, offset = 0) => {
     const key = `${id}:${side}`;
     const ports: { half: number; offsets: number[] } = attachments.get(key) ?? {
-      half: (side === 'top' || side === 'bottom' ? CARD_WIDTH : CARD_HEIGHT) / 2 - 12,
+      half: (side === 'top' || side === 'bottom' ? size.width : size.height) / 2 - 12,
       offsets: [],
     };
     ports.offsets.push(offset);
@@ -47,9 +52,9 @@ function assertClearRoutes(
     attach(e.source, route.sourcePort, route.sourceOffset);
     attach(e.target, route.targetPort, route.targetOffset);
     const points = [
-      portPoint(positions[e.source], route.sourcePort, route.sourceOffset),
+      portPoint(positions[e.source], route.sourcePort, route.sourceOffset, size),
       ...route.controlPoints,
-      portPoint(positions[e.target], route.targetPort, route.targetOffset),
+      portPoint(positions[e.target], route.targetPort, route.targetOffset, size),
     ];
     for (const point of points) {
       expect(point.every(Number.isFinite), e.id).toBe(true);
@@ -65,12 +70,12 @@ function assertClearRoutes(
       segments.push({ edgeId: e.id, from, to });
       for (const [id, position] of Object.entries(positions)) {
         const intersects = horizontal
-          ? from[1] > position.y - CARD_HEIGHT / 2 + EPSILON
-            && from[1] < position.y + CARD_HEIGHT / 2 - EPSILON
-            && intervalOverlap(from[0], to[0], position.x - CARD_WIDTH / 2, position.x + CARD_WIDTH / 2) > EPSILON
-          : from[0] > position.x - CARD_WIDTH / 2 + EPSILON
-            && from[0] < position.x + CARD_WIDTH / 2 - EPSILON
-            && intervalOverlap(from[1], to[1], position.y - CARD_HEIGHT / 2, position.y + CARD_HEIGHT / 2) > EPSILON;
+          ? from[1] > position.y - size.height / 2 + EPSILON
+            && from[1] < position.y + size.height / 2 - EPSILON
+            && intervalOverlap(from[0], to[0], position.x - size.width / 2, position.x + size.width / 2) > EPSILON
+          : from[0] > position.x - size.width / 2 + EPSILON
+            && from[0] < position.x + size.width / 2 - EPSILON
+            && intervalOverlap(from[1], to[1], position.y - size.height / 2, position.y + size.height / 2) > EPSILON;
         expect(intersects, `${e.id} crosses card ${id}`).toBe(false);
       }
     }
@@ -274,5 +279,39 @@ describe('workflow presentation layout', () => {
     expect(positions).toEqual(layoutWorkflow([...nodes].reverse(), [...edges].reverse()));
     expect(routes).toEqual(routeWorkflowEdges([...edges].reverse(), positions));
     assertClearRoutes(edges, positions, routes);
+  });
+});
+
+describe('workflow layout at the xlarge card size', () => {
+  it('advances columns and rows by the rendered card size, not the standard constants', () => {
+    const nodes = Array.from({ length: 6 }, (_, i) => node(String(i)));
+    const edges = nodes.slice(1).map((n, i) => edge('chain-' + i, nodes[i].id, n.id));
+    const standard = layoutWorkflow(nodes, edges);
+    const xlarge = layoutWorkflow(nodes, edges, XLARGE_SIZE);
+    expect(xlarge['1'].x - xlarge['0'].x - XLARGE_SIZE.width).toBe(144);
+    expect(xlarge['1'].x - xlarge['0'].x).toBe(standard['1'].x - standard['0'].x + 8);
+    expect(xlarge['4'].y - xlarge['0'].y - XLARGE_SIZE.height)
+      .toBe(standard['4'].y - standard['0'].y - CARD_HEIGHT);
+  });
+
+  it('keeps ports, lanes and card clearance inside the enlarged card geometry', () => {
+    const nodes = ['a', 'b', 'c', 'd'].map(node);
+    const edges = [
+      edge('ab', 'a', 'b'), edge('bc', 'b', 'c'), edge('cd', 'c', 'd'),
+      edge('back', 'd', 'a', 'REWORK'), edge('ab2', 'a', 'b', 'ESCALATION'),
+    ];
+    const positions = layoutWorkflow(nodes, edges, XLARGE_SIZE);
+    const routes = routeWorkflowEdges(edges, positions, XLARGE_SIZE);
+    // Port inset still applies inside the wider card: offsets must reach the new half width.
+    const half = XLARGE_SIZE.width / 2 - 12;
+    expect(half > CARD_WIDTH / 2 - 12).toBe(true);
+    for (const route of Object.values(routes)) {
+      expect(Math.abs(route.sourceOffset!)).toBeLessThanOrEqual(half + EPSILON);
+      expect(Math.abs(route.targetOffset!)).toBeLessThanOrEqual(half + EPSILON);
+    }
+    const abOffsets = [routes.ab.sourceOffset!, routes.ab2.sourceOffset!].sort((a, b) => a - b);
+    expect(abOffsets[0]!).toBeCloseTo(-half);
+    expect(abOffsets[1]!).toBeCloseTo(half);
+    assertClearRoutes(edges, positions, routes, XLARGE_SIZE);
   });
 });

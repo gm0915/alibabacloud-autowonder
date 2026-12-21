@@ -180,6 +180,7 @@ public class FeishuBindingService {
         row.setModifierId(userId);
         if (dao.updateShared(row) != 1) throw conflict();
         row.setVersion(row.getVersion() + 1);
+        row.setNeedsRebind(0);
         return row;
     }
 

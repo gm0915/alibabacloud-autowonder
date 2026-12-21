@@ -273,33 +273,53 @@ public class WorkspaceService {
     }
 
     public SwitchWorkspaceResponse switchWorkspace(long workspaceId, long userId) {
-        // The same usability predicate AuthFilter applies on every request: a deleted or
-        // disabled workspace must be rejected before a token is issued, not on the first
-        // request that token carries.
-        if (workspaceDao.countUsable(workspaceId) == 0) {
-            throw new BizException(ErrorCode.ORG_DELETED_OR_DISABLED);
-        }
-        WorkspaceMemberDO member = workspaceMemberDao.findByWorkspaceAndUser(workspaceId, userId);
-        WorkspaceAccessLevel accessLevel;
-        if (isActiveMember(member)) {
-            accessLevel = exactAccessLevel(member.getAccessLevel());
-        } else if (systemAdminService.isSystemAdmin(userId)) {
-            // A platform admin may enter any workspace without being a member. ADMIN is the
-            // highest level, so every @RequireWorkspaceAccess guard treats the session as a
-            // workspace admin; the flag is re-read from the database on every request by
-            // AuthFilter, so a revoked admin cannot keep using an access token issued here.
-            accessLevel = WorkspaceAccessLevel.ADMIN;
-        } else {
-            throw new BizException(ErrorCode.WORKSPACE_NOT_MEMBER);
-        }
+        WorkspaceAccessLevel accessLevel = requireUsableWorkspaceAccess(workspaceId, userId);
 
         AutoWonderContext context = AutoWonderContext.get();
         context.setCurrentWorkspaceId(workspaceId);
         context.setWorkspaceAccessLevel(accessLevel);
 
-        String accessToken = jwtService.signAccess(
-                new TokenPayload(userId, workspaceId, UUID.randomUUID().toString()));
+        // Re-signing must keep the session revocation identity (sid, session_iat_ms): dropping them
+        // would let IdP logout and directory-revocation watermarks miss the new token.
+        TokenPayload payload = new TokenPayload(userId, workspaceId, UUID.randomUUID().toString(),
+                context.getAuthMethod());
+        payload.setSessionId(context.getSessionId());
+        payload.setSessionIssuedAt(context.getSessionIssuedAt());
+        String accessToken = jwtService.signAccess(payload);
         return new SwitchWorkspaceResponse(accessToken, accessLevel);
+    }
+
+    /**
+     * Detail read for callers that need the workspace row without issuing a JWT (MCP). The
+     * usability predicate and live access rules are the same ones {@link #switchWorkspace}
+     * applies; permission follows the caller's current membership, or platform admin.
+     */
+    public WorkspaceVO describeWorkspace(long workspaceId, long userId) {
+        WorkspaceAccessLevel accessLevel = requireUsableWorkspaceAccess(workspaceId, userId);
+        WorkspaceVO result = getCurrent(workspaceId);
+        result.setAccessLevel(accessLevel);
+        return result;
+    }
+
+    private WorkspaceAccessLevel requireUsableWorkspaceAccess(long workspaceId, long userId) {
+        // The same usability predicate AuthFilter applies on every request: a deleted or
+        // disabled workspace must be rejected before a token is issued (or its detail read),
+        // not on the first request that token carries.
+        if (workspaceDao.countUsable(workspaceId) == 0) {
+            throw new BizException(ErrorCode.ORG_DELETED_OR_DISABLED);
+        }
+        WorkspaceMemberDO member = workspaceMemberDao.findByWorkspaceAndUser(workspaceId, userId);
+        if (isActiveMember(member)) {
+            return exactAccessLevel(member.getAccessLevel());
+        }
+        if (systemAdminService.isSystemAdmin(userId)) {
+            // A platform admin may enter any workspace without being a member. ADMIN is the
+            // highest level, so every @RequireWorkspaceAccess guard treats the session as a
+            // workspace admin; the flag is re-read from the database on every request by
+            // AuthFilter, so a revoked admin cannot keep using an access token issued here.
+            return WorkspaceAccessLevel.ADMIN;
+        }
+        throw new BizException(ErrorCode.WORKSPACE_NOT_MEMBER);
     }
 
     public List<MemberVO> listMembers(long workspaceId) {

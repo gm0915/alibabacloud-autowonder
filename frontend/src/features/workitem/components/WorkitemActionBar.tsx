@@ -2,12 +2,14 @@ import { useTranslation } from 'react-i18next';
 import { Button, Dropdown, Spin, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { MobileWorkitemHeader, type MobileHeaderOptions } from './MobileWorkitemHeader';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
 import { STATUS_CATEGORY_TAG_COLOR, getPriorityMeta, workTypeMap } from '../constants';
 import type { DeliveryControlAction } from './RecoveryControls';
 
-interface WorkitemActionBarProps {
+export interface WorkitemActionBarProps {
+  mobile?: MobileHeaderOptions;
   deliveryControl?: DeliveryControlAction | null;
   workType: string;
   statusName: string | null;
@@ -30,7 +32,12 @@ interface WorkitemActionBarProps {
   deleteDisabledReason?: string | null;
 }
 
-export function WorkitemActionBar({
+export function WorkitemActionBar(props: WorkitemActionBarProps) {
+  if (props.mobile) return <MobileWorkitemHeader {...props} mobile={props.mobile}/>;
+  return <DesktopWorkitemActionBar {...props}/>;
+}
+
+function DesktopWorkitemActionBar({
   deliveryControl, workType, statusName, statusLabelKey, statusCategory, priority, hasSdlc, watched,
   onStartDelivery, onAssignHuman, onTransition, onAddComment, onSyncExternal,
   onDelete, onToggleWatch, watchLoading, syncExternalLoading,
@@ -58,6 +65,31 @@ export function WorkitemActionBar({
     { key: 'delete', label: menuLabel(t('actions.delete'), deleteLoading, deleteDisabled ? deleteDisabledReason : null),
       danger: true, disabled: deleteDisabled || deleteLoading, icon: <AwStrokeIcon name="trash" />, onClick: onDelete },
   ];
+  const watch = (
+    <Button
+      data-testid="workitem-watch-toggle"
+      className="aw-op-ghost"
+      type={watched ? 'primary' : 'default'}
+      ghost={watched}
+      icon={<AwStrokeIcon name="star" />}
+      aria-label={watched ? t('actions.unwatchAria') : t('actions.watchAria')}
+      aria-pressed={!!watched}
+      onClick={onToggleWatch}
+      loading={watchLoading}
+    >{watched ? t('actions.watched') : t('actions.watch')}</Button>
+  );
+  const more = (
+    <Dropdown menu={{ items }} trigger={['click']}>
+      <Button className="aw-op-more" type="default" aria-label={t('actions.more')} icon={<AwStrokeIcon name="more" />} />
+    </Dropdown>
+  );
+  const tags = (
+    <div className="aw-workitem-action-tags" data-testid="workitem-action-tags">
+      <StatusTag label={workTypeMap[workType]?.label ?? workType} colorKey="gray" />
+      <StatusTag label={statusName ? systemLabel(statusLabelKey, statusName) : t('status.unknown')} colorKey={STATUS_CATEGORY_TAG_COLOR[statusCategory ?? ''] ?? 'gray'} dot />
+      <StatusTag label={priorityMeta.label} colorKey="outline" />
+    </div>
+  );
   return (
     <div data-testid="workitem-action-bar" className="aw-workitem-actions">
       <div className="aw-workitem-primary-actions">
@@ -65,27 +97,11 @@ export function WorkitemActionBar({
           {hasSdlc ? t('detail.deliverAgain') : t('detail.startDelivery')}
         </Button>
         <Button className="aw-op-solid" icon={<AwStrokeIcon name="branch" />} onClick={onTransition}>{t('detail.transitionTitle')}</Button>
-        <Button
-          data-testid="workitem-watch-toggle"
-          className="aw-op-ghost"
-          type={watched ? 'primary' : 'default'}
-          ghost={watched}
-          icon={<AwStrokeIcon name="star" />}
-          aria-label={watched ? t('actions.unwatchAria') : t('actions.watchAria')}
-          aria-pressed={!!watched}
-          onClick={onToggleWatch}
-          loading={watchLoading}
-        >{watched ? t('actions.watched') : t('actions.watch')}</Button>
+        {watch}
         <Button className="aw-op-ghost" icon={<AwStrokeIcon name="msg" />} onClick={onAddComment}>{t('comment.add')}</Button>
-        <Dropdown menu={{ items }} trigger={['click']}>
-          <Button className="aw-op-more" aria-label={t('actions.more')} icon={<AwStrokeIcon name="more" />} />
-        </Dropdown>
+        {more}
       </div>
-      <div className="aw-workitem-action-tags" data-testid="workitem-action-tags">
-        <StatusTag label={workTypeMap[workType]?.label ?? workType} colorKey="gray" />
-        <StatusTag label={statusName ? systemLabel(statusLabelKey, statusName) : t('status.unknown')} colorKey={STATUS_CATEGORY_TAG_COLOR[statusCategory ?? ''] ?? 'gray'} dot />
-        <StatusTag label={priorityMeta.label} colorKey="outline" />
-      </div>
+      {tags}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { apiClient } from '@/shared/api/client';
 
-export type FederationProtocol = 'SAML2' | 'OIDC';
+export type FederationProtocol = 'SAML2' | 'OIDC' | 'DINGTALK' | 'FEISHU' | 'WECOM' | 'OAUTH2' | 'CAS' | 'LDAP' | 'AD';
 
 /** 平台管理员视角的 IdP 实例；enabled 为 1/0，与后端字段一致。 */
 export interface FederationIdp {
@@ -13,6 +13,10 @@ export interface FederationIdp {
 /** 平台管理员视角的协议连接；密钥只以掩码与 configured 标志出现。 */
 export interface FederationConnection {
   id: number;
+  version?: number;
+  authenticationVersion?:number;
+  testedVersion?:number|null;
+  verificationRequired?:number;
   idpId: number;
   idpName: string | null;
   name: string;
@@ -21,6 +25,7 @@ export interface FederationConnection {
   issuer: string | null;
   samlSsoUrl: string | null;
   samlCert: string | null;
+  protocolConfig?: Record<string, string>;
   oidcAuthorizeUrl: string | null;
   oidcTokenUrl: string | null;
   oidcJwksUrl: string | null;
@@ -47,11 +52,13 @@ export interface FederationConnection {
 
 /** 平台认证配置：注册开关与全平台唯一默认连接。 */
 export interface PlatformAuthConfig {
+  version?: number;
   registrationEnabled: boolean;
   defaultProviderId: number | null;
 }
 
 export interface UpdatePlatformAuthConfigParams {
+  expectedVersion?: number;
   registrationEnabled?: boolean;
   defaultProviderId?: number;
   clearDefaultProvider?: boolean;
@@ -79,6 +86,37 @@ export interface FederationOverview {
   connections: FederationOverviewConnection[];
 }
 
+/** 平台管理「已配置连接」中的目录来源；凭据只给配置状态与末位提示。 */
+export interface DirectorySource {
+  id: number;
+  name: string;
+  /** DINGTALK/FEISHU/WECOM/SCIM/LDAP/AD。 */
+  sourceType: string;
+  /** 混合用途时关联的登录连接；独立目录源为 null。 */
+  connectionId: number | null;
+  connectionName: string | null;
+  /** DIRECTORY（仅同步）或 MIXED（登录并同步）。 */
+  purpose: string;
+  tenantScope: string | null;
+  credentialConfigured: boolean;
+  credentialHint: string | null;
+  enabled: number;
+  lastSuccessfulSyncAt: string | null;
+  gmtModified: string | null;
+}
+
+export interface DirectorySourceList {
+  items: DirectorySource[];
+}
+
+/** 省略的字段保持原值；clearConnection 与 connectionId 互斥。 */
+export interface UpdateDirectorySourceParams {
+  name?: string;
+  enabled?: number;
+  connectionId?: number;
+  clearConnection?: boolean;
+}
+
 export interface CreateIdpParams {
   name: string;
   description?: string | null;
@@ -98,6 +136,8 @@ export interface CreateConnectionParams {
   issuer: string;
   samlSsoUrl?: string | null;
   samlCert?: string | null;
+  protocolConfig?: Record<string, string>;
+  clearClientSecret?: boolean;
   oidcAuthorizeUrl?: string | null;
   oidcTokenUrl?: string | null;
   oidcJwksUrl?: string | null;
@@ -117,11 +157,14 @@ export interface CreateConnectionParams {
 
 /** idpId 与 protocol 建立后不可修改，更新请求只携带其余字段。 */
 export interface UpdateConnectionParams {
+  expectedVersion?: number;
   name?: string;
   enabled?: number;
   issuer?: string;
   samlSsoUrl?: string | null;
   samlCert?: string | null;
+  protocolConfig?: Record<string, string>;
+  clearClientSecret?: boolean;
   oidcAuthorizeUrl?: string | null;
   oidcTokenUrl?: string | null;
   oidcJwksUrl?: string | null;
@@ -143,6 +186,7 @@ export const FEDERATION_IDPS_QUERY_KEY = ['platform', 'federation', 'idps'] as c
 export const FEDERATION_CONNECTIONS_QUERY_KEY = ['platform', 'federation', 'connections'] as const;
 export const FEDERATION_OVERVIEW_QUERY_KEY = ['platform', 'federation', 'overview'] as const;
 export const FEDERATION_AUTH_CONFIG_QUERY_KEY = ['platform', 'federation', 'auth-config'] as const;
+export const DIRECTORY_SOURCES_QUERY_KEY = ['platform', 'directory', 'sources'] as const;
 export const PLATFORM_IM_SELECTION_QUERY_KEY = ['platform', 'im-channels', 'selection'] as const;
 
 export interface PlatformImSelection {
@@ -193,6 +237,10 @@ export async function updateFederationIdp(id: number, params: UpdateIdpParams): 
   return resp.data;
 }
 
+export async function deleteFederationIdp(id: number): Promise<void> {
+  await apiClient.delete(`${IDPS_PATH}/${id}`);
+}
+
 export async function fetchFederationConnections(): Promise<FederationConnection[]> {
   const resp = await apiClient.get<FederationConnection[]>(CONNECTIONS_PATH);
   return resp.data;
@@ -211,8 +259,32 @@ export async function updateFederationConnection(
   return resp.data;
 }
 
+export async function deleteFederationConnection(id: number): Promise<void> {
+  await apiClient.delete(`${CONNECTIONS_PATH}/${id}`);
+}
+
 /** 回调地址与后端一致，以部署公网地址为基准，不使用当前访问 origin。 */
 export function federationCallbackUrl(connectionId: number, protocol: string, baseUrl: string): string {
   const suffix = protocol === 'SAML2' ? '/acs' : '/callback';
   return `${baseUrl}/api/auth/sso/${connectionId}${suffix}`;
+}
+
+const DIRECTORY_SOURCES_PATH = '/api/platform/directory/sources';
+
+export async function fetchDirectorySources(): Promise<DirectorySource[]> {
+  const resp = await apiClient.get<DirectorySourceList>(DIRECTORY_SOURCES_PATH);
+  return resp.data.items ?? [];
+}
+
+export async function fetchDirectorySource(id: number): Promise<DirectorySource> {
+  const resp = await apiClient.get<DirectorySource>(`${DIRECTORY_SOURCES_PATH}/${id}`);
+  return resp.data;
+}
+
+export async function updateDirectorySource(
+  id: number,
+  params: UpdateDirectorySourceParams,
+): Promise<DirectorySource> {
+  const resp = await apiClient.put<DirectorySource>(`${DIRECTORY_SOURCES_PATH}/${id}`, params);
+  return resp.data;
 }

@@ -26,6 +26,9 @@ import java.util.Set;
  */
 @Service
 public class WorkspaceOnboardingService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     public static final String STAGE_DRAFT = "DRAFT";
     public static final String STAGE_INITIALIZING = "INITIALIZING";
@@ -78,6 +81,7 @@ public class WorkspaceOnboardingService {
      */
     @Transactional
     public PrepareResult prepare(long workspaceId, long userId, Map<String, Object> args) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         Long onboardingId = longArg(args, "onboardingId");
         Map<String, Object> draft = mapArg(args, "draft");
         if (draft == null) {

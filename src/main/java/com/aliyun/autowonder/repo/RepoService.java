@@ -5,6 +5,7 @@ import com.aliyun.autowonder.agent.AgentRepoRefDO;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.i18n.SystemMessages;
+import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.repo.dto.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,6 +15,11 @@ import java.util.List;
 
 @Service
 public class RepoService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.security.crypto.SecretCrypto secretCrypto;
+
 
     private final RepoDao repoDao;
     private final RepoConclusionDao conclusionDao;
@@ -31,7 +37,9 @@ public class RepoService {
         this.connectionTester = connectionTester;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public RepoVO create(CreateRepoRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getName() == null || req.getName().isBlank()) {
             throw new BizException(ErrorCode.REPO_NAME_REQUIRED);
         }
@@ -45,10 +53,16 @@ public class RepoService {
         repo.setName(name);
         repo.setUrl(req.getUrl().trim());
         repo.setDefaultBranch(req.getDefaultBranch());
+        repo.setDesignBaseBranch(designBase(req.getDesignBaseBranch()));
         repo.setDescription(req.getDescription());
         repo.setScanStatus("UNSCANNED");
         repo.setCreatorId(userId);
         repo.setVersion(0);
+        if (req.getAccessToken() != null) {
+            validateAccessToken(repo.getUrl(), req.getAccessToken());
+            repo.setAccessTokenRef(encryptAccessToken(req.getAccessToken()));
+            repo.setAccessTokenUpdatedAt(new java.util.Date());
+        }
         repoDao.insert(repo);
         return toVO(repo);
     }
@@ -80,9 +94,17 @@ public class RepoService {
         return result;
     }
 
+    public PageResult<RepoVO> page(long tenantId, int page, int size) {
+        int p = Math.max(page, 1);
+        int sz = Math.min(Math.max(size, 1), 100);
+        return new PageResult<>(list(tenantId, p, sz), repoDao.countByTenant(tenantId), p, sz);
+    }
+
+    @Transactional
     public RepoVO update(long id, UpdateRepoRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         RepoDO repo = repoDao.findById(id);
-        if (repo == null) {
+        if (repo == null || repo.getTenantId() == null || repo.getTenantId() != tenantId) {
             throw new BizException(ErrorCode.REPO_NOT_FOUND);
         }
         String name = requiredField(req.isNamePresent(), req.getName(), repo.getName(),
@@ -94,12 +116,102 @@ public class RepoService {
                 req.getDefaultBranch(), repo.getDefaultBranch());
         String description = optionalField(req.isDescriptionPresent(),
                 req.getDescription(), repo.getDescription());
+        String tokenRef = repo.getAccessTokenRef();
+        java.util.Date tokenUpdatedAt = repo.getAccessTokenUpdatedAt();
+        if (req.isAccessTokenPresent()) {
+            if (req.getAccessToken() == null) {
+                tokenRef = null;
+                tokenUpdatedAt = null;
+            } else {
+                validateAccessToken(url, req.getAccessToken());
+                tokenRef = encryptAccessToken(req.getAccessToken());
+                tokenUpdatedAt = new java.util.Date();
+            }
+        } else if (tokenRef != null) {
+            requireHttps(url);
+            if (!sameRepositoryHost(repo.getUrl(), url)) {
+                throw tokenError("host_changed");
+            }
+        }
         int rows = repoDao.update(id, tenantId, name, url, defaultBranch,
                 description, repo.getVersion(), userId);
         if (rows == 0) {
             throw new BizException(ErrorCode.REPO_VERSION_CONFLICT);
         }
-        return get(id);
+        if (req.isAccessTokenPresent() && repoDao.updateAccessToken(id, tenantId, tokenRef, tokenUpdatedAt, repo.getVersion() + 1) == 0) {
+            throw new BizException(ErrorCode.REPO_VERSION_CONFLICT);
+        }
+        if (req.isDesignBaseBranchPresent()) {
+            repoDao.updateDesignBaseBranch(id, tenantId, designBase(req.getDesignBaseBranch()));
+        }
+        return get(id, tenantId);
+    }
+
+    private void validateAccessToken(String url, String token) {
+        if (token.isBlank() || token.length() > 4096 || !token.equals(token.strip()) || token.chars().anyMatch(Character::isISOControl)) {
+            throw tokenError("invalid");
+        }
+        requireHttps(url);
+    }
+
+    private void requireHttps(String url) {
+        try {
+            var parsed = java.net.URI.create(url);
+            if ("https".equalsIgnoreCase(parsed.getScheme()) && parsed.getHost() != null
+                    && parsed.getRawQuery() == null && parsed.getRawFragment() == null
+                    && isAllowedTokenUrlUserInfo(parsed)) {
+                return;
+            }
+        } catch (IllegalArgumentException ignored) { }
+        throw tokenError("https_required");
+    }
+
+    private boolean isAllowedTokenUrlUserInfo(java.net.URI parsed) {
+        String rawUserInfo = parsed.getRawUserInfo();
+        if (rawUserInfo == null) {
+            return true;
+        }
+        if ("github.com".equalsIgnoreCase(parsed.getHost())) {
+            return false;
+        }
+        String userInfo = parsed.getUserInfo();
+        return !rawUserInfo.isEmpty() && rawUserInfo.indexOf(':') < 0
+                && userInfo != null && !userInfo.isEmpty() && userInfo.indexOf(':') < 0
+                && userInfo.equals(userInfo.strip())
+                && userInfo.chars().noneMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c));
+    }
+
+    private boolean sameRepositoryHost(String previousUrl, String nextUrl) {
+        try {
+            String previousHost = java.net.URI.create(previousUrl).getHost();
+            String nextHost = java.net.URI.create(nextUrl).getHost();
+            return previousHost != null && previousHost.equalsIgnoreCase(nextHost);
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private String encryptAccessToken(String token) {
+        try { return secretCrypto.encrypt(token); }
+        catch (RuntimeException unsafe) { throw tokenError("store_failed"); }
+    }
+
+    private BizException tokenError(String key) {
+        return BizException.keyed(ErrorCode.PARAM_INVALID, "repo.access_token." + key, null,
+                "Repository access token configuration rejected");
+    }
+
+    private String designBase(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String branch = raw.trim();
+        if (!branch.matches("[A-Za-z0-9][A-Za-z0-9._/-]{0,127}") || branch.equals("HEAD")
+                || branch.startsWith("refs/") || branch.startsWith("autowonder-design/")
+                || branch.contains("..") || branch.contains("//")
+                || java.util.Arrays.stream(branch.split("/", -1))
+                    .anyMatch(part -> part.isEmpty() || part.startsWith(".") || part.endsWith(".") || part.endsWith(".lock"))) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "repo.design_base.invalid", null, "Invalid design base branch");
+        }
+        return branch;
     }
 
     private String requiredField(boolean present, String value, String current, ErrorCode missing) {
@@ -127,6 +239,7 @@ public class RepoService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         RepoDO repo = repoDao.findById(id);
         if (repo == null) {
             throw new BizException(ErrorCode.REPO_NOT_FOUND);
@@ -251,6 +364,7 @@ public class RepoService {
 
     @Transactional
     public RepoRelationVO createRelation(CreateRelationRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getFromRepoId().equals(req.getToRepoId())) {
             throw new BizException(ErrorCode.REPO_RELATION_SELF_REF);
         }
@@ -288,7 +402,9 @@ public class RepoService {
         return toRelationVO(relation);
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void deleteRelation(long relationId, long tenantId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         RepoRelationDO relation = relationDao.findById(relationId);
         if (relation == null || relation.getTenantId() == null || relation.getTenantId() != tenantId) {
             throw new BizException(ErrorCode.REPO_RELATION_NOT_FOUND);
@@ -302,10 +418,13 @@ public class RepoService {
         vo.setName(repo.getName());
         vo.setUrl(repo.getUrl());
         vo.setDefaultBranch(repo.getDefaultBranch());
+        vo.setDesignBaseBranch(repo.getDesignBaseBranch());
         vo.setDescription(repo.getDescription());
         vo.setScanStatus(repo.getScanStatus());
         vo.setVersion(repo.getVersion());
         vo.setGmtCreate(repo.getGmtCreate());
+        vo.setHasAccessToken(repo.getAccessTokenRef() != null);
+        vo.setAccessTokenUpdatedAt(repo.getAccessTokenUpdatedAt());
         return vo;
     }
 

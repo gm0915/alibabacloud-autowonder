@@ -3,9 +3,9 @@
 .aw-bootstrap-mark--loading{border:3px solid var(--aw-border);border-top-color:var(--aw-muted);animation:aw-bootstrap-spin .9s linear infinite}
 .aw-bootstrap-mark--failed{display:flex;align-items:center;justify-content:center;border:2px solid var(--aw-muted);color:var(--aw-muted);font-size:16px;font-weight:600}
 .aw-bootstrap-mark--failed::after{content:"!"}
-.aw-bootstrap-title{margin:0;font-size:15px;font-weight:500}
-.aw-bootstrap-detail{margin:0;font-size:13px;color:var(--aw-muted)}
-.aw-bootstrap-retry{min-width:96px;height:34px;padding:0 16px;border-radius:8px;border:1px solid var(--aw-border);background:var(--aw-button);color:var(--aw-text);font-size:14px;cursor:pointer}
+.aw-bootstrap-title{margin:0;font-size:calc(15px + var(--aw-font-boost));font-weight:500}
+.aw-bootstrap-detail{margin:0;font-size:var(--aw-fs-body);color:var(--aw-muted)}
+.aw-bootstrap-retry{min-width:96px;height:calc(34px + var(--aw-height-boost));padding:0 16px;border-radius:8px;border:1px solid var(--aw-border);background:var(--aw-button);color:var(--aw-text);font-size:var(--aw-fs-card);cursor:pointer}
 .aw-bootstrap-retry:hover:not(:disabled){background:var(--aw-button-hover)}
 .aw-bootstrap-retry:disabled{cursor:default;opacity:.6}
 @keyframes aw-bootstrap-spin{to{transform:rotate(360deg)}}

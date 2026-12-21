@@ -12,6 +12,9 @@ import com.aliyun.autowonder.branding.PlatformBrandingDao;
 import com.aliyun.autowonder.branding.PlatformBrandingService;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.approval.ApprovalService;
+import com.aliyun.autowonder.approval.ChiefReadinessService;
+import com.aliyun.autowonder.mcp.dto.PlatformSkillVO;
 import com.aliyun.autowonder.mcp.dto.WorkitemCliUploadTokenVO;
 import com.aliyun.autowonder.storage.InMemoryObjectStorage;
 import com.aliyun.autowonder.storage.OssProperties;
@@ -59,7 +62,13 @@ import com.aliyun.autowonder.memory.dto.CreateMemoryRequest;
 import com.aliyun.autowonder.memory.dto.MemoryVO;
 import com.aliyun.autowonder.memory.dto.UpdateMemoryRequest;
 import com.aliyun.autowonder.workspace.WorkspaceService;
+import com.aliyun.autowonder.workspace.dto.CreateWorkspaceRequest;
+import com.aliyun.autowonder.workspace.dto.RecycleBinItemVO;
+import com.aliyun.autowonder.workspace.dto.RestoreWorkspaceRequest;
+import com.aliyun.autowonder.workspace.dto.WorkspaceUpdateRequest;
 import com.aliyun.autowonder.workspace.dto.WorkspaceVO;
+import com.aliyun.autowonder.user.UserDO;
+import com.aliyun.autowonder.user.UserDao;
 import com.aliyun.autowonder.repo.RepoService;
 import com.aliyun.autowonder.repo.dto.CreateRelationRequest;
 import com.aliyun.autowonder.repo.dto.CreateRepoRequest;
@@ -86,8 +95,11 @@ import com.aliyun.autowonder.skill.dto.SkillVO;
 import com.aliyun.autowonder.statemachine.StatusTemplateService;
 import com.aliyun.autowonder.workitem.WorkitemService;
 import com.aliyun.autowonder.workitem.AssignmentActor;
+import com.aliyun.autowonder.workitem.dto.CommentInteractionVO;
 import com.aliyun.autowonder.workitem.dto.CommentVO;
 import com.aliyun.autowonder.workitem.dto.CreateWorkitemRequest;
+import com.aliyun.autowonder.workitem.dto.ParticipantVO;
+import com.aliyun.autowonder.workitem.dto.TimelineItemVO;
 import com.aliyun.autowonder.configuration.JacksonConfig;
 import com.aliyun.autowonder.workitem.dto.WorkitemVO;
 import com.aliyun.autowonder.scheduledtask.ScheduledTaskRunCommentService;
@@ -110,6 +122,7 @@ import com.aliyun.autowonder.environment.UpdateEnvironmentVariableRequest;
 import com.aliyun.autowonder.scheduledtask.compat.ScheduledTaskCapabilityGuard;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -130,6 +143,10 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import com.aliyun.autowonder.approval.LocalDiscussionAgentService;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class McpToolServiceTest {
     private RuntimeTraceService traceService;
@@ -137,8 +154,22 @@ class McpToolServiceTest {
     private static final List<String> TRACE_TOOLS = List.of(
             "autowonder.get_dispatch_runtime_trace", "autowonder.get_dispatch_activities",
             "autowonder.get_dispatch_turn", "autowonder.get_dispatch_observation");
+    private static final Set<String> WORKSPACE_LIFECYCLE_TOOLS = Set.of(
+            "autowonder.get_workspace", "autowonder.create_workspace",
+            "autowonder.update_workspace", "autowonder.delete_workspace",
+            "autowonder.list_workspace_recycle_bin", "autowonder.restore_workspace");
+    private static final Set<String> RUNTIME_OPERATOR_TOOLS = Set.of(
+            "autowonder.get_runtime", "autowonder.create_runtime_install_command",
+            "autowonder.build_runtime_install_command", "autowonder.build_runtime_reinstallation_command",
+            "autowonder.get_runtime_client_maintenance", "autowonder.upgrade_runtime", "autowonder.upgrade_runtime_from_package",
+            "autowonder.restart_executor", "autowonder.apply_executor_launch_config");
     private static final long WORKSPACE_ID = 100L;
     private static final long USER_ID = 7L;
+    private static final String GET_APPROVAL_POLICY = "autowonder.get_execution_approval_policy";
+    private static final String VALIDATE_APPROVAL_POLICY = "autowonder.validate_execution_approval_policy";
+    private static final String PUBLISH_APPROVAL_POLICY = "autowonder.publish_execution_approval_policy";
+    private static final List<String> APPROVAL_POLICY_TOOLS = List.of(
+            GET_APPROVAL_POLICY, VALIDATE_APPROVAL_POLICY, PUBLISH_APPROVAL_POLICY);
 
     WorkspaceService workspaceService;
     WorkitemService workitemService;
@@ -147,6 +178,8 @@ class McpToolServiceTest {
     GuidanceService guidanceService;
     SkillService skillService;
     SkillPackageService skillPackageService;
+    com.aliyun.autowonder.skill.SkillPackageCliUploadTokenService skillPackageCliUploadTokenService;
+    com.aliyun.autowonder.skill.SkillPackageCliDownloadTokenService skillPackageCliDownloadTokenService;
     SdlcService sdlcService;
     AgentService agentService;
     StatusTemplateService statusTemplateService;
@@ -174,6 +207,10 @@ class McpToolServiceTest {
         guidanceService = mock(GuidanceService.class);
         skillService = mock(SkillService.class);
         skillPackageService = mock(SkillPackageService.class);
+        skillPackageCliUploadTokenService =
+                mock(com.aliyun.autowonder.skill.SkillPackageCliUploadTokenService.class);
+        skillPackageCliDownloadTokenService =
+                mock(com.aliyun.autowonder.skill.SkillPackageCliDownloadTokenService.class);
         sdlcService = mock(SdlcService.class);
         agentService = mock(AgentService.class);
         statusTemplateService = mock(StatusTemplateService.class);
@@ -211,6 +248,8 @@ class McpToolServiceTest {
                 workitemCliUploadTokenService, workitemCliDownloadTokenService, repoService,
                 squadService, dispatchPauseService, categoryService);
         ReflectionTestUtils.setField(service, "capabilityGuard", capabilityGuard);
+        ReflectionTestUtils.setField(service, "skillPackageCliUploadTokenService", skillPackageCliUploadTokenService);
+        ReflectionTestUtils.setField(service, "skillPackageCliDownloadTokenService", skillPackageCliDownloadTokenService);
         taskDataService = mock(com.aliyun.autowonder.taskdata.TaskDataService.class);
         ReflectionTestUtils.setField(service, "taskDataService", taskDataService);
         taskDataOwners = mock(WorkitemDao.class);
@@ -238,6 +277,456 @@ class McpToolServiceTest {
         ReflectionTestUtils.setField(service, "transactionManager", transactionManager);
         ReflectionTestUtils.setField(service, "auditLogService", mock(com.aliyun.autowonder.audit.AuditLogService.class));
         principal = principal(WorkspaceAccessLevel.READ_WRITE);
+    }
+
+    @Test
+    void discussionToolsUsePersonalIdentityAndNeverTaskCredentials() {
+        var agents = mock(LocalDiscussionAgentService.class);
+        ReflectionTestUtils.setField(service, "localDiscussionAgents", agents);
+        var key = "a".repeat(32);
+        var client = LocalDiscussionAgentService.Client.CODEX;
+        Map<String, Object> args = Map.of("workspaceId", WORKSPACE_ID, "discussionKey", key, "client", "CODEX");
+        var names = Set.of("autowonder.join_discussion", "autowonder.read_discussion", "autowonder.post_discussion_message");
+        assertTrue(service.listTools(principal).stream().map(McpToolVO::getName).toList().containsAll(names));
+        assertTrue(service.listWorkitemReaderTools(principal).stream().noneMatch(tool -> names.contains(tool.getName())));
+        for (var name : names) {
+            assertThrows(BizException.class, () -> service.callWorkitemReaderTool(principal, name, args));
+        }
+        for (var scoped : List.of(dispatchPrincipal(), scopedPrincipal(WorkspaceAccessLevel.ADMIN))) {
+            assertTrue(service.listTools(scoped).stream().noneMatch(tool -> names.contains(tool.getName())));
+            for (var name : names) assertThrows(BizException.class, () -> service.call(scoped, name, args));
+        }
+        var invalid = new java.util.HashMap<>(args);
+        invalid.put("userId", 555);
+        assertThrows(BizException.class, () -> service.call(principal, "autowonder.join_discussion", invalid));
+        verifyNoInteractions(agents);
+        service.call(principal, "autowonder.join_discussion", args);
+        verify(agents).joinMcp(WORKSPACE_ID, USER_ID, principal.tokenId(), key, client);
+        var read = new java.util.HashMap<>(args);
+        read.put("afterId", 1.2);
+        assertThrows(BizException.class, () -> service.call(principal, "autowonder.read_discussion", read));
+        read.put("afterId", 42);
+        service.call(principal, "autowonder.read_discussion", read);
+        verify(agents).readMcp(WORKSPACE_ID, USER_ID, principal.tokenId(), key, client, 42L);
+        var post = new java.util.HashMap<>(args);
+        post.put("content", "hello");
+        post.put("clientMsgId", "msg-1");
+        post.put("replyToId", 42);
+        service.call(principal, "autowonder.post_discussion_message", post);
+        verify(agents).postMcp(WORKSPACE_ID, USER_ID, principal.tokenId(), key, client,
+                new LocalDiscussionAgentService.Post("hello", 42L, "msg-1"));
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> service.call(principal, "autowonder.join_discussion", args));
+        verifyNoMoreInteractions(agents);
+    }
+
+    @Test
+    void runtimeOperatorToolsReusePageServicesAndOriginalActor() {
+        var executorOutput = service.listTools().stream().filter(t -> "autowonder.get_executor".equals(t.getName())).findFirst().orElseThrow().getOutputSchema();
+        assertTrue(((Map<?,?>) executorOutput.get("properties")).keySet().containsAll(Set.of("restart", "lastStartedAt", "runtimeInstanceId")));
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        var actor = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(WORKSPACE_ID, WORKSPACE_ID);
+        var bootstrap = mock(com.aliyun.autowonder.runtimeinstance.RuntimeBootstrapService.class);
+        var management = mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        var maintenance = mock(com.aliyun.autowonder.runtimeinstance.RuntimeClientMaintenanceService.class);
+        var localPackages = mock(com.aliyun.autowonder.runtimeinstance.RuntimeLocalPackageUpgradeService.class);
+        var restart = mock(com.aliyun.autowonder.executor.ExecutorRestartService.class);
+        ReflectionTestUtils.setField(service, "runtimeBootstrap", bootstrap);
+        ReflectionTestUtils.setField(service, "runtimeManagement", management);
+        ReflectionTestUtils.setField(service, "runtimeClientMaintenance", maintenance);
+        ReflectionTestUtils.setField(service, "runtimeLocalPackages", localPackages);
+        ReflectionTestUtils.setField(service, "executorRestartService", restart);
+        var detail = new com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.Detail(null, List.of(), null, List.of(), null, null, null);
+        when(management.detail(actor, 91, 2, 3)).thenReturn(detail);
+        assertSame(detail, call(admin, "autowonder.get_runtime", Map.of("id", "91", "afterBinding", "2", "afterOperation", "3")));
+        var command = new com.aliyun.autowonder.runtimeinstance.RuntimeBootstrapService.Command("91", "client", "macos", "private-command", true, "expires", null);
+        var renew = new com.aliyun.autowonder.runtimeinstance.RuntimeBootstrapService.Renew("debug-1", "macos", "/local/daemon", "/local/package.tgz");
+        var args = Map.<String,Object>of("id", "91", "requestId", "debug-1", "os", "macos", "launcherPath", "/local/daemon", "packageFile", "/local/package.tgz");
+        when(bootstrap.command(actor, 91, renew)).thenReturn(command);
+        when(bootstrap.reinstallationCommand(actor, 91, renew)).thenReturn(command);
+        assertSame(command, call(admin, "autowonder.build_runtime_install_command", args));
+        assertSame(command, call(admin, "autowonder.build_runtime_reinstallation_command", args));
+        var create = new com.aliyun.autowonder.runtimeinstance.RuntimeBootstrapService.Create("debug-1", "client", "macos", "/local/daemon", "/local/package.tgz");
+        when(bootstrap.create(actor, create)).thenReturn(command);
+        var createArgs = new HashMap<>(args); createArgs.remove("id"); createArgs.put("displayName", "client");
+        assertSame(command, call(admin, "autowonder.create_runtime_install_command", createArgs));
+        var plan = new com.aliyun.autowonder.runtimeinstance.RuntimeClientMaintenanceService.Plan("91", "install", "https://example.test", "darwin", "0.4.2", "0.4.3", "0.4.3", "a".repeat(64), "UPGRADE", null, true, "1", "READY", null, null, "maintenance", null);
+        when(maintenance.plan(actor, 91)).thenReturn(plan);
+        assertSame(plan, call(admin, "autowonder.get_runtime_client_maintenance", Map.of("id", "91")));
+        var upgrade = new com.aliyun.autowonder.runtimeinstance.RuntimeClientMaintenanceService.Upgrade("upgrade-1", "0.4.3", "a".repeat(64));
+        var operation = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO();
+        operation.setId(20L); operation.setRuntimeInstanceId(91L); operation.setRequestId("upgrade-1"); operation.setOperationType("UPGRADE");
+        operation.setPhase("REQUESTED"); operation.setOpVersion(1L); operation.setTargetRelease("0.4.3"); operation.setTargetDigest("a".repeat(64));
+        operation.setFrozenInventory("private-machine-evidence");
+        when(maintenance.upgrade(actor, 91, upgrade)).thenReturn(operation);
+        var result = (Map<?,?>) call(admin, "autowonder.upgrade_runtime", Map.of("id", "91", "requestId", "upgrade-1", "targetRelease", "0.4.3", "targetDigest", "a".repeat(64)));
+        assertEquals("20", result.get("operationId")); assertFalse(result.containsKey("frozenInventory"));
+        var uploadRequest = new com.aliyun.autowonder.runtimeinstance.RuntimeLocalPackageUpgradeService.Request(
+                "local-1", null, null, 0L, null);
+        var upload = new com.aliyun.autowonder.runtimeinstance.RuntimeLocalPackageUpgradeService.Upload(
+                "0.4.3-local", "source", null, 128 * 1024 * 1024);
+        when(localPackages.prepare(actor, 91L, uploadRequest)).thenReturn(upload);
+        assertSame(upload, call(admin, "autowonder.upgrade_runtime_from_package",
+                Map.of("id", "91", "requestId", "local-1", "action", "prepare")));
+        var accepted = new com.aliyun.autowonder.json.JSONObject(); accepted.put("status", "REQUESTED");
+        when(restart.request(92, WORKSPACE_ID, USER_ID, false)).thenReturn(accepted);
+        when(restart.request(92, WORKSPACE_ID, USER_ID, true)).thenReturn(accepted);
+        when(restart.applyLaunchCommand(92, WORKSPACE_ID, USER_ID, 4, "WHEN_IDLE")).thenReturn(accepted);
+        assertSame(accepted, call(admin, "autowonder.restart_executor", Map.of("id", 92)));
+        assertSame(accepted, call(admin, "autowonder.restart_executor", Map.of("id", 92, "update", true)));
+        assertSame(accepted, call(admin, "autowonder.apply_executor_launch_config", Map.of("id", 92, "version", 4)));
+        for (String tool : RUNTIME_OPERATOR_TOOLS) {
+            assertFalse(service.listTools(scopedPrincipal(WorkspaceAccessLevel.ADMIN)).stream().anyMatch(t -> t.getName().equals(tool)));
+            assertThrows(BizException.class, () -> call(scopedPrincipal(WorkspaceAccessLevel.ADMIN), tool, args));
+            assertThrows(BizException.class, () -> call(dispatchPrincipal(-90L), tool, args));
+        }
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.EXECUTOR));
+        for (String tool : RUNTIME_OPERATOR_TOOLS) assertThrows(BizException.class, () -> call(admin, tool, args));
+        verify(bootstrap, times(1)).reinstallationCommand(any(), anyLong(), any());
+        verify(restart, times(1)).applyLaunchCommand(anyLong(), anyLong(), anyLong(), anyInt(), anyString());
+    }
+
+    @Test
+    void runtimeOperatorToolsRejectInvalidInputAndPropagatePageFailures() {
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        var restart = mock(com.aliyun.autowonder.executor.ExecutorRestartService.class);
+        ReflectionTestUtils.setField(service, "executorRestartService", restart);
+        ReflectionTestUtils.setField(service, "runtimeManagement", mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class));
+        for (var args : List.of(Map.<String,Object>of("id", 0), Map.<String,Object>of("id", 92, "version", 0),
+                Map.<String,Object>of("id", 92, "version", 1, "restartMode", "INVALID"))) {
+            assertThrows(BizException.class, () -> call(admin, "autowonder.apply_executor_launch_config", args));
+        }
+        assertThrows(BizException.class, () -> call(admin, "autowonder.get_runtime", Map.of("id", "91", "afterBinding", "-1")));
+        assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.restart_executor", Map.of("id", 92)));
+        principal(WorkspaceAccessLevel.READ_WRITE);
+        var busy = new BizException(ErrorCode.NO_PERMISSION);
+        when(restart.request(92, WORKSPACE_ID, USER_ID, false)).thenThrow(busy);
+        assertSame(busy, assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.READ_WRITE), "autowonder.restart_executor", Map.of("id", 92))));
+        verify(restart, never()).applyLaunchCommand(anyLong(), anyLong(), anyLong(), anyInt(), anyString());
+    }
+
+    @Test
+    void managedRuntimeToolsUseExplicitActorWorkspaceAndNeverReturnCredentials() {
+        var runtime = mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.class);
+        var management = mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service, "runtimeInstances", runtime);
+        ReflectionTestUtils.setField(service, "runtimeManagement", management);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        var actor = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(WORKSPACE_ID, WORKSPACE_ID);
+        when(runtime.list(actor, 0L)).thenReturn(List.of());
+        assertEquals(List.of(), call(admin, "autowonder.list_runtimes", Map.of()));
+        when(management.createBinding(eq(actor), eq(91L), eq(USER_ID), any())).thenReturn(Map.of("executorId", "92"));
+        var args = Map.<String,Object>of("runtimeInstanceId", "91", "agentId", 5L,
+                "requestId", "bind-request-1", "provider", "qoder", "config", Map.of("name", "managed"));
+        assertEquals(Map.of("executorId", "92"), call(admin, "autowonder.create_managed_executor", args));
+        var request = ArgumentCaptor.forClass(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.CreateBinding.class);
+        verify(management).createBinding(eq(actor), eq(91L), eq(USER_ID), request.capture());
+        assertEquals(5L, request.getValue().agentId());
+        assertEquals("bind-request-1", request.getValue().requestId());
+        assertEquals("QODER_CLI", request.getValue().executor().getClientKind());
+        assertNull(request.getValue().executor().getModel(), "Existing service must resolve launch defaults");
+        verifyNoInteractions(executorService);
+        for (var tool : List.of("autowonder.list_runtimes", "autowonder.create_managed_executor")) {
+            assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.READ_WRITE), tool, args));
+            assertThrows(BizException.class, () -> call(dispatchPrincipal(-90L), tool, args));
+            assertThrows(BizException.class, () -> call(scopedPrincipal(WorkspaceAccessLevel.ADMIN), tool,
+                    Map.of("workspaceId", WORKSPACE_ID + 1)));
+        }
+        principal(WorkspaceAccessLevel.ADMIN);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.EXECUTOR));
+        for (var tool : List.of("autowonder.list_runtimes", "autowonder.create_managed_executor"))
+            assertThrows(BizException.class, () -> call(admin, tool, args));
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> call(admin, "autowonder.create_managed_executor", args), "Live membership revocation must win over old token");
+        verify(runtime, times(1)).list(any(), anyLong());
+        verify(management, times(1)).createBinding(any(), anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void runtimeListUsesBoundedCredentialFreeManagementProjectionAndClosedGate() {
+        var runtime = mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.class);
+        var management = mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service, "runtimeInstances", runtime);
+        ReflectionTestUtils.setField(service, "runtimeManagement", management);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        var actor = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(WORKSPACE_ID, WORKSPACE_ID);
+        var row = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO();
+        row.setId(91L); row.setCredentialRef("private-machine-credential"); row.setResourceSummary("private-runtime-evidence");
+        var summary = new com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.Summary("91", "installation", "runtime", "READY", "OPEN", true, null, null, "1", "1", null, null, null);
+        when(runtime.list(actor, 90L)).thenReturn(List.of(row)); when(management.summaries(List.of(row))).thenReturn(List.of(summary));
+        var result = call(admin, "autowonder.list_runtimes", Map.of("afterId", "90"));
+        assertEquals(List.of(summary), result);
+        var wire = com.aliyun.autowonder.json.JSON.toJSONString(result);
+        assertFalse(wire.contains("private-machine-credential")); assertFalse(wire.contains("private-runtime-evidence"));
+        when(runtime.list(actor, 90L)).thenThrow(new IllegalStateException("managed runtime disabled"));
+        assertThrows(IllegalStateException.class, () -> call(admin, "autowonder.list_runtimes", Map.of("afterId", "90")));
+        assertThrows(BizException.class, () -> call(admin, "autowonder.list_runtimes", Map.of("afterId", "-1")));
+    }
+
+    @Test
+    void qcaManagedCreationReusesSameRuntimeSourceWithoutAcceptingOrReturningCredentials() {
+        var management=mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service,"runtimeManagement",management);
+        var admin=principal(WorkspaceAccessLevel.ADMIN);
+        var actor=new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(WORKSPACE_ID,WORKSPACE_ID);
+        when(management.createQcaBindingFromExisting(eq(actor),eq(91L),eq(USER_ID),eq(17L),any()))
+                .thenReturn(Map.of("executorId","92"));
+        var args=Map.<String,Object>of("runtimeInstanceId","91","agentId",5L,"requestId","qca-reuse-1",
+                "provider","qca","sourceExecutorId",17L,"config",Map.of("name","qa"));
+        assertEquals(Map.of("executorId","92"),call(admin,"autowonder.create_managed_executor",args));
+        var capture=ArgumentCaptor.forClass(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.CreateBinding.class);
+        verify(management).createQcaBindingFromExisting(eq(actor),eq(91L),eq(USER_ID),eq(17L),capture.capture());
+        assertEquals("QODER_CLOUD_AGENT",capture.getValue().executor().getClientKind());
+        assertNull(capture.getValue().providerPat());assertNull(capture.getValue().executor().getModel());
+        assertNull(capture.getValue().executor().getMaxConcurrentDispatches());
+        for(var denied:List.of(principal(WorkspaceAccessLevel.READ_WRITE),dispatchPrincipal(-90L)))
+            assertThrows(BizException.class,()->call(denied,"autowonder.create_managed_executor",args));
+        verify(management,never()).createBinding(any(),anyLong(),anyLong(),any());
+    }
+
+    @Test
+    void qcaManagedCreationRejectsMissingSourceAndLocalOnlyOptionsBeforeServiceCalls() {
+        var management=mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service,"runtimeManagement",management);
+        var admin=principal(WorkspaceAccessLevel.ADMIN);
+        var base=Map.<String,Object>of("runtimeInstanceId","91","agentId",5L,"requestId","qca-reuse-1",
+                "provider","qca","sourceExecutorId",17L,"config",Map.of("name","qa"));
+        for(var config:List.of(Map.of("name","qa","reasoningEffort","high"),Map.of("name","qa","contextWindow","1000000"),
+                Map.of("name","qa","providerPat","must-not-be-accepted"))) {
+            var args=new HashMap<String,Object>(base);args.put("config",config);
+            assertThrows(BizException.class,()->call(admin,"autowonder.create_managed_executor",args));
+        }
+        for(var source:List.of(0L,-1L)) {
+            var args=new HashMap<String,Object>(base);args.put("sourceExecutorId",source);
+            assertThrows(BizException.class,()->call(admin,"autowonder.create_managed_executor",args));
+        }
+        var local=new HashMap<String,Object>(base);local.put("provider","qoder");
+        assertThrows(BizException.class,()->call(admin,"autowonder.create_managed_executor",local));
+        verifyNoInteractions(management);
+    }
+
+    @Test
+    void managedRuntimeToolsRejectUnavailableProvidersAndPropagateClosedGate() {
+        var management = mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service, "runtimeManagement", management);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        for (var provider : List.of("cloud", "qca", "QODER_CLI", "")) {
+            assertThrows(BizException.class, () -> call(admin, "autowonder.create_managed_executor",
+                    Map.of("runtimeInstanceId", "91", "agentId", 5L, "requestId", "req",
+                            "provider", provider, "config", Map.of("name", "managed"))));
+        }
+        assertThrows(BizException.class, () -> call(admin, "autowonder.create_managed_executor",
+                Map.of("runtimeInstanceId", "91", "agentId", 5L, "requestId", "req", "provider", "qoder",
+                        "config", Map.of("name", "managed", "clientKind", "CLAUDE_CODE"))));
+        verifyNoInteractions(management);
+        when(management.createBinding(any(), anyLong(), anyLong(), any())).thenThrow(new IllegalStateException("managed runtime disabled"));
+        assertThrows(IllegalStateException.class, () -> call(admin, "autowonder.create_managed_executor",
+                Map.of("runtimeInstanceId", "91", "agentId", 5L, "requestId", "req", "provider", "qodercn",
+                        "config", Map.of("name", "managed"))));
+    }
+
+    @Test
+    void workitemRetryHttpEntryUsesTrustedActorAndReturnsOnlyExecutionSummary() throws Exception {
+        var retry = mock(com.aliyun.autowonder.dispatch.DispatchService.class);
+        ReflectionTestUtils.setField(service, "recoveryDispatchService", retry);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        var dispatch = new DispatchDO();
+        dispatch.setId(56L);
+        dispatch.setStatus("PENDING");
+        dispatch.setAttempt(2);
+        dispatch.setError("private diagnostic");
+        when(retry.continueDispatch(WORKSPACE_ID, 200L, 55L, USER_ID)).thenReturn(dispatch);
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer fixture", null)).thenReturn(McpAccessTokenService.Principal.personal(USER_ID, 99L));
+        var mvc = MockMvcBuilders.standaloneSetup(new McpController(tokens, service, mock(McpSseService.class))).build();
+        mvc.perform(post("/api/mcp/views/workitems").header("Authorization", "Bearer fixture")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                                  "name":"autowonder.retry_workitem_execution",
+                                  "arguments":{"workspaceId":100,"workitemId":200,"dispatchId":55,"userId":999}}}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.dispatchId").value(56))
+                .andExpect(jsonPath("$.result.structuredContent.sourceDispatchId").value(55))
+                .andExpect(jsonPath("$.result.structuredContent.workitemId").value(200))
+                .andExpect(jsonPath("$.result.structuredContent.attempt").value(2))
+                .andExpect(jsonPath("$.result.structuredContent.status").value("PENDING"))
+                .andExpect(jsonPath("$.result.structuredContent.error").doesNotExist());
+        verify(retry).continueDispatch(WORKSPACE_ID, 200L, 55L, USER_ID);
+    }
+
+    @Test
+    void firstStartHttpEntryUsesPersonalIdentityAndPageWritePermissions() throws Exception {
+        var starter = mock(WorkitemStartService.class);
+        ReflectionTestUtils.setField(service, "workitemStartService", starter);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        var item = new WorkitemVO(); item.setId(200L); item.setAssigneeType("AGENT"); item.setAssigneeRef(42L);
+        when(starter.start(WORKSPACE_ID, 200L, 9L, 42L, USER_ID))
+                .thenReturn(new WorkitemStartService.StartResult(true, "START_REQUESTED", item));
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer fixture", null)).thenReturn(McpAccessTokenService.Principal.personal(USER_ID, 99L));
+        var mvc = MockMvcBuilders.standaloneSetup(new McpController(tokens, service, mock(McpSseService.class))).build();
+        mvc.perform(post("/api/mcp/views/workitems").header("Authorization", "Bearer fixture")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("""
+                        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                          "name":"autowonder.start_workitem_delivery",
+                          "arguments":{"workspaceId":100,"workitemId":200,"squadId":9,"agentId":42,"userId":999}}}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.started").value(true))
+                .andExpect(jsonPath("$.result.structuredContent.workitem.assigneeRef").value(42));
+        verify(starter).start(WORKSPACE_ID, 200L, 9L, 42L, USER_ID);
+        clearInvocations(starter);
+        var args = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "squadId", 9L, "agentId", 42L);
+        var actor = McpAccessTokenService.Principal.personal(USER_ID, 99L);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.start_workitem_delivery", args));
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.WORKITEM));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.start_workitem_delivery", args));
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenThrow(new BizException(ErrorCode.NO_PERMISSION));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.start_workitem_delivery", args));
+        verifyNoInteractions(starter);
+    }
+
+    @Test
+    void quickDecisionToolsExposeValidSchemasAndRouteThroughWorkitemView() throws Exception {
+        var quickDecision = mock(com.aliyun.autowonder.workitem.decision.QuickDecisionService.class);
+        ReflectionTestUtils.setField(service, "quickDecisionService", quickDecision);
+        var actor = McpAccessTokenService.Principal.personal(USER_ID, 99L);
+        when(workspaceService.listByUserWithAccess(USER_ID))
+                .thenReturn(List.of(workspace(WORKSPACE_ID, "Terraform", WorkspaceAccessLevel.READ_WRITE)));
+        var readerTools = service.listWorkitemReaderTools(actor);
+        McpSchemaAssertions.assertCatalog("workitem-reader", readerTools);
+        var getTool = readerTools.stream()
+                .filter(t -> "autowonder.get_workitem_quick_decision".equals(t.getName())).findFirst().orElseThrow();
+        var applyTool = readerTools.stream()
+                .filter(t -> "autowonder.apply_workitem_quick_decision".equals(t.getName())).findFirst().orElseThrow();
+
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        var readyCard = new com.aliyun.autowonder.workitem.decision.QuickDecisionService.Card(
+                18L, 2, "READY", "HANDOFF",
+                "进展：MR 已通过。\n卡点：待确定是否交 QA。\n决策：是否交 QA 验收？",
+                List.of(
+                        new com.aliyun.autowonder.workitem.decision.DecisionSuggestions.Option(
+                                "交 QA 独立验收", "请验收 MR #88。", "依据：CI 通过。\n取舍：直接推进。", null, 9L, "Terraform QA 数字员工", "AGENT"),
+                        new com.aliyun.autowonder.workitem.decision.DecisionSuggestions.Option(
+                                "先人工协调环境", "我先协调测试账号。", "依据：账号配额满。\n取舍：不空跑数字员工。", null, null, null, "HUMAN")),
+                true,
+                new com.aliyun.autowonder.workitem.decision.QuickDecisionService.Worker(4L, "Terraform RD 数字员工"),
+                null, null,
+                "HUMAN_DECISION", false, 0, "缺少人工正式上线回执，需真人确认后方可授权 QA 复验");
+        when(quickDecision.card(WORKSPACE_ID, 200L, USER_ID, (Boolean) null, false)).thenReturn(readyCard);
+        when(quickDecision.card(WORKSPACE_ID, 201L, USER_ID, Boolean.TRUE, true)).thenReturn(null);
+
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer fixture", null)).thenReturn(actor);
+        var mvc = MockMvcBuilders.standaloneSetup(new McpController(tokens, service, mock(McpSseService.class))).build();
+        mvc.perform(post("/api/mcp/views/workitems").header("Authorization", "Bearer fixture")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("""
+                        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                          "name":"autowonder.get_workitem_quick_decision",
+                          "arguments":{"workspaceId":100,"workitemId":200}}}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.available").value(true))
+                .andExpect(jsonPath("$.result.structuredContent.decisionId").value(18))
+                .andExpect(jsonPath("$.result.structuredContent.state").value("READY"))
+                .andExpect(jsonPath("$.result.structuredContent.nextOwner").value("HUMAN_DECISION"))
+                .andExpect(jsonPath("$.result.structuredContent.autoExecutable").value(false))
+                .andExpect(jsonPath("$.result.structuredContent.recommendedOptionIndex").value(0))
+                .andExpect(jsonPath("$.result.structuredContent.autoBlockReason").value("缺少人工正式上线回执，需真人确认后方可授权 QA 复验"))
+                .andExpect(jsonPath("$.result.structuredContent.options[0].index").value(0))
+                .andExpect(jsonPath("$.result.structuredContent.options[0].actor").value("AGENT"))
+                .andExpect(jsonPath("$.result.structuredContent.options[0].targetAgentId").value(9))
+                .andExpect(jsonPath("$.result.structuredContent.options[1].actor").value("HUMAN"));
+
+        var readyResult = service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L));
+        McpSchemaAssertions.assertInstanceValid(getTool.getOutputSchema(), readyResult, "ready quick decision card");
+
+        var unavailableResult = service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 201L, "mode", "PROGRESS", "peek", true));
+        McpSchemaAssertions.assertInstanceValid(getTool.getOutputSchema(), unavailableResult, "unavailable quick decision card");
+        assertEquals(false, ((Map<?, ?>) unavailableResult).get("available"));
+        assertEquals("NONE", ((Map<?, ?>) unavailableResult).get("state"));
+        assertNull(((Map<?, ?>) unavailableResult).get("nextOwner"));
+        assertEquals(false, ((Map<?, ?>) unavailableResult).get("autoExecutable"));
+        assertNull(((Map<?, ?>) unavailableResult).get("recommendedOptionIndex"));
+        assertNull(((Map<?, ?>) unavailableResult).get("autoBlockReason"));
+
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "mode", "INVALID")));
+
+        mvc.perform(post("/api/mcp/views/workitems").header("Authorization", "Bearer fixture")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("""
+                        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                          "name":"autowonder.apply_workitem_quick_decision",
+                          "arguments":{"workspaceId":100,"workitemId":200,"decisionId":18,"revision":2,"action":"option","option":0}}}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.structuredContent.status").value("APPLIED"));
+        verify(quickDecision).act(WORKSPACE_ID, 200L, USER_ID,
+                new com.aliyun.autowonder.workitem.decision.QuickDecisionService.Command(18L, 2, "option", 0, null, null, null));
+
+        var clarifyResult = service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "decisionId", 18L, "revision", 2,
+                        "action", "clarify", "text", "请说明测试影响范围"));
+        McpSchemaAssertions.assertInstanceValid(applyTool.getOutputSchema(), clarifyResult, "clarify quick decision result");
+        assertEquals("CLARIFICATION_REQUESTED", ((Map<?, ?>) clarifyResult).get("status"));
+
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "decisionId", 18L, "revision", 2, "action", "option")));
+
+        clearInvocations(quickDecision);
+        var applyArgs = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "workitemId", 200L,
+                "decisionId", 18L, "revision", 2, "action", "option", "option", 0);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision", applyArgs));
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.DISPATCH));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision", applyArgs));
+        verifyNoInteractions(quickDecision);
+    }
+
+    @Test
+    void workitemRetryEnforcesWorkspaceAndDispatchWritePermissionsBeforeRetrying() {
+        var retry = mock(com.aliyun.autowonder.dispatch.DispatchService.class);
+        ReflectionTestUtils.setField(service, "recoveryDispatchService", retry);
+        var actor = McpAccessTokenService.Principal.personal(USER_ID, 99L);
+        var arguments = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "dispatchId", 55L);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.retry_workitem_execution", arguments));
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.DISPATCH));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.retry_workitem_execution", arguments));
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenThrow(new BizException(ErrorCode.NO_PERMISSION));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.retry_workitem_execution", arguments));
+        verifyNoInteractions(retry);
+    }
+
+    @Test
+    void workitemRetryPreservesDomainRejectionAndRequiresTheExecutionId() {
+        var retry = mock(com.aliyun.autowonder.dispatch.DispatchService.class);
+        ReflectionTestUtils.setField(service, "recoveryDispatchService", retry);
+        var actor = McpAccessTokenService.Principal.personal(USER_ID, 99L);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.retry_workitem_execution",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L)));
+        verifyNoInteractions(retry);
+        var rejected = new BizException(ErrorCode.DISPATCH_NOT_FOUND);
+        when(retry.continueDispatch(WORKSPACE_ID, 200L, 55L, USER_ID)).thenThrow(rejected);
+        assertSame(rejected, assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor,
+                "autowonder.retry_workitem_execution",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "dispatchId", 55L))));
     }
 
     @Test
@@ -271,10 +760,10 @@ class McpToolServiceTest {
         var tool=service.listTools().stream().filter(t->t.getName().equals("autowonder.list_workitems")).findFirst().orElseThrow();
         assertTrue(((Map<?,?>)tool.getInputSchema().get("properties")).containsKey("mineScope"));
         for(String scope:List.of("CREATED","ASSIGNED","WATCHED","COMMENTED")) {
-            var result=new com.aliyun.autowonder.common.result.PageResult<com.aliyun.autowonder.workitem.dto.WorkitemVO>(List.of(),0,1,20);
-            when(workitemService.list(null,null,null,null,null,false,scope,WORKSPACE_ID,USER_ID,null,null,null,null,null, null, null, null, false, 1,20)).thenReturn(result);
+            List<WorkitemVO> result = List.of();
+            when(workitemService.listItems(null, null, null, null, null, false, scope, WORKSPACE_ID, USER_ID, null, null, null, false, 1, 20)).thenReturn(result);
             service.call(principal,"autowonder.list_workitems",Map.of("mineScope",scope,"workspaceId",WORKSPACE_ID));
-            verify(workitemService).list(null,null,null,null,null,false,scope,WORKSPACE_ID,USER_ID,null,null,null,null,null,null, null, null, false,1,20);
+            verify(workitemService).listItems(null, null, null, null, null, false, scope, WORKSPACE_ID, USER_ID, null, null, null, false, 1, 20);
         }
         verify(watchers,times(4)).applyWatchState(anyList(),eq(WORKSPACE_ID),eq(USER_ID));
         assertThrows(BizException.class,()->service.call(principal,"autowonder.list_workitems",Map.of("mineScope","OTHER_USER","workspaceId",WORKSPACE_ID)));
@@ -345,6 +834,45 @@ class McpToolServiceTest {
         var captor = ArgumentCaptor.forClass(com.aliyun.autowonder.audit.AuditLogRecord.class);
         verify(auditService).record(captor.capture());
         assertEquals(false, captor.getValue().getDetail().get("success"));
+    }
+
+    @Test
+    void addStepTransactionUsesReadCommittedAndKeepsAuditAtomic() {
+        var source = new org.springframework.jdbc.datasource.DriverManagerDataSource(
+                "jdbc:h2:mem:mcp_add_" + java.util.UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", "") {
+            @Override public java.sql.Connection getConnection() throws java.sql.SQLException {
+                var connection = super.getConnection();
+                connection.setTransactionIsolation(java.sql.Connection.TRANSACTION_REPEATABLE_READ);
+                return connection;
+            }
+        };
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(source);
+        jdbc.execute("CREATE TABLE steps (id BIGINT)");
+        jdbc.execute("CREATE TABLE audit (target_id BIGINT)");
+        ReflectionTestUtils.setField(service, "transactionManager",
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(source));
+        var audit = mock(com.aliyun.autowonder.audit.AuditLogService.class);
+        ReflectionTestUtils.setField(service, "auditLogService", audit);
+        var failAudit = new java.util.concurrent.atomic.AtomicBoolean(false);
+        doAnswer(invocation -> {
+            jdbc.update("INSERT INTO audit VALUES (10033)");
+            if (failAudit.get()) throw new IllegalStateException("audit unavailable");
+            return null;
+        }).when(audit).recordRequired(any());
+        doAnswer(invocation -> {
+            assertEquals(java.sql.Connection.TRANSACTION_READ_COMMITTED,
+                    jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Integer>) java.sql.Connection::getTransactionIsolation));
+            jdbc.update("INSERT INTO steps VALUES (10115)");
+            var step = new StepVO(); step.setId(10115L); return step;
+        }).when(sdlcService).addStep(eq(10033L), any(), eq(WORKSPACE_ID), eq(USER_ID));
+        var args = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "sdlcId", 10033L, "name", "first");
+        service.call(principal, "autowonder.add_sdlc_step", args);
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM steps", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit", Integer.class));
+        failAudit.set(true);
+        assertThrows(IllegalStateException.class, () -> service.call(principal, "autowonder.add_sdlc_step", args));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM steps", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM audit", Integer.class));
     }
 
     @Test
@@ -435,6 +963,19 @@ class McpToolServiceTest {
     }
 
     @Test
+    void traceCursorsRejectFractionsAndOverflow() {
+        when(dispatchDao.findById(10490L)).thenReturn(dispatch(10490L, WORKSPACE_ID, 99L, 40014L));
+        for (String key : List.of("afterSeq", "beforeId")) {
+            for (Number value : List.of(12.7D, new java.math.BigInteger("9223372036854775808"))) {
+                var args = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "dispatchId", 10490L, key, value);
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> service.call(principal(WorkspaceAccessLevel.READ_ONLY), TRACE_TOOLS.get(0), args)).getCode());
+            }
+        }
+        verifyNoInteractions(traceService, traceArtifacts);
+    }
+
+    @Test
     void traceReadsPreferArchiveAndFallBackToLiveWithCursor() {
         when(dispatchDao.findById(10490L)).thenReturn(dispatch(10490L, WORKSPACE_ID, 99L, 40014L));
         var archived = new RuntimeTraceVO();
@@ -444,9 +985,18 @@ class McpToolServiceTest {
         verifyNoInteractions(traceService);
         when(traceArtifacts.loadOutlineIfPresent(WORKSPACE_ID, 10490L)).thenReturn(null);
         var live = new RuntimeTraceVO();
-        when(traceService.get(WORKSPACE_ID, 10490L, 8L)).thenReturn(live);
+        when(traceService.get(WORKSPACE_ID, 10490L, 8L, null)).thenReturn(live);
         assertSame(live, service.call(principal, TRACE_TOOLS.get(0), args));
         assertEquals("LIVE", live.getSource());
+        when(traceArtifacts.loadOutlineIfPresent(WORKSPACE_ID, 10490L)).thenReturn(archived);
+        when(traceService.get(WORKSPACE_ID, 10490L, null, null)).thenReturn(live);
+        assertSame(live, service.call(principal, TRACE_TOOLS.get(0),
+                Map.of("workspaceId", WORKSPACE_ID, "dispatchId", 10490L, "liveOnly", true)));
+        Map<String, Object> usageSchema = (Map<String, Object>) properties(outputSchemaFor(TRACE_TOOLS.get(0))).get("dispatchTokenUsage");
+        assertEquals(List.of("object", "null"), usageSchema.get("type"));
+        when(traceService.get(WORKSPACE_ID, 10490L, null, 75L)).thenReturn(live);
+        assertSame(live, service.call(principal, TRACE_TOOLS.get(0),
+                Map.of("workspaceId", WORKSPACE_ID, "dispatchId", 10490L, "beforeId", 75L)));
     }
 
     @Test
@@ -485,7 +1035,7 @@ class McpToolServiceTest {
         var activities = new RuntimeActivityTimelineVO();
         when(traceArtifacts.loadTurn(WORKSPACE_ID, 10490L, "turn:1")).thenReturn(turn);
         when(traceArtifacts.loadObservation(WORKSPACE_ID, 10490L, "tool:1")).thenReturn(observation);
-        when(traceService.getActivities(WORKSPACE_ID, 10490L)).thenReturn(activities);
+        when(traceService.getActivities(WORKSPACE_ID, 10490L, null)).thenReturn(activities);
         var args = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "dispatchId", 10490L,
                 "traceId", "turn:1", "observationId", "tool:1");
         assertSame(turn, service.call(principal, TRACE_TOOLS.get(2), args));
@@ -532,7 +1082,7 @@ class McpToolServiceTest {
         when(dispatchDao.findById(10490L)).thenReturn(dispatch(10490L, WORKSPACE_ID, 99L, 40015L));
         var args = Map.<String, Object>of("workspaceId", WORKSPACE_ID, "dispatchId", 10490L,
                 "traceId", "turn:1", "observationId", "tool:1");
-        when(traceService.get(WORKSPACE_ID, 10490L, null)).thenReturn(new RuntimeTraceVO());
+        when(traceService.get(WORKSPACE_ID, 10490L, null, null)).thenReturn(new RuntimeTraceVO());
         for (String tool : TRACE_TOOLS) service.call(caller, tool, args);
         clearInvocations(traceService, traceArtifacts);
         for (String tool : TRACE_TOOLS) {
@@ -563,7 +1113,7 @@ class McpToolServiceTest {
                 WORKSPACE_ID, USER_ID, -321L, WorkspaceAccessLevel.ADMIN,
                 McpAccessTokenService.CredentialType.DISPATCH);
         service.call(adminCaller, "autowonder.get_dispatch_activities", args);
-        verify(traceService).getActivities(WORKSPACE_ID, 10490L);
+        verify(traceService).getActivities(WORKSPACE_ID, 10490L, null);
         var otherSource = dispatch(10490L, WORKSPACE_ID, 99L, 40015L);
         otherSource.setSourceType(ExecutionSourceType.SCHEDULED_TASK_RUN.name());
         when(dispatchDao.findById(10490L)).thenReturn(otherSource);
@@ -771,7 +1321,7 @@ class McpToolServiceTest {
     }
 
     @Test
-    void deliveryRecoveryReturnsStoredResumeModeOnEveryExecution() {
+    void deliveryRecoveryReturnsStoredResumeModeOnEveryExecution() throws Exception {
         var recoveryService = mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
         ReflectionTestUtils.setField(service, "recoveryService", recoveryService);
         var interaction = new java.util.LinkedHashMap<String, Object>();
@@ -793,12 +1343,90 @@ class McpToolServiceTest {
         Map<?, ?> result = (Map<?, ?>) service.call(principal, "autowonder.get_delivery_recovery",
                 Map.of("workspaceId", WORKSPACE_ID, "workitemId", 10L));
 
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        ReflectionTestUtils.setField(service, "objectMapper", mapper);
+        var packed = (Map<?, ?>) service.call(principal, "autowonder.get_delivery_recovery",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 10L, "compressed", true));
+        assertEquals(10L, packed.get("workitemId"));
+        assertEquals("gzip+base64", packed.get("encoding"));
+        byte[] compressed = java.util.Base64.getDecoder().decode((String) packed.get("contentBase64"));
+        try (var gzip = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(compressed))) {
+            byte[] bytes = gzip.readAllBytes();
+            assertEquals(bytes.length, packed.get("sizeBytes"));
+            assertEquals(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(bytes)), packed.get("sha256"));
+            org.junit.jupiter.api.Assertions.assertArrayEquals(mapper.writeValueAsBytes(result), bytes);
+        }
+
         List<?> executions = (List<?>) result.get("executions");
         assertEquals("SIDE_INTERACTION", ((Map<?, ?>) executions.get(0)).get("resumeMode"));
         assertTrue(((Map<?, ?>) executions.get(1)).containsKey("resumeMode"));
         assertNull(((Map<?, ?>) executions.get(1)).get("resumeMode"));
         assertEquals(Boolean.FALSE, result.get("closed"));
         assertEquals("dispatch.recovery.cancel_pending", result.get("reopenReasonKey"));
+    }
+
+    @Test
+    void compressedDeliveryRecoveryWrapsSerializationFailure() {
+        var recoveryService = mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
+        ReflectionTestUtils.setField(service, "recoveryService", recoveryService);
+        var state = new java.util.LinkedHashMap<String, Object>();
+        state.put("closed", false);
+        when(recoveryService.state(WORKSPACE_ID, 10L)).thenReturn(state);
+        var failing = new com.fasterxml.jackson.databind.ObjectMapper() {
+            @Override
+            public byte[] writeValueAsBytes(Object value) throws com.fasterxml.jackson.core.JsonProcessingException {
+                throw new com.fasterxml.jackson.databind.JsonMappingException(
+                        (java.io.Closeable) null, "serialization failed");
+            }
+        };
+        ReflectionTestUtils.setField(service, "objectMapper", failing);
+
+        assertThrows(java.io.UncheckedIOException.class, () -> service.call(principal,
+                "autowonder.get_delivery_recovery",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 10L, "compressed", true)));
+    }
+
+    @Test
+    void explicitCheckpointRestoreRequiresPersonalRetryAndDelegatesTheExactSource() {
+        var recovery = mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
+        var dispatches = mock(com.aliyun.autowonder.dispatch.DispatchService.class);
+        ReflectionTestUtils.setField(service, "recoveryService", recovery);
+        ReflectionTestUtils.setField(service, "recoveryDispatchService", dispatches);
+        var args = new java.util.HashMap<String, Object>(Map.of("workspaceId", WORKSPACE_ID,
+                "workitemId", 10L, "dispatchId", 58L, "restoreFromDispatchId", 55L, "action", "retry"));
+        service.call(principal, "autowonder.control_delivery", args);
+        verify(dispatches).restoreFromDispatch(WORKSPACE_ID, 10L, 58L, 55L, USER_ID);
+        verify(dispatches, never()).continueDispatch(anyLong(), anyLong(), anyLong(), anyLong());
+        clearInvocations(dispatches, recovery);
+        args.put("force", true);
+        assertThrows(BizException.class, () -> service.call(principal, "autowonder.control_delivery", args));
+        args.remove("force"); args.put("action", "cancel");
+        assertThrows(BizException.class, () -> service.call(principal, "autowonder.control_delivery", args));
+        verifyNoInteractions(dispatches, recovery);
+    }
+
+    @Test
+    void reconstructedCheckpointRequiresLivePersonalAdminAndNeverFallsBackToOrdinaryRetry() {
+        var recovery=mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
+        var dispatches=mock(com.aliyun.autowonder.dispatch.DispatchService.class);
+        ReflectionTestUtils.setField(service,"recoveryService",recovery);
+        ReflectionTestUtils.setField(service,"recoveryDispatchService",dispatches);
+        var args=new java.util.HashMap<String,Object>(Map.of("workspaceId",WORKSPACE_ID,"workitemId",10L,
+                "dispatchId",58L,"restoreFromDispatchId",55L,"action","retry",
+                "reconstructedCheckpointBase64","AQID","reconstructedCheckpointSha256","a".repeat(64)));
+        assertThrows(BizException.class,()->service.call(principal,"autowonder.control_delivery",args));
+        verifyNoInteractions(dispatches,recovery);
+        var admin=principal(WorkspaceAccessLevel.ADMIN);
+        service.call(admin,"autowonder.control_delivery",args);
+        verify(dispatches).restoreFromReconstructedCheckpoint(eq(WORKSPACE_ID),eq(10L),eq(58L),eq(55L),eq(USER_ID),
+                argThat(bytes->java.util.Arrays.equals(bytes,new byte[]{1,2,3})),eq("a".repeat(64)));
+        verify(dispatches,never()).continueDispatch(anyLong(),anyLong(),anyLong(),anyLong());
+        clearInvocations(dispatches,recovery);args.put("force",true);
+        assertThrows(BizException.class,()->service.call(admin,"autowonder.control_delivery",args));
+        args.remove("force");args.remove("restoreFromDispatchId");
+        assertThrows(BizException.class,()->service.call(admin,"autowonder.control_delivery",args));
+        verifyNoInteractions(dispatches,recovery);
     }
 
     @Test
@@ -809,7 +1437,9 @@ class McpToolServiceTest {
         assertEquals(List.of("string", "null"), property(scanItem, "resumeMode").get("type"));
         assertTrue(((List<?>) scanItem.get("required")).contains("resumeMode"));
 
-        Map<String, Object> recovery = outputSchemaFor("autowonder.get_delivery_recovery");
+        var shapes = (List<Map<String, Object>>) outputSchemaFor("autowonder.get_delivery_recovery").get("oneOf");
+        Map<String, Object> recovery = shapes.get(0);
+        assertTrue(((List<?>) shapes.get(1).get("required")).contains("sha256"));
         assertEquals(Set.of("closed", "executions", "restarts", "canReopen", "reopenReasonKey"),
                 Set.copyOf((List<?>) recovery.get("required")));
         Map<String, Object> execution = (Map<String, Object>) property(recovery, "executions").get("items");
@@ -919,6 +1549,7 @@ class McpToolServiceTest {
                 "autowonder.get_workitem_participants",
                 "autowonder.get_workitem_delivery_progress",
                 "autowonder.list_environment_variables",
+                "autowonder.get_insights_work_hours",
                 "autowonder.list_skill_package_files",
                 "autowonder.get_skill_package_file",
                 "autowonder.download_skill_package",
@@ -949,14 +1580,27 @@ class McpToolServiceTest {
                 "autowonder.create_category", "autowonder.update_category", "autowonder.delete_category",
                 "autowonder.get_executor_token",
                 "autowonder.build_executor_launch_command",
+                "autowonder.list_runtimes", "autowonder.create_managed_executor",
                 "autowonder.create_environment_variable", "autowonder.update_environment_variable",
+                "autowonder.update_insights_work_hours",
                 "autowonder.preview_executor_launch_command");
+        // 普通会话不展示空间生命周期或审批配置；可信平台 Chief 的补充目录单独验证。
+        Set<String> hiddenFromOrdinaryConversations = new java.util.HashSet<>(WORKSPACE_LIFECYCLE_TOOLS);
+        hiddenFromOrdinaryConversations.addAll(APPROVAL_POLICY_TOOLS);
+        hiddenFromOrdinaryConversations.addAll(Set.of("autowonder.join_discussion", "autowonder.read_discussion",
+                "autowonder.post_discussion_message"));
         Set<String> hiddenFromReadWrite = new java.util.HashSet<>(fullCatalog);
         hiddenFromReadWrite.removeAll(readWriteCatalog);
-        assertEquals(adminOnlyTools, hiddenFromReadWrite);
-        assertEquals(fullCatalog, adminCatalog);
-        assertEquals(157, fullCatalog.size());
-        assertEquals(146, readWriteCatalog.size());
+        Set<String> expectedHidden = new java.util.HashSet<>(adminOnlyTools);
+        expectedHidden.addAll(hiddenFromOrdinaryConversations);
+        expectedHidden.addAll(RUNTIME_OPERATOR_TOOLS);
+        assertEquals(expectedHidden, hiddenFromReadWrite);
+        Set<String> expectedAdmin = new java.util.HashSet<>(fullCatalog);
+        expectedAdmin.removeAll(hiddenFromOrdinaryConversations);
+        expectedAdmin.removeAll(RUNTIME_OPERATOR_TOOLS);
+        assertEquals(expectedAdmin, adminCatalog);
+        assertEquals(183, fullCatalog.size());
+        assertEquals(148, readWriteCatalog.size());
     }
 
     @Test
@@ -1696,7 +2340,15 @@ class McpToolServiceTest {
                         .collect(java.util.stream.Collectors.toSet());
 
         for (McpToolVO tool : service.listTools()) {
-            if (!readOnlyNames.contains(tool.getName())) {
+            if (APPROVAL_POLICY_TOOLS.contains(tool.getName())) {
+                assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class, () ->
+                        call(scopedPrincipal(WorkspaceAccessLevel.READ_ONLY), tool.getName(), Map.of())).getCode(),
+                        tool.getName() + " rejects ordinary conversations regardless of their read/write level");
+                continue;
+            }
+            // Personal-only workspace lifecycle entries have their own credential boundary test.
+            if (!readOnlyNames.contains(tool.getName())
+                    && !WORKSPACE_LIFECYCLE_TOOLS.contains(tool.getName())) {
                 BizException exception = assertThrows(BizException.class, () ->
                         call(principal(WorkspaceAccessLevel.READ_ONLY),
                                 tool.getName(), Map.of()));
@@ -1841,6 +2493,9 @@ class McpToolServiceTest {
                 "npx -y autowonder@0.2.130 workitem upload --server-url https://daily.auto-wonder.example.com"
                         + " --workitem-id <workitem-id>"
                         + " --file <filepath-1> --file <filepath-2> --file <images-1> --json"));
+        assertTrue(tool.getDescription().contains("No attachment count limit per workitem"));
+        assertTrue(tool.getDescription().contains("100MB per file and 200MB per request"));
+        assertFalse(tool.getDescription().contains("At most 10 attachments"));
     }
 
     @Test
@@ -2124,8 +2779,8 @@ class McpToolServiceTest {
     void listToolCallsReturnPlainLists() {
         WorkitemVO workitem = new WorkitemVO();
         workitem.setId(1L);
-        when(workitemService.list(null, null, null, null, null, false, null, 100L, 7L, null, null, null, null, null, null, null, null, false, 1, 20))
-                .thenReturn(new PageResult<>(List.of(workitem), 1, 1, 20));
+        when(workitemService.listItems(null, null, null, null, null, false, null, 100L, 7L, null, null, null, false, 1, 20))
+                .thenReturn(List.of(workitem));
 
         SdlcVO sdlc = new SdlcVO();
         sdlc.setId(2L);
@@ -2170,18 +2825,14 @@ class McpToolServiceTest {
 
     @Test
     void listWorkitemsForwardsSquadFiltersAndRejectsInvalidCombinations() {
-        var page = new com.aliyun.autowonder.common.result.PageResult<WorkitemVO>(List.of(), 0, 1, 20);
-        when(workitemService.list(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID,
-                null, null, null, null, null, null, null, "11,12", false, 1, 20)).thenReturn(page);
+        List<WorkitemVO> page = List.of();
+        when(workitemService.listItems(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID, null, null, "11,12", false, 1, 20)).thenReturn(page);
         assertEquals(List.of(), call(principal, "autowonder.list_workitems", Map.of("squadIds", List.of(11, 12))));
-        verify(workitemService).list(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID,
-                null, null, null, null, null, null, null, "11,12", false, 1, 20);
+        verify(workitemService).listItems(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID, null, null, "11,12", false, 1, 20);
 
-        when(workitemService.list(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID,
-                null, null, null, null, null, null, null, null, true, 1, 20)).thenReturn(page);
+        when(workitemService.listItems(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID, null, null, null, true, 1, 20)).thenReturn(page);
         assertEquals(List.of(), call(principal, "autowonder.list_workitems", Map.of("unassignedSquad", true)));
-        verify(workitemService).list(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID,
-                null, null, null, null, null, null, null, null, true, 1, 20);
+        verify(workitemService).listItems(null, null, null, null, null, false, null, WORKSPACE_ID, USER_ID, null, null, null, true, 1, 20);
 
         BizException exclusive = assertThrows(BizException.class,
                 () -> call(principal, "autowonder.list_workitems",
@@ -2310,16 +2961,41 @@ class McpToolServiceTest {
         SdlcVO sdlc = new SdlcVO();
         sdlc.setId(2L);
         when(sdlcService.list(100L, null, null, List.of(7L), 1, 20)).thenReturn(List.of(sdlc));
+        when(sdlcService.listWithDetails(100L, null, null, List.of(7L), 1, 20)).thenReturn(List.of(sdlc));
 
         AgentVO agent = new AgentVO();
         agent.setId(3L);
         when(agentService.list(100L, null, null, List.of(7L), 1, 20)).thenReturn(List.of(agent));
+        when(agentService.listWithDetails(100L, null, null, List.of(7L), 1, 20)).thenReturn(List.of(agent));
 
         assertEquals(List.of(sdlc), call(principal, "autowonder.list_sdlcs", Map.of("squadId", 7L)));
         assertEquals(List.of(agent), call(principal, "autowonder.list_agents", Map.of("squadId", 7L)));
 
         verify(sdlcService).list(100L, null, null, List.of(7L), 1, 20);
         verify(agentService).list(100L, null, null, List.of(7L), 1, 20);
+
+        assertEquals(List.of(sdlc), call(principal, "autowonder.list_sdlcs",
+                Map.of("squadId", 7L, "includeDetails", true)));
+        assertEquals(List.of(agent), call(principal, "autowonder.list_agents",
+                Map.of("squadId", 7L, "includeDetails", true)));
+        verify(sdlcService).listWithDetails(100L, null, null, List.of(7L), 1, 20);
+        verify(agentService).listWithDetails(100L, null, null, List.of(7L), 1, 20);
+    }
+
+    @Test
+    void expandedListAndVersionSchemasDocumentReturnedFields() {
+        Map<String, Object> versionStatus = outputSchemaFor("autowonder.get_agent_version_status");
+        Map<String, Object> versionSummary = arrayItemSchema(property(versionStatus, "versions"));
+        assertTrue(properties(versionSummary).containsKey("roleCode"));
+        assertTrue(properties(versionSummary).containsKey("submitNote"));
+
+        Map<String, Object> agentItem = itemsSchema(outputSchemaFor("autowonder.list_agents"));
+        Map<String, Object> effectiveVersion = property(agentItem, "effectiveVersion");
+        assertTrue(properties(effectiveVersion).containsKey("roleCode"));
+        assertTrue(property(agentItem, "versions").get("items") != null);
+
+        Map<String, Object> sdlcItem = itemsSchema(outputSchemaFor("autowonder.list_sdlcs"));
+        assertTrue(String.valueOf(properties(sdlcItem).get("stepCount")).contains("includeDetails=true"));
     }
 
     @Test
@@ -2395,6 +3071,21 @@ class McpToolServiceTest {
                 "autowonder.reorder_sdlc_steps")) {
             assertTrue(toolFor(name).getDescription().contains("including enabled"), name);
         }
+    }
+
+    @Test
+    void sdlcFlowCapabilitiesAdvertiseTheDigitalWorkerSopAlias() {
+        for (String name : List.of("autowonder.create_sdlc", "autowonder.list_sdlcs",
+                "autowonder.get_sdlc", "autowonder.update_sdlc", "autowonder.delete_sdlc",
+                "autowonder.add_sdlc_step", "autowonder.update_sdlc_step",
+                "autowonder.delete_sdlc_step", "autowonder.reorder_sdlc_steps",
+                "autowonder.enable_sdlc", "autowonder.disable_sdlc")) {
+            assertTrue(toolFor(name).getDescription().contains("数字人工作SOP"), name);
+        }
+        PlatformSkillVO sdlcManager = new PlatformSkillCatalog().list().stream()
+                .filter(skill -> "autowonder-sdlc-manager".equals(skill.getId()))
+                .findFirst().orElseThrow();
+        assertTrue(sdlcManager.getDescription().contains("数字人工作SOP"), sdlcManager.getDescription());
     }
 
     @Test
@@ -2543,6 +3234,37 @@ class McpToolServiceTest {
     }
 
     @Test
+    void managedPrincipalReachesDomainAndIsClearedAfterFailure() {
+        var writes = new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        ReflectionTestUtils.setField(service, "managedWrites", writes);
+        var instance = new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.InstanceRef("installation",
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(10),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(100),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(100));
+        var fence = new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence(
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(20),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(3),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(5),
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(321), null,
+                com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1));
+        dispatchPrincipal(-321L); // Existing dispatch-boundary authorization fixture.
+        var actor = new McpAccessTokenService.Principal(100L, 7, -321,
+                WorkspaceAccessLevel.READ_WRITE, McpAccessTokenService.CredentialType.DISPATCH,
+                null, new McpAccessTokenService.ManagedExecution(instance, fence));
+        when(workitemService.updateTags(eq(99L), eq("add"), eq(List.of("x")), eq(100L), eq(7L),
+                any(AssignmentActor.class))).thenAnswer(invocation -> {
+                    // The domain must see the authenticated context even though this fixture has no DB transaction.
+                    writes.verifyForCommit(100);
+                    return null;
+                });
+        assertThrows(IllegalStateException.class, () -> call(actor, "autowonder.update_workitem_tags",
+                Map.of("id", 99L, "action", "add", "tags", List.of("x"))));
+        assertDoesNotThrow(() -> writes.verifyForCommit(100));
+        assertDoesNotThrow(() -> call(principal, "autowonder.update_workitem_tags",
+                Map.of("id", 99L, "action", "add", "tags", List.of("x"))));
+    }
+
+    @Test
     void updateWorkitemTagsUsesDispatchOwnerAgentActor() {
         WorkitemVO updated = new WorkitemVO();
         updated.setId(99L);
@@ -2581,6 +3303,51 @@ class McpToolServiceTest {
         assertEquals(List.of("replace", "add", "remove"), property(schema, "action").get("enum"));
         assertEquals("array", property(schema, "tags").get("type"));
         assertEquals(Map.of("type", "string"), property(schema, "tags").get("items"));
+    }
+
+    @Test
+    void configureWorkitemDeliverySavesConfigurationWithoutStartingDelivery() {
+        WorkitemVO prepared = new WorkitemVO();
+        prepared.setId(99L);
+        when(workitemService.configureDelivery(99L, 12L, 8L, 4L, 100L, 7L)).thenReturn(prepared);
+
+        assertSame(prepared, call(principal, "autowonder.configure_workitem_delivery",
+                Map.of("id", 99L, "agentId", 12L, "sdlcId", 8L, "squadId", 4L)));
+        verify(workitemService).configureDelivery(99L, 12L, 8L, 4L, 100L, 7L);
+        verify(workitemService, never()).assign(anyLong(), anyString(), any(), any(), any(), any(), anyLong(), anyLong());
+        assertTrue(properties(outputSchemaFor("autowonder.configure_workitem_delivery")).containsKey("sdlcId"));
+    }
+
+    @Test
+    void workitemViewCanPrepareButReadOnlyAndDispatchCredentialsCannot() {
+        WorkitemVO prepared = new WorkitemVO();
+        when(workitemService.configureDelivery(99L, 12L, null, null, 100L, 7L)).thenReturn(prepared);
+        Map<String, Object> args = Map.of("workspaceId", WORKSPACE_ID, "id", 99L, "agentId", 12L);
+        assertSame(prepared, service.callWorkitemReaderTool(principal, "autowonder.configure_workitem_delivery", args));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(
+                scopedPrincipal(WorkspaceAccessLevel.READ_ONLY), "autowonder.configure_workitem_delivery", args));
+        assertThrows(BizException.class, () -> call(dispatchPrincipal(-321L),
+                "autowonder.configure_workitem_delivery", args));
+        verify(workitemService, times(1)).configureDelivery(anyLong(), anyLong(), any(), any(), anyLong(), anyLong());
+        assertTrue(service.listTools(dispatchPrincipal(-321L)).stream()
+                .noneMatch(tool -> "autowonder.configure_workitem_delivery".equals(tool.getName())));
+    }
+
+    @Test
+    void assignWorkitemReturnsEarlyApprovalRejectionInsteadOfReportingAStart() {
+        var denied = BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked",
+                new Object[]{"APPROVAL_MISSING"}, "approval missing");
+        when(workitemService.assign(99L, "AGENT", 12L, null, null, null, 100L, 7L)).thenThrow(denied);
+        assertSame(denied, assertThrows(BizException.class, () -> call(principal, "autowonder.assign_workitem",
+                Map.of("id", 99L, "assigneeType", "AGENT", "assigneeRef", 12L))));
+    }
+
+    @Test
+    void commentWarningsRemainPartOfTheMcpResponseContract() {
+        Map<String, Object> warning = itemSchema(property(outputSchemaFor("autowonder.add_workitem_comment"),
+                "interactionWarnings"));
+        assertTrue(properties(warning).keySet().containsAll(List.of("code", "reason", "discussionKey", "message")));
+        assertNullableField(properties(warning), "discussionKey", "string");
     }
 
     @Test
@@ -2690,6 +3457,35 @@ class McpToolServiceTest {
         assertEquals("integer", itemSchema(targetAgentIds).get("type"));
         assertEquals("array", targetHumanIds.get("type"));
         assertEquals("integer", itemSchema(targetHumanIds).get("type"));
+    }
+
+    @Test
+    void workitemViewPostsAsCredentialOwnerWithOriginalContentAndTargets() {
+        String text = "继续处理 **original**";
+        Map<String, Object> args = withWorkspaceId(Map.of("id", 99L, "contentMd", text,
+                "targetHumanIds", List.of(8L), "targetAgentIds", List.of(12L)));
+        CommentVO result = new CommentVO();
+        when(guidanceService.addCommentWithInteraction(WORKSPACE_ID, 99L, text, List.of(8L), List.of(12L), USER_ID))
+                .thenReturn(result);
+        assertSame(result, service.callWorkitemReaderTool(principal, "autowonder.add_workitem_comment", args));
+        verify(guidanceService).addCommentWithInteraction(WORKSPACE_ID, 99L, text, List.of(8L), List.of(12L), USER_ID);
+
+        var viewer = principal(WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(viewer, "autowonder.add_workitem_comment", args));
+        verifyNoMoreInteractions(guidanceService);
+    }
+
+    @Test
+    void workitemViewNeverWritesAScheduledRunCommentWithTheSameId() {
+        var caller = dispatchPrincipal(-321L);
+        var dispatch = dispatch(321L, WORKSPACE_ID, 99L, 40014L);
+        dispatch.setSourceType(ExecutionSourceType.SCHEDULED_TASK_RUN.name());
+        when(dispatchDao.findById(321L)).thenReturn(dispatch);
+        var runComments = mock(ScheduledTaskRunCommentService.class);
+        ReflectionTestUtils.setField(service, "scheduledTaskRunCommentService", runComments);
+        var args = withWorkspaceId(Map.of("id", 99L, "contentMd", "工单评论"));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(caller, "autowonder.add_workitem_comment", args));
+        verifyNoInteractions(runComments, guidanceService);
     }
 
     @Test
@@ -4005,9 +4801,9 @@ class McpToolServiceTest {
     void skillPackageSchemasExposeUploadCreateAndUpdateFlow() {
         Map<String, Object> uploadSchema = schemaFor("autowonder.upload_skill_package");
         assertEquals(List.of("workspaceId"), uploadSchema.get("required"));
-        assertEquals(2, ((List<?>) uploadSchema.get("oneOf")).size());
+        assertEquals(3, ((List<?>) uploadSchema.get("oneOf")).size());
         assertTrue(properties(uploadSchema).keySet().containsAll(List.of(
-                "fileName", "contentBase64", "files", "type", "expectedMd5")));
+                "fileName", "contentBase64", "files", "mintUploadToken", "type", "expectedMd5")));
 
         Map<String, Object> createSchema = schemaFor("autowonder.create_skill_from_package");
         assertEquals(List.of("workspaceId", "packageOssRef"), createSchema.get("required"));
@@ -4082,6 +4878,40 @@ class McpToolServiceTest {
     }
 
     @Test
+    void uploadSkillPackageMintTokenModeIssuesShortLivedCredentialWithoutInlineBytes() {
+        com.aliyun.autowonder.skill.dto.SkillPackageUploadTokenVO token =
+                new com.aliyun.autowonder.skill.dto.SkillPackageUploadTokenVO();
+        token.setToken("awupload_jwt");
+        token.setUploadUrl("https://auto-wonder.example.com/api/cli/workspaces/100/skill-packages");
+        when(skillPackageCliUploadTokenService.mint(any(), eq(USER_ID), eq(WORKSPACE_ID))).thenReturn(token);
+
+        Object result = call(principal, "autowonder.upload_skill_package", Map.of("mintUploadToken", true));
+
+        assertSame(token, result);
+        verify(skillPackageCliUploadTokenService)
+                .mint(McpAccessTokenService.CredentialType.LONG_LIVED, USER_ID, WORKSPACE_ID);
+        verify(skillPackageService, never()).uploadMcpPackage(any(), any(), any(), any(), any(), any(), any(), anyLong());
+
+        for (Map<String, Object> mixed : List.<Map<String, Object>>of(
+                Map.of("mintUploadToken", true, "contentBase64", "ZGVtbw=="),
+                Map.of("mintUploadToken", true, "files", Map.of("SKILL.md", "ZGVtbw==")))) {
+            BizException ex = assertThrows(BizException.class,
+                    () -> call(principal, "autowonder.upload_skill_package", mixed));
+            assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), ex.getCode());
+        }
+    }
+
+    @Test
+    void uploadSkillPackageMintTokenModeFailsClosedWithoutTokenService() {
+        ReflectionTestUtils.setField(service, "skillPackageCliUploadTokenService", null);
+
+        BizException failure = assertThrows(BizException.class,
+                () -> call(principal, "autowonder.upload_skill_package", Map.of("mintUploadToken", true)));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), failure.getCode());
+        verify(skillPackageService, never()).uploadMcpPackage(any(), any(), any(), any(), any(), any(), any(), anyLong());
+    }
+
+    @Test
     void createAndUpdateSkillPackageDelegatePackageReferences() {
         SkillVO created = new SkillVO();
         created.setId(5L);
@@ -4098,6 +4928,175 @@ class McpToolServiceTest {
         assertSame(updated, call(principal, "autowonder.update_skill_package",
                 Map.of("id", 5L, "packageOssRef", "bucket/key/demo.zip",
                         "expectedMd5", "md5", "idempotencyKey", "idem")));
+    }
+
+    @Test
+    void createAndUpdateSkillSchemasKeepLegacyModeAndPermitDirectoryMode() {
+        Map<String, Object> create = schemaFor("autowonder.create_skill");
+        assertTrue(properties(create).keySet().containsAll(List.of(
+                "type", "name", "files", "installSpec", "description")));
+        Map<String, Object> files = property(create, "files");
+        assertEquals("object", files.get("type"));
+        assertEquals(1, files.get("minProperties"));
+        assertEquals(500, files.get("maxProperties"));
+        assertEquals("string", ((Map<?, ?>) files.get("additionalProperties")).get("type"));
+        assertEquals(2, ((List<?>) create.get("anyOf")).size());
+        assertTrue(McpSchemaAssertions.isValidInstance(create,
+                Map.of("workspaceId", WORKSPACE_ID, "type", "SKILL",
+                        "files", Map.of("SKILL.md", "ZGVtbw=="))));
+        assertTrue(McpSchemaAssertions.isValidInstance(create,
+                Map.of("workspaceId", WORKSPACE_ID, "type", "SKILL", "name", "plain")));
+        assertFalse(McpSchemaAssertions.isValidInstance(create,
+                Map.of("workspaceId", WORKSPACE_ID, "type", "SKILL")));
+
+        Map<String, Object> update = schemaFor("autowonder.update_skill");
+        assertTrue(properties(update).keySet().containsAll(List.of("id", "files", "name", "installSpec")));
+        assertEquals("object", property(update, "files").get("type"));
+        assertTrue(McpSchemaAssertions.isValidInstance(update,
+                Map.of("workspaceId", WORKSPACE_ID, "id", 5, "files", Map.of("SKILL.md", "ZGVtbw=="))));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void createAndUpdateSkillWithFilesDelegateWholeDirectoryInOneCall() {
+        SkillVO created = new SkillVO();
+        created.setId(9L);
+        when(skillPackageService.createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(created);
+        Map<String, Object> createArgs = new java.util.LinkedHashMap<>();
+        createArgs.put("type", "SKILL");
+        createArgs.put("name", "demo");
+        createArgs.put("files", Map.of("SKILL.md", "ZGVtbw==", "references/a.md", "YQ=="));
+
+        assertSame(created, call(principal, "autowonder.create_skill", createArgs));
+
+        ArgumentCaptor<Map<String, String>> createdFiles = ArgumentCaptor.forClass(Map.class);
+        verify(skillPackageService).createFromDirectory(createdFiles.capture(), eq("SKILL"), eq("demo"),
+                isNull(), eq(WORKSPACE_ID), eq(USER_ID));
+        assertEquals(Map.of("SKILL.md", "ZGVtbw==", "references/a.md", "YQ=="), createdFiles.getValue());
+        verify(skillService, never()).create(any(), anyLong(), anyLong());
+
+        SkillVO updated = new SkillVO();
+        updated.setId(9L);
+        when(skillPackageService.updateFromDirectory(eq(9L), anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(updated);
+
+        assertSame(updated, call(principal, "autowonder.update_skill",
+                Map.of("id", 9L, "type", "SKILL", "name", "demo",
+                        "files", Map.of("SKILL.md", "ZGVtbw=="))));
+        verify(skillService, never()).update(anyLong(), any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void skillDirectoryWritesRetryAfterDatabaseLockRace() {
+        SkillVO created = new SkillVO();
+        created.setId(9L);
+        when(skillPackageService.createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenThrow(new org.springframework.dao.DeadlockLoserDataAccessException("deadlock", null))
+                .thenReturn(created);
+
+        assertSame(created, call(principal, "autowonder.create_skill",
+                Map.of("type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", "ZGVtbw=="))));
+        verify(skillPackageService, times(2)).createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID));
+
+        SkillVO updated = new SkillVO();
+        updated.setId(9L);
+        when(skillPackageService.updateFromDirectory(eq(9L), anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenThrow(new org.springframework.dao.CannotAcquireLockException("lock wait timeout"))
+                .thenReturn(updated);
+
+        assertSame(updated, call(principal, "autowonder.update_skill",
+                Map.of("id", 9L, "type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", "ZGVtbw=="))));
+        verify(skillPackageService, times(2)).updateFromDirectory(eq(9L), anyMap(), eq("SKILL"), eq("demo"),
+                isNull(), eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void skillDirectoryWriteMapsExhaustedLockRaceToConflict() {
+        when(skillPackageService.createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenThrow(new org.springframework.dao.DeadlockLoserDataAccessException("deadlock", null));
+
+        BizException ex = assertThrows(BizException.class, () -> call(principal, "autowonder.create_skill",
+                Map.of("type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", "ZGVtbw=="))));
+
+        assertEquals(ErrorCode.CONFLICT.getCode(), ex.getCode());
+        verify(skillPackageService, times(3)).createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void skillDirectoryWriteStopsRetryingWhenInterrupted() {
+        when(skillPackageService.createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenThrow(new org.springframework.dao.DeadlockLoserDataAccessException("deadlock", null));
+        try {
+            Thread.currentThread().interrupt();
+
+            BizException ex = assertThrows(BizException.class, () -> call(principal, "autowonder.create_skill",
+                    Map.of("type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", "ZGVtbw=="))));
+
+            assertEquals(ErrorCode.CONFLICT.getCode(), ex.getCode());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        verify(skillPackageService, times(1)).createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void skillDirectoryWriteDoesNotRetryBusinessFailure() {
+        when(skillPackageService.createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenThrow(new BizException(ErrorCode.SKILL_DUPLICATE_NAME));
+
+        BizException ex = assertThrows(BizException.class, () -> call(principal, "autowonder.create_skill",
+                Map.of("type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", "ZGVtbw=="))));
+
+        assertEquals(ErrorCode.SKILL_DUPLICATE_NAME.getCode(), ex.getCode());
+        verify(skillPackageService, times(1)).createFromDirectory(anyMap(), eq("SKILL"), eq("demo"), isNull(),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void createAndUpdateSkillWithoutFilesKeepLegacyRouting() {
+        SkillVO created = new SkillVO();
+        when(skillService.create(any(), eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(created);
+        assertSame(created, call(principal, "autowonder.create_skill",
+                Map.of("type", "SKILL", "name", "plain")));
+        verify(skillPackageService, never()).createFromDirectory(any(), any(), any(), any(), anyLong(), anyLong());
+
+        SkillVO updated = new SkillVO();
+        when(skillService.update(eq(9L), any(), eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(updated);
+        assertSame(updated, call(principal, "autowonder.update_skill", Map.of("id", 9L, "name", "renamed")));
+        verify(skillPackageService, never()).updateFromDirectory(anyLong(), any(), any(), any(), any(),
+                anyLong(), anyLong());
+    }
+
+    @Test
+    void skillDirectoryModeRejectsAmbiguousInputBeforeCallingServices() {
+        Map<String, String> files = Map.of("SKILL.md", "ZGVtbw==");
+        for (Map<String, Object> args : List.<Map<String, Object>>of(
+                Map.of("type", "SKILL", "name", "demo", "files", files, "installSpec", "{}"),
+                Map.of("type", "SKILL", "name", "demo", "files", Map.of()),
+                Map.of("type", "SKILL", "name", "demo", "files", "local/path"),
+                Map.of("type", "SKILL", "name", "demo", "files", Map.of("SKILL.md", 12)))) {
+            BizException ex = assertThrows(BizException.class,
+                    () -> call(principal, "autowonder.create_skill", args));
+            assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), ex.getCode());
+        }
+        BizException updateEx = assertThrows(BizException.class, () -> call(principal,
+                "autowonder.update_skill", Map.of("id", 9L, "files", files, "installSpec", "{}")));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), updateEx.getCode());
+        verify(skillPackageService, never()).createFromDirectory(any(), any(), any(), any(), anyLong(), anyLong());
+        verify(skillPackageService, never()).updateFromDirectory(anyLong(), any(), any(), any(), any(),
+                anyLong(), anyLong());
+        verify(skillService, never()).create(any(), anyLong(), anyLong());
+        verify(skillService, never()).update(anyLong(), any(), anyLong(), anyLong());
     }
 
 
@@ -4437,7 +5436,33 @@ class McpToolServiceTest {
     void createSquadSchemaRequiresName() {
         Map<String, Object> schema = schemaFor("autowonder.create_squad");
         assertEquals(List.of("workspaceId", "name"), schema.get("required"));
-        assertTrue(properties(schema).keySet().containsAll(List.of("name", "description")));
+        assertTrue(properties(schema).keySet().containsAll(List.of("name", "description", "agentIds")));
+    }
+
+    @Test
+    void createSquadPassesDistinctAgentIdsInSubmissionOrder() {
+        SquadVO created = new SquadVO();
+        when(squadService.create(any(CreateSquadRequest.class), eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenReturn(created);
+
+        Object result = call(principal, "autowonder.create_squad",
+                Map.of("name", "新小队", "agentIds", List.of(3, 1, 3)));
+
+        assertSame(created, result);
+        verify(squadService).create(argThat(req -> List.of(3L, 1L).equals(req.getAgentIds())),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void createSquadWithoutAgentIdsLeavesItNull() {
+        SquadVO created = new SquadVO();
+        when(squadService.create(any(CreateSquadRequest.class), eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenReturn(created);
+
+        call(principal, "autowonder.create_squad", Map.of("name", "新小队"));
+
+        verify(squadService).create(argThat(req -> req.getAgentIds() == null),
+                eq(WORKSPACE_ID), eq(USER_ID));
     }
 
     @Test
@@ -5108,6 +6133,22 @@ class McpToolServiceTest {
         assertSchemaProperty(createProperties, "agentMd", "string",
                 "AGENT.md Markdown content for the digital worker.");
 
+        Map<String, Object> createSchema = schemaFor("autowonder.create_agent");
+        assertEquals(List.of("MANUAL", "ASSISTED", "AUTO_PROPOSAL"),
+                property(createSchema, "evolutionMode").get("enum"));
+        assertEquals("array", property(createSchema, "skillIds").get("type"));
+        assertEquals("integer", itemType(property(createSchema, "skillIds")));
+        assertEquals("array", property(createSchema, "environmentVariableIds").get("type"));
+        assertEquals("integer", itemType(property(createSchema, "environmentVariableIds")));
+        Map<String, Object> repoPermsProperty = property(createSchema, "repoPerms");
+        assertEquals("array", repoPermsProperty.get("type"));
+        Map<String, Object> repoPermItem = arrayItemSchema(repoPermsProperty);
+        assertEquals(List.of("repoId"), repoPermItem.get("required"));
+        assertEquals("integer", property(repoPermItem, "repoId").get("type"));
+        assertEquals(List.of("READ", "WRITE", "ADMIN"), property(repoPermItem, "permLevel").get("enum"));
+        assertEquals("array", property(repoPermItem, "allowedBranchPatterns").get("type"));
+        assertEquals("string", itemType(property(repoPermItem, "allowedBranchPatterns")));
+
         Map<String, Object> updateSchema = schemaFor("autowonder.update_agent");
         assertTrue(declaresNullType(property(updateSchema, "soulMd")));
         assertTrue(declaresNullType(property(updateSchema, "agentMd")));
@@ -5129,9 +6170,37 @@ class McpToolServiceTest {
     }
 
     @Test
+    void createAgentMapsInitialBindingArgumentsToRequest() {
+        java.util.Map<String, Object> repoPerm = new java.util.LinkedHashMap<>();
+        repoPerm.put("repoId", 11);
+        repoPerm.put("permLevel", "WRITE");
+        repoPerm.put("allowedBranchPatterns", List.of("master", "release/*"));
+
+        call(principal, "autowonder.create_agent", Map.of(
+                "name", "Writer",
+                "evolutionMode", "AUTO_PROPOSAL",
+                "repoPerms", List.of(repoPerm),
+                "skillIds", List.of(3, 5),
+                "environmentVariableIds", List.of(9)));
+
+        verify(agentService).create(argThat(request ->
+                        "AUTO_PROPOSAL".equals(request.getEvolutionMode())
+                                && request.getRepoPerms() != null
+                                && request.getRepoPerms().size() == 1
+                                && Long.valueOf(11L).equals(request.getRepoPerms().get(0).getRepoId())
+                                && "WRITE".equals(request.getRepoPerms().get(0).getPermLevel())
+                                && List.of("master", "release/*").equals(
+                                        request.getRepoPerms().get(0).getAllowedBranchPatterns())
+                                && List.of(3L, 5L).equals(request.getSkillIds())
+                                && List.of(9L).equals(request.getEnvironmentVariableIds())),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
     void updateAgentMapsSoulAndAgentMarkdownToStableRequestFields() {
         call(principal, "autowonder.update_agent", Map.of(
-                "id", 12L, "soulMd", "new soul", "agentMd", "new agent"));
+                "id", 12L, "roleName", "Writer", "roleCode", "writer",
+                "soulMd", "new soul", "agentMd", "new agent"));
 
         verify(agentService).updateAgent(argThat(request ->
                         request.getId() == 12L
@@ -5146,7 +6215,8 @@ class McpToolServiceTest {
                 "name", "Writer", "businessBackground", "legacy soul",
                 "responsibilities", "legacy agent"));
         call(principal, "autowonder.update_agent", Map.of(
-                "id", 12L, "businessBackground", "legacy soul",
+                "id", 12L, "roleName", "Writer", "roleCode", "writer",
+                "businessBackground", "legacy soul",
                 "responsibilities", "legacy agent"));
 
         verify(agentService).create(argThat(request ->
@@ -5165,7 +6235,8 @@ class McpToolServiceTest {
                 "name", "Writer", "businessBackground", "legacy soul",
                 "responsibilities", "legacy agent", "soulMd", "new soul", "agentMd", "new agent"));
         call(principal, "autowonder.update_agent", Map.of(
-                "id", 12L, "businessBackground", "legacy soul",
+                "id", 12L, "roleName", "Writer", "roleCode", "writer",
+                "businessBackground", "legacy soul",
                 "responsibilities", "legacy agent", "soulMd", "new soul", "agentMd", "new agent"));
 
         verify(agentService).create(argThat(request ->
@@ -5190,6 +6261,8 @@ class McpToolServiceTest {
 
         Map<String, Object> updateArgs = new java.util.LinkedHashMap<>();
         updateArgs.put("id", 12L);
+        updateArgs.put("roleName", "Writer");
+        updateArgs.put("roleCode", "writer");
         updateArgs.put("businessBackground", "legacy soul");
         updateArgs.put("responsibilities", "legacy agent");
         updateArgs.put("soulMd", "new soul");
@@ -5210,12 +6283,15 @@ class McpToolServiceTest {
     void updateAgentConfigOnlyMarksProvidedFieldsForPartialUpdates() {
         call(principal, "autowonder.update_agent_config", Map.of(
                 "agentId", 10L,
+                "roleName", "Writer",
+                "roleCode", "writer",
                 "agentMd", "AGENT only"));
 
         verify(agentService).editConfig(eq(10L), argThat(request ->
                         "AGENT only".equals(request.getResponsibilities())
                                 && request.getProvidedFields() != null
-                                && request.getProvidedFields().equals(java.util.Set.of("responsibilities"))),
+                                && request.getProvidedFields().equals(java.util.Set.of(
+                                        "roleName", "roleCode", "responsibilities"))),
                 eq(WORKSPACE_ID), eq(USER_ID));
     }
 
@@ -5223,6 +6299,8 @@ class McpToolServiceTest {
     void updateAgentMarksExplicitNullFieldsAsProvidedAndSkipsOmittedOnes() {
         Map<String, Object> args = new java.util.LinkedHashMap<>();
         args.put("id", 12L);
+        args.put("roleName", "Writer");
+        args.put("roleCode", "writer");
         args.put("soulMd", null);
         call(principal, "autowonder.update_agent", args);
 
@@ -5230,8 +6308,9 @@ class McpToolServiceTest {
                         request.getBusinessBackground() == null
                                 && request.getProvidedFields() != null
                                 && request.getProvidedFields().contains("businessBackground")
-                                && !request.getProvidedFields().contains("responsibilities")
-                                && !request.getProvidedFields().contains("roleCode")),
+                                && request.getProvidedFields().contains("roleName")
+                                && request.getProvidedFields().contains("roleCode")
+                                && !request.getProvidedFields().contains("responsibilities")),
                 eq(WORKSPACE_ID), eq(USER_ID));
     }
 
@@ -5243,6 +6322,113 @@ class McpToolServiceTest {
             assertTrue(description.contains("keep its current value"), toolName);
             assertTrue(description.contains("pass null to clear"), toolName);
         }
+    }
+
+    @Test
+    void agentEditToolsRequireRoleIdentityAndExplainReadBackfill() {
+        for (String toolName : List.of("autowonder.update_agent", "autowonder.update_agent_config")) {
+            String description = toolFor(toolName).getDescription();
+            assertTrue(description.contains("get_agent"), toolName);
+            assertTrue(description.contains("get_agent_version"), toolName);
+            assertTrue(description.contains("required"), toolName);
+            assertTrue(description.contains("send") && description.contains("back"), toolName);
+        }
+
+        Map<String, Object> configSchema = schemaFor("autowonder.update_agent_config");
+        assertEquals(List.of("workspaceId", "agentId", "roleName", "roleCode"),
+                configSchema.get("required"));
+        assertFalse(declaresNullType(property(configSchema, "roleName")));
+        assertFalse(declaresNullType(property(configSchema, "roleCode")));
+
+        Map<String, Object> agentSchema = schemaFor("autowonder.update_agent");
+        assertEquals(List.of("workspaceId", "id"), agentSchema.get("required"));
+        assertEquals(List.of(Map.of("required", List.of("roleName", "roleCode")),
+                        Map.of("required", List.of("lifecycleAction"))),
+                agentSchema.get("oneOf"));
+    }
+
+    @Test
+    void agentEditToolsRejectMissingOrBlankRoleIdentityWithLocalizedPrompt() {
+        Map<String, Object> missingRoleCode = new java.util.LinkedHashMap<>();
+        missingRoleCode.put("agentId", 10L);
+        missingRoleCode.put("roleName", "Writer");
+        BizException missing = assertThrows(BizException.class,
+                () -> call(principal, "autowonder.update_agent_config", missingRoleCode));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), missing.getCode());
+        assertEquals("Editing a digital worker requires a non-blank roleCode", missing.getMessage());
+        verify(agentService, never()).editConfig(anyLong(), any(UpdateConfigRequest.class),
+                anyLong(), anyLong());
+
+        Map<String, Object> blankRoleName = new java.util.LinkedHashMap<>();
+        blankRoleName.put("agentId", 10L);
+        blankRoleName.put("roleName", "   ");
+        blankRoleName.put("roleCode", "writer");
+        BizException blank = assertThrows(BizException.class,
+                () -> call(principal, "autowonder.update_agent_config", blankRoleName));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), blank.getCode());
+
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.CHINA);
+        try {
+            assertEquals("编辑数字人时 roleName 为必填，请先读取数字人详情并回填现有角色信息",
+                    com.aliyun.autowonder.common.result.Result.fail(blank).getMessage());
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.US);
+        try {
+            assertEquals("roleName is required when editing a digital worker. "
+                            + "Read the agent first and send the current role information back",
+                    com.aliyun.autowonder.common.result.Result.fail(blank).getMessage());
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+
+        Map<String, Object> updateWithoutRoles = new java.util.LinkedHashMap<>();
+        updateWithoutRoles.put("id", 12L);
+        updateWithoutRoles.put("soulMd", "SOUL");
+        BizException missingOnAgent = assertThrows(BizException.class,
+                () -> call(principal, "autowonder.update_agent", updateWithoutRoles));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), missingOnAgent.getCode());
+        verify(agentService, never()).updateAgent(
+                any(com.aliyun.autowonder.agent.dto.UpdateAgentRequest.class), anyLong(), anyLong());
+    }
+
+    @Test
+    void agentConfigEditWithBackfilledRoleKeepsUnchangedFieldsOutOfTheUpdate() {
+        when(agentService.editConfig(eq(10L), any(UpdateConfigRequest.class), eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenReturn(new AgentVersionVO());
+
+        call(principal, "autowonder.update_agent_config", Map.of(
+                "agentId", 10L,
+                "roleName", "Writer",
+                "roleCode", "writer",
+                "sdlcId", 88L));
+
+        verify(agentService).editConfig(eq(10L), argThat(request ->
+                        "Writer".equals(request.getRoleName())
+                                && "writer".equals(request.getRoleCode())
+                                && Long.valueOf(88L).equals(request.getSdlcId())
+                                && request.getBusinessBackground() == null
+                                && request.getResponsibilities() == null
+                                && request.getEvolutionMode() == null
+                                && request.getProvidedFields().equals(java.util.Set.of(
+                                        "roleName", "roleCode", "sdlcId"))),
+                eq(WORKSPACE_ID), eq(USER_ID));
+    }
+
+    @Test
+    void agentLifecycleActionStillWorksWithoutRoleIdentity() {
+        AgentVO offline = new AgentVO();
+        offline.setId(12L);
+        when(agentService.offline(12L, WORKSPACE_ID, USER_ID)).thenReturn(offline);
+
+        Object result = call(principal, "autowonder.update_agent",
+                Map.of("id", 12L, "lifecycleAction", "offline"));
+
+        assertSame(offline, result);
+        verify(agentService).offline(12L, WORKSPACE_ID, USER_ID);
+        verify(agentService, never()).updateAgent(
+                any(com.aliyun.autowonder.agent.dto.UpdateAgentRequest.class), anyLong(), anyLong());
     }
 
     @Test
@@ -5337,6 +6523,147 @@ class McpToolServiceTest {
         assertTrue(((String) tmplWorkType.get("description")).contains("REQ"));
     }
 
+    @Test
+    void executorConcurrencyMcpToolsDeclareAndEnforceTheWidenedRange() {
+        assertEquals("Optional concurrency from 1 to 9999; defaults to 10.",
+                property(property(schemaFor("autowonder.create_managed_executor"), "config"),
+                        "maxConcurrentDispatches").get("description"));
+        String launchDescription = "Optional. Integer from 1 to 9999. Defaults to 10 on create; omitted updates preserve the current value. Use the new launch command to apply.";
+        assertEquals(launchDescription,
+                property(schemaFor("autowonder.create_executor"), "maxConcurrentDispatches").get("description"));
+        assertEquals(launchDescription,
+                property(schemaFor("autowonder.update_executor_launch_config"), "maxConcurrentDispatches").get("description"));
+
+        McpAccessTokenService.Principal admin = principal(WorkspaceAccessLevel.ADMIN);
+        when(executorService.create(eq(5L), any(CreateExecutorRequest.class), eq(WORKSPACE_ID), eq(USER_ID)))
+                .thenReturn(issued(9L, 5L, "dev-machine-01", "awexec_plain"));
+        call(admin, "autowonder.create_executor", Map.of("agentId", 5L, "name", "dev-machine-01",
+                "clientKind", "QODER_CLI", "maxConcurrentDispatches", 9999));
+        ArgumentCaptor<CreateExecutorRequest> createdCaptor = ArgumentCaptor.forClass(CreateExecutorRequest.class);
+        verify(executorService).create(eq(5L), createdCaptor.capture(), eq(WORKSPACE_ID), eq(USER_ID));
+        assertEquals(9999, createdCaptor.getValue().getMaxConcurrentDispatches());
+
+        ExecutorLaunchConfigVO saved = storedConfig(4, "lite", "provider-local", "low", "400000");
+        when(executorLaunchConfigService.updateConfig(eq(9L), eq(WORKSPACE_ID),
+                any(UpdateExecutorLaunchConfigRequest.class), eq(USER_ID))).thenReturn(saved);
+        call(admin, "autowonder.update_executor_launch_config", Map.of("id", 9L, "version", 3,
+                "maxConcurrentDispatches", 9999));
+        ArgumentCaptor<UpdateExecutorLaunchConfigRequest> updateCaptor =
+                ArgumentCaptor.forClass(UpdateExecutorLaunchConfigRequest.class);
+        verify(executorLaunchConfigService).updateConfig(eq(9L), eq(WORKSPACE_ID), updateCaptor.capture(), eq(USER_ID));
+        assertEquals(9999, updateCaptor.getValue().getMaxConcurrentDispatches());
+
+        var management = mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        ReflectionTestUtils.setField(service, "runtimeManagement", management);
+        var actor = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(
+                WORKSPACE_ID, WORKSPACE_ID);
+        when(management.createBinding(eq(actor), eq(91L), eq(USER_ID), any())).thenReturn(Map.of("executorId", "92"));
+        call(admin, "autowonder.create_managed_executor", Map.of("runtimeInstanceId", "91", "agentId", 5L,
+                "requestId", "bind-wide-1", "provider", "qoder",
+                "config", Map.of("name", "managed", "maxConcurrentDispatches", 9999)));
+        ArgumentCaptor<com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.CreateBinding> bindingCaptor =
+                ArgumentCaptor.forClass(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.CreateBinding.class);
+        verify(management).createBinding(eq(actor), eq(91L), eq(USER_ID), bindingCaptor.capture());
+        assertEquals(9999, bindingCaptor.getValue().executor().getMaxConcurrentDispatches());
+
+        try {
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.US);
+            BizException createRejected = assertThrows(BizException.class, () -> call(admin,
+                    "autowonder.create_executor", Map.of("agentId", 5L, "name", "dev-machine-01",
+                            "clientKind", "QODER_CLI", "maxConcurrentDispatches", 10000)));
+            assertEquals("10001", createRejected.getCode());
+            assertTrue(createRejected.getMessage().contains("1 到 9999"));
+            assertTrue(com.aliyun.autowonder.common.result.Result.fail(createRejected).getMessage()
+                    .contains("1 to 9999"));
+            BizException updateRejected = assertThrows(BizException.class, () -> call(admin,
+                    "autowonder.update_executor_launch_config", Map.of("id", 9L, "version", 3,
+                            "maxConcurrentDispatches", 10000)));
+            assertEquals("10001", updateRejected.getCode());
+            BizException managedRejected = assertThrows(BizException.class, () -> call(admin,
+                    "autowonder.create_managed_executor", Map.of("runtimeInstanceId", "91", "agentId", 5L,
+                            "requestId", "bind-wide-2", "provider", "qoder",
+                            "config", Map.of("name", "managed", "maxConcurrentDispatches", 10000))));
+            assertEquals("10001", managedRejected.getCode());
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();
+        }
+    }
+
+    @Test
+    void workitemTimelineOutputSchemaRequiresInteractionsArrayAndValidatesSerializedItems() {
+        Map<String, Object> output = outputSchemaFor("autowonder.get_workitem_timeline");
+        assertEquals("object", output.get("type"));
+        Map<String, Object> items = property(output, "items");
+        assertEquals("array", items.get("type"));
+        Map<String, Object> item = itemSchema(items);
+        assertEquals("object", item.get("type"));
+        Map<String, Object> interactions = property(item, "interactions");
+        assertEquals("array", interactions.get("type"));
+        assertEquals("object", ((Map<?, ?>) interactions.get("items")).get("type"));
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfig.class)
+                .run(context -> {
+                    ObjectMapper appMapper = context.getBean(ObjectMapper.class);
+                    com.aliyun.autowonder.workitem.dto.TimelineItemVO system =
+                            new com.aliyun.autowonder.workitem.dto.TimelineItemVO();
+                    system.setId(1L);
+                    system.setType("system");
+                    system.setEventType("CREATE");
+                    system.setContent("created");
+                    JsonNode systemNode = appMapper.valueToTree(system);
+                    assertTrue(systemNode.has("interactions"));
+                    assertTrue(systemNode.get("interactions").isArray());
+                    assertEquals(0, systemNode.get("interactions").size());
+                    McpSchemaAssertions.assertInstanceValid(output,
+                            Map.of("items", appMapper.convertValue(List.of(system), List.class)),
+                            "timeline with default system event");
+
+                    com.aliyun.autowonder.workitem.dto.TimelineItemVO comment =
+                            new com.aliyun.autowonder.workitem.dto.TimelineItemVO();
+                    comment.setId(600L);
+                    comment.setType("comment");
+                    comment.setContent("question");
+                    com.aliyun.autowonder.workitem.dto.CommentInteractionVO interaction =
+                            new com.aliyun.autowonder.workitem.dto.CommentInteractionVO();
+                    interaction.setGuidanceId(701L);
+                    interaction.setDispatchId(91L);
+                    interaction.setExecutionStatus("RUNNING");
+                    interaction.setTargetAgentId(40013L);
+                    interaction.setTargetAgentName("AW全栈开发");
+                    interaction.setStatus("DELIVERED");
+                    interaction.setError("none");
+                    interaction.setReplyCommentId(900L);
+                    interaction.setReplyContent("reply");
+                    interaction.setRepliedAt(new Date(1234L));
+                    interaction.setControlEligible(true);
+                    interaction.setCancelRequested(true);
+                    interaction.setStopPending(true);
+                    interaction.setControl(
+                            com.aliyun.autowonder.workitem.DispatchEndControlPolicy.endCapabilities(false, true));
+                    comment.getInteractions().add(interaction);
+                    JsonNode commentNode = appMapper.valueToTree(comment);
+                    assertTrue(commentNode.path("interactions").isArray());
+                    assertEquals(1, commentNode.get("interactions").size());
+                    assertEquals(701L, commentNode.get("interactions").get(0).path("guidanceId").asLong());
+                    assertEquals(900L, commentNode.get("interactions").get(0).path("replyCommentId").asLong());
+                    assertEquals("reply", commentNode.get("interactions").get(0).path("replyContent").asText());
+                    McpSchemaAssertions.assertInstanceValid(output,
+                            Map.of("items", appMapper.convertValue(List.of(comment), List.class)),
+                            "timeline with populated comment interaction");
+
+                    com.aliyun.autowonder.workitem.dto.TimelineItemVO nullInteraction =
+                            new com.aliyun.autowonder.workitem.dto.TimelineItemVO();
+                    nullInteraction.setId(2L);
+                    nullInteraction.setType("system");
+                    nullInteraction.setInteractions(null);
+                    McpSchemaAssertions.assertInstanceInvalid(output,
+                            Map.of("items", List.of(appMapper.convertValue(nullInteraction, Map.class))),
+                            "timeline item with null interactions");
+                });
+    }
+
     private Map<String, Object> schemaFor(String name) {
         return toolFor(name).getInputSchema();
     }
@@ -5348,6 +6675,15 @@ class McpToolServiceTest {
     @SuppressWarnings("unchecked")
     private Map<String, Object> itemsSchema(Map<String, Object> listSchema) {
         return (Map<String, Object>) property(listSchema, "items").get("items");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> arrayItemSchema(Map<String, Object> arrayProperty) {
+        return (Map<String, Object>) arrayProperty.get("items");
+    }
+
+    private String itemType(Map<String, Object> arrayProperty) {
+        return (String) arrayItemSchema(arrayProperty).get("type");
     }
 
     @SuppressWarnings("unchecked")
@@ -5719,7 +7055,10 @@ class McpToolServiceTest {
                 "autowonder.list_projects",
                 "autowonder.get_current_user",
                 "autowonder.inspect_skill_package",
-                "autowonder.list_platform_skills");
+                "autowonder.list_platform_skills",
+                // Account-level lifecycle entries; these two resolve no target workspace.
+                "autowonder.create_workspace",
+                "autowonder.list_workspace_recycle_bin");
 
         for (McpToolVO tool : service.listTools()) {
             Object required = tool.getInputSchema().get("required");
@@ -5937,8 +7276,8 @@ class McpToolServiceTest {
             BizException concurrency = assertThrows(BizException.class, () -> call(admin,
                     "autowonder.create_executor", Map.of("agentId", 5L, "name", "raw", "clientKind", "QODER_CLI", "maxConcurrentDispatches", "1.5")));
             assertEquals("27003", concurrency.getCode());
-            assertEquals("maxConcurrentDispatches 必须为 1 到 10 的整数", concurrency.getMessage());
-            assertEquals("maxConcurrentDispatches must be an integer from 1 to 10.", com.aliyun.autowonder.common.result.Result.fail(concurrency).getMessage());
+            assertEquals("maxConcurrentDispatches 必须为 1 到 9999 的整数", concurrency.getMessage());
+            assertEquals("maxConcurrentDispatches must be an integer from 1 to 9999.", com.aliyun.autowonder.common.result.Result.fail(concurrency).getMessage());
             ReflectionTestUtils.setField(service, "executorService", null);
             BizException missing = assertThrows(BizException.class, () -> call(admin, "autowonder.get_executor", Map.of("id", 9L)));
             assertEquals("10000", missing.getCode());
@@ -6392,11 +7731,10 @@ class McpToolServiceTest {
         ExecutorLaunchCommandVO command = (ExecutorLaunchCommandVO) call(admin,
                 "autowonder.build_executor_launch_command", Map.of("id", 9L));
 
-        assertEquals("npx -y autowonder@0.2.152 connect "
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y autowonder@0.2.152 connect "
                 + "--ws-url wss://auto-wonder.example.com/ws/executor "
-                + "--token awexec_plain --executor-id 9 --provider qoder --memory-mode platform --max-tasks 5 "
-                + "--model qmodel_latest --reasoning-effort medium --context-window 260000 "
-                + "--token-aware-enable", command.getCommand());
+                + "--token awexec_plain --executor-id 9 --provider qoder --memory-mode platform --max-tasks 10 "
+                + "--model qmodel_latest --reasoning-effort medium --context-window 260000", command.getCommand());
         assertEquals(9L, command.getExecutorId());
         assertEquals("qoder", command.getProvider());
         assertEquals("platform", command.getMemoryMode());
@@ -7028,6 +8366,948 @@ class McpToolServiceTest {
         assertNull(vo.getDuplicateWarnings());
     }
 
+    // ------------------------------------------------- workspace lifecycle tools
+
+    @Test
+    void personalWorkspaceLifecycleToolsAreOnlyInThePersonalCatalog() {
+        Set<String> personalCatalog = service.listTools(McpAccessTokenService.Principal.personal(USER_ID, 1L))
+                .stream().map(McpToolVO::getName).collect(java.util.stream.Collectors.toSet());
+        assertTrue(personalCatalog.containsAll(WORKSPACE_LIFECYCLE_TOOLS));
+
+        Set<String> conversationCatalog = service.listTools(scopedPrincipal(WorkspaceAccessLevel.ADMIN))
+                .stream().map(McpToolVO::getName).collect(java.util.stream.Collectors.toSet());
+        Set<String> dispatchCatalog = service.listTools(dispatchPrincipal(-321L))
+                .stream().map(McpToolVO::getName).collect(java.util.stream.Collectors.toSet());
+        for (String tool : WORKSPACE_LIFECYCLE_TOOLS) {
+            assertFalse(conversationCatalog.contains(tool), tool);
+            assertFalse(dispatchCatalog.contains(tool), tool);
+        }
+    }
+
+    @Test
+    void workspaceLifecycleToolsRejectTaskScopedCredentialsBeforeTouchingTheService() {
+        BizException conversationFailure = assertThrows(BizException.class, () -> service.call(
+                scopedPrincipal(WorkspaceAccessLevel.ADMIN), "autowonder.get_workspace",
+                Map.of("workspaceId", WORKSPACE_ID)));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), conversationFailure.getCode());
+
+        BizException dispatchFailure = assertThrows(BizException.class, () -> service.call(
+                dispatchPrincipal(-321L), "autowonder.delete_workspace",
+                Map.of("workspaceId", WORKSPACE_ID)));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), dispatchFailure.getCode());
+
+        verify(workspaceService, never()).describeWorkspace(anyLong(), anyLong());
+        verify(workspaceService, never()).deleteWorkspace(anyLong(), anyLong());
+    }
+
+    @Test
+    void getWorkspaceReturnsDetailForThePersonalTokenOwner() {
+        WorkspaceVO detail = new WorkspaceVO();
+        detail.setId(WORKSPACE_ID);
+        detail.setName("Acme");
+        detail.setDescription("desc");
+        detail.setBackground("bg");
+        detail.setVersion(3);
+        when(workspaceService.describeWorkspace(WORKSPACE_ID, USER_ID)).thenReturn(detail);
+
+        Object result = call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.get_workspace",
+                Map.of("workspaceId", WORKSPACE_ID));
+
+        assertSame(detail, result);
+        verify(workspaceService).describeWorkspace(WORKSPACE_ID, USER_ID);
+    }
+
+    @Test
+    void getWorkspaceRejectsMissingAndInvalidWorkspaceIds() {
+        var caller = principal(WorkspaceAccessLevel.READ_ONLY);
+        BizException missing = assertThrows(BizException.class,
+                () -> service.call(caller, "autowonder.get_workspace", Map.of()));
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), missing.getCode());
+
+        for (Object invalid : List.of(0, -5)) {
+            BizException failure = assertThrows(BizException.class,
+                    () -> service.call(caller, "autowonder.get_workspace", Map.of("workspaceId", invalid)));
+            assertEquals(ErrorCode.PARAM_INVALID.getCode(), failure.getCode());
+        }
+        BizException notANumber = assertThrows(BizException.class,
+                () -> service.call(caller, "autowonder.get_workspace", Map.of("workspaceId", "abc")));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), notANumber.getCode());
+        verify(workspaceService, never()).describeWorkspace(anyLong(), anyLong());
+    }
+
+    @Test
+    void getWorkspacePropagatesMembershipAndUsabilityErrors() {
+        var caller = principal(WorkspaceAccessLevel.READ_ONLY);
+        when(workspaceService.describeWorkspace(WORKSPACE_ID, USER_ID))
+                .thenThrow(new BizException(ErrorCode.WORKSPACE_NOT_MEMBER));
+        assertEquals(ErrorCode.WORKSPACE_NOT_MEMBER.getCode(),
+                assertThrows(BizException.class, () -> call(caller, "autowonder.get_workspace",
+                        Map.of("workspaceId", WORKSPACE_ID))).getCode());
+
+        doThrow(new BizException(ErrorCode.ORG_DELETED_OR_DISABLED))
+                .when(workspaceService).describeWorkspace(WORKSPACE_ID, USER_ID);
+        assertEquals(ErrorCode.ORG_DELETED_OR_DISABLED.getCode(),
+                assertThrows(BizException.class, () -> call(caller, "autowonder.get_workspace",
+                        Map.of("workspaceId", WORKSPACE_ID))).getCode());
+    }
+
+    @Test
+    void createWorkspacePassesRawFormFieldsAndReturnsTheCreatedRow() {
+        WorkspaceVO created = new WorkspaceVO();
+        created.setId(501L);
+        created.setName(" New Spot ");
+        created.setVersion(0);
+        when(workspaceService.create(any(CreateWorkspaceRequest.class), eq(USER_ID))).thenReturn(created);
+
+        Object result = call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.create_workspace",
+                Map.of("name", " New Spot ", "description", " 描述 ", "background", "bg"));
+
+        assertSame(created, result);
+        ArgumentCaptor<CreateWorkspaceRequest> request = ArgumentCaptor.forClass(CreateWorkspaceRequest.class);
+        verify(workspaceService).create(request.capture(), eq(USER_ID));
+        assertEquals(" New Spot ", request.getValue().getName());
+        assertEquals(" 描述 ", request.getValue().getDescription());
+        assertEquals("bg", request.getValue().getBackground());
+    }
+
+    @Test
+    void createWorkspaceRequiresNameAndPropagatesEligibilityErrors() {
+        var caller = principal(WorkspaceAccessLevel.READ_ONLY);
+        BizException missingName = assertThrows(BizException.class,
+                () -> service.call(caller, "autowonder.create_workspace", Map.of()));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), missingName.getCode());
+        verify(workspaceService, never()).create(any(), anyLong());
+
+        when(workspaceService.create(any(CreateWorkspaceRequest.class), eq(USER_ID)))
+                .thenThrow(new BizException(ErrorCode.NO_PERMISSION));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(),
+                assertThrows(BizException.class, () -> call(caller, "autowonder.create_workspace",
+                        Map.of("name", "Acme"))).getCode());
+    }
+
+    @Test
+    void updateWorkspaceSendsTheOptimisticVersionAndClearsOmittedFields() {
+        WorkspaceVO updated = new WorkspaceVO();
+        updated.setId(WORKSPACE_ID);
+        updated.setVersion(4);
+        when(workspaceService.updateWorkspace(eq(WORKSPACE_ID), any(WorkspaceUpdateRequest.class), eq(USER_ID)))
+                .thenReturn(updated);
+
+        Object result = call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.update_workspace",
+                Map.of("workspaceId", WORKSPACE_ID, "name", "Renamed", "version", 3));
+
+        assertSame(updated, result);
+        ArgumentCaptor<WorkspaceUpdateRequest> request = ArgumentCaptor.forClass(WorkspaceUpdateRequest.class);
+        verify(workspaceService).updateWorkspace(eq(WORKSPACE_ID), request.capture(), eq(USER_ID));
+        assertEquals("Renamed", request.getValue().getName());
+        assertEquals(3, request.getValue().getVersion());
+        assertNull(request.getValue().getDescription());
+        assertNull(request.getValue().getBackground());
+    }
+
+    @Test
+    void updateWorkspaceRejectsMissingAndNonIntegerVersions() {
+        var caller = principal(WorkspaceAccessLevel.ADMIN);
+        BizException missing = assertThrows(BizException.class, () -> service.call(caller,
+                "autowonder.update_workspace", Map.of("workspaceId", WORKSPACE_ID, "name", "Renamed")));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), missing.getCode());
+
+        for (Object invalid : List.of("abc", 1.5, new java.math.BigInteger("99999999999"))) {
+            BizException failure = assertThrows(BizException.class, () -> service.call(caller,
+                    "autowonder.update_workspace",
+                    Map.of("workspaceId", WORKSPACE_ID, "name", "Renamed", "version", invalid)));
+            assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), failure.getCode());
+        }
+        verify(workspaceService, never()).updateWorkspace(anyLong(), any(), anyLong());
+    }
+
+    @Test
+    void updateWorkspacePropagatesTheVersionConflictUnchanged() {
+        when(workspaceService.updateWorkspace(eq(WORKSPACE_ID), any(WorkspaceUpdateRequest.class), eq(USER_ID)))
+                .thenThrow(new BizException(ErrorCode.ORG_VERSION_CONFLICT));
+
+        assertEquals(ErrorCode.ORG_VERSION_CONFLICT.getCode(),
+                assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.ADMIN),
+                        "autowonder.update_workspace",
+                        Map.of("workspaceId", WORKSPACE_ID, "name", "Renamed", "version", 1))).getCode());
+    }
+
+    @Test
+    void deleteWorkspaceReturnsTheDeletedRowAndPropagatesDeniedOrMissingTargets() {
+        WorkspaceVO deleted = new WorkspaceVO();
+        deleted.setId(WORKSPACE_ID);
+        deleted.setName("Acme");
+        when(workspaceService.deleteWorkspace(WORKSPACE_ID, USER_ID)).thenReturn(deleted);
+
+        Object result = call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.delete_workspace",
+                Map.of("workspaceId", WORKSPACE_ID));
+        assertSame(deleted, result);
+
+        when(workspaceService.deleteWorkspace(WORKSPACE_ID, USER_ID))
+                .thenThrow(new BizException(ErrorCode.ORG_NOT_FOUND_OR_NO_PERMISSION));
+        assertEquals(ErrorCode.ORG_NOT_FOUND_OR_NO_PERMISSION.getCode(),
+                assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.ADMIN),
+                        "autowonder.delete_workspace", Map.of("workspaceId", WORKSPACE_ID))).getCode());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listWorkspaceRecycleBinMapsTheServicePageWithDefaults() {
+        RecycleBinItemVO item = new RecycleBinItemVO();
+        item.setId(900L);
+        item.setName("Old");
+        item.setRestorable(false);
+        when(workspaceService.pageRecycleBin(null, 1, 20, USER_ID))
+                .thenReturn(new PageResult<>(List.of(item), 1L, 1, 20));
+
+        Map<String, Object> result = (Map<String, Object>) call(principal(WorkspaceAccessLevel.READ_ONLY),
+                "autowonder.list_workspace_recycle_bin", Map.of());
+
+        assertEquals(List.of(item), result.get("items"));
+        assertEquals(1, result.get("page"));
+        assertEquals(20, result.get("size"));
+        assertEquals(1L, result.get("total"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void listWorkspaceRecycleBinForwardsKeywordAndPaging() {
+        when(workspaceService.pageRecycleBin("old", 2, 5, USER_ID))
+                .thenReturn(new PageResult<>(List.of(), 0L, 2, 5));
+
+        Map<String, Object> result = (Map<String, Object>) call(principal(WorkspaceAccessLevel.READ_ONLY),
+                "autowonder.list_workspace_recycle_bin", Map.of("keyword", "old", "page", 2, "size", 5));
+
+        assertEquals(List.of(), result.get("items"));
+        assertEquals(2, result.get("page"));
+        assertEquals(5, result.get("size"));
+        assertEquals(0L, result.get("total"));
+        verify(workspaceService).pageRecycleBin("old", 2, 5, USER_ID);
+    }
+
+    @Test
+    void restoreWorkspaceForwardsTheOptionalRename() {
+        WorkspaceVO restored = new WorkspaceVO();
+        restored.setId(WORKSPACE_ID);
+        restored.setName("New Name");
+        when(workspaceService.restoreWorkspace(eq(WORKSPACE_ID), any(RestoreWorkspaceRequest.class), eq(USER_ID)))
+                .thenReturn(restored);
+
+        Object result = call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.restore_workspace",
+                Map.of("workspaceId", WORKSPACE_ID, "newName", "New Name"));
+
+        assertSame(restored, result);
+        ArgumentCaptor<RestoreWorkspaceRequest> request = ArgumentCaptor.forClass(RestoreWorkspaceRequest.class);
+        verify(workspaceService).restoreWorkspace(eq(WORKSPACE_ID), request.capture(), eq(USER_ID));
+        assertEquals("New Name", request.getValue().getNewName());
+    }
+
+    @Test
+    void restoreWorkspaceWithoutRenameSendsNullAndPropagatesNameConflicts() {
+        when(workspaceService.restoreWorkspace(eq(WORKSPACE_ID), any(RestoreWorkspaceRequest.class), eq(USER_ID)))
+                .thenReturn(new WorkspaceVO());
+        call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.restore_workspace",
+                Map.of("workspaceId", WORKSPACE_ID));
+        ArgumentCaptor<RestoreWorkspaceRequest> request = ArgumentCaptor.forClass(RestoreWorkspaceRequest.class);
+        verify(workspaceService).restoreWorkspace(eq(WORKSPACE_ID), request.capture(), eq(USER_ID));
+        assertNull(request.getValue().getNewName());
+
+        when(workspaceService.restoreWorkspace(eq(WORKSPACE_ID), any(RestoreWorkspaceRequest.class), eq(USER_ID)))
+                .thenThrow(new BizException(ErrorCode.ORG_RESTORE_NAME_CONFLICT));
+        assertEquals(ErrorCode.ORG_RESTORE_NAME_CONFLICT.getCode(),
+                assertThrows(BizException.class, () -> call(principal(WorkspaceAccessLevel.ADMIN),
+                        "autowonder.restore_workspace", Map.of("workspaceId", WORKSPACE_ID))).getCode());
+    }
+
+    @Test
+    void workspaceLifecycleToolsEnforceLiveAccountState() {
+        UserDao users = mock(UserDao.class);
+        ReflectionTestUtils.setField(service, "userDao", users);
+        var caller = principal(WorkspaceAccessLevel.READ_ONLY);
+
+        UserDO pending = new UserDO();
+        pending.setId(USER_ID);
+        pending.setStatus(2);
+        when(users.findById(USER_ID)).thenReturn(pending);
+        assertEquals(ErrorCode.USER_REGISTRATION_PENDING_REVIEW.getCode(),
+                assertThrows(BizException.class, () -> call(caller, "autowonder.create_workspace",
+                        Map.of("name", "Acme"))).getCode());
+
+        UserDO deactivated = new UserDO();
+        deactivated.setId(USER_ID);
+        deactivated.setStatus(1);
+        deactivated.setPasswordHash(null);
+        when(users.findById(USER_ID)).thenReturn(deactivated);
+        assertEquals(ErrorCode.DEACTIVATION_ACCOUNT_DISABLED.getCode(),
+                assertThrows(BizException.class, () -> call(caller,
+                        "autowonder.list_workspace_recycle_bin", Map.of())).getCode());
+
+        when(users.findById(USER_ID)).thenReturn(null);
+        assertEquals(ErrorCode.UNAUTHORIZED.getCode(),
+                assertThrows(BizException.class, () -> call(caller, "autowonder.get_workspace",
+                        Map.of("workspaceId", WORKSPACE_ID))).getCode());
+
+        verify(workspaceService, never()).create(any(), anyLong());
+        verify(workspaceService, never()).pageRecycleBin(any(), anyInt(), anyInt(), anyLong());
+        verify(workspaceService, never()).describeWorkspace(anyLong(), anyLong());
+
+        UserDO active = new UserDO();
+        active.setId(USER_ID);
+        active.setStatus(0);
+        when(users.findById(USER_ID)).thenReturn(active);
+        when(workspaceService.describeWorkspace(WORKSPACE_ID, USER_ID)).thenReturn(new WorkspaceVO());
+        assertNotNull(call(caller, "autowonder.get_workspace", Map.of("workspaceId", WORKSPACE_ID)));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void personalCatalogKeepsStaticHintsForWriteToolsWhenOnlyReadableWorkspacesExist() {
+        WorkspaceVO readOnly = new WorkspaceVO();
+        readOnly.setId(10002L);
+        readOnly.setName("ReadOnlySpace");
+        readOnly.setAccessLevel(WorkspaceAccessLevel.READ_ONLY);
+        when(workspaceService.listByUserWithAccess(USER_ID)).thenReturn(List.of(readOnly));
+
+        List<McpToolVO> tools = service.listTools(McpAccessTokenService.Principal.personal(USER_ID, 1L));
+        String expectedRead = "Workspace: 10002=ReadOnlySpace";
+
+        McpToolVO get = tools.stream().filter(t -> "autowonder.get_workspace".equals(t.getName()))
+                .findFirst().orElseThrow();
+        assertEquals(expectedRead, ((Map<String, Object>) properties(get.getInputSchema())
+                .get("workspaceId")).get("description"));
+
+        McpToolVO update = tools.stream().filter(t -> "autowonder.update_workspace".equals(t.getName()))
+                .findFirst().orElseThrow();
+        String updateDescription = (String) ((Map<String, Object>) properties(update.getInputSchema())
+                .get("workspaceId")).get("description");
+        assertTrue(updateDescription.contains("autowonder.list_projects"), updateDescription);
+
+        McpToolVO createWorkitem = tools.stream()
+                .filter(t -> "autowonder.create_workitem".equals(t.getName())).findFirst().orElseThrow();
+        assertEquals("Workspace: none", ((Map<String, Object>) properties(createWorkitem.getInputSchema())
+                .get("workspaceId")).get("description"));
+    }
+
+    @Test
+    void workspaceLifecycleToolsFailClosedWithoutAPrincipal() {
+        BizException failure = assertThrows(BizException.class,
+                () -> service.call(null, "autowonder.get_workspace", Map.of("workspaceId", WORKSPACE_ID)));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), failure.getCode());
+        verify(workspaceService, never()).describeWorkspace(anyLong(), anyLong());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void workspaceLifecycleSchemasDeclareWorkspaceIdsAndPagedOutput() {
+        Map<String, McpToolVO> catalog = service.listTools().stream()
+                .collect(java.util.stream.Collectors.toMap(McpToolVO::getName, tool -> tool));
+        Set<String> withWorkspaceId = Set.of("autowonder.get_workspace", "autowonder.update_workspace",
+                "autowonder.delete_workspace", "autowonder.restore_workspace");
+        for (String name : WORKSPACE_LIFECYCLE_TOOLS) {
+            McpToolVO tool = catalog.get(name);
+            assertNotNull(tool, name);
+            Map<String, Object> properties = (Map<String, Object>) tool.getInputSchema().get("properties");
+            assertEquals(withWorkspaceId.contains(name), properties.containsKey("workspaceId"), name);
+            assertEquals("object", tool.getOutputSchema().get("type"), name);
+        }
+        McpToolVO update = catalog.get("autowonder.update_workspace");
+        assertEquals(List.of("workspaceId", "name", "version"), update.getInputSchema().get("required"));
+        McpToolVO recycle = catalog.get("autowonder.list_workspace_recycle_bin");
+        Map<String, Object> outputProperties =
+                (Map<String, Object>) recycle.getOutputSchema().get("properties");
+        assertTrue(outputProperties.keySet().containsAll(List.of("items", "page", "size", "total")));
+    }
+
+    @Test
+    void executionApprovalPolicySchemasDescribeStrictDraftsAndCompleteResults() {
+        McpSchemaAssertions.assertCatalog("execution-approval-policy", APPROVAL_POLICY_TOOLS.stream()
+                .map(this::toolFor).toList());
+        assertEquals(Set.of("workspaceId"), Set.copyOf((List<?>) schemaFor(GET_APPROVAL_POLICY).get("required")));
+        assertEquals(Set.of("workspaceId"), properties(schemaFor(GET_APPROVAL_POLICY)).keySet());
+        for (String tool : List.of(VALIDATE_APPROVAL_POLICY, PUBLISH_APPROVAL_POLICY)) {
+            Map<String, Object> input = schemaFor(tool);
+            assertEquals(Set.of("workspaceId", "modules", "groups"), Set.copyOf((List<?>) input.get("required")));
+            assertEquals(Set.of("workspaceId", "reason", "modules", "groups"), properties(input).keySet());
+            assertEquals(false, input.get("additionalProperties"));
+            assertEquals("integer", property(input, "workspaceId").get("type"));
+            assertNullableField(properties(input), "reason", "string");
+            Map<String, Object> module = itemSchema(property(input, "modules"));
+            assertEquals(Set.of("moduleKey", "name", "scopeText", "includeExamples", "excludeExamples"),
+                    properties(module).keySet());
+            assertEquals(Set.of("moduleKey", "name", "scopeText"), Set.copyOf((List<?>) module.get("required")));
+            assertEquals(false, module.get("additionalProperties"));
+            for (String field : List.of("moduleKey", "name", "scopeText")) {
+                assertEquals("string", property(module, field).get("type"));
+            }
+            assertNullableField(properties(module), "includeExamples", "string");
+            assertNullableField(properties(module), "excludeExamples", "string");
+            Map<String, Object> group = itemSchema(property(input, "groups"));
+            assertEquals(Set.of("groupKey", "ruleType", "threshold", "requiredUserId", "fallbackGroup",
+                    "protectedGroup", "memberIds"), properties(group).keySet());
+            assertEquals(Set.of("groupKey", "ruleType", "threshold", "fallbackGroup", "protectedGroup", "memberIds"),
+                    Set.copyOf((List<?>) group.get("required")));
+            assertEquals(false, group.get("additionalProperties"));
+            assertEquals("string", property(group, "groupKey").get("type"));
+            assertEquals(Set.of("ANY", "N_OF_M", "ALL"), Set.copyOf((List<?>) property(group, "ruleType").get("enum")));
+            assertEquals("integer", property(group, "threshold").get("type"));
+            assertNullableField(properties(group), "requiredUserId", "integer");
+            assertEquals("boolean", property(group, "fallbackGroup").get("type"));
+            assertEquals("boolean", property(group, "protectedGroup").get("type"));
+            assertEquals("integer", itemType(property(group, "memberIds")));
+            McpSchemaAssertions.assertInstanceValid(input, withWorkspaceId(approvalPolicyArguments()), tool);
+            var badRule = approvalPolicyArguments("groups", "ruleType", "AUTO_APPROVE");
+            McpSchemaAssertions.assertInstanceInvalid(input, withWorkspaceId(badRule), tool + " unknown approval rule");
+            var omittedThreshold = approvalPolicyArguments("groups", "threshold", null);
+            McpSchemaAssertions.assertInstanceInvalid(input, withWorkspaceId(omittedThreshold), tool + " null threshold");
+        }
+        Map<String, Object> getOutput = outputSchemaFor(GET_APPROVAL_POLICY);
+        assertEquals(List.of("policy"), getOutput.get("required"));
+        assertEquals(Set.of("policy"), properties(getOutput).keySet());
+        Map<String, Object> policy = property(getOutput, "policy");
+        assertEquals(List.of("object", "null"), policy.get("type"));
+        for (Map<String, Object> schema : List.of(policy, outputSchemaFor(PUBLISH_APPROVAL_POLICY))) {
+            assertEquals(Set.of("version", "reason", "publishedAt", "modules", "groups", "chief"),
+                    properties(schema).keySet());
+            assertEquals(properties(schema).keySet(), Set.copyOf((List<?>) schema.get("required")));
+            assertEquals("integer", property(schema, "version").get("type"));
+            assertEquals("string", property(schema, "reason").get("type"));
+            assertEquals("date-time", property(schema, "publishedAt").get("format"));
+            assertEquals(itemSchema(property(schemaFor(PUBLISH_APPROVAL_POLICY), "modules")),
+                    itemSchema(property(schema, "modules")));
+            assertEquals(itemSchema(property(schemaFor(PUBLISH_APPROVAL_POLICY), "groups")),
+                    itemSchema(property(schema, "groups")));
+            Map<String, Object> chief = property(schema, "chief");
+            assertEquals(Set.of("ready", "agentId", "executorId", "reason", "chiefAgentVersionId"), properties(chief).keySet());
+            assertEquals("boolean", property(chief, "ready").get("type"));
+            assertTrue(((List<?>) chief.get("required")).contains("ready"));
+            for (String id : List.of("agentId", "executorId", "chiefAgentVersionId")) {
+                assertNullableField(properties(chief), id, "integer");
+            }
+            assertNullableField(properties(chief), "reason", "string");
+        }
+        Map<String, Object> validation = outputSchemaFor(VALIDATE_APPROVAL_POLICY);
+        assertEquals(Set.of("valid", "errors", "uncoveredModules", "orphanGroups", "invalidMemberIds"),
+                properties(validation).keySet());
+        assertEquals(properties(validation).keySet(), Set.copyOf((List<?>) validation.get("required")));
+        assertEquals("boolean", property(validation, "valid").get("type"));
+        for (String field : List.of("errors", "uncoveredModules", "orphanGroups")) {
+            assertEquals("string", itemType(property(validation, field)));
+        }
+        assertEquals("integer", itemType(property(validation, "invalidMemberIds")));
+        ObjectMapper mapper = new ObjectMapper().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        McpSchemaAssertions.assertInstanceValid(outputSchemaFor(PUBLISH_APPROVAL_POLICY), mapper.valueToTree(approvalPolicyView()),
+                "published policy DTO");
+        var empty = new HashMap<String, Object>(); empty.put("policy", null);
+        McpSchemaAssertions.assertInstanceValid(getOutput, empty, "no published policy");
+        McpSchemaAssertions.assertInstanceValid(getOutput, Map.of("policy", mapper.valueToTree(approvalPolicyView())), "current policy DTO");
+        McpSchemaAssertions.assertInstanceInvalid(getOutput, Map.of(), "policy must remain explicit when unconfigured");
+        McpSchemaAssertions.assertInstanceValid(validation, new ApprovalService.PolicyValidation(false,
+                List.of("raw validation detail"), List.of("billing"), List.of("MODULE:orphan"), List.of(91L)), "validation DTO");
+    }
+
+    @Test
+    void executionApprovalPolicyGetPreservesUnconfiguredNullAcrossRpcAndJson() throws Exception {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var reader = principal(WorkspaceAccessLevel.READ_ONLY);
+        when(approvals.currentPolicy(WORKSPACE_ID)).thenReturn(java.util.Optional.empty());
+        Object result = call(reader, GET_APPROVAL_POLICY, Map.of());
+        JsonNode serialized = new ObjectMapper().readTree(com.aliyun.autowonder.json.JSON.toJSONString(result));
+        assertTrue(serialized.isObject());
+        assertTrue(serialized.has("policy"));
+        assertTrue(serialized.get("policy").isNull());
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer fixture", null)).thenReturn(reader);
+        var mvc = MockMvcBuilders.standaloneSetup(new McpController(tokens, service, mock(McpSseService.class))).build();
+        String response = mvc.perform(post("/api/mcp/rpc").header("Authorization", "Bearer fixture")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("""
+                        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                          "name":"autowonder.get_execution_approval_policy","arguments":{"workspaceId":100}}}
+                        """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.error").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode rpc = new ObjectMapper().readTree(response).get("result");
+        assertTrue(rpc.get("structuredContent").has("policy"));
+        assertTrue(rpc.get("structuredContent").get("policy").isNull());
+        assertEquals(serialized, new ObjectMapper().readTree(rpc.get("content").get(0).get("text").asText()));
+        verify(approvals, times(2)).currentPolicy(WORKSPACE_ID);
+        verifyNoMoreInteractions(approvals);
+    }
+
+    @Test
+    void executionApprovalPolicyReadsAndDryRunsUseSelectedWorkspaceWithoutPublishing() throws Exception {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var reader = principal(WorkspaceAccessLevel.READ_ONLY);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.APPROVAL));
+        var published = approvalPolicyView();
+        when(approvals.currentPolicy(WORKSPACE_ID)).thenReturn(java.util.Optional.of(published));
+        ObjectMapper mapper = new ObjectMapper().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        Object result = call(reader, GET_APPROVAL_POLICY, Map.of());
+        JsonNode returned = mapper.readTree(mapper.writeValueAsString(result));
+        JsonNode expected = mapper.readTree(mapper.writeValueAsString(published));
+        ((com.fasterxml.jackson.databind.node.ObjectNode) expected).put("publishedAt", published.publishedAt().toInstant().toString());
+        assertEquals(expected, returned.get("policy"));
+        assertEquals(returned, mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(result)),
+                "MCP text and HTTP structured content must preserve the same nullable configuration fields");
+        McpSchemaAssertions.assertInstanceValid(outputSchemaFor(GET_APPROVAL_POLICY), returned, "current policy result");
+        var validation = new ApprovalService.PolicyValidation(false, List.of("原始业务校验 raw error"),
+                List.of("billing"), List.of("MODULE:orphan"), List.of(901L));
+        when(approvals.validatePolicyDraft(eq(WORKSPACE_ID), any())).thenReturn(validation);
+        assertSame(validation, call(reader, VALIDATE_APPROVAL_POLICY, approvalPolicyArguments()));
+        var draft = ArgumentCaptor.forClass(ApprovalService.PublishPolicyRequest.class);
+        verify(approvals).validatePolicyDraft(eq(WORKSPACE_ID), draft.capture());
+        assertEquals(approvalPolicyDraft(), draft.getValue());
+        verify(approvals).currentPolicy(WORKSPACE_ID);
+        verifyNoMoreInteractions(approvals);
+        verify(workspaceService, never()).activeReadOnlyDomains(anyLong(), anyLong());
+    }
+
+    @Test
+    void executionApprovalPolicyPublishKeepsHumanActorRawDraftAndAuditMetadata() throws Exception {
+        var approvals = mock(ApprovalService.class);
+        var audit = mock(com.aliyun.autowonder.audit.AuditLogService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        ReflectionTestUtils.setField(service, "auditLogService", audit);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        when(workspaceService.activeAccessLevel(200L, USER_ID)).thenReturn(WorkspaceAccessLevel.ADMIN);
+        var published = approvalPolicyView();
+        when(approvals.publish(eq(200L), eq(USER_ID), any())).thenReturn(published);
+        var args = approvalPolicyArguments(); args.put("workspaceId", 200L);
+        var previous = org.springframework.context.i18n.LocaleContextHolder.getLocaleContext();
+        org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.US);
+        try {
+            Object result = call(admin, PUBLISH_APPROVAL_POLICY, args);
+            ObjectMapper mapper = new ObjectMapper();
+            JsonNode returned = mapper.readTree(mapper.writeValueAsString(result));
+            JsonNode expected = mapper.readTree(mapper.writeValueAsString(published));
+            ((com.fasterxml.jackson.databind.node.ObjectNode) expected).put("publishedAt", published.publishedAt().toInstant().toString());
+            assertEquals(expected, returned);
+            McpSchemaAssertions.assertInstanceValid(outputSchemaFor(PUBLISH_APPROVAL_POLICY), returned, "published policy result");
+            JsonNode textContent = mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(result));
+            assertEquals(returned, textContent, "publish must preserve null examples, required reviewers and Chief details in both transports");
+            McpSchemaAssertions.assertInstanceValid(outputSchemaFor(PUBLISH_APPROVAL_POLICY), textContent, "published policy MCP text content");
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.setLocaleContext(previous);
+        }
+        var draft = ArgumentCaptor.forClass(ApprovalService.PublishPolicyRequest.class);
+        verify(approvals).publish(eq(200L), eq(USER_ID), draft.capture());
+        assertEquals(approvalPolicyDraft(), draft.getValue(), "MCP must preserve user names, scopes, examples and reason");
+        verifyNoMoreInteractions(approvals);
+        var records = ArgumentCaptor.forClass(com.aliyun.autowonder.audit.AuditLogRecord.class);
+        verify(audit).record(records.capture());
+        var record = records.getValue();
+        assertEquals(200L, record.getTenantId());
+        assertEquals(USER_ID, record.getActorId());
+        assertEquals("HUMAN", record.getActorType());
+        assertEquals("MCP", record.getTriggerSource());
+        assertEquals("PUBLISH_EXECUTION_APPROVAL_POLICY", record.getAction());
+        assertEquals(published.version(), record.getDetail().get("resultVersion"));
+        assertEquals(true, record.getDetail().get("success"));
+        String serializedAudit = com.aliyun.autowonder.json.JSON.toJSONString(record);
+        for (String raw : List.of("审批理由 raw reason", "原始模块名称", "收费范围 raw scope", "包含示例 raw include")) {
+            assertFalse(serializedAudit.contains(raw), "generic MCP audit must omit private policy content");
+        }
+    }
+
+    @Test
+    void executionApprovalPolicyPublishRequiresLiveAdminAndWritableApprovalDomain() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        for (WorkspaceAccessLevel level : List.of(WorkspaceAccessLevel.READ_WRITE, WorkspaceAccessLevel.READ_ONLY)) {
+            when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(level);
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                    () -> call(admin, PUBLISH_APPROVAL_POLICY, approvalPolicyArguments())).getCode());
+        }
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.ADMIN);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.APPROVAL));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> call(admin, PUBLISH_APPROVAL_POLICY, approvalPolicyArguments())).getCode());
+        var notMember = new BizException(ErrorCode.WORKSPACE_NOT_MEMBER);
+        when(workspaceService.activeAccessLevel(200L, USER_ID)).thenThrow(notMember);
+        for (String tool : APPROVAL_POLICY_TOOLS) {
+            var args = tool.equals(GET_APPROVAL_POLICY) ? new HashMap<String, Object>() : approvalPolicyArguments();
+            args.put("workspaceId", 200L);
+            assertSame(notMember, assertThrows(BizException.class, () -> call(admin, tool, args)));
+        }
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenThrow(notMember);
+        assertSame(notMember, assertThrows(BizException.class,
+                () -> call(admin, PUBLISH_APPROVAL_POLICY, approvalPolicyArguments())), "revoked membership invalidates an old admin credential");
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void executionApprovalPolicyToolsRejectDispatchAndOrdinaryConversations() {
+        var approvals = mock(ApprovalService.class);
+        var plans = mock(com.aliyun.autowonder.conversation.PlatformActionPlanService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        ReflectionTestUtils.setField(service, "platformPlans", plans);
+        var personal = principal(WorkspaceAccessLevel.ADMIN);
+        var task = dispatchPrincipal(-321L);
+        var conversation = scopedPrincipal(WorkspaceAccessLevel.ADMIN);
+        assertTrue(service.listTools(personal).stream().map(McpToolVO::getName).toList().containsAll(APPROVAL_POLICY_TOOLS));
+        for (var caller : List.of(task, conversation, scopedPrincipal(WorkspaceAccessLevel.READ_ONLY))) {
+            Set<String> catalog = service.listTools(caller).stream().map(McpToolVO::getName).collect(java.util.stream.Collectors.toSet());
+            assertTrue(APPROVAL_POLICY_TOOLS.stream().noneMatch(catalog::contains));
+            for (String tool : APPROVAL_POLICY_TOOLS) {
+                var args = tool.equals(GET_APPROVAL_POLICY) ? Map.<String, Object>of() : approvalPolicyArguments();
+                assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                        () -> call(caller, tool, args)).getCode(), caller.credentialType() + " / " + tool);
+            }
+        }
+        for (String tool : APPROVAL_POLICY_TOOLS) {
+            var args = withWorkspaceId(tool.equals(GET_APPROVAL_POLICY) ? Map.of() : approvalPolicyArguments());
+            var action = new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(tool, args);
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                    () -> service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 1L, action)).getCode());
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                    () -> call(conversation, "autowonder.propose_platform_actions", Map.of("actions", List.of(
+                            Map.of("tool", tool, "arguments", args))))).getCode());
+        }
+        verify(plans, never()).propose(anyLong(), anyLong(), anyLong(), any());
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void chiefOwnerApprovalPolicyReadsAndDryRunsRemainReadOnlyAndPreserveConfiguration() throws Exception {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        approvalPolicyPlans();
+        principal(WorkspaceAccessLevel.READ_ONLY);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.APPROVAL));
+        var chief = approvalPolicyChief(WorkspaceAccessLevel.READ_ONLY);
+        var published = approvalPolicyView();
+        when(approvals.currentPolicy(WORKSPACE_ID)).thenReturn(java.util.Optional.empty(), java.util.Optional.of(published));
+        var mapper = new ObjectMapper();
+        JsonNode empty = mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(call(chief, GET_APPROVAL_POLICY, Map.of())));
+        assertTrue(empty.has("policy"));
+        assertTrue(empty.get("policy").isNull());
+        Object current = call(chief, GET_APPROVAL_POLICY, Map.of());
+        JsonNode wire = mapper.readTree(mapper.writeValueAsString(current));
+        assertEquals(wire, mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(current)));
+        assertEquals(published.reason(), wire.get("policy").get("reason").asText());
+        assertEquals(published.modules().get(0).scopeText(), wire.get("policy").get("modules").get(0).get("scopeText").asText());
+        assertTrue(wire.get("policy").get("groups").get(0).get("requiredUserId").isNull());
+        var validation = new ApprovalService.PolicyValidation(false, List.of("原始业务校验 raw error"),
+                List.of("billing"), List.of("MODULE:orphan"), List.of(901L));
+        when(approvals.validatePolicyDraft(eq(WORKSPACE_ID), any())).thenReturn(validation);
+        assertSame(validation, call(chief, VALIDATE_APPROVAL_POLICY, approvalPolicyArguments()));
+        verify(approvals, times(2)).currentPolicy(WORKSPACE_ID);
+        verify(approvals).validatePolicyDraft(WORKSPACE_ID, approvalPolicyDraft());
+        for (String tool : List.of(GET_APPROVAL_POLICY, VALIDATE_APPROVAL_POLICY)) {
+            assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                    () -> service.call(chief, tool, tool.equals(GET_APPROVAL_POLICY) ? Map.of() : approvalPolicyArguments())).getCode(),
+                    "Chief configuration calls must still supply an explicit workspaceId");
+        }
+        verifyNoMoreInteractions(approvals);
+    }
+
+    @Test
+    void chiefOwnerApprovalPolicyPlanningCatalogReflectsLiveAdminAndWritableDomain() {
+        approvalPolicyPlans();
+        var chief = approvalPolicyChief(WorkspaceAccessLevel.READ_ONLY);
+        principal(WorkspaceAccessLevel.ADMIN);
+        List<McpToolVO> tools = service.listTools(chief);
+        assertTrue(tools.stream().map(McpToolVO::getName).toList().containsAll(APPROVAL_POLICY_TOOLS));
+        McpSchemaAssertions.assertCatalog("chief-approval-planning", tools);
+        for (WorkspaceAccessLevel level : List.of(WorkspaceAccessLevel.READ_ONLY, WorkspaceAccessLevel.READ_WRITE)) {
+            when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(level);
+            var names = service.listTools(chief).stream().map(McpToolVO::getName).toList();
+            assertTrue(names.containsAll(List.of(GET_APPROVAL_POLICY, VALIDATE_APPROVAL_POLICY)));
+            assertFalse(names.contains(PUBLISH_APPROVAL_POLICY), "a non-admin Owner cannot plan publication");
+        }
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.ADMIN);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.APPROVAL));
+        var names = service.listTools(chief).stream().map(McpToolVO::getName).toList();
+        assertTrue(names.containsAll(List.of(GET_APPROVAL_POLICY, VALIDATE_APPROVAL_POLICY)));
+        assertFalse(names.contains(PUBLISH_APPROVAL_POLICY), "the planning catalog must honor the read-only approval domain");
+    }
+
+    @Test
+    void chiefOwnerApprovalPolicyPublicationRequiresFrozenPlanAndHumanConfirmation() throws Exception {
+        var approvals = mock(ApprovalService.class);
+        var audit = mock(com.aliyun.autowonder.audit.AuditLogService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        ReflectionTestUtils.setField(service, "auditLogService", audit);
+        var plans = approvalPolicyPlans();
+        principal(WorkspaceAccessLevel.ADMIN);
+        var chief = approvalPolicyChief(WorkspaceAccessLevel.READ_ONLY);
+        var args = withWorkspaceId(approvalPolicyArguments());
+        var action = new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(PUBLISH_APPROVAL_POLICY, args);
+        var pending = new com.aliyun.autowonder.conversation.PlatformActionPlanService.Plan("91", 92L,
+                "frozen approval draft", "payload-hash", "PENDING", null, "2099-01-01T00:00:00Z");
+        when(plans.propose(eq(WORKSPACE_ID), eq(USER_ID), eq(88L), any())).thenReturn(pending);
+        assertSame(pending, call(chief, "autowonder.propose_platform_actions", approvalPolicyProposal(args)));
+        var actions = ArgumentCaptor.forClass(List.class);
+        verify(plans).propose(eq(WORKSPACE_ID), eq(USER_ID), eq(88L), actions.capture());
+        assertEquals(1, actions.getValue().size());
+        var proposedAction = (com.aliyun.autowonder.conversation.PlatformActionPlanService.Action) actions.getValue().get(0);
+        assertEquals(PUBLISH_APPROVAL_POLICY, proposedAction.tool());
+        var mapper = new ObjectMapper();
+        assertEquals(mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(args)),
+                mapper.readTree(com.aliyun.autowonder.json.JSON.toJSONString(proposedAction.arguments())));
+        verifyNoInteractions(approvals);
+        for (var caller : List.of(chief, approvalPolicyChief(WorkspaceAccessLevel.ADMIN))) {
+            var denied = assertThrows(BizException.class, () -> call(caller, PUBLISH_APPROVAL_POLICY, args));
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), denied.getCode(), "direct calls cannot borrow a confirmed invocation");
+            assertEquals("mcp.execution_approval_policy.confirmation_required", denied.getMessageKey());
+            for (var locale : List.of(java.util.Locale.CHINA, java.util.Locale.US)) {
+                assertTrue(com.aliyun.autowonder.common.i18n.SystemMessages.render(denied.getMessageKey(),
+                        denied.getMessageArgs(), denied.getMessage(), locale).contains("autowonder.propose_platform_actions"));
+            }
+        }
+        when(approvals.publish(eq(WORKSPACE_ID), eq(USER_ID), any())).thenReturn(approvalPolicyView());
+        JsonNode published = mapper.readTree(mapper.writeValueAsString(
+                service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 88L, action)));
+        assertEquals(4, published.get("version").asInt());
+        assertEquals(approvalPolicyDraft().reason(), published.get("reason").asText());
+        verify(approvals).publish(WORKSPACE_ID, USER_ID, approvalPolicyDraft());
+        for (var caller : List.of(chief, approvalPolicyChief(WorkspaceAccessLevel.ADMIN))) {
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                    () -> call(caller, PUBLISH_APPROVAL_POLICY, args)).getCode(), "confirmation does not authorize a later direct call");
+        }
+        verifyNoMoreInteractions(approvals);
+        var records = ArgumentCaptor.forClass(com.aliyun.autowonder.audit.AuditLogRecord.class);
+        verify(audit).record(records.capture());
+        assertEquals(USER_ID, records.getValue().getActorId());
+        assertEquals("HUMAN", records.getValue().getActorType());
+        assertEquals("CONVERSATION", records.getValue().getDetail().get("credentialType"));
+        assertEquals(4, records.getValue().getDetail().get("resultVersion"));
+        String auditJson = com.aliyun.autowonder.json.JSON.toJSONString(records.getValue());
+        assertFalse(auditJson.contains("审批理由 raw reason"));
+        assertFalse(auditJson.contains("收费范围 raw scope"));
+    }
+
+    @Test
+    void chiefOwnerApprovalPolicyPlansAndConfirmationsRecheckOwnerMembershipRoleDomainAndScope() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var plans = approvalPolicyPlans();
+        var chief = approvalPolicyChief(WorkspaceAccessLevel.READ_ONLY);
+        var args = withWorkspaceId(approvalPolicyArguments());
+        var action = new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(PUBLISH_APPROVAL_POLICY, args);
+        List<org.junit.jupiter.api.function.Executable> attempts = List.of(
+                () -> call(chief, "autowonder.propose_platform_actions", approvalPolicyProposal(args)),
+                () -> service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 88L, action));
+        for (WorkspaceAccessLevel level : List.of(WorkspaceAccessLevel.READ_ONLY, WorkspaceAccessLevel.READ_WRITE)) {
+            when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(level);
+            for (var attempt : attempts) assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class, attempt).getCode());
+        }
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.ADMIN);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of(WorkspaceDomain.APPROVAL));
+        for (var attempt : attempts) assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class, attempt).getCode());
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        when(plans.isPlatformOwner(WORKSPACE_ID, USER_ID, 88L)).thenReturn(false);
+        for (var attempt : attempts) assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class, attempt).getCode());
+        when(plans.isPlatformOwner(WORKSPACE_ID, USER_ID, 88L)).thenReturn(true);
+        var foreign = new java.util.LinkedHashMap<>(args); foreign.put("workspaceId", WORKSPACE_ID + 1);
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> call(chief, "autowonder.propose_platform_actions", approvalPolicyProposal(foreign))).getCode());
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 88L,
+                        new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(PUBLISH_APPROVAL_POLICY, foreign))).getCode());
+        for (String tool : List.of(GET_APPROVAL_POLICY, VALIDATE_APPROVAL_POLICY)) {
+            var readArgs = tool.equals(GET_APPROVAL_POLICY) ? new HashMap<String, Object>() : approvalPolicyArguments();
+            readArgs.put("workspaceId", WORKSPACE_ID + 1);
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class, () -> call(chief, tool, readArgs)).getCode());
+        }
+        var revoked = new BizException(ErrorCode.WORKSPACE_NOT_MEMBER);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenThrow(revoked);
+        for (var attempt : attempts) assertSame(revoked, assertThrows(BizException.class, attempt));
+        assertSame(revoked, assertThrows(BizException.class, () -> call(chief, GET_APPROVAL_POLICY, Map.of())));
+        assertSame(revoked, assertThrows(BizException.class, () -> call(chief, VALIDATE_APPROVAL_POLICY, approvalPolicyArguments())));
+        verify(plans, never()).propose(anyLong(), anyLong(), anyLong(), any());
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void chiefOwnerApprovalPolicyInvocationPurposeCannotBeForgedInArguments() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        approvalPolicyPlans();
+        principal(WorkspaceAccessLevel.ADMIN);
+        var chief = approvalPolicyChief(WorkspaceAccessLevel.ADMIN);
+        for (String field : List.of("confirmed", "purpose", "phase", "invocationPurpose", "platformOwner", "force")) {
+            for (Object value : java.util.Arrays.asList("CONFIRMED", true, null)) {
+                var args = withWorkspaceId(approvalPolicyArguments()); args.put(field, value);
+                assertThrows(BizException.class, () -> call(chief, PUBLISH_APPROVAL_POLICY, args));
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> call(chief, VALIDATE_APPROVAL_POLICY, args)).getCode());
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> call(chief, "autowonder.propose_platform_actions", approvalPolicyProposal(args))).getCode(),
+                        "raw planning arguments must reject unknown fields even when JSON serialization would omit their null value");
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 88L,
+                                new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(PUBLISH_APPROVAL_POLICY, args))).getCode());
+            }
+        }
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void executionApprovalPolicyRejectsLossyNumbersBooleanStringsAndNullItemsBeforeDomainCalls() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        var invalidDrafts = new ArrayList<Map<String, Object>>();
+        for (Object value : List.of(1.5D, 2147483648L, new java.math.BigDecimal("1.0"), "1", true)) {
+            invalidDrafts.add(approvalPolicyArguments("groups", "threshold", value));
+        }
+        for (Object value : List.of(1.5D, new java.math.BigInteger("9223372036854775808"), "7", true, 0L, -1L)) {
+            invalidDrafts.add(approvalPolicyArguments("groups", "requiredUserId", value));
+            invalidDrafts.add(approvalPolicyArguments("groups", "memberIds", List.of(value)));
+            var workspace = approvalPolicyArguments(); workspace.put("workspaceId", value); invalidDrafts.add(workspace);
+        }
+        invalidDrafts.add(approvalPolicyArguments("groups", "fallbackGroup", "false"));
+        invalidDrafts.add(approvalPolicyArguments("groups", "protectedGroup", "true"));
+        invalidDrafts.add(approvalPolicyArguments("groups", "memberIds", java.util.Arrays.asList(USER_ID, null)));
+        for (String collection : List.of("modules", "groups")) {
+            var args = approvalPolicyArguments(); args.put(collection, java.util.Collections.singletonList(null)); invalidDrafts.add(args);
+        }
+        for (String tool : List.of(VALIDATE_APPROVAL_POLICY, PUBLISH_APPROVAL_POLICY)) {
+            for (Map<String, Object> args : invalidDrafts) {
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> call(admin, tool, args)).getCode(), tool + " must reject malformed JSON before validating or publishing");
+            }
+        }
+        for (Object value : List.of(100.5D, new java.math.BigInteger("9223372036854775808"), "100", true)) {
+            assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                    () -> call(admin, GET_APPROVAL_POLICY, Map.of("workspaceId", value))).getCode());
+        }
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void executionApprovalPolicyRejectsForgedIdentityVersionClassificationAndGrantOverrides() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        for (String override : List.of("userId", "tenantId", "version", "chief", "classification", "executionAllowed",
+                "businessApprovalGranted", "confirmed", "invocationPurpose", "platformOwner")) {
+            for (String tool : APPROVAL_POLICY_TOOLS) {
+                var args = tool.equals(GET_APPROVAL_POLICY) ? new HashMap<String, Object>() : approvalPolicyArguments();
+                args.put(override, true);
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> call(admin, tool, args)).getCode(), tool + " / " + override);
+            }
+        }
+        for (String tool : List.of(VALIDATE_APPROVAL_POLICY, PUBLISH_APPROVAL_POLICY)) {
+            for (String collection : List.of("modules", "groups")) {
+                var args = approvalPolicyArguments(collection, "forceApprove", true);
+                assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                        () -> call(admin, tool, args)).getCode(), tool + " / " + collection);
+                McpSchemaAssertions.assertInstanceInvalid(schemaFor(tool), withWorkspaceId(args), "nested override");
+            }
+        }
+        verifyNoInteractions(approvals);
+    }
+
+    @Test
+    void executionApprovalPolicyPropagatesMemberAndChiefRejectionsWithoutLosingBilingualMetadata() {
+        var approvals = mock(ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var admin = principal(WorkspaceAccessLevel.ADMIN);
+        approvalPolicyPlans();
+        var previous = org.springframework.context.i18n.LocaleContextHolder.getLocaleContext();
+        try {
+            for (String key : List.of("approval.error.policy_invalid", "approval.error.chief_not_ready")) {
+                String diagnostic = key.endsWith("policy_invalid") ? "inactive reviewer 901 原始诊断" : "Chief is not ready: CHIEF_VERSION_MISSING";
+                var cause = new IllegalStateException("raw private cause");
+                var rejection = BizException.keyed(ErrorCode.CONFLICT, key, new Object[0], diagnostic, cause);
+                doThrow(rejection).when(approvals).publish(eq(WORKSPACE_ID), eq(USER_ID), any());
+                for (java.util.Locale locale : List.of(java.util.Locale.CHINA, java.util.Locale.US)) {
+                    org.springframework.context.i18n.LocaleContextHolder.setLocale(locale);
+                    String expected = key.endsWith("policy_invalid")
+                            ? locale.equals(java.util.Locale.US)
+                                    ? "The execution approval policy is incomplete or unreachable; check modules, groups, thresholds and fallback"
+                                    : "执行审批规则不完整或不可达，请检查模块、审批组、票数与兜底配置"
+                            : locale.equals(java.util.Locale.US)
+                                    ? "No ready Chief is configured for this workspace, so discussions and module approval cannot run"
+                                    : "当前空间没有可用的 Chief，讨论与模块审批不能执行";
+                    List<org.junit.jupiter.api.function.Executable> attempts = List.of(
+                            () -> call(admin, PUBLISH_APPROVAL_POLICY, approvalPolicyArguments()),
+                            () -> service.callConfirmedPlatformAction(WORKSPACE_ID, USER_ID, 88L,
+                                    new com.aliyun.autowonder.conversation.PlatformActionPlanService.Action(
+                                            PUBLISH_APPROVAL_POLICY, withWorkspaceId(approvalPolicyArguments()))));
+                    for (var attempt : attempts) {
+                        BizException returned = assertThrows(BizException.class, attempt);
+                        assertSame(rejection, returned);
+                        assertSame(cause, returned.getCause());
+                        assertEquals(ErrorCode.CONFLICT.getCode(), returned.getCode());
+                        assertEquals(key, returned.getMessageKey());
+                        assertArrayEquals(new Object[0], returned.getMessageArgs());
+                        assertEquals(diagnostic, returned.getMessage());
+                        assertEquals(diagnostic, returned.getLocalizedMessage());
+                        assertEquals(expected, com.aliyun.autowonder.common.result.Result.fail(returned).getMessage());
+                    }
+                }
+            }
+        } finally {
+            org.springframework.context.i18n.LocaleContextHolder.setLocaleContext(previous);
+        }
+        verify(approvals, times(8)).publish(eq(WORKSPACE_ID), eq(USER_ID), eq(approvalPolicyDraft()));
+        verifyNoMoreInteractions(approvals);
+    }
+
+    private com.aliyun.autowonder.conversation.PlatformActionPlanService approvalPolicyPlans() {
+        var plans = mock(com.aliyun.autowonder.conversation.PlatformActionPlanService.class);
+        ReflectionTestUtils.setField(service, "platformPlans", plans);
+        when(plans.isPlatformOwner(WORKSPACE_ID, USER_ID, 88L)).thenReturn(true);
+        return plans;
+    }
+
+    private McpAccessTokenService.Principal approvalPolicyChief(WorkspaceAccessLevel level) {
+        return new McpAccessTokenService.Principal(WORKSPACE_ID, USER_ID, 88L, level,
+                McpAccessTokenService.CredentialType.CONVERSATION);
+    }
+
+    private Map<String, Object> approvalPolicyProposal(Map<String, Object> args) {
+        return Map.of("actions", List.of(Map.of("tool", PUBLISH_APPROVAL_POLICY, "arguments", args)));
+    }
+
+    private ApprovalService.PublishPolicyRequest approvalPolicyDraft() {
+        return new ApprovalService.PublishPolicyRequest(" 审批理由 raw reason ",
+                List.of(new ApprovalService.ModuleSpec("billing", " 原始模块名称 ", " 收费范围 raw scope\n保留格式 ",
+                        " 包含示例 raw include ", null)),
+                List.of(new ApprovalService.GroupSpec("MODULE:billing", "N_OF_M", 1, null,
+                        true, false, List.of(USER_ID, 91L))));
+    }
+
+    private ApprovalService.PolicyView approvalPolicyView() {
+        var draft = approvalPolicyDraft();
+        return new ApprovalService.PolicyView(4, draft.reason(), java.sql.Timestamp.from(Instant.parse("2026-12-12T00:00:00Z")),
+                draft.modules(), draft.groups(), new ChiefReadinessService.Readiness(true, 41L, 42L, null, 43L));
+    }
+
+    private Map<String, Object> approvalPolicyArguments() {
+        var draft = approvalPolicyDraft();
+        var module = draft.modules().get(0);
+        var moduleArgs = new java.util.LinkedHashMap<String, Object>();
+        moduleArgs.put("moduleKey", module.moduleKey()); moduleArgs.put("name", module.name());
+        moduleArgs.put("scopeText", module.scopeText()); moduleArgs.put("includeExamples", module.includeExamples());
+        moduleArgs.put("excludeExamples", module.excludeExamples());
+        var group = draft.groups().get(0);
+        var groupArgs = new java.util.LinkedHashMap<String, Object>();
+        groupArgs.put("groupKey", group.groupKey()); groupArgs.put("ruleType", group.ruleType());
+        groupArgs.put("threshold", group.threshold()); groupArgs.put("requiredUserId", group.requiredUserId());
+        groupArgs.put("fallbackGroup", group.fallbackGroup()); groupArgs.put("protectedGroup", group.protectedGroup());
+        groupArgs.put("memberIds", group.memberIds());
+        var args = new java.util.LinkedHashMap<String, Object>();
+        args.put("reason", draft.reason()); args.put("modules", List.of(moduleArgs)); args.put("groups", List.of(groupArgs));
+        return args;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> approvalPolicyArguments(String collection, String field, Object value) {
+        var args = approvalPolicyArguments();
+        ((Map<String, Object>) ((List<?>) args.get(collection)).get(0)).put(field, value);
+        return args;
+    }
+
     private McpAccessTokenService.Principal principal(WorkspaceAccessLevel accessLevel) {
         when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(accessLevel);
         return McpAccessTokenService.Principal.personal(USER_ID, 1L);
@@ -7038,6 +9318,87 @@ class McpToolServiceTest {
         return new McpAccessTokenService.Principal(
                 WORKSPACE_ID, USER_ID, tokenId, WorkspaceAccessLevel.READ_WRITE,
                 McpAccessTokenService.CredentialType.DISPATCH);
+    }
+
+    @Test
+    void dispatchInputReadsPassTheOriginalTrustedSourceThroughApprovalBeforeTheGetter() {
+        var approvals = mock(com.aliyun.autowonder.approval.ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var caller = dispatchPrincipal(-321L);
+        DispatchDO source = dispatchDao.findById(321L);
+        when(approvals.withApprovedExecutionInputRead(eq(source), eq(List.of(99L)), eq(false), any()))
+                .thenAnswer(invocation -> {
+                    assertTrue(com.aliyun.autowonder.artifact.ArtifactReadActor.isDispatchActor());
+                    verify(workitemService, never()).listComments(anyLong());
+                    return ((java.util.function.Supplier<?>) invocation.getArgument(3)).get();
+                });
+        when(workitemService.listComments(99L)).thenReturn(List.of());
+        assertNotNull(call(caller, "autowonder.list_workitem_comments", Map.of("id", 99L)));
+        verify(approvals).withApprovedExecutionInputRead(eq(source), eq(List.of(99L)), eq(false), any());
+        verify(workitemService).listComments(99L);
+        assertFalse(com.aliyun.autowonder.artifact.ArtifactReadActor.isDispatchActor());
+    }
+
+    @Test
+    void governedDispatchCommentReadsAndPaginationExcludePostApprovalConversation() {
+        var approvals = mock(com.aliyun.autowonder.approval.ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var caller = dispatchPrincipal(-321L);
+        when(approvals.withApprovedExecutionInputRead(any(), eq(List.of(99L)), eq(false), any()))
+                .thenAnswer(invocation -> ((java.util.function.Supplier<?>) invocation.getArgument(3)).get());
+        when(approvals.approvedCommentIdsForRead(WORKSPACE_ID, 99L)).thenReturn(java.util.Optional.of(java.util.Set.of(7L)));
+        var approved = new com.aliyun.autowonder.workitem.dto.CommentVO();
+        approved.setId(7L); approved.setContentMd("approved instruction");
+        var conversation = new com.aliyun.autowonder.workitem.dto.CommentVO();
+        conversation.setId(8L); conversation.setContentMd("later conversation");
+        when(workitemService.listComments(99L)).thenReturn(List.of(approved, conversation));
+
+        assertEquals(List.of(approved), call(caller, "autowonder.list_workitem_comments", Map.of("id", 99L)));
+        var page = (Map<?, ?>) call(caller, "autowonder.list_workitem_comments", Map.of("id", 99L, "limit", 1));
+        assertEquals(List.of(approved), page.get("items"));
+        assertEquals(7L, page.get("snapshotMaxId"));
+        assertNull(page.get("nextBeforeId"));
+        assertEquals(List.of(approved, conversation), call(principal(WorkspaceAccessLevel.READ_ONLY),
+                "autowonder.list_workitem_comments", Map.of("id", 99L)));
+    }
+
+    @Test
+    void controlledDownloadDelegationIsDeniedBeforeMintingAnyUserPurposeTicket() {
+        var approvals = mock(com.aliyun.autowonder.approval.ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var caller = dispatchPrincipal(-321L);
+        when(approvals.withApprovedExecutionInputRead(any(), eq(List.of(99L)), eq(true), any()))
+                .thenThrow(new BizException(ErrorCode.NO_PERMISSION));
+        assertThrows(BizException.class, () -> call(caller, "autowonder.workitem_cli_download_token", Map.of("id", 99L)));
+        verify(workitemCliDownloadTokenService, never()).mint(any(McpAccessTokenService.CredentialType.class), anyLong(), anyLong());
+        verify(workitemCliDownloadTokenService, never()).mint(any(McpAccessTokenService.Principal.class), anyLong());
+        assertFalse(com.aliyun.autowonder.artifact.ArtifactReadActor.isDispatchActor());
+    }
+
+    @Test
+    void governedConfigurationReadsCannotFetchNewLiveInstructionsFromAnotherObject() {
+        var approvals = mock(com.aliyun.autowonder.approval.ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        var caller = dispatchPrincipal(-321L);
+        when(approvals.withApprovedExecutionInputRead(any(), eq(List.of(99L)), eq(true), any()))
+                .thenThrow(new BizException(ErrorCode.NO_PERMISSION));
+        for (String tool : List.of("autowonder.get_sdlc", "autowonder.get_agent_version", "autowonder.get_repo", "autowonder.get_skill",
+                "autowonder.get_memory", "autowonder.search_memories")) {
+            assertThrows(BizException.class, () -> call(caller, tool, Map.of("id", 777L)));
+        }
+        verifyNoInteractions(sdlcService, agentService, repoService, skillService);
+    }
+
+    @Test
+    void ordinaryConversationConfigurationReadsKeepTheirExistingLiveAccess() {
+        var approvals = mock(com.aliyun.autowonder.approval.ApprovalService.class);
+        ReflectionTestUtils.setField(service, "executionApprovals", approvals);
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_ONLY);
+        var workflow = new com.aliyun.autowonder.sdlc.dto.SdlcVO();
+        when(sdlcService.get(777L)).thenReturn(workflow);
+        assertSame(workflow, call(scopedPrincipal(WorkspaceAccessLevel.READ_ONLY), "autowonder.get_sdlc", Map.of("id", 777L)));
+        verifyNoInteractions(approvals);
+        assertFalse(com.aliyun.autowonder.artifact.ArtifactReadActor.isDispatchActor());
     }
 
     private McpAccessTokenService.Principal scopedPrincipal(WorkspaceAccessLevel accessLevel) {
@@ -7331,10 +9692,312 @@ class McpToolServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void workitemTimelineNormalizesMissingInteractionsAgainstPublishedSchema() {
+        var create = new TimelineItemVO();
+        create.setId(1L); create.setType("system"); create.setEventType("CREATE");
+        create.setContent("Work item created"); create.setGmtCreate(new Date());
+        var plain = new TimelineItemVO();
+        plain.setId(2L); plain.setType("comment"); plain.setContent("plain comment");
+        plain.setGmtCreate(new Date());
+        var answered = new TimelineItemVO();
+        answered.setId(3L); answered.setType("comment"); answered.setContent("question");
+        answered.setGmtCreate(new Date());
+        var nestedReply = new TimelineItemVO();
+        nestedReply.setId(4L); nestedReply.setType("comment"); nestedReply.setContent("reply");
+        nestedReply.setGmtCreate(new Date());
+        var timeline = new ArrayList<>(List.of(create, plain, answered, nestedReply));
+        when(workitemService.getUnifiedTimeline(99L)).thenReturn(timeline);
+        doAnswer(invocation -> {
+            var interaction = new CommentInteractionVO();
+            interaction.setGuidanceId(701L);
+            interaction.setTargetAgentId(40013L);
+            interaction.setTargetAgentName("AW全栈开发");
+            interaction.setStatus("APPLIED");
+            interaction.setReplyCommentId(4L);
+            interaction.setReplyContent("reply");
+            answered.setInteractions(new ArrayList<>(List.of(interaction)));
+            timeline.remove(nestedReply);
+            return null;
+        }).when(guidanceService).attachInteractionStatuses(WORKSPACE_ID, 99L, timeline);
+
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        var result = (List<TimelineItemVO>) call(readOnly, "autowonder.get_workitem_timeline", Map.of("id", 99L));
+
+        assertEquals(3, result.size());
+        assertTrue(create.getInteractions().isEmpty());
+        assertTrue(plain.getInteractions().isEmpty());
+        assertNotSame(create.getInteractions(), plain.getInteractions());
+        assertEquals(1, answered.getInteractions().size());
+        assertEquals(701L, answered.getInteractions().get(0).getGuidanceId());
+        assertEquals("APPLIED", answered.getInteractions().get(0).getStatus());
+        assertEquals(4L, answered.getInteractions().get(0).getReplyCommentId());
+        assertEquals(List.of(1L, 2L, 3L), result.stream().map(TimelineItemVO::getId).toList());
+
+        var repeated = (List<TimelineItemVO>) call(readOnly, "autowonder.get_workitem_timeline", Map.of("id", 99L));
+        assertEquals(result.stream().map(TimelineItemVO::getId).toList(),
+                repeated.stream().map(TimelineItemVO::getId).toList());
+        assertTrue(create.getInteractions().isEmpty());
+        assertEquals(1, answered.getInteractions().size());
+        verify(guidanceService, times(2)).attachInteractionStatuses(WORKSPACE_ID, 99L, timeline);
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfig.class)
+                .run(context -> {
+                    ObjectMapper appMapper = context.getBean(ObjectMapper.class);
+                    Map<String, Object> schema = outputSchemaFor("autowonder.get_workitem_timeline");
+                    Map<String, Object> structured = appMapper.convertValue(Map.of("items", result), Map.class);
+                    assertTrue(validateOutputSchema(appMapper, schema, structured).isEmpty(),
+                            "normalized timeline must satisfy the published outputSchema");
+                    TimelineItemVO raw = new TimelineItemVO();
+                    raw.setId(9L); raw.setType("system");
+                    raw.setInteractions(null);
+                    Map<String, Object> invalid = appMapper.convertValue(Map.of("items", List.of(raw)), Map.class);
+                    var errors = validateOutputSchema(appMapper, schema, invalid);
+                    assertFalse(errors.isEmpty());
+                    assertTrue(errors.toString().contains("interactions"));
+                });
+    }
+
+    @Test
+    void workitemTimelineEmptyListStaysEmpty() {
+        when(workitemService.getUnifiedTimeline(98L)).thenReturn(new ArrayList<>());
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        var result = (List<?>) call(readOnly, "autowonder.get_workitem_timeline", Map.of("id", 98L));
+
+        assertTrue(result.isEmpty());
+        verify(guidanceService).attachInteractionStatuses(eq(WORKSPACE_ID), eq(98L), anyList());
+    }
+
+    @Test
+    void workitemTimelineHttpCallKeepsStructuredAndTextJsonAligned() throws Exception {
+        var create = new TimelineItemVO();
+        create.setId(1L); create.setType("system"); create.setEventType("CREATE");
+        create.setContent("Work item created");
+        when(workitemService.getUnifiedTimeline(99L)).thenReturn(new ArrayList<>(List.of(create)));
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer fixture", null)).thenReturn(readOnly);
+        var mvc = MockMvcBuilders.standaloneSetup(new McpController(tokens, service, mock(McpSseService.class))).build();
+
+        String body = mvc.perform(post("/api/mcp").header("Authorization", "Bearer fixture")
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+                                + "\"params\":{\"name\":\"autowonder.get_workitem_timeline\","
+                                + "\"arguments\":{\"workspaceId\":100,\"id\":99}}}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        var response = new ObjectMapper().readTree(body);
+        var structured = response.at("/result/structuredContent");
+        assertTrue(structured.at("/items/0/interactions").isArray());
+        assertEquals(0, structured.at("/items/0/interactions").size());
+        var textJson = new ObjectMapper().readTree(response.at("/result/content/0/text").asText());
+        assertEquals(structured.at("/items/0/id"), textJson.at("/items/0/id"));
+        assertEquals(structured.at("/items/0/type"), textJson.at("/items/0/type"));
+        assertTrue(textJson.at("/items/0/interactions").isArray());
+        assertEquals(0, textJson.at("/items/0/interactions").size());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void workitemParticipantsFillStableNamesForDeletedAgentsAgainstPublishedSchema() {
+        var deletedAgent = new ParticipantVO();
+        deletedAgent.setUserId(42L); deletedAgent.setTargetType("AGENT"); deletedAgent.setDisplayId("42");
+        deletedAgent.setAgent(true); deletedAgent.setRole("AGENT"); deletedAgent.setRoleName("开发小队成员");
+        deletedAgent.setExecutorStatus("OFFLINE");
+        var blankNamed = new ParticipantVO();
+        blankNamed.setUserId(43L); blankNamed.setTargetType("AGENT"); blankNamed.setDisplayId(" ");
+        blankNamed.setAgent(true); blankNamed.setName("   "); blankNamed.setExecutorStatus("OFFLINE");
+        var normalAgent = new ParticipantVO();
+        normalAgent.setUserId(44L); normalAgent.setTargetType("AGENT"); normalAgent.setDisplayId("44");
+        normalAgent.setAgent(true); normalAgent.setName("Agent  Dev"); normalAgent.setOnline(true);
+        normalAgent.setExecutorStatus("ONLINE");
+        var human = new ParticipantVO();
+        human.setUserId(7L); human.setTargetType("HUMAN"); human.setDisplayId("7");
+        human.setName("蔡何"); human.setExecutorStatus("OFFLINE");
+        var participants = new ArrayList<>(List.of(human, deletedAgent, blankNamed, normalAgent));
+        when(workitemService.getParticipants(99L, WORKSPACE_ID)).thenReturn(participants);
+
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        var first = (List<ParticipantVO>) call(readOnly, "autowonder.get_workitem_participants", Map.of("id", 99L));
+
+        assertEquals("42", deletedAgent.getName());
+        assertEquals("43", blankNamed.getName());
+        assertEquals("Agent  Dev", normalAgent.getName());
+        assertEquals("蔡何", human.getName());
+        assertEquals("42", deletedAgent.getDisplayId());
+        assertEquals(42L, deletedAgent.getUserId());
+        assertEquals("OFFLINE", deletedAgent.getExecutorStatus());
+        assertTrue(deletedAgent.isAgent());
+        assertEquals(List.of("蔡何", "42", "43", "Agent  Dev"),
+                first.stream().map(ParticipantVO::getName).toList());
+
+        var second = (List<ParticipantVO>) call(readOnly, "autowonder.get_workitem_participants", Map.of("id", 99L));
+        assertEquals(first.stream().map(ParticipantVO::getName).toList(),
+                second.stream().map(ParticipantVO::getName).toList());
+        verify(workitemService, times(2)).getParticipants(99L, WORKSPACE_ID);
+        verifyNoInteractions(guidanceService);
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfig.class)
+                .run(context -> {
+                    ObjectMapper appMapper = context.getBean(ObjectMapper.class);
+                    Map<String, Object> schema = outputSchemaFor("autowonder.get_workitem_participants");
+                    Map<String, Object> structured = appMapper.convertValue(Map.of("items", first), Map.class);
+                    assertTrue(validateOutputSchema(appMapper, schema, structured).isEmpty(),
+                            "participants must satisfy the published outputSchema");
+                    var raw = new ParticipantVO();
+                    raw.setUserId(42L); raw.setTargetType("AGENT"); raw.setDisplayId("42");
+                    raw.setAgent(true); raw.setRole("AGENT"); raw.setRoleName("开发小队成员");
+                    raw.setExecutorStatus("OFFLINE");
+                    Map<String, Object> invalid = appMapper.convertValue(Map.of("items", List.of(raw)), Map.class);
+                    var errors = validateOutputSchema(appMapper, schema, invalid);
+                    assertFalse(errors.isEmpty());
+                    assertTrue(errors.toString().contains("name"));
+                });
+    }
+
+    @Test
+    void workitemParticipantsLeaveAgentWithoutDisplayIdOrUserIdUntouched() {
+        var unidentified = new ParticipantVO();
+        unidentified.setTargetType("AGENT");
+        unidentified.setAgent(true);
+        unidentified.setDisplayId("   ");
+        when(workitemService.getParticipants(99L, WORKSPACE_ID))
+                .thenReturn(new ArrayList<>(List.of(unidentified)));
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+
+        call(readOnly, "autowonder.get_workitem_participants", Map.of("id", 99L));
+
+        assertNull(unidentified.getName());
+        assertNull(unidentified.getUserId());
+        assertEquals("   ", unidentified.getDisplayId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void workitemCollaborationControlsKeepNullableExecutorAgentNameAndWatcherSchema() {
+        var watchers = mock(com.aliyun.autowonder.workitem.WorkitemWatcherService.class);
+        ReflectionTestUtils.setField(service, "workitemWatchers", watchers);
+        var watcher = new ParticipantVO();
+        watcher.setUserId(7L); watcher.setTargetType("HUMAN"); watcher.setDisplayId("7"); watcher.setName("Watcher");
+        when(watchers.listWatchers(99L, WORKSPACE_ID)).thenReturn(List.of(watcher));
+        var executor = executor(9L, 5L, "QODER_CLI");
+        executor.setAgentName(null);
+        when(executorService.listAll(WORKSPACE_ID, null)).thenReturn(List.of(executor));
+
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        var watchersResult = (List<ParticipantVO>) call(readOnly, "autowonder.list_workitem_watchers", Map.of("id", 99L));
+        var executorsResult = (List<com.aliyun.autowonder.executor.dto.ExecutorVO>) call(
+                readOnly, "autowonder.list_executors", Map.of());
+        assertEquals("Watcher", watchersResult.get(0).getName());
+        assertNull(executorsResult.get(0).getAgentName());
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfig.class)
+                .run(context -> {
+                    ObjectMapper appMapper = context.getBean(ObjectMapper.class);
+                    Map<String, Object> watcherPayload = appMapper.convertValue(Map.of("items", watchersResult), Map.class);
+                    assertTrue(validateOutputSchema(appMapper, outputSchemaFor("autowonder.list_workitem_watchers"),
+                            watcherPayload).isEmpty());
+                    Map<String, Object> executorPayload = appMapper.convertValue(Map.of("items", executorsResult), Map.class);
+                    assertTrue(validateOutputSchema(appMapper, outputSchemaFor("autowonder.list_executors"),
+                            executorPayload).isEmpty(), "null executor agentName must remain accepted");
+                });
+    }
+
+    @Test
+    void workitemTimelineAndParticipantsKeepPermissionAndWorkspaceIsolation() {
+        var scoped = scopedPrincipal(WorkspaceAccessLevel.READ_ONLY);
+        for (String tool : List.of("autowonder.get_workitem_timeline", "autowonder.get_workitem_participants")) {
+            assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                    () -> service.call(scoped, tool,
+                            Map.of("workspaceId", WORKSPACE_ID + 1, "id", 99L))).getCode());
+        }
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID))
+                .thenThrow(new BizException(ErrorCode.WORKSPACE_NOT_MEMBER));
+        for (String tool : List.of("autowonder.get_workitem_timeline", "autowonder.get_workitem_participants")) {
+            assertEquals(ErrorCode.WORKSPACE_NOT_MEMBER.getCode(), assertThrows(BizException.class,
+                    () -> call(McpAccessTokenService.Principal.personal(USER_ID, 1L), tool,
+                            Map.of("id", 99L))).getCode());
+        }
+        verifyNoInteractions(workitemService);
+    }
+
+    @Test
+    void workitemTimelineAndParticipantsPropagateWorkitemNotFound() {
+        var readOnly = principal(WorkspaceAccessLevel.READ_ONLY);
+        when(workitemService.getUnifiedTimeline(99L)).thenThrow(new BizException(ErrorCode.WORKITEM_NOT_FOUND));
+        when(workitemService.getParticipants(99L, WORKSPACE_ID))
+                .thenThrow(new BizException(ErrorCode.WORKITEM_NOT_FOUND));
+        for (String tool : List.of("autowonder.get_workitem_timeline", "autowonder.get_workitem_participants")) {
+            assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                    () -> call(readOnly, tool, Map.of("id", 99L))).getCode());
+        }
+        verify(guidanceService, never()).attachInteractionStatuses(anyLong(), anyLong(), anyList());
+    }
+
+    @Test
+    void timelineToolDescriptionSchemaAndDocsDescribeActualSources() throws Exception {
+        var tool = toolByName("autowonder.get_workitem_timeline");
+        String description = tool.getDescription();
+        assertTrue(description.contains("system events"));
+        assertTrue(description.contains("comments"));
+        assertTrue(description.contains("interaction statuses"));
+        assertTrue(description.contains("get_workitem_delivery_progress"));
+        assertFalse(description.contains("clarification turns"));
+        Map<String, Object> itemSchema = itemsSchema(outputSchemaFor("autowonder.get_workitem_timeline"));
+        String typeDescription = String.valueOf(property(itemSchema, "type").get("description"));
+        assertTrue(typeDescription.contains("system"));
+        assertTrue(typeDescription.contains("comment"));
+        assertFalse(typeDescription.toLowerCase().contains("clarification"));
+        String docs = java.nio.file.Files.readString(
+                java.nio.file.Path.of("docs/mcp-collaboration-and-config-tools.md"));
+        assertTrue(docs.contains("系统事件、评论及评论交互状态"));
+        assertTrue(docs.contains("不返回完整澄清对话"));
+        assertTrue(docs.contains("get_workitem_delivery_progress"));
+    }
+
+    @Test
+    void insightsWorkHoursToolsRespectReadOnlyAndAdminAccessAndDelegateToService() {
+        var workHours = mock(com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService.class);
+        ReflectionTestUtils.setField(service, "insightsWorkHoursService", workHours);
+        var summary = new com.aliyun.autowonder.insights.dto.InsightsWorkHoursVO(
+                "08:30", "17:30", "Asia/Shanghai", "CALENDAR_2026");
+        when(workHours.getSummary(WORKSPACE_ID)).thenReturn(summary);
+        when(workHours.updateWorkHours(WORKSPACE_ID, "08:30", "17:30", USER_ID, "MCP", null)).thenReturn(summary);
+        when(workHours.updateWorkHours(WORKSPACE_ID, "08:30", "17:30", USER_ID, "MCP", "Asia/Tokyo"))
+                .thenReturn(summary);
+
+        assertSame(summary, call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.get_insights_work_hours", Map.of()));
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.update_insights_work_hours",
+                        Map.of("workStart", "08:30", "workEnd", "17:30"))).getCode());
+        assertSame(summary, call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.update_insights_work_hours",
+                Map.of("workStart", "08:30", "workEnd", "17:30")));
+        verify(workHours).updateWorkHours(WORKSPACE_ID, "08:30", "17:30", USER_ID, "MCP", null);
+        assertSame(summary, call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.update_insights_work_hours",
+                Map.of("workStart", "08:30", "workEnd", "17:30", "timezone", "Asia/Tokyo")));
+        verify(workHours).updateWorkHours(WORKSPACE_ID, "08:30", "17:30", USER_ID, "MCP", "Asia/Tokyo");
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                () -> call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.update_insights_work_hours",
+                        Map.of("workStart", "08:30", "workEnd", "17:30", "timezone", 7))).getCode());
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), assertThrows(BizException.class,
+                () -> call(principal(WorkspaceAccessLevel.ADMIN), "autowonder.update_insights_work_hours",
+                        Map.of("workStart", "08:30"))).getCode());
+        ReflectionTestUtils.setField(service, "insightsWorkHoursService", null);
+        assertEquals(ErrorCode.SYSTEM_ERROR.getCode(), assertThrows(BizException.class,
+                () -> call(principal(WorkspaceAccessLevel.READ_ONLY), "autowonder.get_insights_work_hours", Map.of())).getCode());
+    }
+
+    @Test
     void environmentVariableToolsMaskValuesAndKeepAdminWrites() {
         var variables = mock(EnvironmentVariableService.class);
         ReflectionTestUtils.setField(service, "environmentVariableService", variables);
-        var masked = new EnvironmentVariableVO(5L, "API_TOKEN", "**", "desc", null,
+        var masked = new EnvironmentVariableVO(5L, "API_TOKEN", "**", "SECRET", "desc", null,
                 new Date(), new Date(), 2, 1, 0);
         when(variables.list(WORKSPACE_ID)).thenReturn(List.of(masked));
         when(variables.create(eq(WORKSPACE_ID), eq(USER_ID), any())).thenReturn(masked);
@@ -7488,25 +10151,38 @@ class McpToolServiceTest {
                         Map.of("id", 7L, "path", "SKILL.md"))).getCode());
 
         byte[] small = "package-bytes".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        when(skillPackageService.loadPackage(skill))
-                .thenReturn(new SkillPackageService.PackageDownload("pkg.zip", "zip", small));
-        when(skillPackageService.readPackageFile(skill, "SKILL.md"))
-                .thenReturn(new SkillPackageFileContentVO("SKILL.md", "SKILL.md", "# Skill"));
+        var packageDownload = new SkillPackageService.PackageDownload("pkg.zip", "zip", small);
+        when(skillPackageService.loadPackage(skill)).thenReturn(packageDownload);
+        clearInvocations(skillPackageService);
+        doAnswer(invocation -> {
+            SkillPackageService.TextEntryConsumer consumer = invocation.getArgument(1);
+            consumer.accept("SKILL.md", "# Skill");
+            return null;
+        }).when(skillPackageService).forEachTextEntry(eq(packageDownload), any());
+
         var download = (Map<?, ?>) call(principal, "autowonder.download_skill_package", Map.of("id", 7L));
         assertEquals("pkg.zip", download.get("fileName"));
         assertEquals((long) small.length, download.get("sizeBytes"));
         assertEquals(java.util.Base64.getEncoder().encodeToString(small), download.get("contentBase64"));
         assertEquals(64, ((String) download.get("sha256")).length());
+        // Inline mode reuses the bytes already fetched by loadPackage: no listing and no per-file re-read.
+        verify(skillPackageService).forEachTextEntry(eq(packageDownload), any());
+        verify(skillPackageService, never()).listPackageFiles(any());
+        verify(skillPackageService, never()).readPackageFile(any(), any());
 
-        when(skillPackageService.readPackageFile(skill, "SKILL.md"))
-                .thenReturn(new SkillPackageFileContentVO("SKILL.md", "SKILL.md", "token=abcd1234"));
+        doAnswer(invocation -> {
+            SkillPackageService.TextEntryConsumer consumer = invocation.getArgument(1);
+            consumer.accept("SKILL.md", "token=abcd1234");
+            return null;
+        }).when(skillPackageService).forEachTextEntry(any(), any());
         assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
                 () -> call(principal, "autowonder.download_skill_package", Map.of("id", 7L))).getCode());
 
-        when(skillPackageService.listPackageFiles(skill)).thenReturn(new SkillPackageFilesVO(
-                List.of(new SkillPackageFileVO("a.md", "a.md", false, 1L, SkillPackageService.KIND_TEXT)), "zip"));
-        when(skillPackageService.readPackageFile(skill, "a.md"))
-                .thenReturn(new SkillPackageFileContentVO("a.md", "a.md", "x".repeat(1024 * 1024 + 1)));
+        doAnswer(invocation -> {
+            SkillPackageService.TextEntryConsumer consumer = invocation.getArgument(1);
+            consumer.accept("a.md", "x".repeat(1024 * 1024 + 1));
+            return null;
+        }).when(skillPackageService).forEachTextEntry(any(), any());
         assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
                 () -> call(principal, "autowonder.download_skill_package", Map.of("id", 7L))).getCode());
 
@@ -7514,6 +10190,31 @@ class McpToolServiceTest {
                 "huge.zip", "zip", new byte[1024 * 1024 + 1]));
         assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
                 () -> call(principal, "autowonder.download_skill_package", Map.of("id", 7L))).getCode());
+    }
+
+    @Test
+    void downloadSkillPackageMintModeReturnsCliCredentialWithoutReadingThePackage() {
+        var scopedSkill = new SkillVO();
+        scopedSkill.setId(7L);
+        when(skillService.getInTenant(7L, WORKSPACE_ID)).thenReturn(scopedSkill);
+        var minted = new com.aliyun.autowonder.skill.dto.SkillPackageDownloadTokenVO();
+        minted.setSkillId(7L);
+        minted.setToken("awdownload_token");
+        minted.setExpiresInSeconds(1800);
+        minted.setDownloadUrl("https://auto-wonder.example.com/api/cli/workspaces/100/skills/7/package");
+        when(skillPackageCliDownloadTokenService.mint(any(), eq(USER_ID), eq(WORKSPACE_ID), eq(scopedSkill)))
+                .thenReturn(minted);
+
+        assertSame(minted, call(principal, "autowonder.download_skill_package",
+                Map.of("id", 7L, "mintDownloadToken", true)));
+        verify(skillPackageService, never()).loadPackage(any());
+        verify(skillPackageService, never()).forEachTextEntry(any(), any());
+
+        ReflectionTestUtils.setField(service, "skillPackageCliDownloadTokenService", null);
+        assertEquals(ErrorCode.NO_PERMISSION.getCode(), assertThrows(BizException.class,
+                () -> call(principal, "autowonder.download_skill_package",
+                        Map.of("id", 7L, "mintDownloadToken", true))).getCode());
+        ReflectionTestUtils.setField(service, "skillPackageCliDownloadTokenService", skillPackageCliDownloadTokenService);
     }
 
     @Test
@@ -7630,12 +10331,14 @@ class McpToolServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void skillPackageNegationsDeclareObjectTypeOnBothModes() {
-        for (String toolName : List.of("autowonder.inspect_skill_package",
-                "autowonder.upload_skill_package")) {
+    void skillPackageNegationsDeclareObjectTypeOnEveryMode() {
+        for (Map.Entry<String, Integer> tool : Map.of(
+                "autowonder.inspect_skill_package", 2,
+                "autowonder.upload_skill_package", 3).entrySet()) {
+            String toolName = tool.getKey();
             Map<String, Object> input = schemaFor(toolName);
             List<Map<String, Object>> branches = (List<Map<String, Object>>) input.get("oneOf");
-            assertEquals(2, branches.size(), toolName);
+            assertEquals(tool.getValue(), branches.size(), toolName);
             for (int i = 0; i < branches.size(); i++) {
                 Map<String, Object> not = (Map<String, Object>) branches.get(i).get("not");
                 assertEquals("object", not.get("type"),
@@ -7655,7 +10358,7 @@ class McpToolServiceTest {
             Object required = schema.get("required");
             boolean workspaceScoped = required instanceof List<?> names && names.contains("workspaceId");
             assertEquals("autowonder.upload_skill_package".equals(toolName), workspaceScoped, toolName);
-            for (Map.Entry<List<String>, Boolean> row : skillPackageTruthTable().entrySet()) {
+            for (Map.Entry<List<String>, Boolean> row : skillPackageTruthTable(workspaceScoped).entrySet()) {
                 Map<String, Object> args = workspaceScoped
                         ? skillPackageArgs(WORKSPACE_ID, row.getKey())
                         : skillPackageArgsWithoutWorkspace(row.getKey());
@@ -7694,18 +10397,20 @@ class McpToolServiceTest {
     @Test
     void nullableUpdateContractsAcceptNullOnlyWhereTheServiceClears() {
         Map<String, Object> updateAgent = schemaFor("autowonder.update_agent");
-        assertTrue(declaresNullType(property(updateAgent, "roleCode")));
-        assertTrue(declaresNullType(property(updateAgent, "roleName")));
+        assertFalse(declaresNullType(property(updateAgent, "roleCode")));
+        assertFalse(declaresNullType(property(updateAgent, "roleName")));
         assertTrue(declaresNullType(property(updateAgent, "soulMd")));
         assertTrue(declaresNullType(property(updateAgent, "agentMd")));
         assertFalse(declaresNullType(property(updateAgent, "name")));
 
         Map<String, Object> updateConfig = schemaFor("autowonder.update_agent_config");
-        assertTrue(declaresNullType(property(updateConfig, "roleCode")));
-        assertTrue(declaresNullType(property(updateConfig, "roleName")));
+        assertFalse(declaresNullType(property(updateConfig, "roleCode")));
+        assertFalse(declaresNullType(property(updateConfig, "roleName")));
         assertTrue(declaresNullType(property(updateConfig, "soulMd")));
         assertTrue(declaresNullType(property(updateConfig, "agentMd")));
         assertTrue(declaresNullType(property(updateConfig, "sdlcId")));
+        assertEquals(List.of("workspaceId", "agentId", "roleName", "roleCode"),
+                updateConfig.get("required"));
 
         Map<String, Object> updateRepo = schemaFor("autowonder.update_repo");
         assertTrue(declaresNullType(property(updateRepo, "defaultBranch")));
@@ -7713,14 +10418,26 @@ class McpToolServiceTest {
         assertFalse(declaresNullType(property(updateRepo, "name")));
         assertFalse(declaresNullType(property(updateRepo, "url")));
 
+        // Field edits must carry both role fields; lifecycle actions stay role-free.
         assertTrue(McpSchemaAssertions.isValidInstance(updateAgent,
+                Map.of("workspaceId", WORKSPACE_ID, "id", 5L,
+                        "roleName", "Writer", "roleCode", "jarvis")));
+        assertFalse(McpSchemaAssertions.isValidInstance(updateAgent,
                 Map.of("workspaceId", WORKSPACE_ID, "id", 5L, "roleCode", "jarvis")));
         assertTrue(McpSchemaAssertions.isValidInstance(updateAgent,
+                Map.of("workspaceId", WORKSPACE_ID, "id", 5L, "lifecycleAction", "offline")));
+        assertTrue(McpSchemaAssertions.isValidInstance(updateAgent,
+                withNullFields(Map.of("workspaceId", WORKSPACE_ID, "id", 5L,
+                        "roleName", "Writer", "roleCode", "jarvis"), "soulMd", "agentMd")));
+        assertFalse(McpSchemaAssertions.isValidInstance(updateAgent,
                 withNullFields(Map.of("workspaceId", WORKSPACE_ID, "id", 5L),
                         "roleCode", "roleName", "soulMd", "agentMd")));
         assertTrue(McpSchemaAssertions.isValidInstance(updateConfig,
+                withNullFields(Map.of("workspaceId", WORKSPACE_ID, "agentId", 5L,
+                        "roleName", "Writer", "roleCode", "jarvis"), "soulMd", "agentMd", "sdlcId")));
+        assertFalse(McpSchemaAssertions.isValidInstance(updateConfig,
                 withNullFields(Map.of("workspaceId", WORKSPACE_ID, "agentId", 5L),
-                        "roleCode", "roleName", "soulMd", "agentMd", "sdlcId")));
+                        "roleCode", "roleName")));
         assertFalse(McpSchemaAssertions.isValidInstance(updateConfig,
                 Map.of("workspaceId", WORKSPACE_ID, "agentId", 5L, "sdlcId", "8")));
         assertTrue(McpSchemaAssertions.isValidInstance(updateRepo,
@@ -7734,28 +10451,28 @@ class McpToolServiceTest {
 
     @Test
     void explicitNullClearsOnlyTheFieldsTheReceiverTreatsAsClearable() {
-        AgentVO agent = new AgentVO();
-        agent.setId(5L);
-        when(agentService.updateAgent(any(com.aliyun.autowonder.agent.dto.UpdateAgentRequest.class),
-                eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(agent);
         Map<String, Object> agentArgs = new java.util.LinkedHashMap<>();
         agentArgs.put("id", 5L);
         agentArgs.put("roleCode", null);
-        call(principal, "autowonder.update_agent", agentArgs);
-        verify(agentService).updateAgent(argThat(request -> request.getRoleCode() == null
-                        && request.getProvidedFields() != null
-                        && request.getProvidedFields().contains("roleCode")),
-                eq(WORKSPACE_ID), eq(USER_ID));
+        BizException rejected = assertThrows(BizException.class,
+                () -> call(principal, "autowonder.update_agent", agentArgs));
+        assertEquals(ErrorCode.MCP_TOOL_ARGUMENT_INVALID.getCode(), rejected.getCode());
+        verify(agentService, never()).updateAgent(
+                any(com.aliyun.autowonder.agent.dto.UpdateAgentRequest.class), anyLong(), anyLong());
 
         when(agentService.editConfig(eq(5L), any(UpdateConfigRequest.class), eq(WORKSPACE_ID), eq(USER_ID)))
                 .thenReturn(new AgentVersionVO());
         Map<String, Object> configArgs = new java.util.LinkedHashMap<>();
         configArgs.put("agentId", 5L);
+        configArgs.put("roleName", "Writer");
+        configArgs.put("roleCode", "writer");
         configArgs.put("sdlcId", null);
         call(principal, "autowonder.update_agent_config", configArgs);
         verify(agentService).editConfig(eq(5L), argThat(request -> request.getSdlcId() == null
+                        && "Writer".equals(request.getRoleName())
                         && request.getProvidedFields() != null
-                        && request.getProvidedFields().contains("sdlcId")),
+                        && request.getProvidedFields().contains("sdlcId")
+                        && !request.getProvidedFields().contains("soulMd")),
                 eq(WORKSPACE_ID), eq(USER_ID));
     }
 
@@ -7767,6 +10484,8 @@ class McpToolServiceTest {
                 eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(agent);
         Map<String, Object> agentArgs = new java.util.LinkedHashMap<>();
         agentArgs.put("id", 6L);
+        agentArgs.put("roleName", "Writer");
+        agentArgs.put("roleCode", "writer");
         agentArgs.put("soulMd", null);
         agentArgs.put("agentMd", null);
         call(principal, "autowonder.update_agent", agentArgs);
@@ -7781,6 +10500,8 @@ class McpToolServiceTest {
                 .thenReturn(new AgentVersionVO());
         Map<String, Object> configArgs = new java.util.LinkedHashMap<>();
         configArgs.put("agentId", 6L);
+        configArgs.put("roleName", "Writer");
+        configArgs.put("roleCode", "writer");
         configArgs.put("soulMd", null);
         configArgs.put("agentMd", null);
         call(principal, "autowonder.update_agent_config", configArgs);
@@ -7960,7 +10681,7 @@ class McpToolServiceTest {
                 });
     }
 
-    private static Map<List<String>, Boolean> skillPackageTruthTable() {
+    private static Map<List<String>, Boolean> skillPackageTruthTable(boolean includeMintUploadToken) {
         Map<List<String>, Boolean> rows = new java.util.LinkedHashMap<>();
         rows.put(List.of(), false);
         rows.put(List.of("fileName"), false);
@@ -7970,6 +10691,14 @@ class McpToolServiceTest {
         rows.put(List.of("fileName", "files"), true);
         rows.put(List.of("contentBase64", "files"), false);
         rows.put(List.of("fileName", "contentBase64", "files"), false);
+        if (includeMintUploadToken) {
+            rows.put(List.of("mintUploadToken"), true);
+            rows.put(List.of("fileName", "mintUploadToken"), true);
+            rows.put(List.of("mintUploadToken", "contentBase64"), false);
+            rows.put(List.of("mintUploadToken", "files"), false);
+            rows.put(List.of("fileName", "contentBase64", "mintUploadToken"), false);
+            rows.put(List.of("mintUploadToken", "contentBase64", "files"), false);
+        }
         return rows;
     }
 
@@ -7977,7 +10706,7 @@ class McpToolServiceTest {
         Map<String, Object> args = new java.util.LinkedHashMap<>();
         args.put("workspaceId", workspaceId);
         for (String field : fields) {
-            args.put(field, "files".equals(field) ? Map.of("SKILL.md", "ZGVtbw==") : "ZGVtbw==");
+            args.put(field, skillPackageFieldValue(field));
         }
         return args;
     }
@@ -7985,9 +10714,19 @@ class McpToolServiceTest {
     private static Map<String, Object> skillPackageArgsWithoutWorkspace(List<String> fields) {
         Map<String, Object> args = new java.util.LinkedHashMap<>();
         for (String field : fields) {
-            args.put(field, "files".equals(field) ? Map.of("SKILL.md", "ZGVtbw==") : "ZGVtbw==");
+            args.put(field, skillPackageFieldValue(field));
         }
         return args;
+    }
+
+    private static Object skillPackageFieldValue(String field) {
+        if ("files".equals(field)) {
+            return Map.of("SKILL.md", "ZGVtbw==");
+        }
+        if ("mintUploadToken".equals(field)) {
+            return true;
+        }
+        return "ZGVtbw==";
     }
 
     private static Map<String, Object> withNullFields(Map<String, Object> base, String... keys) {
@@ -8021,5 +10760,55 @@ class McpToolServiceTest {
             snapshot.put(tool.getName(), mapper.valueToTree(entry));
         }
         return snapshot;
+    }
+
+    private static Set<com.networknt.schema.ValidationMessage> validateOutputSchema(
+            ObjectMapper appMapper, Map<String, Object> schema, Object payload) {
+        var compiled = com.networknt.schema.JsonSchemaFactory
+                .getInstance(com.networknt.schema.SpecVersion.VersionFlag.V202012)
+                .getSchema(appMapper.valueToTree(schema));
+        return compiled.validate(appMapper.valueToTree(payload));
+    }
+
+    @Test
+    void quickDecisionToolsCoverValidationAndReceiverBranches() {
+        ReflectionTestUtils.setField(service, "quickDecisionService", null);
+        var actor = McpAccessTokenService.Principal.personal(USER_ID, 99L);
+        when(workspaceService.listByUserWithAccess(USER_ID))
+                .thenReturn(List.of(workspace(WORKSPACE_ID, "Terraform", WorkspaceAccessLevel.READ_WRITE)));
+        when(workspaceService.activeAccessLevel(WORKSPACE_ID, USER_ID)).thenReturn(WorkspaceAccessLevel.READ_WRITE);
+        when(workspaceService.activeReadOnlyDomains(WORKSPACE_ID, USER_ID)).thenReturn(Set.of());
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L)));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 200L, "decisionId", 18L, "revision", 2, "action", "clarify")));
+
+        var quickDecision = mock(com.aliyun.autowonder.workitem.decision.QuickDecisionService.class);
+        ReflectionTestUtils.setField(service, "quickDecisionService", quickDecision);
+        var card = new com.aliyun.autowonder.workitem.decision.QuickDecisionService.Card(
+                30L, 1, "READY", "PROGRESS", "q",
+                List.of(new com.aliyun.autowonder.workitem.decision.DecisionSuggestions.Option(
+                        "Approve", "do", "fast", null, null, null, "HUMAN")),
+                true, null, null, null, "AUTO_AGENT", true, 0, null);
+        when(quickDecision.card(WORKSPACE_ID, 202L, USER_ID, Boolean.FALSE, false)).thenReturn(card);
+        when(quickDecision.card(WORKSPACE_ID, 203L, USER_ID, null, false)).thenReturn(card);
+        var decisionResult = service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 202L, "mode", "DECISION"));
+        assertEquals(true, ((Map<?, ?>) decisionResult).get("autoExecutable"));
+        assertNull(((Map<?, ?>) decisionResult).get("receiver"));
+        service.callWorkitemReaderTool(actor, "autowonder.get_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 203L, "mode", "AUTO"));
+
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 202L, "decisionId", 30L, "revision", 1, "action", "bogus")));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 202L, "decisionId", 30L, "revision", 1, "action", "standard")));
+        assertThrows(BizException.class, () -> service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 202L, "decisionId", 30L, "revision", 1, "action", "approve", "answer", "not-map")));
+        service.callWorkitemReaderTool(actor, "autowonder.apply_workitem_quick_decision",
+                Map.of("workspaceId", WORKSPACE_ID, "workitemId", 202L, "decisionId", 30L, "revision", 1, "action", "approve",
+                        "answer", Map.of("note", "ok")));
+        verify(quickDecision).act(eq(WORKSPACE_ID), eq(202L), eq(USER_ID),
+                argThat(cmd -> cmd.answer() != null && "ok".equals(cmd.answer().getString("note"))));
     }
 }

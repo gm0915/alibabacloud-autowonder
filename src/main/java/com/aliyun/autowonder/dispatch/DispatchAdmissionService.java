@@ -2,6 +2,7 @@ package com.aliyun.autowonder.dispatch;
 
 import com.aliyun.autowonder.agent.AgentDO;
 import com.aliyun.autowonder.agent.AgentDao;
+import com.aliyun.autowonder.approval.ApprovalAdmissionGuard;
 import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.workspace.WorkspaceLivenessGuard;
@@ -38,6 +39,8 @@ public class DispatchAdmissionService {
     public enum Outcome {
         /** CAS committed; the caller may send. */
         ADMITTED,
+        /** Managed preparation unavailable; preserve the recoverable business state. */
+        DEFERRED,
         /** Management state forbids the execution; the caller must fail the dispatch. */
         REJECTED,
         /** Another writer already moved the row; the caller must not send or fail it. */
@@ -64,7 +67,15 @@ public class DispatchAdmissionService {
     private final SdlcDao sdlcDao;
     private final TransactionTemplate tx;
     private DispatchRecoveryService recoveryService;
+    private ExecutionOwnershipService executionOwnership;
+    @Autowired public void setExecutionOwnership(ExecutionOwnershipService value) { executionOwnership=value; }
     private WorkspaceLivenessGuard workspaceLiveness;
+    private ApprovalAdmissionGuard approvalGuard;
+
+    @Autowired(required = false)
+    public void setApprovalGuard(ApprovalAdmissionGuard approvalGuard) {
+        this.approvalGuard = approvalGuard;
+    }
 
     @Autowired(required = false)
     public void setRecoveryService(DispatchRecoveryService recoveryService) {
@@ -119,7 +130,11 @@ public class DispatchAdmissionService {
         }
         for (int attempt = 1; ; attempt++) {
             try {
-                return tx.execute(status -> admitInTransaction(expected, sdlcId, executorId, ossRef));
+                return tx.execute(status -> {
+                    var result=admitInTransaction(expected,sdlcId,executorId,ossRef);
+                    if(result.outcome()==Outcome.LOST || result.outcome()==Outcome.DEFERRED) status.setRollbackOnly();
+                    return result;
+                });
             } catch (ConcurrencyFailureException transientRace) {
                 // Concurrent workers can deadlock while upgrading the shared workitem control
                 // lock; MySQL rolls one transaction back. One retry observes the winner's
@@ -135,6 +150,9 @@ public class DispatchAdmissionService {
     }
 
     private Result admitInTransaction(DispatchDO expected, Long sdlcId, long executorId, String ossRef) {
+        if (approvalGuard != null && expected.executionSourceType() == ExecutionSourceType.WORKITEM) {
+            approvalGuard.lockWorkitemForAdmission(expected.getTenantId(), expected.getWorkitemId());
+        }
         // Lock order is fixed: workitem control row (workitem sources only) -> agent -> SDLC.
         // Management operations take the same rows, so whichever side commits first wins.
         if (recoveryService != null && expected.executionSourceType() == ExecutionSourceType.WORKITEM) {
@@ -144,6 +162,15 @@ public class DispatchAdmissionService {
         // this gate must never be followed by an executor send.
         if (workspaceLiveness != null && !workspaceLiveness.isActive(expected.getTenantId())) {
             return Result.rejected(DispatchFailureReason.WORKSPACE_DELETED);
+        }
+        // Execution approval is a management state as well: a controlled workitem may not be
+        // sent without a live grant bound to the frozen execution spec.
+        if (approvalGuard != null && expected.executionSourceType() == ExecutionSourceType.WORKITEM) {
+            var approval = approvalGuard.authorizePackagedDispatch(expected.getTenantId(), expected.getWorkitemId(),
+                    expected.getId(), expected.getPackagedApprovalSpecDigest());
+            if (!approval.allowed()) {
+                return Result.rejected(DispatchFailureReason.APPROVAL_NOT_GRANTED);
+            }
         }
         // The locking read returns the row itself: judging status from a separate consistent
         // read would reuse a snapshot pinned by the caller's earlier reads and miss the change.
@@ -157,6 +184,17 @@ public class DispatchAdmissionService {
             if (isDisabled(sdlc, expected.getTenantId())) {
                 return Result.rejected(DispatchFailureReason.SDLC_DISABLED);
             }
+        }
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(expected.getTenantId(),executorId)) {
+            var prepared=expected.getManagedAdmission();
+            if(prepared==null) return new Result(Outcome.DEFERRED,null);
+            var fence=prepared.preparation().fence();
+            if(prepared.worker().tenantId()!=expected.getTenantId() || prepared.worker().executorId()!=executorId
+                    || fence.dispatchId()==null || fence.dispatchId().value()!=expected.getId()
+                    || fence.attempt().value()!=expected.getAttempt()) return new Result(Outcome.DEFERRED,null);
+            try { executionOwnership.consumePrepared(prepared.worker(),prepared.preparation().requestId(),prepared.preparation().fence()); }
+            catch(ExecutionOwnershipService.AdmissionLost lost) { return Result.lost(); }
+            catch(IllegalStateException | SecurityException unavailable) { return new Result(Outcome.DEFERRED,null); }
         }
         return transitionToDispatched(expected, executorId, ossRef);
     }

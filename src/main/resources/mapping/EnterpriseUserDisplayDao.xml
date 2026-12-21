@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.user.EnterpriseUserDisplayDao">
+    <select id="directoryProfiles" resultType="com.aliyun.autowonder.user.EnterpriseUserDisplayDao$DirectoryProfile">
+        SELECT l.user_id, l.source_id, s.source_type, o.attributes_json, c.config_json,
+               n.source_id AS nickname_source_id, e.source_id AS email_source_id
+        FROM directory_user_link l
+        JOIN directory_source s ON s.id = l.source_id
+        LEFT JOIN directory_object o ON o.source_id = l.source_id
+            AND o.external_id = l.external_id AND o.object_type = 'USER'
+        LEFT JOIN directory_configuration c ON c.source_id = l.source_id
+        LEFT JOIN directory_attribute_projection n ON n.user_id = l.user_id AND n.target = 'nickname'
+        LEFT JOIN directory_attribute_projection e ON e.user_id = l.user_id AND e.target = 'email'
+        WHERE l.status = 'ACTIVE'
+          AND l.user_id IN
+        <foreach collection="userIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY l.user_id, l.source_id
+    </select>
+
+    <!-- 这里只缩小候选集合；调用方须按全部来源的归属/优先级重新解析后，精确匹配展示字段。 -->
+    <select id="candidateUserIds" resultType="long">
+        SELECT l.user_id FROM directory_user_link l
+        JOIN directory_object o ON o.source_id = l.source_id
+            AND o.external_id = l.external_id AND o.object_type = 'USER'
+        WHERE l.status = 'ACTIVE'
+          AND LOWER(o.attributes_json) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+        UNION
+        SELECT user_id FROM federated_identity
+        WHERE LOWER(external_username) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+           OR LOWER(email) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+        UNION
+        SELECT id FROM `user` WHERE LOWER(enterprise_email) LIKE CONCAT('%', LOWER(#{keyword}), '%')
+    </select>
+</mapper>

@@ -68,10 +68,44 @@ describe('RuntimeTracePanel standalone contract', () => {
     expect(screen.getByTestId('runtime-trace-panes')).toHaveStyle({ gridTemplateColumns: 'minmax(240px, 30%) 1fr' });
     expect(screen.getByText(i18n.t('workitem:diagnostics.title'))).toBeInTheDocument();
     expect(document.querySelector('.ant-drawer')).toBeNull();
-    expect(getRuntimeTrace).toHaveBeenCalledWith(44, null);
+    expect(getRuntimeTrace).toHaveBeenCalledWith(44, null, expect.any(AbortSignal), undefined);
     expect(getRuntimeTraceTurn).not.toHaveBeenCalled();
     expect(getRuntimeTraceObservation).not.toHaveBeenCalled();
     expect(getRuntimeTraceContext).not.toHaveBeenCalled();
+  });
+
+  it('keeps an older live page when the same dispatch finishes', async () => {
+    vi.mocked(getRuntimeTrace).mockResolvedValueOnce({ ...trace(44, 'LIVE'), nextBeforeId: 6,
+      dispatchTokenUsage: { ...usage, available: true, credits: 3.5 },
+    });
+    const { rerender } = render(<RuntimeTracePanel dispatchId={44} status="RUNNING" />);
+    const earlier = await screen.findByRole('button', { name: i18n.t('workitem:runtimeLog.earlierWindow') });
+    const summary = screen.getByTestId('runtime-trace-dispatch-summary');
+    expect(summary).toHaveTextContent(i18n.t('workitem:trace.currentWindow'));
+    expect(summary).toHaveTextContent(i18n.t('workitem:trace.dispatchUsage'));
+    expect(summary).toHaveTextContent('3.50');
+    fireEvent.click(earlier);
+    await screen.findByText('Turn t1');
+    rerender(<RuntimeTracePanel dispatchId={44} status="SUCCEEDED" />);
+    await screen.findByText('Turn t1');
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null, expect.any(AbortSignal), 6);
+    expect(screen.getByRole('button', { name: i18n.t('workitem:runtimeLog.latestWindow') })).toBeVisible();
+  });
+
+  it('aborts an older page and resets its cursor when switching dispatches', async () => {
+    const oldPage = deferred<RuntimeTrace>();
+    vi.mocked(getRuntimeTrace)
+      .mockResolvedValueOnce({ ...trace(44, 'LIVE'), nextBeforeId: 6 })
+      .mockReturnValueOnce(oldPage.promise);
+    const { rerender } = render(<RuntimeTracePanel dispatchId={44} status="SUCCEEDED" />);
+    fireEvent.click(await screen.findByRole('button', { name: i18n.t('workitem:runtimeLog.earlierWindow') }));
+    const [, , signal, cursor] = vi.mocked(getRuntimeTrace).mock.lastCall!;
+    expect(cursor).toBe(6);
+    rerender(<RuntimeTracePanel dispatchId={45} status="SUCCEEDED" />);
+    expect(signal?.aborted).toBe(true);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(45, null, expect.any(AbortSignal), undefined);
+    await flush(() => oldPage.resolve(trace(44, 'LIVE')));
+    expect(within(screen.getByTestId('runtime-trace-timeline-pane')).getByRole('button', { name: /session-45/ })).toBeVisible();
   });
 
   it('shows runtime events without sessions and selects their raw details', async () => {
@@ -82,13 +116,14 @@ describe('RuntimeTracePanel standalone contract', () => {
   });
 
   it('retains failure reasons and continuity only when real graph context is supplied', async () => {
-    vi.mocked(getRuntimeTrace).mockResolvedValue({ ...trace(), events: [{ eventType: 'step.failed', detail: { reason: 'raw failure' } }] });
+    vi.mocked(getRuntimeTrace).mockResolvedValue({ ...trace(), nextBeforeId: 6, events: [{ eventType: 'step.failed', detail: { reason: 'raw failure' } }] });
     const node = { key: 'dispatch:44', dispatchId: 44, agentName: 'Agent' };
     render(<RuntimeTracePanel dispatchId={44} status="FAILED" node={node} processGraph={{ nodes: [node], edges: [
       { type: 'CONTINUE', sourceKey: 'dispatch:43', targetKey: node.key, sourceDispatchId: 43, label: '' },
       { type: 'CONTINUE', sourceKey: node.key, targetKey: 'dispatch:45', targetDispatchId: 45, label: '' },
     ] }} />);
     expect(await screen.findByTestId('dispatch-failure-reason')).toHaveTextContent('raw failure');
+    expect(screen.getByText(i18n.t('workitem:trace.windowFailures'))).toBeVisible();
     expect(screen.getByTestId('runtime-trace-dispatch-summary')).toHaveTextContent('43');
     expect(screen.getByTestId('runtime-trace-dispatch-summary')).toHaveTextContent('45');
   });
@@ -101,7 +136,7 @@ describe('RuntimeTracePanel standalone contract', () => {
     expect(getRuntimeTrace).not.toHaveBeenCalled();
     view.rerender(<RuntimeTracePanel dispatchId={0} />);
     await screen.findByText('Turn t1');
-    expect(getRuntimeTrace).toHaveBeenCalledWith(0, null);
+    expect(getRuntimeTrace).toHaveBeenCalledWith(0, null, expect.any(AbortSignal), undefined);
     expect(screen.getByTestId('runtime-trace-dispatch-summary')).toHaveTextContent('Dispatch #0');
   });
 });
@@ -119,20 +154,20 @@ describe('RuntimeTracePanel polling and lifecycle', () => {
     await flush(() => { vi.advanceTimersByTime(1999); });
     expect(getRuntimeTrace).toHaveBeenCalledTimes(1);
     await flush(() => { vi.advanceTimersByTime(1); });
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, 7);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, 7, expect.any(AbortSignal), undefined);
     await flush(() => { vi.advanceTimersByTime(10000); });
     expect(getRuntimeTrace).toHaveBeenCalledTimes(2);
     view.rerender(<RuntimeTracePanel dispatchId={44} status="SUCCEEDED" />);
     expect(screen.queryByTestId('runtime-trace-panes')).not.toBeInTheDocument();
     await flush();
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null, expect.any(AbortSignal), undefined);
     await flush(() => poll.resolve({ ...trace(), lastSeq: 999, events: [{ eventType: 'stale.poll', detail: {} }] }));
     expect(screen.queryByText('stale.poll')).not.toBeInTheDocument();
     await flush(() => { vi.advanceTimersByTime(10000); });
     expect(getRuntimeTrace).toHaveBeenCalledTimes(3);
     view.rerender(<RuntimeTracePanel dispatchId={44} status="RUNNING" />);
     await flush();
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null, expect.any(AbortSignal), undefined);
   });
 
   it.each(['RUNNING', 'ACKED', 'DISPATCHED', 'PAUSING'])('polls %s and cancels the scheduled poll when hidden', async (status) => {
@@ -147,7 +182,7 @@ describe('RuntimeTracePanel polling and lifecycle', () => {
     expect(getRuntimeTrace).toHaveBeenCalledTimes(2);
     view.rerender(<RuntimeTracePanel dispatchId={44} status={status} />);
     await flush();
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null, expect.any(AbortSignal), undefined);
   });
 
   it.each(['SUCCEEDED', 'FAILED', 'PAUSED', undefined])('does not poll inactive status %s', async (status) => {
@@ -175,7 +210,7 @@ describe('RuntimeTracePanel polling and lifecycle', () => {
     expect(screen.queryByText('stale.dispatch')).not.toBeInTheDocument();
     expect(screen.queryByText('stale dispatch error')).not.toBeInTheDocument();
     await flush(() => { vi.advanceTimersByTime(2000); });
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, 12);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, 12, expect.any(AbortSignal), undefined);
     expect(getRuntimeTrace).toHaveBeenCalledTimes(4);
   });
 
@@ -191,7 +226,7 @@ describe('RuntimeTracePanel polling and lifecycle', () => {
     view.rerender(<RuntimeTracePanel dispatchId={44} />);
     await screen.findByText('Turn t1');
     expect(screen.queryByText('hidden.summary')).not.toBeInTheDocument();
-    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null);
+    expect(getRuntimeTrace).toHaveBeenLastCalledWith(44, null, expect.any(AbortSignal), undefined);
   });
 });
 

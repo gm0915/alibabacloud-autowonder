@@ -16,6 +16,9 @@ import java.util.regex.Pattern;
 @Service
 public class TaskDataService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
     static final int MAX_VALUE_BYTES = 64 * 1024;
     private static final Pattern NAMESPACE = Pattern.compile("[A-Za-z0-9._-]{1,128}");
     private static final Pattern RECORD_KEY = Pattern.compile("[A-Za-z0-9._:/-]{1,256}");
@@ -58,6 +61,7 @@ public class TaskDataService {
     public TaskDataRecordVO put(long workspaceId, String namespace, String recordKey,
                                 long ownerWorkitemId, Object value, Integer expectedVersion,
                                 long actorId) {
+        if (managedWrites != null) managedWrites.verifyForCommit(workspaceId);
         validateNamespace(namespace);
         validateKey(recordKey);
         if (ownerWorkitemId <= 0) {

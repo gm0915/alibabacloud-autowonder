@@ -18,6 +18,8 @@ class WorkspaceDomainTest {
     void mapsControllersToTheirTopLevelPackageDomain() {
         assertEquals(WorkspaceDomain.SDLC, WorkspaceDomain.of(SdlcController.class));
         assertEquals(WorkspaceDomain.WORKITEM, WorkspaceDomain.of(WorkitemController.class));
+        assertEquals(WorkspaceDomain.INSIGHTS,
+                WorkspaceDomain.of(com.aliyun.autowonder.office.OfficeActivityController.class));
         assertEquals(WorkspaceDomain.INTEGRATION,
                 WorkspaceDomain.of(com.aliyun.autowonder.integration.dingtalk.DingTalkBindingController.class));
         assertEquals(WorkspaceDomain.MEMORY,
@@ -31,6 +33,18 @@ class WorkspaceDomainTest {
         assertNull(WorkspaceDomain.firstReadOnly("[\"WORKITEM\"]", SdlcController.class));
         assertEquals(WorkspaceDomain.SDLC, WorkspaceDomain.firstReadOnly("[\"SDLC\"]", SdlcController.class));
         assertNull(WorkspaceDomain.firstReadOnly("[\"SDLC\"]", WorkspaceDomainTest.class));
+        assertEquals(WorkspaceDomain.INSIGHTS, WorkspaceDomain.firstReadOnly("[\"INSIGHTS\"]",
+                com.aliyun.autowonder.office.OfficeActivityController.class));
+    }
+
+    @Test
+    void managedRuntimeReusesPersistedExecutorDomainWithoutNewRoleNames() {
+        var controller = com.aliyun.autowonder.runtimeinstance.RuntimeInstanceController.class;
+        assertEquals(WorkspaceDomain.EXECUTOR, WorkspaceDomain.of(controller));
+        assertEquals(WorkspaceDomain.EXECUTOR,
+                WorkspaceDomain.firstReadOnly("[\"EXECUTOR\"]", controller));
+        assertNull(WorkspaceDomain.firstReadOnly("[\"WORKITEM\"]", controller));
+        assertThrows(BizException.class, () -> WorkspaceDomain.normalize(List.of("RUNTIMEINSTANCE")));
     }
 
     @Test

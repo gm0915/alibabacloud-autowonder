@@ -5,6 +5,7 @@ import com.aliyun.autowonder.im.PlatformImChannelConfigService;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
+import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.setting.dto.SettingVO;
 import com.aliyun.autowonder.setting.dto.UpdateSettingsRequest;
 import org.springframework.stereotype.Service;
@@ -17,7 +18,9 @@ import java.util.Set;
 @Service
 public class SystemSettingService {
 
-    private static final Set<String> VALID_GROUPS = Set.of("AI", "STORAGE", "NOTIFY", "DEFAULTS", "SYSTEM");
+    static final String INSIGHTS_WORK_HOURS_GROUP = "INSIGHTS_WORK_HOURS";
+    private static final Set<String> VALID_GROUPS = Set.of("AI", "STORAGE", "NOTIFY", "DEFAULTS", "SYSTEM",
+            INSIGHTS_WORK_HOURS_GROUP);
 
     private final SystemSettingDao settingDao;
     private final SecretCrypto secretCrypto;
@@ -34,7 +37,7 @@ public class SystemSettingService {
         validateGroup(group);
         List<SettingVO> result = new ArrayList<>();
         for (SystemSettingDO s : settingDao.listByGroup(tenantId, group)) {
-            if (!"NOTIFY".equals(group) || allowedNotifyKey(s.getSettingKey())) result.add(toVO(s));
+            if (!"NOTIFY".equals(group) || allowedNotifyKey(s.getSettingKey())) result.add(toVO(group, s));
         }
         return result;
     }
@@ -63,7 +66,7 @@ public class SystemSettingService {
                     s.setValueJson(null);
                 } else {
                     s.setIsSecret(0);
-                    s.setValueJson(item.getValueJson());
+                    s.setValueJson(encodeSettingValue(group, item.getValueJson()));
                 }
                 s.setCreatorId(userId);
                 s.setModifierId(userId);
@@ -78,7 +81,7 @@ public class SystemSettingService {
                     valueJson = null;
                 } else {
                     isSecret = 0;
-                    valueJson = item.getValueJson();
+                    valueJson = encodeSettingValue(group, item.getValueJson());
                     credentialRef = null;
                 }
                 settingDao.update(existing.getId(), tenantId, valueJson, isSecret, credentialRef, userId);
@@ -95,7 +98,7 @@ public class SystemSettingService {
         if (s.getIsSecret() == 1) {
             return secretCrypto.decrypt(s.getCredentialRef());
         }
-        return s.getValueJson();
+        return decodeSettingValue(group, s.getValueJson());
     }
 
     private boolean allowedNotifyKey(String key) {
@@ -109,7 +112,7 @@ public class SystemSettingService {
         }
     }
 
-    private SettingVO toVO(SystemSettingDO s) {
+    private SettingVO toVO(String group, SystemSettingDO s) {
         SettingVO vo = new SettingVO();
         vo.setId(s.getId());
         vo.setGroup(s.getSettingGroup());
@@ -118,8 +121,38 @@ public class SystemSettingService {
         if (s.getIsSecret() == 1) {
             vo.setValueJson(secretCrypto.mask(s.getCredentialRef()));
         } else {
-            vo.setValueJson(s.getValueJson());
+            vo.setValueJson(decodeSettingValue(group, s.getValueJson()));
         }
         return vo;
+    }
+
+    /**
+     * system_setting.value_json 是 MySQL JSON 列：INSIGHTS_WORK_HOURS 的 HH:mm 原始字符串需编码为
+     * JSON 字符串写入，对外读取时再还原为原始 HH:mm，保持设置接口与 MCP 的既有契约。
+     */
+    static String encodeSettingValue(String group, String value) {
+        if (!INSIGHTS_WORK_HOURS_GROUP.equals(group) || value == null) {
+            return value;
+        }
+        return JSON.toJSONString(decodeWorkHoursValue(value));
+    }
+
+    static String decodeSettingValue(String group, String value) {
+        if (!INSIGHTS_WORK_HOURS_GROUP.equals(group) || value == null) {
+            return value;
+        }
+        return decodeWorkHoursValue(value);
+    }
+
+    private static String decodeWorkHoursValue(String value) {
+        String trimmed = value.trim();
+        if (trimmed.length() >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+            try {
+                return (String) JSON.parse(trimmed);
+            } catch (RuntimeException ignored) {
+                return value;
+            }
+        }
+        return value;
     }
 }

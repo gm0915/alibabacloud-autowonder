@@ -4,9 +4,9 @@
 <mapper namespace="com.aliyun.autowonder.ai.AiSessionDao">
     <insert id="insert" parameterType="com.aliyun.autowonder.ai.AiSessionDO"
             useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO ai_session (tenant_id, scene, biz_ref_type, biz_ref_id, status,
+        INSERT INTO ai_session (tenant_id, scene, biz_ref_type, biz_ref_id, biz_ref_version_no, status,
                 cli_session_ref, node_id, result_json, error, creator_id, version)
-        VALUES (#{tenantId}, #{scene}, #{bizRefType}, #{bizRefId}, #{status},
+        VALUES (#{tenantId}, #{scene}, #{bizRefType}, #{bizRefId}, #{bizRefVersionNo}, #{status},
                 #{cliSessionRef}, #{nodeId}, #{resultJson}, #{error}, #{creatorId}, 0)
     </insert>
 

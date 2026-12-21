@@ -176,6 +176,47 @@ class HandoffServiceTest {
     }
 
     @Test
+    void humanTargetNotWorkspaceMemberCarriesStructuredHumanDetail() {
+        WorkitemDao workitemDao = mock(WorkitemDao.class);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(workitem(500L, 100L, 3));
+        workspaceMemberDao.findByWorkspaceAndUser(100L, 77L).setStatus(1);
+        HandoffService svc = new HandoffService(workitemDao, mock(DispatchService.class),
+                mock(AgentRoleResolver.class), mock(AgentSdlcResolver.class),
+                workspaceDao, workspaceMemberDao, userDao, mock(WorkitemEventDao.class));
+
+        HandoffResult result = svc.handle(100L, 500L, 300L, "77", "HUMAN");
+
+        assertEquals(HandoffResult.Status.REJECTED, result.status());
+        assertEquals("TARGET_NOT_WORKSPACE_MEMBER", result.reasonCode());
+        HandoffFailureDetail detail = result.failureDetail();
+        assertNotNull(detail);
+        assertEquals("TARGET_NOT_WORKSPACE_MEMBER", detail.reasonCode());
+        assertEquals("HUMAN", detail.targetType());
+        assertEquals(77L, detail.targetRef());
+        assertEquals(java.util.List.of("WORKSPACE_MEMBER"), detail.missingItems());
+        assertEquals("handoff.suggestion.assign_workspace_member", detail.suggestionKey());
+    }
+
+    @Test
+    void unresolvedHumanTargetCarriesStructuredHumanDetail() {
+        WorkitemDao workitemDao = mock(WorkitemDao.class);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(workitem(500L, 100L, 3));
+        HandoffService svc = new HandoffService(workitemDao, mock(DispatchService.class),
+                mock(AgentRoleResolver.class), mock(AgentSdlcResolver.class),
+                workspaceDao, workspaceMemberDao, userDao, mock(WorkitemEventDao.class));
+
+        HandoffResult result = svc.handle(100L, 500L, 300L, null, "HUMAN");
+
+        assertEquals(HandoffResult.Status.REJECTED, result.status());
+        assertEquals("TARGET_UNRESOLVED", result.reasonCode());
+        HandoffFailureDetail detail = result.failureDetail();
+        assertNotNull(detail);
+        assertEquals("HUMAN", detail.targetType());
+        assertEquals(java.util.List.of("HUMAN_RECEIVER"), detail.missingItems());
+        assertEquals("handoff.suggestion.assign_online_agent_or_human", detail.suggestionKey());
+    }
+
+    @Test
     void agentHandoff_startsTargetOwnSdlcFirstStep_rebindsWorkitem_andSyncsAssignee() {
         WorkitemDao workitemDao = mock(WorkitemDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
@@ -230,6 +271,14 @@ class HandoffServiceTest {
 
         assertEquals(HandoffResult.Status.REJECTED, result.status());
         assertEquals(DispatchFailureReason.AGENT_OFFLINE, result.reasonCode());
+        HandoffFailureDetail offlineDetail = result.failureDetail();
+        assertNotNull(offlineDetail);
+        assertEquals(DispatchFailureReason.AGENT_OFFLINE, offlineDetail.reasonCode());
+        assertEquals("AGENT", offlineDetail.targetType());
+        assertEquals(10002L, offlineDetail.targetRef());
+        assertEquals("QA", offlineDetail.targetRoleCode());
+        assertEquals(java.util.List.of("AGENT_ONLINE"), offlineDetail.missingItems());
+        assertEquals("handoff.suggestion.bring_agent_online", offlineDetail.suggestionKey());
         verify(workitemDao, never()).updateSdlcAndStep(any(), any(), any(), any(), any(), any());
         verify(workitemDao, never()).updateAssignee(any(), any(), any(), any(), any(), any());
         verify(dispatchService, never()).enqueueHandoff(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
@@ -303,6 +352,12 @@ class HandoffServiceTest {
 
         assertEquals(HandoffResult.Status.REJECTED, result.status());
         assertEquals("TARGET_UNRESOLVED", result.reasonCode());
+        HandoffFailureDetail unresolvedDetail = result.failureDetail();
+        assertNotNull(unresolvedDetail);
+        assertEquals("AGENT", unresolvedDetail.targetType());
+        assertEquals("reviewer", unresolvedDetail.targetRoleCode());
+        assertEquals(java.util.List.of("ONLINE_AGENT"), unresolvedDetail.missingItems());
+        assertEquals("handoff.suggestion.assign_online_agent_or_human", unresolvedDetail.suggestionKey());
         verifyNoInteractions(workspaceMemberDao, userDao);
         verify(dispatchService, never()).enqueue(anyLong(), anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
         verify(workitemDao, never()).updateSdlcAndStep(anyLong(), anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
@@ -329,6 +384,7 @@ class HandoffServiceTest {
         assertEquals(HandoffResult.Status.HUMAN_ASSIGNED, result.status());
         assertEquals(42L, result.targetRef());
         assertEquals("UNKNOWN_AGENT_FALLBACK_HUMAN", result.reasonCode());
+        assertNull(result.failureDetail());
         verify(workitemDao).updateAssignee(500L, 100L, "HUMAN", 42L, 3, 0L);
         verify(dispatchService, never()).enqueueHandoff(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong());
     }
@@ -721,6 +777,8 @@ class HandoffServiceTest {
         com.aliyun.autowonder.json.JSONObject detail = com.aliyun.autowonder.json.JSON.parseObject(detailJson);
         assertEquals("HUMAN", detail.getString("fromType"));
         assertEquals("AGENT", detail.getString("toType"));
+        assertEquals(300L, detail.getLong("fromDispatchId"));
+        assertEquals(9001L, detail.getLong("toDispatchId"));
     }
 
     @Test
@@ -749,5 +807,100 @@ class HandoffServiceTest {
         com.aliyun.autowonder.json.JSONObject detail = com.aliyun.autowonder.json.JSON.parseObject(detailJson);
         assertEquals("AGENT", detail.getString("fromType"));
         assertEquals("HUMAN", detail.getString("toType"));
+        assertEquals(300L, detail.getLong("fromDispatchId"));
+        assertNull(detail.getLong("toDispatchId"));
+    }
+
+    @Test
+    void targetAgentWithoutSdlcCarriesTargetIdentityCandidatesAndRepairHint() {
+        WorkitemDao workitemDao = mock(WorkitemDao.class);
+        DispatchService dispatchService = mock(DispatchService.class);
+        AgentRoleResolver roleResolver = mock(AgentRoleResolver.class);
+        AgentSdlcResolver sdlcResolver = mock(AgentSdlcResolver.class);
+        AgentDao agentDao = mock(AgentDao.class);
+
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(workitem(500L, 100L, 3));
+        when(roleResolver.resolveOnlineAgentId(100L, "FS_DEV")).thenReturn(12L);
+        AgentDO chosen = new AgentDO();
+        chosen.setId(12L);
+        chosen.setName("FS开发数字人");
+        AgentDO other = new AgentDO();
+        other.setId(13L);
+        other.setName("FS开发数字人2");
+        when(roleResolver.resolveOnlineAgents(100L, "FS_DEV")).thenReturn(java.util.List.of(chosen, other));
+        when(agentDao.findById(12L)).thenReturn(chosen);
+        when(sdlcResolver.resolveSdlcId(100L, 12L)).thenReturn(null);
+
+        HandoffService svc = new HandoffService(workitemDao, dispatchService, roleResolver, sdlcResolver,
+                workspaceDao, workspaceMemberDao, userDao, mock(WorkitemEventDao.class),
+                mock(DispatchDao.class), agentDao, null);
+        HandoffResult result = svc.handle(100L, 500L, 300L, "FS_DEV", "AGENT");
+
+        assertEquals(HandoffResult.Status.REJECTED, result.status());
+        assertEquals("TARGET_AGENT_HAS_NO_SDLC", result.reasonCode());
+        HandoffFailureDetail detail = result.failureDetail();
+        assertNotNull(detail);
+        assertEquals("TARGET_AGENT_HAS_NO_SDLC", detail.reasonCode());
+        assertEquals("AGENT", detail.targetType());
+        assertEquals(12L, detail.targetRef());
+        assertEquals("FS开发数字人", detail.targetName());
+        assertEquals("FS_DEV", detail.targetRoleCode());
+        assertEquals(java.util.List.of("AGENT_SDLC_BINDING"), detail.missingItems());
+        assertEquals("handoff.suggestion.bind_agent_sdlc", detail.suggestionKey());
+        assertEquals(2, detail.candidateCount());
+        verify(workitemDao, never()).updateSdlcAndStep(anyLong(), anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
+    }
+
+    @Test
+    void targetSdlcWithoutStepsPointsAtTheSdlcInsteadOfTheAgentBinding() {
+        WorkitemDao workitemDao = mock(WorkitemDao.class);
+        DispatchService dispatchService = mock(DispatchService.class);
+        AgentRoleResolver roleResolver = mock(AgentRoleResolver.class);
+        AgentSdlcResolver sdlcResolver = mock(AgentSdlcResolver.class);
+
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(workitem(500L, 100L, 3));
+        when(roleResolver.resolveOnlineAgentId(100L, "QA")).thenReturn(12L);
+        when(sdlcResolver.resolveSdlcId(100L, 12L)).thenReturn(30003L);
+        when(sdlcResolver.firstStep(100L, 30003L)).thenReturn(null);
+
+        HandoffService svc = new HandoffService(workitemDao, dispatchService, roleResolver, sdlcResolver,
+                workspaceDao, workspaceMemberDao, userDao, mock(WorkitemEventDao.class));
+        HandoffResult result = svc.handle(100L, 500L, 300L, "QA", "AGENT");
+
+        assertEquals(HandoffResult.Status.REJECTED, result.status());
+        assertEquals("TARGET_SDLC_HAS_NO_STEPS", result.reasonCode());
+        HandoffFailureDetail detail = result.failureDetail();
+        assertNotNull(detail);
+        assertEquals("TARGET_SDLC_HAS_NO_STEPS", detail.reasonCode());
+        assertEquals(java.util.List.of("SDLC_STEPS"), detail.missingItems());
+        assertEquals("handoff.suggestion.configure_sdlc_steps", detail.suggestionKey());
+        assertEquals("QA", detail.targetRoleCode());
+    }
+
+    @Test
+    void disabledSdlcTargetCarriesEnableSdlcHint() {
+        WorkitemDao workitemDao = mock(WorkitemDao.class);
+        DispatchService dispatchService = mock(DispatchService.class);
+        AgentRoleResolver roleResolver = mock(AgentRoleResolver.class);
+        AgentSdlcResolver sdlcResolver = mock(AgentSdlcResolver.class);
+
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(workitem(500L, 100L, 3));
+        when(roleResolver.resolveOnlineAgentId(100L, "QA")).thenReturn(12L);
+        when(sdlcResolver.resolveSdlcId(100L, 12L)).thenReturn(30003L);
+        ExecutionAvailabilityService availability = mock(ExecutionAvailabilityService.class);
+        doThrow(BizException.keyed(ErrorCode.EXECUTION_SDLC_DISABLED, "execution.sdlc_disabled",
+                new Object[0], "disabled")).when(availability).requireStartable(100L, 12L, 30003L);
+
+        HandoffService svc = new HandoffService(workitemDao, dispatchService, roleResolver, sdlcResolver,
+                workspaceDao, workspaceMemberDao, userDao, mock(WorkitemEventDao.class));
+        svc.setExecutionAvailabilityService(availability);
+        HandoffResult result = svc.handle(100L, 500L, 300L, "QA", "AGENT");
+
+        assertEquals(HandoffResult.Status.REJECTED, result.status());
+        assertEquals(DispatchFailureReason.SDLC_DISABLED, result.reasonCode());
+        HandoffFailureDetail detail = result.failureDetail();
+        assertNotNull(detail);
+        assertEquals(java.util.List.of("SDLC_ENABLED"), detail.missingItems());
+        assertEquals("handoff.suggestion.enable_sdlc", detail.suggestionKey());
     }
 }

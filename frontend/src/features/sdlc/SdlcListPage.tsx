@@ -3,17 +3,20 @@ import { formatNumber } from '@/shared/i18n/format';
 import { i18n } from '@/shared/i18n';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
-import { Button, Space, Popconfirm, Tooltip, Select, message, Modal, Form, Input, Switch, Tabs, Spin, Empty, Alert } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Space, Popconfirm, Tooltip, message, Modal, Form, Input, Switch, Tabs, Spin, Empty, Alert } from 'antd';
 import { PageHead } from '@/shared/ui/PageHead';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { TableCard, TableFooter } from '@/shared/ui/TableCard';
 import { Table } from '@/shared/theme/ThemedTable';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import type { StatusColorKey } from '@/shared/ui/StatusTag';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { listSdlcTemplatesPage, listAllSdlcTemplates, createSdlcTemplate, deleteSdlcTemplate, enableSdlcTemplate, disableSdlcTemplate } from './api';
+import { listSdlcTemplatesPage, listAllSdlcTemplates, createSdlcTemplate, deleteSdlcTemplate, enableSdlcTemplate, disableSdlcTemplate, importSdlc } from './api';
+import type { SdlcExportPayload } from './api';
 import type { SdlcTemplate } from './api';
 import type { ColumnsType } from 'antd/es/table';
 import { SquadWorkflowPanel } from './workflow/SquadWorkflowPanel';
@@ -23,6 +26,9 @@ import { SquadTags } from '@/features/squad/SquadTags';
 import { buildSdlcGroupViews } from './squadView';
 import './SdlcListPage.css';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+import { useAuthStore } from '@/shared/auth/store';
+import { allows } from '@/shared/auth/access';
+import { SdlcVersionDrawer } from './SdlcVersionDrawer';
 import { readViewPreference, writeViewPreference } from '@/shared/lib/viewPreference';
 import { usePageSizePreference } from '@/shared/lib/usePageSizePreference';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
@@ -48,6 +54,7 @@ const workTypeColors: Record<string, StatusColorKey> = {
 };
 
 export function SdlcListPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('sdlc');
   const { t: squadT } = useTranslation('squad');
   const workTypes = new Map<string, string>([['REQUIREMENT', t('workType.requirement')], ['REQ', t('workType.requirement')], ['TASK', t('workType.task')], ['BUG', t('workType.bug')]]);
@@ -59,6 +66,10 @@ export function SdlcListPage() {
   const [page, setPage] = useState(1);
   const [size, setSize] = usePageSizePreference(SDLCS_PAGE_SIZE_STORAGE_KEY, [10, 20, 50, 100], 10);
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [versionTarget, setVersionTarget] = useState<SdlcTemplate | null>(null);
+  const canWrite = useAuthStore(state => allows(state.accessLevel, 'READ_WRITE'));
   const [activeTab, setActiveTab] = useState('templates');
   const [squadFilter, setSquadFilter] = useState<number[]>([]);
   const [grouped, setGrouped] = useState(
@@ -133,6 +144,29 @@ export function SdlcListPage() {
     onError: (error: Error) => { message.error(error.message || i18n.t('sdlc:messages.saveFailed')); },
   });
 
+  const importMut = useMutation({
+    mutationFn: (payload: SdlcExportPayload) => importSdlc(payload),
+    onSuccess: (created) => {
+      invalidate();
+      setImportOpen(false);
+      setImportText('');
+      message.success(i18n.t('sdlc:messages.imported', { name: created.name }));
+      navigate(`/sdlcs/${created.id}`);
+    },
+    onError: (error: Error) => { message.error(error.message || i18n.t('sdlc:messages.importFailed')); },
+  });
+
+  const submitImport = () => {
+    let payload: SdlcExportPayload;
+    try {
+      payload = JSON.parse(importText) as SdlcExportPayload;
+    } catch {
+      message.error(t('messages.importInvalid'));
+      return;
+    }
+    accessCommand('READ_WRITE', t('commands.import'), () => importMut.mutate(payload));
+  };
+
   const deleteMut = useMutation({
     mutationFn: deleteSdlcTemplate,
     onSuccess: () => { invalidate(); message.success(i18n.t('sdlc:messages.deleted')); },
@@ -151,23 +185,25 @@ export function SdlcListPage() {
 
   const columns: ColumnsType<SdlcTemplate> = [
     {
-      title: t('fields.id'), dataIndex: 'id', width: 70,
+      title: t('fields.id'), align: 'center', dataIndex: 'id', width: 70,
       render: (v: number | string) => <span className="sdlc-id-cell">{v}</span>,
     },
     {
-      title: t('fields.name'), dataIndex: 'name', align: 'left', ellipsis: { showTitle: false },
-      render: (name: string, record) => (
-        <EllipsisText tooltip={name}>
-          <a className="sdlc-name-link" onClick={() => navigate(`/sdlcs/${record.id}`)}>{name}</a>
-        </EllipsisText>
-      ),
+      title: t('fields.name'), dataIndex: 'name', align: 'center', ellipsis: { showTitle: false },
+      render: (name: string, record) => isMobile
+        ? <Link className="sdlc-name-link" to={`/sdlcs/${record.id}`}>{name}</Link>
+        : (
+            <EllipsisText tooltip={name}>
+              <a className="sdlc-name-link" onClick={() => navigate(`/sdlcs/${record.id}`)}>{name}</a>
+            </EllipsisText>
+          ),
     },
     {
-      title: t('fields.description'), dataIndex: 'description', align: 'left', ellipsis: { showTitle: false },
+      title: t('fields.description'), hidden: isMobile, dataIndex: 'description', align: 'left', ellipsis: { showTitle: false },
       render: (v: string) => <EllipsisText tooltip={v} style={{ color: 'var(--aw-text-3)' }}>{v}</EllipsisText>,
     },
     {
-      title: t('fields.workType'), dataIndex: 'workType', width: 90,
+      title: t('fields.workType'), align: 'center', dataIndex: 'workType', width: 90,
       render: (v: string | null) => (
         <StatusTag
           size="sm"
@@ -176,13 +212,13 @@ export function SdlcListPage() {
         />
       ),
     },
-    { title: t('fields.stepCount'), width: 80, render: (_, record) => formatNumber(record.stepCount ?? record.steps?.length ?? 0) },
+    { title: t('fields.stepCount'), hidden: isMobile, align: 'center', width: 80, render: (_, record) => formatNumber(record.stepCount ?? record.steps?.length ?? 0) },
     {
-      title: t('fields.squad'), width: 150, ellipsis: true,
+      title: t('fields.squad'), hidden: isMobile && grouped, className: 'aw-mobile-meta', width: 150, ellipsis: true,
       render: (_, record) => <span className="sdlc-squad-cell"><SquadTags squadIds={record.squadIds} squadNames={record.squadNames} /></span>,
     },
     {
-      title: t('fields.status'), dataIndex: 'status', width: 100,
+      title: t('fields.status'), align: 'center', dataIndex: 'status', width: 100,
       render: (s: string) => (
         <StatusTag
           dot
@@ -192,10 +228,10 @@ export function SdlcListPage() {
       ),
     },
     {
-      title: t('fields.actions'), width: 118,
+      title: t('fields.actions'), className: 'aw-mobile-actions', align: 'center', width: 158,
       render: (_, record) => (
         <Space size={4}>
-          <Tooltip title={t('actions.details')}>
+          {!isMobile && <Tooltip title={t('actions.details')}>
             <Button
               type="text"
               size="small"
@@ -203,6 +239,16 @@ export function SdlcListPage() {
               icon={<AwStrokeIcon name="eye" />}
               aria-label={t('actions.details')}
               onClick={() => navigate(`/sdlcs/${record.id}`)}
+            />
+          </Tooltip>}
+          <Tooltip title={t('actions.history')}>
+            <Button
+              type="text"
+              size="small"
+              className="aw-op-btn"
+              icon={<AwStrokeIcon name="history" />}
+              aria-label={t('actions.history')}
+              onClick={() => setVersionTarget(record)}
             />
           </Tooltip>
           {record.status === 'DRAFT' || record.status === 'DISABLED' ? (
@@ -279,6 +325,11 @@ export function SdlcListPage() {
                       () => navigate('/sdlcs/generate'),
                     )}>{t('actions.aiGenerate')}</Button>
                   )}
+                  <Button onClick={() => accessCommand(
+                    'READ_WRITE',
+                    t('commands.import'),
+                    () => setImportOpen(true),
+                  )}>{t('actions.import')}</Button>
                   <Button type="primary" icon={<AwStrokeIcon name="plus" />} onClick={() => accessCommand(
                     'READ_WRITE',
                     t('commands.create'),
@@ -309,7 +360,7 @@ export function SdlcListPage() {
                       <Empty description={t('list.empty')} />
                     ) : squadGroups.map((group) => {
                       const bodyId = squadGroupBodyId(group.key);
-                      const expanded = !collapsedGroups.has(group.key);
+                      const expanded = isMobile || !collapsedGroups.has(group.key);
                       return (
                         <section
                           key={group.key}
@@ -317,12 +368,12 @@ export function SdlcListPage() {
                         >
                           <div
                             className="sdlc-squad-group-header"
-                            onClick={(event) => {
+                            onClick={isMobile ? undefined : (event) => {
                               if ((event.target as HTMLElement).closest('a')) return;
                               toggleGroup(group.key);
                             }}
                           >
-                            <button
+                            {!isMobile && <button
                               type="button"
                               className="sdlc-squad-group-caret"
                               aria-expanded={expanded}
@@ -331,7 +382,7 @@ export function SdlcListPage() {
                               onClick={(event) => { event.stopPropagation(); toggleGroup(group.key); }}
                             >
                               <AwStrokeIcon name={expanded ? 'chev-d' : 'chev-r'} size={14} />
-                            </button>
+                            </button>}
                             <strong>
                               {group.squadId == null ? (
                                 group.label
@@ -345,6 +396,7 @@ export function SdlcListPage() {
                             {expanded && (
                               <Table
                                 rowKey="id"
+                                mobileOpen={record => navigate(`/sdlcs/${record.id}`)}
                                 columns={columns}
                                 dataSource={group.items}
                                 pagination={false}
@@ -373,6 +425,7 @@ export function SdlcListPage() {
                 >
                   <Table
                     rowKey="id"
+                    mobileOpen={record => navigate(`/sdlcs/${record.id}`)}
                     columns={columns}
                     dataSource={data}
                     loading={pageLoading}
@@ -417,6 +470,28 @@ export function SdlcListPage() {
                   </Form.Item>
                 </Form>
               </Modal>
+              <Modal
+                title={t('version.importTitle')}
+                width={640}
+                open={importOpen}
+                onOk={submitImport}
+                okText={t('actions.import')}
+                cancelText={t('actions.cancel')}
+                confirmLoading={importMut.isPending}
+                onCancel={() => {
+                  setImportOpen(false);
+                  setImportText('');
+                }}
+              >
+                <Alert type="info" showIcon message={t('version.importHint')} style={{ marginBottom: 12 }} />
+                <Input.TextArea
+                  aria-label={t('version.importTitle')}
+                  rows={12}
+                  value={importText}
+                  placeholder={t('version.importPlaceholder')}
+                  onChange={(event) => setImportText(event.target.value)}
+                />
+              </Modal>
             </>
           ),
         },
@@ -427,6 +502,12 @@ export function SdlcListPage() {
         },
       ]}
     />
+      <SdlcVersionDrawer
+        open={versionTarget != null}
+        sdlc={versionTarget}
+        canWrite={canWrite}
+        onClose={() => setVersionTarget(null)}
+      />
     </>
   );
 }

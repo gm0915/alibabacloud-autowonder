@@ -42,9 +42,24 @@ class WorkspaceAccessAspectTest {
     }
 
     @Test
+    void rollbackRequiresWriteAccessBeforeAnyServiceCall() {
+        var service = org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcService.class);
+        var controller = proxy(new com.aliyun.autowonder.sdlc.SdlcController(service,
+                org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcVersionService.class)));
+        setContext(7L, 100L, WorkspaceAccessLevel.READ_ONLY);
+        var request = new com.aliyun.autowonder.sdlc.dto.RollbackRequest();
+        request.setVersionNo(3);
+
+        assertThrows(WorkspaceAccessDeniedException.class, () -> controller.rollback(9L, request));
+
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
+    @Test
     void readOnlyDomainBlocksWritesAndRendersBothLanguages() {
         var service = org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcService.class);
-        var controller = proxy(new com.aliyun.autowonder.sdlc.SdlcController(service));
+        var controller = proxy(new com.aliyun.autowonder.sdlc.SdlcController(service,
+                org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcVersionService.class)));
         setContext(7L, 100L, WorkspaceAccessLevel.READ_WRITE);
         setContextMemberReadOnlyDomains("[\"SDLC\"]");
 
@@ -72,7 +87,8 @@ class WorkspaceAccessAspectTest {
     @Test
     void forbiddenDomainLeavesOtherDomainsAndNullMemberUnaffected() {
         var service = org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcService.class);
-        var controller = proxy(new com.aliyun.autowonder.sdlc.SdlcController(service));
+        var controller = proxy(new com.aliyun.autowonder.sdlc.SdlcController(service,
+                org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcVersionService.class)));
         setContext(7L, 100L, WorkspaceAccessLevel.ADMIN);
         setContextMemberReadOnlyDomains("[\"WORKITEM\"]");
 
@@ -84,7 +100,8 @@ class WorkspaceAccessAspectTest {
         // 无成员行的请求（如平台管理员跨空间访问）不受功能域限制。
         AutoWonderContext.get().setWorkspaceMember(null);
         var second = org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcService.class);
-        var secondController = proxy(new com.aliyun.autowonder.sdlc.SdlcController(second));
+        var secondController = proxy(new com.aliyun.autowonder.sdlc.SdlcController(second,
+                org.mockito.Mockito.mock(com.aliyun.autowonder.sdlc.SdlcVersionService.class)));
         setContext(7L, 100L, WorkspaceAccessLevel.ADMIN);
         secondController.create(new com.aliyun.autowonder.sdlc.dto.CreateSdlcRequest());
         org.mockito.Mockito.verify(second).create(
@@ -130,6 +147,31 @@ class WorkspaceAccessAspectTest {
         assertThrows(WorkspaceAccessDeniedException.class,
                 () -> controller.buildLaunchCommand(1L,
                         new com.aliyun.autowonder.executor.dto.ExecutorLaunchCommandRequest()));
+    }
+
+    @Test
+    void managedRuntimeBindingWritesRespectExistingExecutorReadOnlyRole() {
+        var instances = org.mockito.Mockito.mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.class);
+        var operations = org.mockito.Mockito.mock(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService.class);
+        var management = org.mockito.Mockito.mock(com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.class);
+        var target = new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceController(instances, operations);
+        org.springframework.test.util.ReflectionTestUtils.setField(target, "management", management);
+        var controller = proxy(target);
+        var request = new com.aliyun.autowonder.runtimeinstance.RuntimeManagementService.CreateBinding("binding", 9L, null);
+        setContext(7L, 100L, WorkspaceAccessLevel.READ_WRITE);
+        setContextMemberReadOnlyDomains("[\"EXECUTOR\"]");
+        var denied = assertThrows(WorkspaceDomainReadOnlyException.class,
+                () -> controller.createBinding("12", request));
+        assertEquals(WorkspaceDomain.EXECUTOR, denied.getDomain());
+        org.mockito.Mockito.verifyNoInteractions(management);
+        setContextMemberReadOnlyDomains("[]");
+        controller.createBinding("12", request);
+        org.mockito.Mockito.verify(management).createBinding(
+                new com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService.AuthenticatedPrincipal(100L, 100L),
+                12L, 7L, request);
+        setContext(7L, 100L, WorkspaceAccessLevel.READ_ONLY);
+        assertThrows(WorkspaceAccessDeniedException.class, () -> controller.createBinding("12", request));
+        assertThrows(WorkspaceAccessDeniedException.class, () -> controller.register(null));
     }
 
     private void setContextMemberReadOnlyDomains(String readOnlyDomains) {
@@ -285,6 +327,26 @@ class WorkspaceAccessAspectTest {
         assertEquals("12008", response.getBody().getCode());
         assertEquals("删除代码仓库", response.getBody().getData().getAction());
         assertEquals("Your role does not have permission to delete a code repository", response.getBody().getMessage());
+    }
+
+    @Test
+    void actualRepositoryTokenUpdateRequiresWriteAccessBeforeServiceInvocation() {
+        var service = org.mockito.Mockito.mock(com.aliyun.autowonder.repo.RepoService.class);
+        var controller = proxy(new com.aliyun.autowonder.repo.RepoController(service));
+        var body = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+                .put("accessToken", "synthetic-token");
+        setContext(7L, 100L, WorkspaceAccessLevel.READ_ONLY);
+        var error = assertThrows(WorkspaceAccessDeniedException.class, () -> controller.update(42L, body));
+        assertEquals(WorkspaceAccessLevel.READ_WRITE, error.getRequired());
+        assertEquals("access.action.update_a_code_repository", error.getActionKey());
+        org.mockito.Mockito.verifyNoInteractions(service);
+
+        setContext(7L, 100L, WorkspaceAccessLevel.READ_WRITE);
+        controller.update(42L, body);
+        org.mockito.Mockito.verify(service).update(org.mockito.ArgumentMatchers.eq(42L),
+                org.mockito.ArgumentMatchers.argThat(request -> request.isAccessTokenPresent()
+                        && "synthetic-token".equals(request.getAccessToken())),
+                org.mockito.ArgumentMatchers.eq(100L), org.mockito.ArgumentMatchers.eq(7L));
     }
 
     @Test

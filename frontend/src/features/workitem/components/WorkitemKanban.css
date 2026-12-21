@@ -9,8 +9,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .aw-kb-src .aw-kb-src-link {
@@ -52,3 +52,5 @@ html .aw-kb-star.ant-btn.ant-btn:not(:disabled):hover {
 html .aw-kb-star.ant-btn .aw-watch-active {
   color: var(--aw-primary);
 }
+
+html[data-ui-layout='mobile'] .aw-kb-star.ant-btn.ant-btn { width: 44px; min-width: 44px; height: 44px; }

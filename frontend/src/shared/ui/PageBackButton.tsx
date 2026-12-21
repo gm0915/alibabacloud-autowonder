@@ -1,10 +1,25 @@
+import { useContext, useLayoutEffect } from 'react';
+import { MobileDetailContext } from './MobileDetail';
 import { Button, Tooltip } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useNavigate } from 'react-router-dom';
 
 /** Icon-only beside navigated page titles; full label on standalone pages. */
-export function PageBackButton({ to, label, compact = true }: { to: string; label: string; compact?: boolean }) {
+export function PageBackButton({ to, label, compact = true, shortLabel }: {
+  to: string;
+  label: string;
+  compact?: boolean;
+  shortLabel?: string;
+}) {
   const navigate = useNavigate();
+  const detail = useContext(MobileDetailContext);
+  const setFallback = detail?.setFallback;
+  useLayoutEffect(() => {
+    if (!setFallback) return;
+    setFallback(to);
+    return () => setFallback(null);
+  }, [setFallback, to]);
+  if (detail) return null;
   const button = (
     <Button
       aria-label={label}
@@ -13,8 +28,8 @@ export function PageBackButton({ to, label, compact = true }: { to: string; labe
       className={compact ? 'aw-back-btn' : undefined}
       style={{ flexShrink: 0 }}
     >
-      {compact ? undefined : label}
+      {compact ? undefined : shortLabel ?? label}
     </Button>
   );
-  return compact ? <Tooltip title={label}>{button}</Tooltip> : button;
+  return compact || shortLabel ? <Tooltip title={label}>{button}</Tooltip> : button;
 }

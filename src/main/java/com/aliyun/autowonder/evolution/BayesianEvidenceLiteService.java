@@ -12,6 +12,7 @@ public class BayesianEvidenceLiteService {
     private static final double PRIOR_ALPHA = 1.0;
     private static final double PRIOR_BETA = 1.0;
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final BayesianEvidenceDao evidenceDao;
     private final BayesianTriggerPolicyLite triggerPolicy;
     private final BayesianCreditModelLite creditModel;
@@ -24,7 +25,17 @@ public class BayesianEvidenceLiteService {
         this.creditModel = creditModel;
     }
 
+
+    @org.springframework.transaction.annotation.Transactional
     public BayesianEvidenceDO record(BayesianEvidenceCommand cmd, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
+        return recordCommitted(cmd, tenantId, userId);
+    }
+    public BayesianEvidenceDO recordCompletion(BayesianEvidenceCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return permit.commitEvolution(tenantId,userId,()->recordCommitted(cmd, tenantId, userId));
+    }
+    private BayesianEvidenceDO recordCommitted(BayesianEvidenceCommand cmd, long tenantId, long userId) {
         validate(cmd);
         BayesianEvidenceDO latest = evidenceDao.findLatest(tenantId, cmd.getAssetType(), cmd.getAssetId(),
                 cmd.getPosteriorType(), cmd.getContextKey());

@@ -41,7 +41,7 @@
   align-items: center;
   gap: 6px 14px;
   color: var(--awdiff-text-2);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .awdiff-meta-grow { flex: 1; }
@@ -50,7 +50,7 @@
 
 .awdiff-ver {
   font-family: var(--awdiff-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   padding: 1px 7px;
   border-radius: 4px;
   background: var(--awdiff-surface-3);
@@ -91,12 +91,12 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: calc(28px + var(--aw-height-boost));
   padding: 0 12px;
   border-radius: 14px;
   border: 1px solid var(--awdiff-border);
   background: var(--awdiff-surface-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--awdiff-text-2);
   cursor: pointer;
   white-space: nowrap;
@@ -115,7 +115,7 @@
   background: var(--awdiff-surface-3);
   border-left: 3px solid var(--awdiff-accent);
   border-radius: 4px;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .awdiff-commit-label { flex: none; color: var(--awdiff-text-3); }
@@ -132,7 +132,7 @@
   background: var(--awdiff-warn-bg);
   border: 1px solid var(--awdiff-warn-line);
   color: var(--awdiff-notice-ink);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .awdiff-notice-info { background: var(--awdiff-accent-weak); border-color: var(--awdiff-accent-border); color: var(--awdiff-accent-ink); }
@@ -160,7 +160,7 @@
 
 .awdiff-section-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   display: flex;
   align-items: center;
@@ -169,16 +169,16 @@
 
 .awdiff-file {
   font-family: var(--awdiff-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--awdiff-text-2);
   font-weight: 400;
 }
 
-.awdiff-stat { margin-left: auto; font-family: var(--awdiff-mono); font-size: 12px; display: inline-flex; gap: 8px; }
+.awdiff-stat { margin-left: auto; font-family: var(--awdiff-mono); font-size: var(--aw-fs-table); display: inline-flex; gap: 8px; }
 .awdiff-stat-add, .awdiff-chip .awdiff-stat-add { color: var(--awdiff-success); }
 .awdiff-stat-del, .awdiff-chip .awdiff-stat-del { color: var(--awdiff-danger); }
 .awdiff-stat-adj, .awdiff-chip .awdiff-stat-adj { color: var(--awdiff-warn); }
-.awdiff-stat-none { margin-left: auto; color: var(--awdiff-text-3); font-size: 12px; }
+.awdiff-stat-none { margin-left: auto; color: var(--awdiff-text-3); font-size: var(--aw-fs-table); }
 .awdiff-chip .awdiff-stat { margin-left: 0; }
 
 .awdiff-toolbar {
@@ -189,7 +189,7 @@
   padding: 8px 16px;
   border-bottom: 1px solid var(--awdiff-border);
   background: var(--awdiff-surface-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--awdiff-text-2);
 }
 
@@ -201,11 +201,11 @@
 .awdiff-switch { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
 .awdiff-nav { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .awdiff-nav .ant-btn { white-space: nowrap; }
-.awdiff-nav-count { font-family: var(--awdiff-mono); font-size: 12px; color: var(--awdiff-text-2); padding: 0 4px; }
+.awdiff-nav-count { font-family: var(--awdiff-mono); font-size: var(--aw-fs-table); color: var(--awdiff-text-2); padding: 0 4px; }
 
 .awdiff-doc-head {
   padding: 6px 16px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--awdiff-text-2);
   background: var(--awdiff-surface-2);
   border-bottom: 1px solid var(--awdiff-border);
@@ -216,16 +216,16 @@
   border-collapse: collapse;
   table-layout: fixed;
   font-family: var(--awdiff-mono);
-  font-size: 12.5px;
+  font-size: calc(12.5px + var(--aw-font-boost));
 }
 
 .awdiff-col-ln { width: 52px; }
 
 .awdiff-table th {
   padding: 6px 10px;
-  text-align: left;
+  text-align: center;
   font-family: -apple-system, "PingFang SC", sans-serif;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 500;
   color: var(--awdiff-text-2);
   background: var(--awdiff-surface-2);
@@ -268,7 +268,7 @@
   border-top: 1px solid var(--awdiff-border);
   border-bottom: 1px solid var(--awdiff-border);
   font-family: -apple-system, "PingFang SC", sans-serif;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--awdiff-text-2);
 }
 
@@ -277,7 +277,7 @@
   background: transparent;
   color: var(--awdiff-accent);
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   padding: 0 4px;
 }
 
@@ -285,8 +285,8 @@
 
 .awdiff-field-table th {
   padding: 8px 16px;
-  text-align: left;
-  font-size: 12px;
+  text-align: center;
+  font-size: var(--aw-fs-table);
   font-weight: 500;
   color: var(--awdiff-text-2);
   background: var(--awdiff-surface-2);
@@ -299,7 +299,7 @@
 .awdiff-field-table td {
   padding: 9px 16px;
   vertical-align: top;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   border-bottom: 1px solid var(--awdiff-border);
 }
 
@@ -312,9 +312,9 @@
 .awdiff-field-changed .awdiff-field-old .awdiff-field-val { color: var(--awdiff-danger); }
 .awdiff-field-changed .awdiff-field-new { background: var(--awdiff-success-bg); }
 .awdiff-field-changed .awdiff-field-new .awdiff-field-val { color: var(--awdiff-success); }
-.awdiff-field-val { font-family: var(--awdiff-mono); font-size: 12.5px; word-break: break-word; }
+.awdiff-field-val { font-family: var(--awdiff-mono); font-size: calc(12.5px + var(--aw-font-boost)); word-break: break-word; }
 
-.awdiff-empty { padding: 14px 16px; color: var(--awdiff-text-3); font-size: 13px; }
+.awdiff-empty { padding: 14px 16px; color: var(--awdiff-text-3); font-size: var(--aw-fs-body); }
 
 .awdiff-set-list { padding: 6px 0; }
 
@@ -324,7 +324,7 @@
   gap: 10px;
   padding: 8px 16px;
   border-bottom: 1px dashed var(--awdiff-border);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .awdiff-set-row:last-child { border-bottom: 0; }
@@ -339,10 +339,10 @@
   border-radius: 4px;
   margin-top: 2px;
   font-family: var(--awdiff-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 700;
   text-align: center;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
 }
 
 .awdiff-set-op-added { color: var(--awdiff-success); background: var(--awdiff-success-bg); border: 1px solid var(--awdiff-success-line); }
@@ -351,11 +351,11 @@
 
 .awdiff-set-main { flex: 1; min-width: 0; }
 .awdiff-set-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.awdiff-set-key { font-family: var(--awdiff-mono); font-size: 12.5px; }
-.awdiff-set-id { color: var(--awdiff-text-3); font-family: var(--awdiff-mono); font-size: 12px; }
-.awdiff-set-sub { display: block; margin-top: 3px; color: var(--awdiff-text-2); font-size: 12.5px; }
+.awdiff-set-key { font-family: var(--awdiff-mono); font-size: calc(12.5px + var(--aw-font-boost)); }
+.awdiff-set-id { color: var(--awdiff-text-3); font-family: var(--awdiff-mono); font-size: var(--aw-fs-table); }
+.awdiff-set-sub { display: block; margin-top: 3px; color: var(--awdiff-text-2); font-size: calc(12.5px + var(--aw-font-boost)); }
 .awdiff-set-sub .awdiff-code-chip { margin-left: 4px; }
-.awdiff-set-meta { color: var(--awdiff-text-3); font-size: 12px; white-space: nowrap; flex: none; }
+.awdiff-set-meta { color: var(--awdiff-text-3); font-size: var(--aw-fs-table); white-space: nowrap; flex: none; }
 
 .awdiff-code-old { color: var(--awdiff-danger); text-decoration: line-through; }
 .awdiff-code-new { color: var(--awdiff-success); }
@@ -364,7 +364,7 @@
 
 .awdiff code {
   font-family: var(--awdiff-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   background: var(--awdiff-surface-3);
   border: 1px solid var(--awdiff-border);
   border-radius: 4px;
@@ -389,7 +389,7 @@
   gap: 8px;
   align-items: flex-start;
   color: var(--awdiff-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   flex: 1 1 260px;
   min-width: 0;
 }
@@ -398,7 +398,7 @@
 .awdiff-footer-actions .ant-btn { white-space: nowrap; }
 
 @media (max-width: 720px) {
-  .awdiff-meta { font-size: 12px; }
+  .awdiff-meta { font-size: var(--aw-fs-table); }
   .awdiff-toolbar { gap: 8px; }
   .awdiff-toolbar-grow { flex-basis: 100%; }
   .awdiff-field-table thead { display: none; }
@@ -407,8 +407,8 @@
   .awdiff-field-table tr { border-bottom: 1px solid var(--awdiff-border); padding: 4px 0; }
   .awdiff-field-table td { border-bottom: 0; padding: 4px 16px; }
   .awdiff-field-name { width: auto; background: transparent; }
-  .awdiff-field-old::before { content: attr(data-label); display: block; color: var(--awdiff-text-3); font-size: 11px; }
-  .awdiff-field-new::before { content: attr(data-label); display: block; color: var(--awdiff-text-3); font-size: 11px; }
+  .awdiff-field-old::before { content: attr(data-label); display: block; color: var(--awdiff-text-3); font-size: var(--aw-fs-micro); }
+  .awdiff-field-new::before { content: attr(data-label); display: block; color: var(--awdiff-text-3); font-size: var(--aw-fs-micro); }
   .awdiff-modal-footer { flex-direction: column; align-items: stretch; }
   .awdiff-footer-actions { margin-left: 0; justify-content: flex-end; }
 }
@@ -439,3 +439,18 @@ html[data-appearance=dark] .awdiff {
   --awdiff-accent-border: rgba(51, 157, 255, .40);
   --awdiff-notice-ink: var(--aw-warning-deep);
 }
+
+html[data-ui-layout='mobile'] .awdiff-toolbar { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .awdiff-toolbar-grow { flex-basis: 100%; }
+html[data-ui-layout='mobile'] .awdiff-field-table thead { display: none; }
+html[data-ui-layout='mobile'] .awdiff-field-table,
+html[data-ui-layout='mobile'] .awdiff-field-table tbody,
+html[data-ui-layout='mobile'] .awdiff-field-table tr,
+html[data-ui-layout='mobile'] .awdiff-field-table td { display: block; width: auto; }
+html[data-ui-layout='mobile'] .awdiff-field-table tr { border-bottom: 1px solid var(--awdiff-border); padding: 6px 0; }
+html[data-ui-layout='mobile'] .awdiff-field-table td { border-bottom: 0; padding: 6px 14px; }
+html[data-ui-layout='mobile'] .awdiff-field-name { width: auto; background: transparent; }
+html[data-ui-layout='mobile'] .awdiff-field-old::before,
+html[data-ui-layout='mobile'] .awdiff-field-new::before { content: attr(data-label); display: block; color: var(--awdiff-text-3); }
+html[data-ui-layout='mobile'] .awdiff-modal-footer { flex-direction: column; align-items: stretch; }
+html[data-ui-layout='mobile'] .awdiff-footer-actions { margin-left: 0; flex-wrap: wrap; justify-content: flex-end; }

@@ -39,14 +39,29 @@ public interface UserDao {
 
     List<UserDO> listSystemAdmins();
 
+    default List<UserDO> searchSystemAdminCandidates(String keyword, int limit) {
+        return searchSystemAdminCandidates(keyword, limit, List.of());
+    }
+
     List<UserDO> searchSystemAdminCandidates(@Param("keyword") String keyword,
-                                             @Param("limit") int limit);
+                                             @Param("limit") int limit,
+                                             @Param("enterpriseUserIds") Collection<Long> enterpriseUserIds);
 
     List<UserDO> searchWorkspaceCandidates(@Param("tenantId") Long tenantId,
                                       @Param("keyword") String keyword,
                                       @Param("limit") int limit);
 
     int updatePasswordHash(@Param("id") Long id, @Param("passwordHash") String passwordHash);
+
+    /**
+     * 自助找回密码的条件更新：账号状态、当前邮箱、已验证邮箱与原密码哈希均须与发码时一致，
+     * 期间发生删除、停用、改邮箱或改密都会使受影响行数为 0。
+     */
+    int updatePasswordHashForReset(@Param("id") Long id,
+                                   @Param("passwordHash") String passwordHash,
+                                   @Param("email") String email,
+                                   @Param("verifiedEmail") String verifiedEmail,
+                                   @Param("expectedPasswordHash") String expectedPasswordHash);
 
     /** Updates only the self-service basic-profile columns; email uniqueness stays with uk_email. */
     int updateProfile(@Param("id") Long id,
@@ -59,6 +74,12 @@ public interface UserDao {
 
     /** SSO 资料同步：只覆盖邮箱；uk_email 冲突由调用方捕获并跳过。 */
     int updateEmail(@Param("id") Long id, @Param("email") String email);
+
+    /**
+     * SSO/目录资料同步：只写 IdP 维护的企业邮箱投影，保留本地恢复邮箱与验证凭据，
+     * 避免企业邮箱覆盖或代验本地密码找回依据。
+     */
+    int updateEnterpriseEmail(@Param("id") Long id, @Param("enterpriseEmail") String enterpriseEmail);
 
     /**
      * 邮箱变更与验证证据在同一条 UPDATE 内落库：验证成功写入 verified_email/verified_at，
@@ -97,19 +118,30 @@ public interface UserDao {
     long countAllUsers();
 
     /** 管理列表分页查询：全量含已删除；keyword 模糊匹配用户名/昵称/邮箱/手机号及删除前原名快照。 */
+    default List<UserDO> searchUsersForAdmin(String keyword, String status, String type,
+            Boolean canCreateWorkspace, boolean workspaceCreationDefaultAllowed, int offset, int size) {
+        return searchUsersForAdmin(keyword, status, type, canCreateWorkspace,
+                workspaceCreationDefaultAllowed, offset, size, List.of());
+    }
+
     List<UserDO> searchUsersForAdmin(@Param("keyword") String keyword,
-                                     @Param("status") String status,
-                                     @Param("type") String type,
-                                     @Param("canCreateWorkspace") Boolean canCreateWorkspace,
-                                     @Param("workspaceCreationDefaultAllowed") boolean workspaceCreationDefaultAllowed,
-                                     @Param("offset") int offset,
-                                     @Param("limit") int size);
+            @Param("status") String status, @Param("type") String type,
+            @Param("canCreateWorkspace") Boolean canCreateWorkspace,
+            @Param("workspaceCreationDefaultAllowed") boolean workspaceCreationDefaultAllowed,
+            @Param("offset") int offset, @Param("limit") int size,
+            @Param("enterpriseUserIds") Collection<Long> enterpriseUserIds);
+
+    default long countUsersForAdmin(String keyword, String status, String type,
+            Boolean canCreateWorkspace, boolean workspaceCreationDefaultAllowed) {
+        return countUsersForAdmin(keyword, status, type, canCreateWorkspace,
+                workspaceCreationDefaultAllowed, List.of());
+    }
 
     long countUsersForAdmin(@Param("keyword") String keyword,
-                            @Param("status") String status,
-                            @Param("type") String type,
-                            @Param("canCreateWorkspace") Boolean canCreateWorkspace,
-                            @Param("workspaceCreationDefaultAllowed") boolean workspaceCreationDefaultAllowed);
+            @Param("status") String status, @Param("type") String type,
+            @Param("canCreateWorkspace") Boolean canCreateWorkspace,
+            @Param("workspaceCreationDefaultAllowed") boolean workspaceCreationDefaultAllowed,
+            @Param("enterpriseUserIds") Collection<Long> enterpriseUserIds);
 
     /** 展示专用：可查到已删除用户，供历史数据名称解析使用；鉴权/校验路径继续用 findById。 */
     UserDO findByIdIncludingDeleted(@Param("id") Long id);

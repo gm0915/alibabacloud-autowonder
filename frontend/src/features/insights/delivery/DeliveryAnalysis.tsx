@@ -4,16 +4,25 @@ import { InfoCircleOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { apiClient } from '@/shared/api/client';
 import { useAuthStore } from '@/shared/auth/store';
+import { formatCredits } from '@/shared/lib/tokenFormat';
 import { useInsightPreference } from '../useInsightPreference';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileDelivery } from './MobileDelivery';
 import { DeliveryChart } from './DeliveryChart';
 import { metricValue, type DeliveryResponse, type Metric } from './types';
 import './delivery.css';
 
 const periods = [30, 60, 90];
 const AUTONOMOUS = 'autonomous';
-const WORKHOURS = 'workhours';
+const HUMAN = 'human';
 const DURATION = 'duration';
-const rows: Metric[][] = [['delivered', 'resolution'], ['human', 'autonomous', 'duration'], ['offtime', 'workhours'], ['skill']];
+const WORKHOURS = 'workhours';
+const caliber = {
+  duration: ['durationCaliber', 'durationCaliberAria'],
+  human: ['humanCaliber', 'humanCaliberAria'],
+  autonomous: ['autonomousCaliber', 'autonomousCaliberAria'],
+} as const;
+const rows: Metric[][] = [['delivered', 'resolution'], ['credits', 'creditsPerTask'], ['human', 'autonomous', 'duration'], ['offtime', 'workhours'], ['skill']];
 
 /** 原型 .delivery-value：数值放大，前置说明与单位以小字呈现。 */
 function NumberedValue({ text }: { text: string | null }) {
@@ -28,8 +37,9 @@ function NumberedValue({ text }: { text: string | null }) {
 }
 export function DeliveryAnalysis() {
   const { t, i18n } = useTranslation('deliveryInsights');
+  const { isMobile } = useDisplayMode();
   const scope = useAuthStore(s => [s.user?.id, s.currentWorkspace?.id].join(':'));
-  const [days, setDays] = useInsightPreference<number>('analysis.days', 90, v => typeof v === 'number' && periods.includes(v));
+  const [days, setDays] = useInsightPreference<number>('analysis.days', isMobile ? 30 : 90, v => typeof v === 'number' && periods.includes(v));
   const query = useQuery({
     queryKey: ['delivery-analysis', scope, days],
     queryFn: async ({ signal }) => (await apiClient.get<DeliveryResponse>('/api/insights/delivery-analysis', { params: { days }, signal })).data,
@@ -44,6 +54,8 @@ export function DeliveryAnalysis() {
   const summary = (metric: Metric) => {
     if (!report || metric === 'resolution') return null;
     const value = metricValue(report.summary, metric);
+    if (metric === 'credits') return value == null ? null : t('creditsTotal', { value: formatCredits(value) });
+    if (metric === 'creditsPerTask') return value == null ? null : t('creditsPerTaskTotal', { value: formatCredits(value) });
     if (metric === 'delivered') return t('deliveredTotal', { value: fmt(value) });
     if (metric === 'autonomous') return t('autonomousTotal', { value: fmt(value) });
     if (metric === WORKHOURS) return `${t('hoursPrefix')}${fmt(value, 1)}${t('hoursUnit')}`;
@@ -51,8 +63,8 @@ export function DeliveryAnalysis() {
     if (metric === 'duration') return t('hours', { value: fmt(value, 1) });
     return t('total', { value: fmt(value) });
   };
-  return <div className="delivery-analysis">
-    {partial && <p className="delivery-partial-note"><i aria-hidden="true" />{t('partialNote')}</p>}
+  return <div className={isMobile ? 'delivery-analysis delivery-mobile' : 'delivery-analysis'}>
+    {!isMobile && partial && <p className="delivery-partial-note"><i aria-hidden="true" />{t('partialNote')}</p>}
     <div className="delivery-toolbar"><h2>{t('core')}</h2><Segmented aria-label={t('period')}
       value={days} onChange={v => setDays(Number(v))}
       options={periods.map(value => ({ value, label: t('days', { value }) }))} /></div>
@@ -60,25 +72,29 @@ export function DeliveryAnalysis() {
       action={<Button onClick={() => void query.refetch()}>{t('retry')}</Button>} />}
     {!!report?.unclassifiedEvents && <Alert type="warning" showIcon message={t('historicalStatusWarning')} />}
     {!report && !failed && <div className="delivery-loading"><Spin /><span>{t('loading')}</span></div>}
-    {report && rows.map((row, index) => <div className="delivery-row-group" key={index}>
-      {index === 2 && <h2 className="delivery-section-title">{t('platform')}</h2>}
+    {isMobile && <MobileDelivery key={scope} report={report} />}
+    {!isMobile && report && rows.map((row, index) => <div className="delivery-row-group" key={index}>
+      {index === 3 && <h2 className="delivery-section-title">{t('platform')}</h2>}
       <div className={`delivery-row delivery-row--${index}`}>
         {row.map(metric => <section className={`delivery-card delivery-card--${metric}`} key={metric}>
-          {metric === DURATION
+          {metric === DURATION || metric === HUMAN || metric === AUTONOMOUS
             ? <div className="delivery-card-head">
                 <h3>{t(metric)}</h3>
-                <Tooltip title={t('durationCaliber')} trigger={['hover', 'focus']} styles={{ root: { maxWidth: 420 } }}>
-                  <Button type="text" className="delivery-caliber-tip" aria-label={t('durationCaliberAria')}
+                <Tooltip title={t(caliber[metric][0])} trigger={['hover', 'focus']} styles={{ root: { maxWidth: 420 } }}>
+                  <Button type="text" className="delivery-caliber-tip" aria-label={t(caliber[metric][1])}
                     icon={<InfoCircleOutlined aria-hidden="true" />}
                     onKeyDown={event => { if (event.key === 'Escape') event.currentTarget.blur(); }} />
                 </Tooltip>
               </div>
             : <h3>{t(metric)}</h3>}
           <div className="delivery-value" title={metric === AUTONOMOUS ? t('autonomousUnique', { value: fmt(report.summary.autonomousRequirements) }) : undefined}><NumberedValue text={summary(metric)} /></div>
+          {metric === HUMAN && <div className="delivery-sample">{t('humanSample', {
+            actions: fmt(report.summary.humanTotal), deliveries: fmt(report.summary.humanStartedDeliveries),
+          })}</div>}
           {metric === WORKHOURS && <div className="delivery-hours-legend"><span className="delivery-hours-regular">{t('regular')}</span><span className="delivery-hours-off">{t('offhours')}</span></div>}
           <DeliveryChart report={report} metric={metric} />
         </section>)}
-        {index === 3 && <section className="delivery-card delivery-card--versions">
+        {index === 4 && <section className="delivery-card delivery-card--versions">
           <h3>{t('versions')}</h3><div className="delivery-value"><NumberedValue text={t('times', { value: fmt(report.summary.versions) })} /></div>
           <div className="delivery-version-types">{Object.entries(report.summary.versionTypes).map(([type, value]) =>
             <div key={type}><span>{type}</span><strong>{fmt(value)}</strong></div>)}</div>

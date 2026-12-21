@@ -15,9 +15,12 @@ import com.aliyun.autowonder.guidance.GuidanceService;
 public class ExecutorWsEndpoint {
 
     private static final Logger log = LoggerFactory.getLogger(ExecutorWsEndpoint.class);
-    private static final int MAX_TEXT_MESSAGE_BYTES = 256 * 1024;
+    // MCP CONNECTION_TEST_RESULT carries the full tools/list payload (160 tools ≈ 343KB).
+    private static final int MAX_TEXT_MESSAGE_BYTES = 1024 * 1024;
 
     private volatile ExecutorSession executorSession;
+    private volatile RetiredQcaCancellation.Principal retiredQca;
+    private long retiredCancelSentAt;
 
     @OnOpen
     public void onOpen(Session session) {
@@ -44,8 +47,11 @@ public class ExecutorWsEndpoint {
         }
 
         ExecutorWsAuthenticator authenticator = WsSpringContext.getBean(ExecutorWsAuthenticator.class);
-        ExecutorWsAuthenticator.AuthResult auth = authenticator.authenticate(executorId, token);
+        String managedGeneration=firstParam(params,"workerGeneration");
+        ExecutorWsAuthenticator.AuthResult auth = managedGeneration==null ? authenticator.authenticate(executorId, token)
+                : authenticator.authenticate(executorId,token,managedGeneration);
         if (!auth.isSuccess()) {
+            if (openRetiredCancellation(session, executorId, token, managedGeneration)) return;
             log.info("executor auth failed executorId={} reason=auth_rejected", executorId);
             closeQuietly(session, "authentication failed");
             return;
@@ -53,6 +59,8 @@ public class ExecutorWsEndpoint {
 
         executorSession = new ExecutorSession(auth.getExecutorId(), auth.getAgentId(),
                 auth.getTenantId(), capacity, session);
+        executorSession.setManagedPrincipal(auth.getManagedPrincipal());
+        executorSession.setCurrentBinding(() -> authenticator.isCurrent(executorSession));
 
         SessionRegistry registry = WsSpringContext.getBean(SessionRegistry.class);
         registry.register(executorSession);
@@ -65,14 +73,20 @@ public class ExecutorWsEndpoint {
         }
 
         PresenceManager presence = WsSpringContext.getBean(PresenceManager.class);
-        if (!presence.announceSession(auth.getExecutorId(), session.getId())) {
-            registry.removeBySessionId(session.getId());
+        if (!presence.announceSession(auth.getExecutorId(), executorSession.getSessionId())) {
+            registry.removeBySessionId(executorSession.getSessionId());
             log.warn("executor session initialization busy executorId={} sessionId={}",
-                    auth.getExecutorId(), session.getId());
+                    auth.getExecutorId(), executorSession.getSessionId());
             closeQuietly(session, "session initialization busy");
             return;
         }
 
+        if (!authenticator.isCurrent(executorSession)) {
+            registry.removeBySessionId(executorSession.getSessionId());
+            presence.unregister(auth.getExecutorId(), auth.getAgentId());
+            closeQuietly(session, "executor deleted");
+            return;
+        }
         String clientIp = null;
         String hostname = ExecutorService.sanitizeHostname(firstParam(params, "hostname"));
         try {
@@ -89,18 +103,61 @@ public class ExecutorWsEndpoint {
 
     @OnMessage
     public void onMessage(String message, Session session) {
+        if (retiredQca != null) {
+            // No inbound business frame, heartbeat presence or receipt is accepted here.
+            sendRetiredCancellations(session, false);
+            return;
+        }
         if (executorSession == null) {
             return;
         }
         SessionRegistry registry = WsSpringContext.getBean(SessionRegistry.class);
         if (!registry.isCurrent(executorSession)) {
             log.info("ws frame ignored from replaced session executorId={} sessionId={}",
-                    executorSession.getExecutorId(), session.getId());
+                    executorSession.getExecutorId(), executorSession.getSessionId());
+            return;
+        }
+        if (!WsSpringContext.getBean(ExecutorWsAuthenticator.class).isCurrent(executorSession)) {
+            registry.removeBySessionId(executorSession.getSessionId());
+            closeQuietly(session, "executor deleted");
             return;
         }
         log.info("ws recv executorId={} size={}", executorSession.getExecutorId(), message.length());
         InboundFrameRouter router = WsSpringContext.getBean(InboundFrameRouter.class);
         routeSafely(executorSession, message, router);
+    }
+
+    private boolean openRetiredCancellation(Session session, long executorId, String token, String generation) {
+        if (generation == null) return false;
+        try {
+            var service = WsSpringContext.getBean(RetiredQcaCancellation.class);
+            retiredQca = service.authenticate(executorId, token, generation);
+            if (retiredQca == null) return false;
+            session.setMaxIdleTimeout(90_000L);
+            sendRetiredCancellations(session, true);
+            return true;
+        } catch (RuntimeException unavailable) {
+            retiredQca = null;
+            return false;
+        }
+    }
+
+    private synchronized void sendRetiredCancellations(Session session, boolean initial) {
+        long now = System.nanoTime();
+        if (!initial && now - retiredCancelSentAt < java.util.concurrent.TimeUnit.SECONDS.toNanos(30)) return;
+        retiredCancelSentAt = now;
+        try {
+            var frames = WsSpringContext.getBean(RetiredQcaCancellation.class).frames(retiredQca);
+            if (frames.isEmpty()) {
+                closeQuietly(session, "retired execution closure complete");
+                return;
+            }
+            synchronized (session) {
+                for (String frame : frames) session.getBasicRemote().sendText(frame);
+            }
+        } catch (Exception unavailable) {
+            closeQuietly(session, "retired cancellation unavailable");
+        }
     }
 
     static void routeSafely(ExecutorSession executorSession, String message,
@@ -123,13 +180,13 @@ public class ExecutorWsEndpoint {
             return;
         }
         SessionRegistry registry = WsSpringContext.getBean(SessionRegistry.class);
-        ExecutorSession removed = registry.removeBySessionId(session.getId());
+        ExecutorSession removed = registry.removeBySessionId(executorSession.getSessionId());
         if (removed != null) {
             PresenceManager presence = WsSpringContext.getBean(PresenceManager.class);
             if (!presence.unregisterIfCurrent(removed.getExecutorId(), removed.getAgentId(),
-                    session.getId())) {
+                    executorSession.getSessionId())) {
                 log.info("skip presence unregister for replaced session executorId={} sessionId={}",
-                        removed.getExecutorId(), session.getId());
+                        removed.getExecutorId(), executorSession.getSessionId());
             }
         }
 

@@ -27,6 +27,8 @@ import java.util.Map;
  */
 @Service
 public class HarnessPreviewService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
 
     private static final int SNAPSHOT_TTL_MINUTES = 30;
 
@@ -166,7 +168,8 @@ public class HarnessPreviewService {
         snapshot.setContentSha256(contentHash);
         snapshot.setExpiresAt(Date.from(Instant.now().plus(SNAPSHOT_TTL_MINUTES, ChronoUnit.MINUTES)));
         snapshot.setCreatorId(userId);
-        dao.insertSnapshot(snapshot);
+        if(managedWrites==null) dao.insertSnapshot(snapshot);
+        else managedWrites.commit(workspaceId,()->{dao.insertSnapshot(snapshot);return null;});
 
         result.put("snapshotId", String.valueOf(snapshot.getId()));
         result.put("snapshotHash", contentHash);

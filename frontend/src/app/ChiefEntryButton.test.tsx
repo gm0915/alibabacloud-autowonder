@@ -28,14 +28,14 @@ function renderEntry(props: { standalone?: boolean } = {}) {
 
 let statusCalls = 0;
 
-function mockStatus(state: string) {
+function mockStatus(state: string, agentId: number | null = 11) {
   statusCalls = 0;
   server.use(
     http.get('/api/platform-agent/status', () => {
       statusCalls += 1;
       return HttpResponse.json({
         success: true, code: '0', message: '',
-        data: { state, agentId: 11, executorCount: state === 'NOT_CONFIGURED' ? 0 : 2, onlineExecutorCount: state === 'OK' ? 2 : 0 },
+        data: { state, agentId, executorCount: state === 'NOT_CONFIGURED' ? 0 : 2, onlineExecutorCount: state === 'OK' ? 2 : 0 },
         traceId: null,
       });
     }),
@@ -99,16 +99,20 @@ describe('ChiefEntryButton', () => {
     expect(opens[0]).toMatchObject({ expanded: false });
   });
 
-  it('marks the entry with the concrete reason when the platform agent is not ready', async () => {
-    mockStatus('OFFLINE');
+  it.each([
+    ['OFFLINE', 11, '执行器全部离线'],
+    ['NOT_CONFIGURED', null, '尚未配置 Chief'],
+    ['NOT_CONFIGURED', 11, '未配置执行器'],
+  ] as const)('shows the status marker and hover reason for %s, agent %s', async (state, agentId, reason) => {
+    mockStatus(state, agentId);
     enterWorkspaceAs('ADMIN');
     const { container } = renderEntry();
 
     await waitFor(() => expect(statusCalls).toBe(1));
-    expect(container.querySelector('.aw-chief-entry-dot')).not.toBeNull();
+    await waitFor(() => expect(container.querySelector('.aw-chief-entry-dot')).toHaveAttribute('data-state', state));
 
     await userEvent.hover(screen.getByRole('button', { name: '打开 Chief' }));
-    expect(await screen.findByText('Chief of Staff · 执行器全部离线')).toBeInTheDocument();
+    expect(await screen.findByText(`Chief of Staff · ${reason}`)).toBeInTheDocument();
   });
 
   it('leaves the entry unmarked when the platform agent is ready', async () => {

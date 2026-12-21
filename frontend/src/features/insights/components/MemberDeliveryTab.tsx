@@ -1,3 +1,9 @@
+import { useState } from 'react';
+import { Drawer } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Pagination } from '@/shared/ui/Pagination';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileRange, MobileNote, MobileStats } from '../MobileInsightControls';
 import { formatNumber } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
 import { useInsightPreference, useInsightDateRange, useInsightDeliveryWorkType, INSIGHT_WORK_TYPES, type InsightWorkType } from '../useInsightPreference';
@@ -6,28 +12,36 @@ import { CloseCircleFilled, LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { Table } from '@/shared/theme/ThemedTable';
 import dayjs from 'dayjs';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuthStore } from '@/shared/auth/store';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { TimeRangePicker } from '@/shared/ui/TimeRangePicker';
 import { getMemberDelivery } from '../api';
 import type { MemberDeliveryMember } from '../types';
 import FlashValue from '../realtime/FlashValue';
+import { SquadDeliveryTable, squadDeliveryQueryKey } from './SquadDeliveryTable';
 
 type Member = MemberDeliveryMember;
 const SUMMARY_KEYS = ['created', 'completed', 'inProgress', 'total'] as const;
 const SORTABLE_KEYS = ['completed', 'inProgress', 'notStarted', 'pendingDecision', 'total', 'requirements'] as const;
+const DETAIL_KEYS = ['created',...SORTABLE_KEYS] as const;
 const COLUMN_WIDTH: Record<typeof SORTABLE_KEYS[number], number> = { completed: 230, inProgress: 90, notStarted: 90, pendingDecision: 110, total: 100, requirements: 100 };
 const WORK_TYPE_LABEL_KEYS = { ALL: 'members.workTypeAll', REQ: 'members.workTypeReq', BUG: 'members.workTypeBug', TASK: 'members.workTypeTask' } as const;
 function today() { return dayjs(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())); }
 
 export function MemberDeliveryTab() {
   const { t } = useTranslation('insights');
+  const queryClient = useQueryClient();
   const labels: Record<typeof SORTABLE_KEYS[number] | typeof SUMMARY_KEYS[number], string> = {
     created: t('members.created'),
     completed: t('members.completed'), inProgress: t('members.inProgress'), notStarted: t('members.notStarted'),
     pendingDecision: t('members.pendingDecision'), total: t('members.total'), requirements: t('members.requirements'),
   };
+  const {isMobile}=useDisplayMode();
+  const [sort, setSort]=useState<typeof SORTABLE_KEYS[number]>('completed');
+  const [descending, setDescending]=useState(true);
+  const [page,setPage]=useState(1);
+  const [member,setMember]=useState<Member>();
   const workspaceId = useAuthStore(s => s.currentWorkspace?.id);
   const end = today();
   const [range, setRange] = useInsightDateRange('members.dates', () => [end.subtract(29, 'day'), end], 181, end, end.subtract(180, 'day'));
@@ -39,6 +53,10 @@ export function MemberDeliveryTab() {
   const workTypeLabel = t(WORK_TYPE_LABEL_KEYS[workType]);
   // 保留上一份数据：类型/周期切换期间成员表不闪空，统计值在新数据到达后 flash。
   const query = useQuery({ queryKey: ['member-delivery', workspaceId, start, endDate, workType], queryFn: () => getMemberDelivery({ startDate: start, endDate, workType }), refetchInterval: 60_000, placeholderData: keepPreviousData });
+  const refreshAll = () => {
+    void query.refetch();
+    void queryClient.invalidateQueries({ queryKey: squadDeliveryQueryKey(workspaceId, start, endDate), exact: true });
+  };
   const data = query.data;
   const memberName = (member: Member) => member.memberId == null ? t('members.unassignedMember')
     : member.memberNameKind === 'MEMBER_ID_FALLBACK' ? t('members.memberIdFallback', { id: String(member.memberId) })
@@ -47,19 +65,59 @@ export function MemberDeliveryTab() {
   const rows = (data?.members ?? []).filter(m => memberName(m).includes(search));
   const maxCompleted = Math.max(0, ...rows.map(m => m.completed));
   const columns: TableProps<Member>['columns'] = [
-    { title: t('members.member'), dataIndex: 'memberName', align: 'left', ellipsis: { showTitle: false }, width: 170, render: (_: string, member: Member) => <EllipsisText style={{ fontWeight: 500 }}>{memberName(member)}</EllipsisText> },
-    { title: t('members.metricTasks', { metric: labels.completed }), width: COLUMN_WIDTH.completed, defaultSortOrder: 'descend', sorter: (a: Member, b: Member) => a.completed - b.completed,
+    { title: t('members.member'), dataIndex: 'memberName', align: 'center', ellipsis: { showTitle: false }, width: 170, render: (_: string, member: Member) => <EllipsisText style={{ fontWeight: 500 }}>{memberName(member)}</EllipsisText> },
+    { title: t('members.metricTasks', { metric: labels.completed }), align: 'center', width: COLUMN_WIDTH.completed, defaultSortOrder: 'descend', sorter: (a: Member, b: Member) => a.completed - b.completed,
       render: (_: unknown, member: Member) => <div className="insight-member-bar"><strong>{formatNumber(member.completed)}</strong><span role="img" aria-label={t('members.barAria', { metric: labels.completed, value: t('members.taskCount', { count: member.completed, value: formatNumber(member.completed) }), max: t('members.taskCount', { count: maxCompleted, value: formatNumber(maxCompleted) }) })}><i style={{ width: `${member.completed / Math.max(maxCompleted, 1) * 100}%` }} /></span></div> },
     ...SORTABLE_KEYS.filter(key => key !== 'completed').map(key => ({
-      title: labels[key], dataIndex: key, width: COLUMN_WIDTH[key], className: 'insight-member-num', sorter: (a: Member, b: Member) => a[key] - b[key],
+      title: labels[key], align: 'center' as const, dataIndex: key, width: COLUMN_WIDTH[key], className: 'insight-member-num', sorter: (a: Member, b: Member) => a[key] - b[key],
     })),
   ];
+  if (isMobile) {
+    const sorted=[...rows].sort((a,b)=>(descending?-1:1)*(a[sort]-b[sort]));
+    const peak=Math.max(1,...rows.map(row=>row[sort]));
+    const current=Math.min(page, Math.max(1,Math.ceil(rows.length/pageSize)));
+    return <div className="mi-members">
+      <MobileRange title={t('analytics.members')} value={range} end={end} onChange={next=>{setRange(next);setPage(1);}}/>
+      <div className="mi-tools">
+        <Select aria-label={t('members.workTypeFilter')} value={workType} options={workTypeOptions}
+          onChange={next=>{setWorkType(next);setPage(1);}}/>
+        <Button loading={query.isFetching} aria-label={t('members.refresh')} onClick={()=>void query.refetch()} icon={<AwStrokeIcon name="refresh"/>}/>
+        <MobileNote title={t('members.methodAria')}>
+          {[t('members.method'),t('members.timezone'),t('members.footPeriod'),t('members.footScope'),t('members.footCancelled')].map(note=><p key={note}>{note}</p>)}
+        </MobileNote>
+      </div>
+      {query.isError&&<Alert type="error" message={t('members.loadFailure')} action={<Button onClick={()=>void query.refetch()}>{t('members.retry')}</Button>}/>}
+      <MobileStats items={SUMMARY_KEYS.map(key=>[labels[key],data ? formatNumber(data.summary[key]):'—'])}/>
+      <h2>{t('mobile.ranking')}</h2>
+      <Input type="search" aria-label={t('members.search')} placeholder={t('members.search')} value={search} allowClear
+        prefix={<AwStrokeIcon name="search"/>} onChange={e=>{setSearch(e.target.value);setPage(1);}}/>
+      <div className="mi-tools">
+        <Select aria-label={t('mobile.sort')} value={sort} options={SORTABLE_KEYS.map(value=>({value,label:labels[value]}))}
+          onChange={next=>{setSort(next);setPage(1);}}/>
+        <Button onClick={()=>{setDescending(!descending);setPage(1);}}>{t(descending?'mobile.descending':'mobile.ascending')}</Button>
+      </div>
+      <section className="mi-rows" aria-busy={query.isFetching}>
+        {!sorted.length&&<p>{query.isLoading?t('members.loading'):query.isError?t('members.unavailable'):search?t('members.noMatch'):t('members.empty')}</p>}
+        {sorted.slice((current-1)*pageSize,current*pageSize).map(item=>
+          <button type="button" key={String(item.memberId)} className="mi-rank" onClick={()=>setMember(item)}>
+            <span>{memberName(item)}</span><strong>{formatNumber(item[sort])}</strong>
+            <span className="mi-track" aria-hidden="true"><i style={{width:item[sort]/peak*100+'%'}}/></span>
+          </button>)}
+        <Pagination current={current} total={rows.length} pageSize={pageSize} showSizeChanger hideOnSinglePage={false}
+          onChange={(p,size)=>{setPage(p);setPageSize(size);}}/>
+      </section>
+      <Drawer rootClassName="mi-sheet" title={member && memberName(member)} placement="bottom" height="auto" open={!!member} onClose={()=>setMember(undefined)}>
+        {member&&<dl className="mi-facts">{DETAIL_KEYS.map(key=>
+          <div key={key}><dt>{labels[key]}</dt><dd>{formatNumber(member[key])}</dd></div>)}</dl>}
+      </Drawer>
+    </div>;
+  }
   return <div className="insight-member-page">
     <div className="insight-toolbar">
       <Typography.Text strong>{t('members.range')}</Typography.Text>
       <TimeRangePicker ariaLabel={t('members.rangeAria')} value={range} onChange={setRange} end={end}
         presetLabel={days => t('members.lastDays', { count: days })} />
-      <Button aria-label={t('members.refresh')} onClick={() => { void query.refetch(); }} loading={query.isFetching ? { icon: <LoadingOutlined aria-hidden="true" /> } : false}>{t('members.refresh')}</Button>
+      <Button aria-label={t('members.refresh')} onClick={refreshAll} loading={query.isFetching ? { icon: <LoadingOutlined aria-hidden="true" /> } : false}>{t('members.refresh')}</Button>
       <Typography.Text type="secondary">{t('members.timezone')}</Typography.Text>
       <span className="insight-scope-chip is-global" style={{ marginLeft: 'auto' }}>{t('members.periodScopeChip')}</span>
     </div>
@@ -86,12 +144,13 @@ export function MemberDeliveryTab() {
     <Card
       className="insight-member-table"
       title={<Space size={6}>{t('members.title')}<Tooltip title={t('members.method')} trigger={['hover', 'focus']} styles={{ root: { maxWidth: 420 } }}><Button type="text" size="small" aria-label={t('members.methodAria')} icon={<AwStrokeIcon name="info" />} style={{ color: 'var(--aw-muted)' }} /></Tooltip></Space>}
-      extra={<Input aria-label={t('members.search')} placeholder={t('members.search')} prefix={<AwStrokeIcon name="search" />} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('members.clearSearch')} /> }} value={search} onChange={e => setSearch(e.target.value)} style={{ width: 200, maxWidth: '100%' }} />}
+      extra={<Input className="aw-list-search" aria-label={t('members.search')} placeholder={t('members.search')} prefix={<AwStrokeIcon name="search" />} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('members.clearSearch')} /> }} value={search} onChange={e => setSearch(e.target.value)} style={{ width: 200, maxWidth: '100%' }} />}
     >
       <p className="insight-caption">{t('members.caption')}</p>
       <Table<Member> key={`${start}-${endDate}-${search}`} rowKey={member => String(member.memberId ?? 'unassigned')} dataSource={rows} loading={query.isLoading} pagination={{ pageSize, showSizeChanger: true, onShowSizeChange: (_, size) => setPageSize(size), showTotal: total => t('members.count', { count: total }) }}
         locale={{ emptyText: query.isLoading ? t('members.loading') : query.isError ? t('members.unavailable') : search ? t('members.noMatch') : t('members.empty') }} scroll={{ x: 890 }} columns={columns} />
     </Card>
+    <SquadDeliveryTable start={start} end={endDate} />
 
   </div>;
 }

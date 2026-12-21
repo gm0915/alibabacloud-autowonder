@@ -65,9 +65,21 @@ class ConversationModeTest {
     }
 
     @Test
-    void onlyTheInternalIntelligenceChannelIsInherentlyOneWay() {
+    void workitemChiefChannelsAreIsolatedOneWayModes() {
+        for (String channel : List.of(WorkitemChiefChannel.DISCUSSION,
+                WorkitemChiefChannel.APPROVAL_CLASSIFICATION)) {
+            ConversationMode mode = ConversationMode.of(channel);
+            assertEquals(ConversationMode.WORKITEM_CHIEF, mode, channel);
+            assertTrue(mode.oneWay(), "后台 Chief 任务没有真人回答中途提问");
+        }
+    }
+
+    @Test
+    void backgroundChiefChannelsAreInherentlyOneWay() {
         assertTrue(ConversationMode.PLATFORM_INTERNAL.oneWay(),
                 "内部情报渠道没有真人在线回答，交互工具的提问会掉进黑洞");
+        assertTrue(ConversationMode.WORKITEM_CHIEF.oneWay(),
+                "工单 Chief 通道只产出文本，不允许中途向真人提问");
         assertFalse(ConversationMode.PLATFORM_ASSISTANT.oneWay());
         assertFalse(ConversationMode.WORKITEM_CLARIFICATION.oneWay());
         assertFalse(ConversationMode.GENERIC.oneWay());

@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.integration.feishu;
 
 import com.aliyun.autowonder.im.ImChannelAdmissionService;
+import com.aliyun.autowonder.im.ImEffectiveChannelConfig;
 import com.aliyun.autowonder.im.PlatformImChannelConfigDO;
 import com.aliyun.autowonder.im.PlatformImChannelConfigService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -106,6 +107,54 @@ class FeishuCallbackControllerBranchTest {
                                 "@_user_1", "ou_bot", "im.message.receive_v1")))
                 .andExpect(status().isOk());
         verifyNoInteractions(inbox);
+    }
+
+    @Test
+    void groupCallbackHonorsLongConnectionAndFallsBackWhenTheChannelReadFails() throws Exception {
+        var imConfigs = mock(PlatformImChannelConfigService.class);
+        var bindings = mock(FeishuBindingService.class);
+        var inbox = mock(FeishuInbox.class);
+        var config = config("FEISHU", 1);
+        when(imConfigs.findGroupChatById(50L)).thenReturn(config);
+        when(bindings.secrets(config)).thenReturn(new FeishuBindingService.Secrets("sk", "vt", null));
+        when(imConfigs.resolveEffective("FEISHU")).thenReturn(new ImEffectiveChannelConfig(
+                "FEISHU", "SPLIT", "LONG_CONNECTION", 1, false, null, null, null));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new FeishuCallbackController(
+                mock(FeishuBindingDao.class), bindings, inbox, json, imConfigs, null, null)).build();
+        String url = "/api/integrations/feishu/group-callback?configId=50";
+        String event = groupEvent("cli_shared", "group", "hello", null, "user",
+                "@_user_1", "ou_bot", "im.message.receive_v1");
+
+        mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content(event))
+                .andExpect(status().isOk());
+        verifyNoInteractions(inbox);
+
+        when(imConfigs.resolveEffective("FEISHU")).thenThrow(new IllegalStateException("db down"));
+        mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON).content(event))
+                .andExpect(status().isOk());
+        verify(inbox).acceptShared(eq(config), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void groupCallbackFallsBackWhenTheEffectiveSubscriptionIsUnknown() throws Exception {
+        var imConfigs = mock(PlatformImChannelConfigService.class);
+        var bindings = mock(FeishuBindingService.class);
+        var inbox = mock(FeishuInbox.class);
+        var config = config("FEISHU", 1);
+        when(imConfigs.findGroupChatById(50L)).thenReturn(config);
+        when(bindings.secrets(config)).thenReturn(new FeishuBindingService.Secrets("sk", "vt", null));
+        doReturn(new ImEffectiveChannelConfig("FEISHU", "SPLIT", null, 0, false,
+                null, null, null)).when(imConfigs).resolveEffective("FEISHU");
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new FeishuCallbackController(
+                mock(FeishuBindingDao.class), bindings, inbox, json, imConfigs, null, null)).build();
+
+        mvc.perform(post("/api/integrations/feishu/group-callback?configId=50")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(groupEvent("cli_shared", "group", "hello", null, "user",
+                                "@_user_1", "ou_bot", "im.message.receive_v1")))
+                .andExpect(status().isOk());
+
+        verify(inbox).acceptShared(eq(config), org.mockito.ArgumentMatchers.any());
     }
 
     @Test

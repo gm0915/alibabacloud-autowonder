@@ -1,8 +1,9 @@
+import { Pagination } from '@/shared/ui/Pagination';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router-dom';
-import { useIsFetching, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Avatar, Button, Input, Pagination, Segmented, Select, Tooltip } from 'antd';
+import { Link, useNavigate } from 'react-router-dom';
+import { useIsFetching, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Avatar, Button, Input, message, Segmented, Select, Tooltip } from 'antd';
 import { SearchOutlined, SwapOutlined } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import { Table } from '@/shared/theme/ThemedTable';
@@ -12,6 +13,7 @@ import { RobotHeadIcon } from '@/shared/ui/RobotHeadIcon';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { formatDateTime } from '@/shared/i18n/format';
 import { useAuthStore } from '@/shared/auth/store';
 import { listAgents, listPendingReviews, getPendingReviewCount } from '@/features/agent/api';
@@ -20,7 +22,7 @@ import { PENDING_REVIEWS_QUERY_KEY, PENDING_REVIEW_COUNT_QUERY_KEY } from '@/fea
 import { listWorkitems } from '@/features/workitem/api';
 import type { WorkitemQuery } from '@/features/workitem/api';
 import { STATUS_CATEGORY_TAG_COLOR, workTypeMap } from '@/features/workitem/constants';
-import { listNotifications, getUnreadNotificationCount } from '@/features/notification/api';
+import { listNotifications, getUnreadNotificationCount, markAllNotificationsRead, markNotificationRead } from '@/features/notification/api';
 import { getScheduledTaskSummary, listScheduledTasks, listScheduledTaskRuns } from '@/features/scheduledTask/api';
 import { relativeTime } from '@/features/scheduledTask/relativeTime';
 import { getRunningWorkitems } from '@/features/insights/realtime/api';
@@ -33,6 +35,7 @@ import type { Translate } from './duration';
 import { NewWorkitemModal } from './components/NewWorkitemModal';
 import { useFollowingStatusTransition } from './useFollowingStatusTransition';
 import './workbench.css';
+import { MobileRow, modules, WorkbenchTabs, type WorkbenchModule } from './MobileWorkbench';
 
 const PAGE_SIZE_OPTIONS = ['5', '10', '20'];
 const DEFAULT_PAGE_SIZE = 5;
@@ -43,7 +46,7 @@ const NOTIFICATION_UNREAD = 'UNREAD';
 /** 行动队列每页条数与单来源取数上限（客户端归并，不新增后端接口）。 */
 const QUEUE_PAGE_SIZE = 8;
 const QUEUE_FETCH_SIZE = 50;
-/** 与后端 summarizeRuns 的 attention 判定同字段：运行 FAILED / PAUSED 需要关注。 */
+/** 需关注「最近一次运行」的状态；异常角标与命中行同源计数，避免与列表口径不一致。 */
 const ATTENTION_RUN_STATUSES = new Set(['FAILED', 'PAUSED']);
 /** 概览右栏只展示少量条目，完整列表走「执行记录」「全部通知」。 */
 const RUNNING_PREVIEW_LIMIT = 5;
@@ -61,6 +64,7 @@ interface QueueRow {
   path: string;
   workitemId?: number;
   typeLabel?: string;
+  source?: string | null;
   reason: string;
   updatedAt: string | null;
 }
@@ -72,7 +76,10 @@ interface QueueCounts {
   alert: number;
 }
 
-/** 页面筛选统一用 antd Segmented（队列与「我在跟进」同一控件形态），计数为无盒副文本。 */
+function queueTotal(counts: QueueCounts) {
+  return counts.decision + counts.assigned + counts.review + counts.alert;
+}
+
 function FilterSegmented<T extends string>({ ariaLabel, value, options, onChange }: {
   ariaLabel: string;
   value: T;
@@ -186,6 +193,18 @@ function Overview({ counts, reviewVisible, unread, refreshing, onRefresh, onCrea
   canCreate: boolean;
 }) {
   const { t } = useTranslation('workbench');
+  const { isMobile } = useDisplayMode();
+  if (isMobile) {
+    return (
+      <div className="aw-wb-ph-acts">
+        <Button type="text" aria-label={t('overview.refresh')} icon={<AwStrokeIcon name="refresh" size={17} />}
+          loading={refreshing} onClick={onRefresh} />
+        <button className="aw-wb-create" type="button" aria-label={t('newWorkitem')} disabled={!canCreate} onClick={onCreate}>
+          <span><AwStrokeIcon name="plus" size={17} />{t('mobile.create')}</span>
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="aw-wb-overview">
       <div className="aw-wb-kpis">
@@ -229,7 +248,8 @@ function Overview({ counts, reviewVisible, unread, refreshing, onRefresh, onCrea
   );
 }
 
-function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading, error, onRetry }: {
+function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading, error, onRetry, onViewFollowing }: {
+  onViewFollowing: () => void;
   rows: QueueRow[];
   counts: QueueCounts;
   reviewVisible: boolean;
@@ -240,17 +260,11 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
 }) {
   const { t } = useTranslation('workbench');
   const navigate = useNavigate();
+  const { isMobile } = useDisplayMode();
   const [filter, setFilter] = useState<QueueFilter>('all');
   const [page, setPage] = useState(1);
 
-  const bucketCount = (kind: QueueFilter): number => {
-    if (kind === 'all') {
-      return counts.decision + counts.assigned + (reviewVisible ? counts.review : 0) + (alertVisible ? counts.alert : 0);
-    }
-    if (kind === 'review') return reviewVisible ? counts.review : 0;
-    if (kind === 'alert') return alertVisible ? counts.alert : 0;
-    return counts[kind];
-  };
+  const bucketCount = (kind: QueueFilter) => kind === 'all' ? queueTotal(counts) : counts[kind];
 
   // 来源失效（如审核 403）时回到「全部」，避免停留在已隐藏的筛选项。
   useEffect(() => {
@@ -269,30 +283,37 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
 
   const filterOptions: { value: QueueFilter; label: string }[] = [
     { value: 'all', label: t('queue.filter.all') },
-    { value: 'decision', label: t('queue.filter.decision') },
-    { value: 'assigned', label: t('queue.filter.assigned') },
-    ...(reviewVisible ? [{ value: 'review' as QueueFilter, label: t('queue.filter.review') }] : []),
+    { value: 'decision', label: t(isMobile ? 'mobile.decision' : 'queue.filter.decision') },
+    { value: 'assigned', label: t(isMobile ? 'mobile.assigned' : 'queue.filter.assigned') },
+    ...(reviewVisible ? [{ value: 'review' as QueueFilter, label: t(isMobile ? 'mobile.review' : 'queue.filter.review') }] : []),
     ...(alertVisible ? [{ value: 'alert' as QueueFilter, label: t('queue.filter.alert') }] : []),
   ];
 
   const go = (row: QueueRow) => navigate(row.path);
   const allCount = bucketCount('all');
+  const selectFilter = (value: QueueFilter) => { setFilter(value); setPage(1); };
 
   return (
     <section className="aw-wb-card" id="aw-workbench-queue">
-      <div className="aw-wb-card-h">
+      {!isMobile && <div className="aw-wb-card-h">
         <h3>{t('queue.title')}</h3>
         <span className="aw-wb-cnt">{allCount}</span>
         <span className="aw-wb-sp" />
         <span className="aw-wb-hint">{t('queue.sortedHint')}</span>
-      </div>
-      <div className="aw-wb-qbar">
-        <FilterSegmented
-          ariaLabel={t('queue.filterAria')}
-          value={filter}
-          onChange={(value) => { setFilter(value); setPage(1); }}
-          options={filterOptions.map((option) => ({ ...option, count: bucketCount(option.value) }))}
-        />
+      </div>}
+      <div className="aw-wb-qbar" role="group" aria-label={t('queue.filterAria')}>
+        {isMobile ? filterOptions.map(({ value, label }) => (
+          <button key={value} type="button" aria-pressed={filter === value} onClick={() => selectFilter(value)}>
+            <span>{label} <b>{bucketCount(value)}</b></span>
+          </button>
+        )) : (
+          <FilterSegmented
+            ariaLabel={t('queue.filterAria')}
+            value={filter}
+            onChange={selectFilter}
+            options={filterOptions.map((option) => ({ ...option, count: bucketCount(option.value) }))}
+          />
+        )}
       </div>
       {loading ? <SkeletonRows /> : error ? <ErrLine onRetry={onRetry} /> : visibleRows.length === 0 ? (
         <div className="aw-wb-empty">
@@ -303,7 +324,7 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
               <Button
                 size="small"
                 className="aw-wb-btn-sm"
-                onClick={() => document.getElementById('aw-workbench-following')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                onClick={isMobile ? onViewFollowing : () => document.getElementById('aw-workbench-following')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
               >
                 {t('queue.empty.viewFollowing')}
               </Button>
@@ -315,7 +336,12 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
       ) : (
         <>
           <ul className="aw-wb-acts">
-            {pageRows.map((row, index) => (
+            {pageRows.map((row, index) => isMobile ? (
+              <MobileRow key={row.key} testId={`workbench-queue-${row.key}`} title={row.title} to={row.path}
+                label={t(`queue.kind.${row.kind}`)} tone={row.kind} action={t(`queue.action.${row.kind}`)}
+                meta={row.source || row.typeLabel} time={row.updatedAt ? updatedText(row.updatedAt) : ''}
+              />
+            ) : (
               <li
                 key={row.key}
                 className={`aw-wb-act${index === 0 ? ' first-visible' : ''}`}
@@ -343,8 +369,8 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
             ))}
           </ul>
           <div className="aw-wb-card-f">
-            <span aria-live="polite">{t('totalRows', { total: bucketCount(filter) })}</span>
             <Pagination
+              summary={<span aria-live="polite">{t('totalRows', { total: bucketCount(filter) })}</span>}
               size="small"
               current={page}
               pageSize={QUEUE_PAGE_SIZE}
@@ -359,14 +385,16 @@ function ActionQueueSection({ rows, counts, reviewVisible, alertVisible, loading
   );
 }
 
+function assigneeName(record: Workitem, agentById: Map<number, Agent>) {
+  if ((record.assigneeType !== 'AGENT' && record.assigneeType !== 'HUMAN') || record.assigneeRef == null) return null;
+  const agent = record.assigneeType === 'AGENT' ? agentById.get(record.assigneeRef) : undefined;
+  return record.assigneeDisplayName || record.assigneeName || agent?.name || `#${record.assigneeRef}`;
+}
+
 function AssigneeCell({ record, agentById }: { record: Workitem; agentById: Map<number, Agent> }) {
   const { t } = useTranslation('workbench');
-  const assigned = (record.assigneeType === 'AGENT' || record.assigneeType === 'HUMAN') && record.assigneeRef != null;
-  if (!assigned) {
-    return <span className="aw-wb-dim">{t('fields.unassigned')}</span>;
-  }
-  const agent = record.assigneeType === 'AGENT' ? agentById.get(record.assigneeRef!) : undefined;
-  const name = record.assigneeDisplayName || record.assigneeName || agent?.name || `#${record.assigneeRef}`;
+  const name = assigneeName(record, agentById);
+  if (!name) return <span className="aw-wb-dim">{t('fields.unassigned')}</span>;
   return (
     <span className="aw-workbench-assignee">
       <Avatar
@@ -382,7 +410,6 @@ function AssigneeCell({ record, agentById }: { record: Workitem; agentById: Map<
 
 function WorkitemCell({ record }: { record: Workitem }) {
   const { t } = useTranslation('workbench');
-  const navigate = useNavigate();
   const external = record.externalCollaboration;
   const externalId = external?.externalWorkitemId;
   const externalUrl = external?.externalUrl || record.sourceUrl;
@@ -390,7 +417,7 @@ function WorkitemCell({ record }: { record: Workitem }) {
   return (
     <div className="aw-workbench-workitem">
       <EllipsisText tooltip={record.title}>
-        <a onClick={() => navigate(`/workitems/${record.id}`)}>{record.title}</a>
+        <Link to={`/workitems/${record.id}`}>{record.title}</Link>
       </EllipsisText>
       <div className="aw-workbench-workitem-meta">
         <span>{t('fields.idWithHash', { id: record.id })}</span>
@@ -407,43 +434,13 @@ function WorkitemCell({ record }: { record: Workitem }) {
   );
 }
 
-function FollowingSection({ now }: { now: number }) {
-  const { t } = useTranslation('workbench');
-  const navigate = useNavigate();
-  const translate = t as unknown as Translate;
-  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id ?? null);
-  const systemLabel = useSystemLabel();
-  const statusTransition = useFollowingStatusTransition();
-  const agentsQuery = useQuery({
-    queryKey: ['workbench', 'agents'],
-    queryFn: () => listAgents({ page: 1, size: 200 }),
-    staleTime: 60_000,
-  });
-  const membersQuery = useMembers();
+function useFollowingList(workspaceId: number | null) {
   const [scope, setScope] = useWorkbenchState<FollowingScope>(`aw.workbench.following.${workspaceId ?? 'none'}.scope`, 'ALL');
   const [statusFilter, setStatusFilter] = useWorkbenchState<StatusFilter>(`aw.workbench.following.${workspaceId ?? 'none'}.status`, 'UNFINISHED');
   const [assignee, setAssignee] = useWorkbenchState(`aw.workbench.following.${workspaceId ?? 'none'}.assignee`, '');
   const [keyword, setKeyword] = useWorkbenchState(`aw.workbench.following.${workspaceId ?? 'none'}.keyword`, '');
-  const [searchInput, setSearchInput] = useState(keyword);
   const [page, setPage] = useWorkbenchState(`aw.workbench.following.${workspaceId ?? 'none'}.page`, 1);
   const [size, setSize] = useWorkbenchState(`aw.workbench.following.${workspaceId ?? 'none'}.size`, DEFAULT_PAGE_SIZE);
-
-  const agentById = useMemo(
-    () => new Map((agentsQuery.data ?? []).map((agent) => [agent.id, agent])),
-    [agentsQuery.data],
-  );
-
-  // 负责人选项来自成员与数字员工目录，不依赖当前页数据，避免只覆盖本页。
-  const assigneeOptions = useMemo(() => {
-    const options = [{ value: '', label: t('following.assignee.all') }];
-    for (const member of membersQuery.data ?? []) {
-      options.push({ value: `HUMAN:${member.userId}`, label: member.nickname || member.username });
-    }
-    for (const agent of agentsQuery.data ?? []) {
-      options.push({ value: `AGENT:${agent.id}`, label: agent.name });
-    }
-    return options;
-  }, [agentsQuery.data, membersQuery.data, t]);
 
   const query = useMemo<WorkitemQuery>(() => {
     const assigneeParams: Pick<WorkitemQuery, 'assigneeType' | 'assigneeRef'> = {};
@@ -473,7 +470,79 @@ function FollowingSection({ now }: { now: number }) {
     enabled: !!workspaceId,
   });
 
+  return {
+    scope, setScope, statusFilter, setStatusFilter, assignee, setAssignee, setKeyword, keyword,
+    page, setPage, size, setSize, listQuery,
+  };
+}
+
+function FollowingSection({ now, following }: { now: number; following: ReturnType<typeof useFollowingList> }) {
+  const {
+    scope, setScope, statusFilter, setStatusFilter, assignee, setAssignee, setKeyword, keyword,
+    page, setPage, size, setSize, listQuery,
+  } = following;
+  const [searchInput, setSearchInput] = useState(keyword);
+  const { t } = useTranslation('workbench');
+  const { isMobile } = useDisplayMode();
+  const translate = t as unknown as Translate;
+  const systemLabel = useSystemLabel();
+  const statusTransition = useFollowingStatusTransition();
+  const agentsQuery = useQuery({
+    queryKey: ['workbench', 'agents'],
+    queryFn: () => listAgents({ page: 1, size: 200 }),
+    staleTime: 60_000,
+  });
+  const membersQuery = useMembers();
+  const agentById = useMemo(
+    () => new Map((agentsQuery.data ?? []).map((agent) => [agent.id, agent])),
+    [agentsQuery.data],
+  );
+
+  // 负责人选项来自成员与数字员工目录，不依赖当前页数据，避免只覆盖本页。
+  const assigneeOptions = useMemo(() => {
+    const options = [{ value: '', label: t(isMobile ? 'mobile.assignee' : 'following.assignee.all') }];
+    for (const member of membersQuery.data ?? []) {
+      options.push({ value: `HUMAN:${member.userId}`, label: member.nickname || member.username });
+    }
+    for (const agent of agentsQuery.data ?? []) {
+      options.push({ value: `AGENT:${agent.id}`, label: agent.name });
+    }
+    return options;
+  }, [agentsQuery.data, membersQuery.data, isMobile, t]);
+
   const resetPage = () => setPage(1);
+
+  const scopeOptions: { value: FollowingScope; label: string }[] = [
+    { value: 'ALL', label: t('following.tabs.all') },
+    { value: 'CREATED', label: t('following.tabs.created') },
+    { value: 'WATCHED', label: t('following.tabs.watched') },
+    { value: 'COMMENTED', label: t('following.tabs.commented') },
+  ];
+  const changeScope = (value: FollowingScope) => { setScope(value); resetPage(); };
+
+  const statusAction = (record: Workitem) => (
+    <div className="aw-workbench-status-cell">
+      <Tooltip title={t('following.changeStatus.action')}>
+        <Button
+          className="aw-workbench-status-btn"
+          type="text"
+          size="small"
+          aria-label={t('following.changeStatus.action')}
+          loading={statusTransition.pendingId === record.id}
+          onClick={() => statusTransition.open(record)}
+        >
+          <StatusTag
+            dot={!isMobile}
+            style={isMobile ? { minWidth: 0, height: 'auto', lineHeight: 1.5, whiteSpace: 'normal' } : undefined}
+            size="sm"
+            label={systemLabel(record.statusLabelKey, record.statusName ?? '') || t('fields.emptyValue')}
+            colorKey={(record.statusCategory && STATUS_CATEGORY_TAG_COLOR[record.statusCategory]) || 'gray'}
+          />
+          <SwapOutlined aria-hidden="true" className="aw-workbench-status-icon" />
+        </Button>
+      </Tooltip>
+    </div>
+  );
 
   const columns: ColumnsType<Workitem> = [
     {
@@ -482,31 +551,10 @@ function FollowingSection({ now }: { now: number }) {
     },
     {
       title: t('following.columns.status'), dataIndex: 'statusName', key: 'status', width: 150, align: 'center',
-      render: (_: unknown, record: Workitem) => (
-        <div className="aw-workbench-status-cell">
-          <Tooltip title={t('following.changeStatus.action')}>
-            <Button
-              className="aw-workbench-status-btn"
-              type="text"
-              size="small"
-              aria-label={t('following.changeStatus.action')}
-              loading={statusTransition.pendingId === record.id}
-              onClick={() => statusTransition.open(record)}
-            >
-              <StatusTag
-                dot
-                size="sm"
-                label={systemLabel(record.statusLabelKey, record.statusName ?? '') || t('fields.emptyValue')}
-                colorKey={(record.statusCategory && STATUS_CATEGORY_TAG_COLOR[record.statusCategory]) || 'gray'}
-              />
-              <SwapOutlined aria-hidden="true" className="aw-workbench-status-icon" />
-            </Button>
-          </Tooltip>
-        </div>
-      ),
+      render: (_: unknown, record: Workitem) => statusAction(record),
     },
     {
-      title: t('following.columns.assignee'), key: 'assignee', width: 160, align: 'left',
+      title: t('following.columns.assignee'), key: 'assignee', width: 160, align: 'center',
       render: (_: unknown, record: Workitem) => <AssigneeCell record={record} agentById={agentById} />,
     },
     {
@@ -530,29 +578,25 @@ function FollowingSection({ now }: { now: number }) {
 
   return (
     <section className="aw-wb-card" id="aw-workbench-following">
-      <div className="aw-wb-card-h">
-        <h3>{t('following.title')}</h3>
-        <span className="aw-wb-cnt">{total}</span>
-        <span className="aw-wb-sp" />
-        <a className="aw-wb-link" onClick={() => navigate('/workitems')}>{t('following.viewAll')}</a>
-      </div>
+      {!isMobile && (
+        <div className="aw-wb-card-h">
+          <h3>{t('following.title')}</h3>
+          <span className="aw-wb-cnt">{total}</span>
+          <span className="aw-wb-sp" />
+          <Link className="aw-wb-link" to="/workitems">{t('following.viewAll')}</Link>
+        </div>
+      )}
       <div className="aw-wb-bar">
-        <FilterSegmented
-          ariaLabel={t('following.tabsAria')}
-          value={scope}
-          onChange={(value) => { setScope(value); resetPage(); }}
-          options={[
-            { value: 'ALL', label: t('following.tabs.all') },
-            { value: 'CREATED', label: t('following.tabs.created') },
-            { value: 'WATCHED', label: t('following.tabs.watched') },
-            { value: 'COMMENTED', label: t('following.tabs.commented') },
-          ]}
-        />
+        {!isMobile && (
+          <FilterSegmented ariaLabel={t('following.tabsAria')} value={scope} onChange={changeScope} options={scopeOptions} />
+        )}
         <Input
-          className="aw-wb-search"
+          className="aw-wb-search aw-list-search"
+          enterKeyHint="search"
+          aria-label={t('following.searchPlaceholder')}
           allowClear
           prefix={<SearchOutlined aria-hidden="true" />}
-          placeholder={t('following.searchPlaceholder')}
+          placeholder={t(isMobile ? 'following.mobileSearch' : 'following.searchPlaceholder')}
           value={searchInput}
           onChange={(event) => {
             const next = event.target.value;
@@ -564,8 +608,14 @@ function FollowingSection({ now }: { now: number }) {
           }}
           onPressEnter={() => { setKeyword(searchInput.trim()); resetPage(); }}
         />
+        {isMobile && (
+          <Select className="aw-wb-filter-select" aria-label={t('following.tabsAria')} popupMatchSelectWidth={false}
+            value={scope} onChange={changeScope} options={scopeOptions} />
+        )}
         <Select
           className="aw-wb-filter-select"
+          aria-label={t('following.columns.status')}
+          popupMatchSelectWidth={isMobile ? false : undefined}
           value={statusFilter}
           onChange={(value) => { setStatusFilter(value); resetPage(); }}
           options={[
@@ -580,6 +630,8 @@ function FollowingSection({ now }: { now: number }) {
         />
         <Select
           className="aw-wb-filter-select"
+          aria-label={t('following.columns.assignee')}
+          popupMatchSelectWidth={isMobile ? false : undefined}
           value={assignee}
           onChange={(value) => { setAssignee(value); resetPage(); }}
           options={assigneeOptions}
@@ -587,25 +639,40 @@ function FollowingSection({ now }: { now: number }) {
           optionFilterProp="label"
         />
       </div>
-      <div className="aw-wb-tbl">
-        <Table<Workitem>
-          rowKey="id"
-          size="small"
-          columns={columns}
-          dataSource={rows}
-          loading={listQuery.isLoading}
-          pagination={false}
-          tableLayout="fixed"
-          scroll={{ x: 870 }}
-          locale={{ emptyText: listQuery.isError ? t('following.loadFailed') : t('following.empty') }}
-        />
-      </div>
+      {isMobile ? (
+        listQuery.isLoading ? <SkeletonRows /> : listQuery.isError || !rows.length ? (
+          <div className="aw-wb-empty">{t(listQuery.isError ? 'following.loadFailed' : 'following.empty')}</div>
+        ) : (
+          <ul className="aw-wb-acts">
+            {rows.map((record) => (
+              <MobileRow key={record.id} title={record.title} to={`/workitems/${record.id}`} label={statusAction(record)}
+                meta={[t('fields.idWithHash', { id: record.id }), assigneeName(record, agentById) || t('fields.unassigned')].join(' · ')}
+                time={updatedText(record.gmtModified)}
+              />
+            ))}
+          </ul>
+        )
+      ) : (
+        <div className="aw-wb-tbl">
+          <Table<Workitem>
+            rowKey="id"
+            size="small"
+            columns={columns}
+            dataSource={rows}
+            loading={listQuery.isLoading}
+            pagination={false}
+            tableLayout="fixed"
+            scroll={{ x: 870 }}
+            locale={{ emptyText: listQuery.isError ? t('following.loadFailed') : t('following.empty') }}
+          />
+        </div>
+      )}
       <div className="aw-wb-card-f">
         {listQuery.isError ? (
           <Button size="small" className="aw-wb-btn-sm" onClick={() => { void listQuery.refetch(); }}>{t('following.retry')}</Button>
         ) : null}
-        <span aria-live="polite">{t('totalRows', { total })}</span>
         <Pagination
+          summary={<span aria-live="polite">{t('totalRows', { total })}</span>}
           size="small"
           current={page}
           pageSize={size}
@@ -622,13 +689,14 @@ function FollowingSection({ now }: { now: number }) {
           }}
         />
       </div>
+      {isMobile && <Link className="aw-wb-more" to="/workitems">{t('following.viewAll')}</Link>}
       {statusTransition.dialog}
     </section>
   );
 }
 
 /** 已运行时长：分钟 / 小时 / 小时+分，i18n 复数键按语言类别覆盖。 */
-function runningFor(minutes: number, t: (key: string, options?: Record<string, unknown>) => string): string {
+function runningFor(minutes: number, t: Translate): string {
   const total = Math.max(0, Math.floor(minutes));
   if (total < 60) return t('running.minutes', { count: total });
   const hours = Math.floor(total / 60);
@@ -636,17 +704,20 @@ function runningFor(minutes: number, t: (key: string, options?: Record<string, u
   return rest === 0 ? t('running.hours', { count: hours }) : t('running.hoursMinutes', { count: hours, minutes: rest });
 }
 
-function RunningSection() {
-  const { t } = useTranslation('workbench');
-  const navigate = useNavigate();
-  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id ?? null);
-  const query = useQuery({
+function useRunningList(workspaceId: number | null) {
+  return useQuery({
     queryKey: ['workbench', 'running'],
     queryFn: getRunningWorkitems,
     enabled: !!workspaceId,
   });
+}
+
+function RunningSection({ query }: { query: ReturnType<typeof useRunningList> }) {
+  const { t } = useTranslation('workbench');
+  const { isMobile } = useDisplayMode();
+  const navigate = useNavigate();
   const items: RunningWorkitem[] = query.data ?? [];
-  const visible = items.slice(0, RUNNING_PREVIEW_LIMIT);
+  const visible = isMobile ? items : items.slice(0, RUNNING_PREVIEW_LIMIT);
 
   return (
     <section className="aw-wb-card">
@@ -654,7 +725,7 @@ function RunningSection() {
         <h3>{t('running.title')}</h3>
         <span className="aw-wb-cnt">{items.length}</span>
         <span className="aw-wb-sp" />
-        <a className="aw-wb-link" onClick={() => navigate('/executions')}>{t('running.viewExecutions')}</a>
+        <Link className="aw-wb-link" to="/executions">{t('running.viewExecutions')}</Link>
       </div>
       {query.isLoading ? <SkeletonRows /> : query.isError ? (
         <ErrLine onRetry={() => { void query.refetch(); }} />
@@ -663,7 +734,13 @@ function RunningSection() {
       ) : (
         <>
           <ul className="aw-wb-runs">
-            {visible.map((item) => (
+            {visible.map((item) => isMobile ? (
+              <MobileRow key={item.workitemId} testId={`workbench-running-${item.workitemId}`}
+                title={item.title || t('fields.idWithHash', { id: item.workitemId })} to={`/workitems/${item.workitemId}`}
+                tone="running" label={item.stepName || t('mobile.running')}
+                meta={item.agentName} time={runningFor(item.runningMinutes, t as unknown as Translate)}
+              />
+            ) : (
               <li key={item.workitemId} className="aw-wb-run" data-testid={`workbench-running-${item.workitemId}`}>
                 <Avatar size={22} className="aw-wb-run-avatar" icon={<RobotHeadIcon aria-hidden="true" />} />
                 <span className="aw-wb-run-main">
@@ -678,13 +755,13 @@ function RunningSection() {
                   </span>
                   <span className="aw-wb-run-time">
                     <span className="aw-wb-live pulse" aria-hidden="true" />
-                    {runningFor(item.runningMinutes, t as unknown as (key: string, options?: Record<string, unknown>) => string)}
+                    {runningFor(item.runningMinutes, t as unknown as Translate)}
                   </span>
                 </span>
               </li>
             ))}
           </ul>
-          {items.length > RUNNING_PREVIEW_LIMIT ? (
+          {items.length > visible.length ? (
             <div className="aw-wb-card-f">
               {t('running.previewHint', { limit: RUNNING_PREVIEW_LIMIT, total: items.length })}
             </div>
@@ -695,25 +772,37 @@ function RunningSection() {
   );
 }
 
-function ActivitySection() {
-  const { t } = useTranslation('workbench');
+function ActivitySection({ unread }: { unread: number }) {
+  const { isMobile } = useDisplayMode();
+  const { t } = useTranslation(['workbench', 'notification']);
+  const client = useQueryClient();
+  const invalidate = () => Promise.all([
+    client.invalidateQueries({ queryKey: ['notifications'] }),
+    client.invalidateQueries({ queryKey: ['workbench', 'activity'] }),
+  ]);
+  const markAll = useMutation({
+    mutationFn: markAllNotificationsRead,
+    onSuccess: invalidate,
+    onError: () => message.error(t('notification:readAllFailed')),
+  });
+  const markRead = useMutation({
+    mutationFn: markNotificationRead,
+    onSuccess: invalidate,
+    onError: () => message.error(t('notification:readFailed')),
+  });
   const navigate = useNavigate();
   const query = useQuery({
     queryKey: ['workbench', 'activity'],
     queryFn: () => listNotifications({ page: 1, size: ACTIVITY_PREVIEW_LIMIT }),
-    staleTime: 30_000,
+    staleTime: isMobile ? 0 : 30_000,
   });
   const items: Notification[] = query.data?.items ?? [];
   const total = query.data?.total ?? items.length;
 
-  const open = (item: Notification) => {
-    if (item.refType === 'WORKITEM' && item.refId != null) {
-      navigate(`/workitems/${item.refId}`);
-      return;
-    }
-    if (item.link && item.link.startsWith('/')) {
-      navigate(item.link);
-    }
+  const target = (item: Notification) => {
+    if (item.refType === 'WORKITEM' && item.refId != null) return `/workitems/${item.refId}`;
+    if (item.link?.startsWith('/') && !item.link.startsWith('//')) return item.link;
+    return undefined;
   };
 
   return (
@@ -721,7 +810,11 @@ function ActivitySection() {
       <div className="aw-wb-card-h">
         <h3>{t('activity.title')}</h3>
         <span className="aw-wb-sp" />
-        <a className="aw-wb-link" onClick={() => navigate('/notifications')}>{t('activity.viewAll')}</a>
+        {isMobile ? (
+          <Button type="link" disabled={!unread} loading={markAll.isPending} onClick={() => markAll.mutate()}>
+            {t('notification:markAllRead')}
+          </Button>
+        ) : <Link className="aw-wb-link" to="/notifications">{t('activity.viewAll')}</Link>}
       </div>
       {query.isLoading ? <SkeletonRows /> : query.isError ? (
         <ErrLine onRetry={() => { void query.refetch(); }} />
@@ -730,23 +823,32 @@ function ActivitySection() {
       ) : (
         <>
           <ul className="aw-wb-feed">
-            {items.map((item) => (
-              <li key={item.id} className="aw-wb-feed-row" onClick={() => open(item)}>
-                <span
-                  className={`aw-wb-unread${item.status === NOTIFICATION_UNREAD ? '' : ' read'}`}
-                  aria-label={item.status === NOTIFICATION_UNREAD ? t('activity.unread') : undefined}
+            {items.map((item) => {
+              const path = target(item);
+              const unreadItem = item.status === NOTIFICATION_UNREAD;
+              return isMobile ? (
+                <MobileRow key={item.id} title={item.title} to={path ?? `/notifications?notificationId=${item.id}`}
+                  onOpen={path && unreadItem ? () => markRead.mutate(item.id) : undefined}
+                  label={t(unreadItem ? 'notification:unread' : 'notification:read')} time={updatedText(item.gmtCreate)}
                 />
-                <span className="aw-wb-feed-body">
-                  <EllipsisText tooltip={item.title}>{item.title}</EllipsisText>
-                  {item.content ? (
-                    <EllipsisText tooltip={item.content} style={{ fontSize: 11, color: 'var(--aw-text-3)' }}>
-                      {item.content}
-                    </EllipsisText>
-                  ) : null}
-                </span>
-                <time className="aw-wb-feed-time">{updatedText(item.gmtCreate)}</time>
-              </li>
-            ))}
+              ) : (
+                <li key={item.id} className="aw-wb-feed-row" onClick={() => { if (path) navigate(path); }}>
+                  <span
+                    className={`aw-wb-unread${item.status === NOTIFICATION_UNREAD ? '' : ' read'}`}
+                    aria-label={item.status === NOTIFICATION_UNREAD ? t('activity.unread') : undefined}
+                  />
+                  <span className="aw-wb-feed-body">
+                    <EllipsisText tooltip={item.title}>{item.title}</EllipsisText>
+                    {item.content ? (
+                      <EllipsisText tooltip={item.content} style={{ fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)' }}>
+                        {item.content}
+                      </EllipsisText>
+                    ) : null}
+                  </span>
+                  <time className="aw-wb-feed-time">{updatedText(item.gmtCreate)}</time>
+                </li>
+              );
+            })}
           </ul>
           {total > ACTIVITY_PREVIEW_LIMIT ? (
             <div className="aw-wb-card-f">
@@ -755,15 +857,32 @@ function ActivitySection() {
           ) : null}
         </>
       )}
+      {isMobile && <Link className="aw-wb-more" to="/notifications">{t('activity.viewAll')}</Link>}
     </section>
   );
 }
 
 export function WorkbenchPage() {
+  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id ?? null);
+  return <WorkspaceWorkbench key={workspaceId} workspaceId={workspaceId} />;
+}
+
+function WorkspaceWorkbench({ workspaceId }: { workspaceId: number | null }) {
   const { t } = useTranslation('workbench');
   const queryClient = useQueryClient();
   const user = useAuthStore((state) => state.user);
-  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id ?? null);
+  const { isMobile } = useDisplayMode();
+  const [selected, setSelected] = useWorkbenchState<WorkbenchModule>(`aw.workbench.${workspaceId}.${user?.id}.module`, 'queue');
+  const active = modules.includes(selected) ? selected : 'queue';
+  const following = useFollowingList(workspaceId);
+  const running = useRunningList(workspaceId);
+  const panel = (key: WorkbenchModule) => isMobile ? {
+    id: `aw-wb-panel-${key}`,
+    role: 'tabpanel',
+    'aria-labelledby': `aw-wb-tab-${key}`,
+    hidden: active !== key,
+    tabIndex: 0,
+  } : {};
   // 与侧栏审核角标（useAgentPendingReviewCount）同一权限门槛；无权限不渲染审核桶。
   const canReview = useAuthStore((state) => state.hasAccess('READ_WRITE'));
   const now = useNowTick();
@@ -840,13 +959,6 @@ export function WorkbenchPage() {
     enabled: !!user,
   });
 
-  const counts: QueueCounts = {
-    decision: decisionQuery.data?.total ?? 0,
-    assigned: assignedQuery.data?.total ?? 0,
-    review: reviewCountQuery.data ?? 0,
-    alert: attentionCount,
-  };
-
   const queueRows = useMemo<QueueRow[]>(() => {
     const rows: QueueRow[] = [];
     for (const record of decisionQuery.data?.list ?? []) {
@@ -857,6 +969,7 @@ export function WorkbenchPage() {
         path: `/workitems/${record.id}`,
         workitemId: record.id,
         typeLabel: workTypeMap[record.workType]?.label ?? record.workType,
+        source: record.creatorDisplayName || record.creatorName,
         reason: t('queue.reason.decision'),
         updatedAt: record.gmtModified,
       });
@@ -869,6 +982,7 @@ export function WorkbenchPage() {
         path: `/workitems/${record.id}`,
         workitemId: record.id,
         typeLabel: workTypeMap[record.workType]?.label ?? record.workType,
+        source: record.creatorDisplayName || record.creatorName,
         reason: t('queue.reason.assigned'),
         updatedAt: record.gmtModified,
       });
@@ -907,6 +1021,14 @@ export function WorkbenchPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [decisionQuery.data, assignedQuery.data, reviewListQuery.data, reviewVisible, alertVisible, alertTasks, alertRunQueries.map((q) => q.dataUpdatedAt).join('|'), t]);
 
+  // 角标与列表同源：异常桶按客户端归并后的 alert 行数计数，避免后端「历史任一次失败」口径与「最近一次运行」列表不一致。
+  const counts: QueueCounts = {
+    decision: decisionQuery.data?.total ?? 0,
+    assigned: assignedQuery.data?.total ?? 0,
+    review: reviewVisible ? Math.max(reviewCountQuery.data ?? 0, reviewListQuery.data?.length ?? 0) : 0,
+    alert: queueRows.filter((row) => row.kind === 'alert').length,
+  };
+
   const refreshing = useIsFetching({ queryKey: ['workbench'] }) > 0;
   const handleRefresh = () => {
     void queryClient.invalidateQueries({ queryKey: ['workbench'] });
@@ -919,7 +1041,7 @@ export function WorkbenchPage() {
   return (
     <div className="aw-workbench">
       <section className="aw-wb-card aw-wb-head">
-        <PageHead title={t('title')} description={t('description')} />
+        <PageHead title={t('title')} description={isMobile ? undefined : t('description')} />
         <Overview
           counts={counts}
           reviewVisible={reviewVisible}
@@ -930,22 +1052,42 @@ export function WorkbenchPage() {
           canCreate={!!user}
         />
       </section>
+      {isMobile && (
+        <WorkbenchTabs active={active} onChange={setSelected} totals={{
+          queue: queueTotal(counts),
+          following: following.listQuery.data?.total ?? 0,
+          running: running.data?.length ?? 0,
+          activity: unreadQuery.data ?? 0,
+        }} />
+      )}
       <div className="aw-wb-grid">
         <div className="aw-wb-col">
-          <ActionQueueSection
-            rows={queueRows}
-            counts={counts}
-            reviewVisible={reviewVisible}
-            alertVisible={alertVisible}
-            loading={decisionQuery.isLoading || assignedQuery.isLoading}
-            error={decisionQuery.isError || assignedQuery.isError}
-            onRetry={() => { void decisionQuery.refetch(); void assignedQuery.refetch(); }}
-          />
-          <FollowingSection now={now} />
+          <div {...panel('queue')}>
+            <ActionQueueSection
+              rows={queueRows}
+              counts={counts}
+              reviewVisible={reviewVisible}
+              alertVisible={alertVisible}
+              loading={decisionQuery.isLoading || assignedQuery.isLoading}
+              error={decisionQuery.isError || assignedQuery.isError}
+              onRetry={() => { void decisionQuery.refetch(); void assignedQuery.refetch(); }}
+              onViewFollowing={() => {
+                setSelected('following');
+                document.getElementById('aw-wb-tab-following')?.focus();
+              }}
+            />
+          </div>
+          <div {...panel('following')}>
+            <FollowingSection now={now} following={following} />
+          </div>
         </div>
         <div className="aw-wb-col">
-          <RunningSection />
-          <ActivitySection />
+          <div {...panel('running')}>
+            <RunningSection query={running} />
+          </div>
+          <div {...panel('activity')}>
+            <ActivitySection unread={unreadQuery.data ?? 0} />
+          </div>
         </div>
       </div>
       <NewWorkitemModal open={createOpen} onClose={() => setCreateOpen(false)} />

@@ -1,9 +1,13 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { useConfirmDiscard } from '@/shared/ui/MobileDetail';
+import { useSearchParams } from 'react-router-dom';
+import { MobileSettingsSections } from './MobileSettingsSections';
 import { useTranslation } from 'react-i18next';
 import type { ParseKeys } from 'i18next';
 import { i18n } from '@/shared/i18n';
 import { formatNumber } from '@/shared/i18n/format';
 import { PageHeading } from '@/shared/ui/PageHeading';
-import { useEffect, useMemo } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Card, Tabs, Form, Input, InputNumber, Button, Spin, message, Row, Col, Statistic, Switch, Space } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { EyeInvisibleOutlined } from '@ant-design/icons';
@@ -101,8 +105,28 @@ function useSettingsGroup(group: string, form: FormInstance<Record<string, strin
   return query;
 }
 
-function AiSettingsTab() {
+const MobileEditor = createContext<{ cancel: () => void; saved: () => void } | null>(null);
+
+function EditorLayout({ children }: { children: ReactNode }) {
+  const editor = useContext(MobileEditor);
+  return editor ? <div className="aw-settings-editor">{children}</div>
+    : <Space direction="vertical" size="middle" style={{ width: '100%' }}>{children}</Space>;
+}
+
+function SaveActions({ children }: { children: ReactNode }) {
+  const editor = useContext(MobileEditor);
   const { t } = useTranslation('settings');
+  if (!editor) return <>{children}</>;
+  return <div className="aw-settings-actions">
+    <Button onClick={editor.cancel}>{t('cancel')}</Button>
+    {children}
+  </div>;
+}
+
+function AiSettingsTab() {
+  const { isMobile } = useDisplayMode();
+  const { t } = useTranslation('settings');
+  const editor = useContext(MobileEditor);
   const queryClient = useQueryClient();
   const runAccessCommand = useAccessCommand();
   const [quotaForm] = Form.useForm<UpdateQuotaRequest>();
@@ -136,6 +160,7 @@ function AiSettingsTab() {
       ]);
     },
     onSuccess: () => {
+      editor?.saved();
       message.success(i18n.t('settings:aiSaved'));
       queryClient.invalidateQueries({ queryKey: ['ai-quota'] });
       queryClient.invalidateQueries({ queryKey: ['settings', 'AI'] });
@@ -152,18 +177,22 @@ function AiSettingsTab() {
 
   const usageColumns: ColumnsType<AiUsageVO> = [
     { title: t('scene'), dataIndex: 'scene' },
-    { title: t('callCount'), dataIndex: 'callCount', render: (value: number) => formatNumber(value) },
-    { title: t('inputTokens'), dataIndex: 'inputTokens', render: (value: number) => formatNumber(value) },
-    { title: t('outputTokens'), dataIndex: 'outputTokens', render: (value: number) => formatNumber(value) },
+    { title: t('callCount'), align: 'center', dataIndex: 'callCount', render: (value: number) => formatNumber(value) },
+    { title: t('inputTokens'), align: 'center', dataIndex: 'inputTokens', render: (value: number) => formatNumber(value) },
+    { title: t('outputTokens'), align: 'center', dataIndex: 'outputTokens', render: (value: number) => formatNumber(value) },
   ];
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-      <Row gutter={16}>
+    <EditorLayout>
+      {isMobile ? <Card size="small">
+        <div className="aw-settings-metrics"><span>{t('monthCalls')}</span><strong>{formatNumber(totalCalls)}</strong></div>
+        <div className="aw-settings-metrics"><span>{t('tokenUsage')}</span><strong>{formatNumber(totalTokens)}</strong></div>
+        <div className="aw-settings-metrics"><span>{t('activeScenes')}</span><strong>{formatNumber(usage.length)}</strong></div>
+      </Card> : <Row gutter={16}>
         <Col xs={24} md={8}><Card size="small"><Statistic title={t('monthCalls')} value={totalCalls} formatter={() => formatNumber(totalCalls)} /></Card></Col>
         <Col xs={24} md={8}><Card size="small"><Statistic title={t('tokenUsage')} value={totalTokens} formatter={() => formatNumber(totalTokens)} /></Card></Col>
         <Col xs={24} md={8}><Card size="small"><Statistic title={t('activeScenes')} value={usage.length} formatter={() => formatNumber(usage.length)} /></Card></Col>
-      </Row>
+      </Row>}
 
       <Row gutter={16}>
         <Col xs={24} lg={12}>
@@ -195,17 +224,19 @@ function AiSettingsTab() {
         <Table rowKey={(row) => row.scene} columns={usageColumns} dataSource={usage} pagination={false} size="small" />
       </Card>
 
-      <Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveAi')} loading={saveMut.isPending} onClick={() =>
+      <SaveActions><Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveAi')} loading={saveMut.isPending} onClick={() =>
         runAccessCommand('ADMIN', t('saveAi'), () => saveMut.mutate())
       }>
         {t('saveAi')}
-      </Button>
-    </Space>
+      </Button></SaveActions>
+    </EditorLayout>
   );
 }
 
 function NotifySettingsTab() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('settings');
+  const editor = useContext(MobileEditor);
   const queryClient = useQueryClient();
   const runAccessCommand = useAccessCommand();
   const [prefForm] = Form.useForm<Record<string, boolean>>();
@@ -213,10 +244,13 @@ function NotifySettingsTab() {
 
   const channelQuery = useQuery({ queryKey: PLATFORM_IM_CHANNELS_QUERY_KEY, queryFn: getPlatformImChannels });
   const provider = selectedImProvider(channelQuery.data ?? []);
-  const providerKey = provider === 'FEISHU' ? 'feishu' : 'dingtalk';
-  const providerLabel = provider === 'FEISHU' ? t('feishu') : t('dingtalk');
+  const providerKey = provider === 'FEISHU' ? 'feishu' : provider === 'WECOM' ? 'wecom' : 'dingtalk';
+  const providerLabel = provider === 'FEISHU' ? t('feishu') : provider === 'WECOM' ? t('wecom') : t('dingtalk');
   const notifySettings = useMemo(() => NOTIFY_SETTINGS.map((item) => ({
-    ...item, key: `${providerKey}_enabled`, labelKey: providerKey === 'feishu' ? 'enableFeishu' as const : item.labelKey,
+    ...item,
+    key: `${providerKey}_enabled`,
+    labelKey: providerKey === 'feishu' ? 'enableFeishu' as const
+      : providerKey === 'wecom' ? 'enableWeCom' as const : item.labelKey,
   })), [providerKey]);
   const prefsQuery = useQuery({ queryKey: ['notify-prefs'], queryFn: listNotifyPrefs });
   const settingsQuery = useSettingsGroup('NOTIFY', settingsForm, notifySettings);
@@ -226,9 +260,10 @@ function NotifySettingsTab() {
     const byType = new Map(prefs.map((item) => [item.type, item]));
     const values = Object.fromEntries(NOTIFY_TYPES.flatMap(({ type }) => {
       const pref = byType.get(type);
+      const providerPref = providerKey === 'wecom' ? false : pref?.[providerKey] ?? false;
       return [
         [`${type}.inApp`, pref?.inApp ?? true],
-        [`${type}.${providerKey}`, pref?.[providerKey] ?? false],
+        [`${type}.${providerKey}`, providerPref],
       ];
     }));
     prefForm.setFieldsValue(values);
@@ -238,6 +273,12 @@ function NotifySettingsTab() {
     mutationFn: async () => {
       const prefValues = prefForm.getFieldsValue();
       const settingValues = settingsForm.getFieldsValue();
+      const settingsSave = updateSettings('NOTIFY', buildSettingItems(notifySettings, settingValues));
+      // WeCom has no per-type legacy preference; only its workspace switch is persisted.
+      if (providerKey === 'wecom') {
+        await settingsSave;
+        return;
+      }
       await Promise.all([
         updateNotifyPrefs(NOTIFY_TYPES.map(({ type }) => ({
           type,
@@ -245,10 +286,11 @@ function NotifySettingsTab() {
           dingtalk: providerKey === 'dingtalk' && Boolean(prefValues[`${type}.dingtalk`]),
           feishu: providerKey === 'feishu' && Boolean(prefValues[`${type}.feishu`]),
         }))),
-        updateSettings('NOTIFY', buildSettingItems(notifySettings, settingValues)),
+        settingsSave,
       ]);
     },
     onSuccess: () => {
+      editor?.saved();
       message.success(i18n.t('settings:notifySaved'));
       queryClient.invalidateQueries({ queryKey: ['notify-prefs'] });
       queryClient.invalidateQueries({ queryKey: ['settings', 'NOTIFY'] });
@@ -265,53 +307,77 @@ function NotifySettingsTab() {
     { title: t('eventType'), dataIndex: 'label' },
     {
       title: t('inApp'),
+      align: 'center',
       render: (_, row) => (
         <Form.Item name={`${row.type}.inApp`} valuePropName="checked" noStyle>
           <Switch aria-label={t('preferenceName', { event: row.label, channel: t('inApp') })} />
         </Form.Item>
       ),
     },
-    {
+  ];
+  if (providerKey !== 'wecom') {
+    prefColumns.push({
       title: providerLabel,
+      align: 'center',
       render: (_, row) => (
         <Form.Item name={`${row.type}.${providerKey}`} valuePropName="checked" noStyle>
           <Switch aria-label={t('preferenceName', { event: row.label, channel: providerLabel })} />
         </Form.Item>
       ),
-    },
-  ];
+    });
+  }
 
+  const showPreferences = !isMobile || providerKey !== 'wecom';
+  const channels = [['inApp', t('inApp')], [providerKey, providerLabel]];
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <EditorLayout>
       <Row gutter={16}>
-        <Col xs={24} lg={14}>
+        {showPreferences && <Col xs={24} lg={14}>
           <Card title={t('notifyPrefs')} size="small">
             <Form form={prefForm}>
-              <Table rowKey="type" columns={prefColumns} dataSource={NOTIFY_TYPES.map(item => ({ ...item, label: t(item.labelKey) }))} pagination={false} size="small" />
+              {isMobile ? NOTIFY_TYPES.map(({ type, labelKey }) => (
+                <div key={type}>
+                  {channels.map(([channel, label]) => {
+                    const name = t('preferenceName', { event: t(labelKey), channel: label });
+                    return <div className="aw-settings-metrics" key={channel}>
+                      <span>{name}</span>
+                      <Form.Item name={`${type}.${channel}`} valuePropName="checked" noStyle>
+                        <Switch aria-label={name} />
+                      </Form.Item>
+                    </div>;
+                  })}
+                </div>
+              )) : <Table rowKey="type" columns={prefColumns} dataSource={NOTIFY_TYPES.map(item => ({ ...item, label: t(item.labelKey) }))} pagination={false} size="small" />}
             </Form>
           </Card>
-        </Col>
+        </Col>}
         <Col xs={24} lg={10}>
           <Card title={t('notifyChannel')} size="small" data-testid="notify-settings-panel">
             <Form form={settingsForm} layout="vertical">
               <Alert type="info" message={t('providerHint', { provider: providerLabel })} style={{ marginBottom: 16 }} />
-              <SettingFields schema={notifySettings} />
+              {isMobile ? <Form.Item name={notifySettings[0].key}
+                getValueProps={(value) => ({ checked: value === 'true' })}
+                getValueFromEvent={(checked: boolean) => String(checked)}
+                label={t(notifySettings[0].labelKey)}>
+                <Switch aria-label={t(notifySettings[0].labelKey)} />
+              </Form.Item> : <SettingFields schema={notifySettings} />}
             </Form>
           </Card>
         </Col>
       </Row>
 
-      <Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveNotify')} loading={saveMut.isPending} onClick={() =>
+      <SaveActions><Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveNotify')} loading={saveMut.isPending} onClick={() =>
         runAccessCommand('ADMIN', t('saveNotify'), () => saveMut.mutate())
       }>
         {t('saveNotify')}
-      </Button>
-    </Space>
+      </Button></SaveActions>
+    </EditorLayout>
   );
 }
 
 function SystemSettingsTab() {
   const { t } = useTranslation('settings');
+  const editor = useContext(MobileEditor);
   const queryClient = useQueryClient();
   const runAccessCommand = useAccessCommand();
   const [form] = Form.useForm<Record<string, string>>();
@@ -320,6 +386,7 @@ function SystemSettingsTab() {
   const saveMut = useMutation({
     mutationFn: () => updateSettings('SYSTEM', buildSettingItems(SYSTEM_SETTINGS, form.getFieldsValue())),
     onSuccess: () => {
+      editor?.saved();
       message.success(i18n.t('settings:systemSaved'));
       queryClient.invalidateQueries({ queryKey: ['settings', 'SYSTEM'] });
     },
@@ -330,32 +397,51 @@ function SystemSettingsTab() {
   }
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+    <EditorLayout>
       <Card title={t('systemDefaults')} size="small">
         <Form form={form} layout="vertical">
           <SettingFields schema={SYSTEM_SETTINGS} />
         </Form>
       </Card>
-      <Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveSystem')} loading={saveMut.isPending} onClick={() =>
+      <SaveActions><Button type="primary" icon={<AwStrokeIcon name="check" />} aria-label={t('saveSystem')} loading={saveMut.isPending} onClick={() =>
         runAccessCommand('ADMIN', t('saveSystem'), () => saveMut.mutate())
       }>
         {t('saveSystem')}
-      </Button>
-    </Space>
+      </Button></SaveActions>
+    </EditorLayout>
   );
 }
 
 export function SettingsPage() {
   const { t } = useTranslation('settings');
+  const { isMobile } = useDisplayMode();
+  const [params, setParams] = useSearchParams();
+  const dirty = useRef(false);
+  const confirmDiscard = useConfirmDiscard();
+  const tab = params.get('tab');
+  useEffect(() => { dirty.current = false; }, [tab]);
+  const cancel = () => {
+    const leave = () => {
+      const next = new URLSearchParams(params);
+      next.delete('tab');
+      setParams(next, { replace: true });
+    };
+    if (dirty.current) confirmDiscard(leave);
+    else leave();
+  };
+  const sections = [
+    { key: 'AI', icon: 'spark', label: t('aiTab'), description: t('mobileAI'), children: <AiSettingsTab /> },
+    { key: 'NOTIFY', icon: 'bell', label: t('notifyTab'), description: t('mobileNotify'), children: <NotifySettingsTab /> },
+    { key: 'SYSTEM', icon: 'sliders', label: t('systemTab'), description: t('mobileDefaults'), children: <SystemSettingsTab /> },
+  ];
+  if (isMobile) return <MobileEditor.Provider value={{ cancel, saved: () => { dirty.current = false; } }}>
+    <Form.Provider onFormChange={() => { dirty.current = true; }}>
+      <MobileSettingsSections title={t('settings')} onBack={cancel} items={sections} />
+    </Form.Provider>
+  </MobileEditor.Provider>;
   return (
     <Card className="aw-content-card" title={<PageHeading title={t('settings')} description={t('settingsDescription')} />}>
-      <Tabs
-        items={[
-          { key: 'AI', label: t('aiTab'), children: <AiSettingsTab /> },
-          { key: 'NOTIFY', label: t('notifyTab'), children: <NotifySettingsTab /> },
-          { key: 'SYSTEM', label: t('systemTab'), children: <SystemSettingsTab /> },
-        ]}
-      />
+      <Tabs items={sections.map(({ key, label, children }) => ({ key, label, children }))} />
     </Card>
   );
 }

@@ -272,12 +272,14 @@ class SkillPackageServiceTest {
         duplicate.setType("SKILL");
         duplicate.setName("wrapped-skill");
         duplicate.setPackageMd5(md5(normalized));
-        when(storage.get("artifact-bucket/uploads/wrapped-skill.zip")).thenReturn(original);
+        when(storage.get("artifact-bucket/t/1/skills/packages/" + sha256(normalized)
+                + "/wrapped-skill.zip")).thenReturn(original);
         when(skillDao.findByTypeAndName(1L, "SKILL", "wrapped-skill")).thenReturn(duplicate);
         when(skillDao.findById(10002L)).thenReturn(duplicate);
 
         SkillVO idempotent = service.createFromUploadedPackage(
-                "artifact-bucket/uploads/wrapped-skill.zip", "SKILL", null, null, null, md5(original), "idem-1", 1L, 2L);
+                "artifact-bucket/t/1/skills/packages/" + sha256(normalized) + "/wrapped-skill.zip",
+                "SKILL", null, null, null, md5(original), "idem-1", 1L, 2L);
 
         assertEquals(10002L, idempotent.getId());
         verify(storage, never()).put(eq("artifact-bucket"), eq("t/1/skills/10002/skill.zip"), any());
@@ -1381,6 +1383,7 @@ class SkillPackageServiceTest {
     void updateUploadedPackageWithSameIdempotencyKeyAndDigestDoesNotCreateDuplicateVersion() throws Exception {
         MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
         String packageMd5 = md5(file.getBytes());
+        String packageRef = "artifact-bucket/t/1/skills/packages/custom-skill-v2/custom-skill-v2.zip";
         SkillDO existing = new SkillDO();
         existing.setId(10000L);
         existing.setTenantId(1L);
@@ -1399,7 +1402,7 @@ class SkillPackageServiceTest {
         updated.setPackageMd5(packageMd5);
         updated.setPackageOssRef("artifact-bucket/t/1/skills/10000/skill.zip");
         updated.setPackageFileName("custom-skill-v2.zip");
-        when(storage.get("artifact-bucket/uploads/custom-skill-v2.zip")).thenReturn(file.getBytes());
+        when(storage.get(packageRef)).thenReturn(file.getBytes());
         when(skillDao.findById(10000L)).thenReturn(existing, updated, updated);
         when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
                 .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", packageMd5, file.getSize()));
@@ -1407,9 +1410,9 @@ class SkillPackageServiceTest {
                 eq("Updated description"), eq("OSS_ZIP"), eq("artifact-bucket/t/1/skills/10000/skill.zip"),
                 eq("custom-skill-v2.zip"), eq(file.getSize()), eq(packageMd5), eq(3), eq(2L))).thenReturn(1);
 
-        SkillVO first = service.updateUploadedPackage(10000L, "artifact-bucket/uploads/custom-skill-v2.zip",
+        SkillVO first = service.updateUploadedPackage(10000L, packageRef,
                 null, null, null, packageMd5, "idem-1", 1L, 2L);
-        SkillVO second = service.updateUploadedPackage(10000L, "artifact-bucket/uploads/custom-skill-v2.zip",
+        SkillVO second = service.updateUploadedPackage(10000L, packageRef,
                 null, null, null, packageMd5, "idem-1", 1L, 2L);
 
         assertEquals("custom-skill-v2", first.getName());
@@ -1417,6 +1420,347 @@ class SkillPackageServiceTest {
         verify(storage, times(1)).put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any());
         verify(skillDao, times(1)).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+    }
+
+    @Test
+    void uploadedPackageRefMustLiveUnderTheCallingTenantPackagePrefix() throws Exception {
+        MockMultipartFile file = skillZip("tenant-guard", "Tenant guard");
+        String digest = md5(file.getBytes());
+        for (String ref : List.of(
+                // Another tenant's content-addressed package.
+                "artifact-bucket/t/2/skills/packages/other/tenant-guard.zip",
+                // A Skill record archive outside the staging prefix.
+                "artifact-bucket/t/1/skills/10000/skill.zip",
+                // Arbitrary object storage path.
+                "artifact-bucket/uploads/tenant-guard.zip")) {
+            when(storage.get(ref)).thenReturn(file.getBytes());
+            BizException updateFailure = assertThrows(BizException.class,
+                    () -> service.updateUploadedPackage(10000L, ref, null, null, null, digest, "idem", 1L, 2L));
+            assertEquals(ErrorCode.PARAM_INVALID.getCode(), updateFailure.getCode());
+            BizException createFailure = assertThrows(BizException.class,
+                    () -> service.createFromUploadedPackage(ref, "SKILL", null, null, null, digest, "idem", 1L, 2L));
+            assertEquals(ErrorCode.PARAM_INVALID.getCode(), createFailure.getCode());
+        }
+        verify(storage, never()).get(anyString());
+    }
+
+    @Test
+    void createFromDirectoryPacksUploadsAndPersistsWholeSkillPackage() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of(
+                "SKILL.md", skillMd("directory-skill", "Directory skill"),
+                "references/a.md", "alpha",
+                "references/b.md", "beta"));
+        byte[] archive = service.packDirectory(files);
+        String md5 = md5(archive);
+        String key = "t/1/skills/packages/" + sha256(archive) + "/directory-skill.zip";
+        when(skillDao.findByTypeAndName(1L, "SKILL", "directory-skill")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq(key), org.mockito.AdditionalMatchers.aryEq(archive)))
+                .thenReturn(new StoredObject("artifact-bucket/" + key, md5, archive.length));
+        doAnswer(invocation -> {
+            invocation.<SkillDO>getArgument(0).setId(10010L);
+            return null;
+        }).when(skillDao).insert(any(SkillDO.class));
+        SkillDO stored = new SkillDO();
+        stored.setId(10010L);
+        stored.setTenantId(1L);
+        stored.setType("SKILL");
+        stored.setName("directory-skill");
+        stored.setDescription("Directory skill");
+        stored.setSourceType("OSS_ZIP");
+        stored.setPackageOssRef("artifact-bucket/" + key);
+        stored.setPackageFileName("directory-skill.zip");
+        stored.setPackageSize((long) archive.length);
+        stored.setPackageMd5(md5);
+        stored.setVersion(0);
+        when(skillDao.findById(10010L)).thenReturn(stored);
+
+        SkillVO vo = service.createFromDirectory(files, "SKILL", " directory-skill ", "Directory skill", 1L, 2L);
+
+        assertEquals("directory-skill", vo.getName());
+        assertEquals("OSS_ZIP", vo.getSourceType());
+        assertEquals("artifact-bucket/" + key, vo.getPackageOssRef());
+        assertEquals("directory-skill.zip", vo.getPackageFileName());
+        assertEquals(md5, vo.getPackageMd5());
+        assertEquals(0, vo.getVersion());
+        ArgumentCaptor<SkillDO> inserted = ArgumentCaptor.forClass(SkillDO.class);
+        verify(skillDao).insert(inserted.capture());
+        assertEquals("SKILL", inserted.getValue().getType());
+        assertEquals("OSS_ZIP", inserted.getValue().getSourceType());
+        assertEquals("artifact-bucket/" + key, inserted.getValue().getPackageOssRef());
+        assertEquals((long) archive.length, inserted.getValue().getPackageSize());
+        assertEquals(md5, inserted.getValue().getPackageMd5());
+        assertTrue(inserted.getValue().getInstallSpec().contains("OSS_ZIP"));
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+
+        Map<String, byte[]> unpacked = unzip(archive);
+        assertEquals(Set.of("SKILL.md", "references/a.md", "references/b.md"), unpacked.keySet());
+        assertEquals("alpha", new String(unpacked.get("references/a.md"), StandardCharsets.UTF_8));
+        assertEquals("beta", new String(unpacked.get("references/b.md"), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void createFromDirectoryValidatesTypeAndExplicitMetadataBeforeUpload() {
+        Map<String, String> files = directoryFiles(Map.of(
+                "SKILL.md", skillMd("directory-skill", "Directory skill"),
+                "references/a.md", "alpha"));
+        for (String type : List.of("PLUGIN", "HOOK")) {
+            BizException ex = assertThrows(BizException.class,
+                    () -> service.createFromDirectory(files, type, null, null, 1L, 2L));
+            assertEquals("skill.directory_type_unsupported", ex.getMessageKey());
+        }
+        BizException typeRequired = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, null, null, null, 1L, 2L));
+        assertEquals(ErrorCode.SKILL_TYPE_REQUIRED.getCode(), typeRequired.getCode());
+        BizException nameMismatch = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, "SKILL", "other-name", null, 1L, 2L));
+        assertEquals("skill.directory_name_mismatch", nameMismatch.getMessageKey());
+        BizException blankName = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, "SKILL", "  ", null, 1L, 2L));
+        assertEquals(ErrorCode.SKILL_NAME_REQUIRED.getCode(), blankName.getCode());
+        BizException descriptionMismatch = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, "SKILL", null, "other description", 1L, 2L));
+        assertEquals("skill.directory_description_mismatch", descriptionMismatch.getMessageKey());
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).insert(any(SkillDO.class));
+    }
+
+    @Test
+    void createFromDirectoryRejectsEmptyNullAndMalformedDirectories() {
+        BizException empty = assertThrows(BizException.class,
+                () -> service.createFromDirectory(Map.of(), "SKILL", null, null, 1L, 2L));
+        assertEquals("skill.directory_files_required", empty.getMessageKey());
+        BizException nullFiles = assertThrows(BizException.class,
+                () -> service.createFromDirectory(null, "SKILL", null, null, 1L, 2L));
+        assertEquals("skill.directory_files_required", nullFiles.getMessageKey());
+        BizException missingRoot = assertThrows(BizException.class, () -> service.createFromDirectory(
+                directoryFiles(Map.of("references/a.md", "alpha")), "SKILL", null, null, 1L, 2L));
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), missingRoot.getCode());
+        Map<String, String> invalidBase64 = new LinkedHashMap<>();
+        invalidBase64.put("SKILL.md", "%%%");
+        BizException entry = assertThrows(BizException.class,
+                () -> service.createFromDirectory(invalidBase64, "SKILL", null, null, 1L, 2L));
+        assertEquals("skill.directory_entry_invalid", entry.getMessageKey());
+        assertTrue(entry.getMessage().contains("SKILL.md"));
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void createFromDirectoryRejectsDuplicateNameBeforeUpload() {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("dup-skill", "Duplicate")));
+        SkillDO existing = new SkillDO();
+        existing.setId(77L);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "dup-skill")).thenReturn(existing);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, "SKILL", null, null, 1L, 2L));
+
+        assertEquals(ErrorCode.SKILL_DUPLICATE_NAME.getCode(), ex.getCode());
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).insert(any(SkillDO.class));
+    }
+
+    @Test
+    void createFromDirectoryTranslatesConcurrentUniqueKeyConflict() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("dup-skill", "Duplicate")));
+        byte[] archive = service.packDirectory(files);
+        String key = "t/1/skills/packages/" + sha256(archive) + "/dup-skill.zip";
+        when(skillDao.findByTypeAndName(1L, "SKILL", "dup-skill")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq(key), org.mockito.AdditionalMatchers.aryEq(archive)))
+                .thenReturn(new StoredObject("artifact-bucket/" + key, md5(archive), archive.length));
+        doThrow(new org.springframework.dao.DuplicateKeyException("uk_type_name"))
+                .when(skillDao).insert(any(SkillDO.class));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.createFromDirectory(files, "SKILL", null, null, 1L, 2L));
+
+        assertEquals(ErrorCode.SKILL_DUPLICATE_NAME.getCode(), ex.getCode());
+        verify(storage).put(eq("artifact-bucket"), eq(key), org.mockito.AdditionalMatchers.aryEq(archive));
+        verify(skillDao).insert(any(SkillDO.class));
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+    }
+
+    @Test
+    void createFromDirectoryOssFailureLeavesNoRecord() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("oss-skill", "OSS failure")));
+        when(skillDao.findByTypeAndName(1L, "SKILL", "oss-skill")).thenReturn(null);
+        when(storage.put(anyString(), anyString(), any())).thenThrow(new IllegalStateException("oss down"));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.createFromDirectory(files, "SKILL", null, null, 1L, 2L));
+
+        verify(skillDao, never()).insert(any(SkillDO.class));
+    }
+
+    @Test
+    void updateFromDirectoryReplacesWholePackageAndConvertsInstallSpecRecord() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of(
+                "SKILL.md", skillMd("directory-skill", "Updated skill"),
+                "references/b.md", "beta-v2"));
+        byte[] archive = service.packDirectory(files);
+        String md5 = md5(archive);
+        String key = "t/1/skills/packages/" + sha256(archive) + "/directory-skill.zip";
+        SkillDO existing = new SkillDO();
+        existing.setId(10020L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setName("directory-skill");
+        existing.setDescription("old");
+        existing.setSourceType("INSTALL_SPEC");
+        existing.setVersion(3);
+        SkillDO updated = new SkillDO();
+        updated.setId(10020L);
+        updated.setTenantId(1L);
+        updated.setType("SKILL");
+        updated.setName("directory-skill");
+        updated.setDescription("Updated skill");
+        updated.setSourceType("OSS_ZIP");
+        updated.setPackageOssRef("artifact-bucket/" + key);
+        updated.setPackageFileName("directory-skill.zip");
+        updated.setPackageSize((long) archive.length);
+        updated.setPackageMd5(md5);
+        updated.setVersion(4);
+        when(skillDao.findById(10020L)).thenReturn(existing, updated);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "directory-skill")).thenReturn(existing);
+        when(storage.put(eq("artifact-bucket"), eq(key), org.mockito.AdditionalMatchers.aryEq(archive)))
+                .thenReturn(new StoredObject("artifact-bucket/" + key, md5, archive.length));
+        when(skillDao.updatePackage(eq(10020L), eq(1L), eq("SKILL"), anyString(), eq("directory-skill"),
+                eq("Updated skill"), eq("OSS_ZIP"), eq("artifact-bucket/" + key), eq("directory-skill.zip"),
+                eq((long) archive.length), eq(md5), eq(3), eq(2L))).thenReturn(1);
+
+        SkillVO vo = service.updateFromDirectory(10020L, files, "SKILL", "directory-skill",
+                "Updated skill", 1L, 2L);
+
+        assertEquals("OSS_ZIP", vo.getSourceType());
+        assertEquals("artifact-bucket/" + key, vo.getPackageOssRef());
+        assertEquals(4, vo.getVersion());
+        assertEquals(Set.of("SKILL.md", "references/b.md"), unzip(archive).keySet());
+    }
+
+    @Test
+    void updateFromDirectoryWithIdenticalContentReturnsCurrentVersionWithoutWrites() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("directory-skill", "Same skill")));
+        byte[] archive = service.packDirectory(files);
+        SkillDO existing = new SkillDO();
+        existing.setId(10020L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setName("directory-skill");
+        existing.setDescription("Same skill");
+        existing.setSourceType("OSS_ZIP");
+        existing.setVersion(4);
+        existing.setPackageMd5(md5(archive));
+        when(skillDao.findById(10020L)).thenReturn(existing);
+
+        SkillVO vo = service.updateFromDirectory(10020L, files, null, null, null, 1L, 2L);
+
+        assertEquals("directory-skill", vo.getName());
+        assertEquals(4, vo.getVersion());
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+    }
+
+    @Test
+    void updateFromDirectoryVersionConflictKeepsOldReferenceAndSharedObject() throws Exception {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("directory-skill", "Racing skill")));
+        byte[] archive = service.packDirectory(files);
+        String key = "t/1/skills/packages/" + sha256(archive) + "/directory-skill.zip";
+        SkillDO existing = new SkillDO();
+        existing.setId(10020L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setName("directory-skill");
+        existing.setVersion(3);
+        existing.setPackageMd5("old-md5");
+        when(skillDao.findById(10020L)).thenReturn(existing);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "directory-skill")).thenReturn(existing);
+        when(storage.put(eq("artifact-bucket"), eq(key), org.mockito.AdditionalMatchers.aryEq(archive)))
+                .thenReturn(new StoredObject("artifact-bucket/" + key, md5(archive), archive.length));
+        when(skillDao.updatePackage(eq(10020L), eq(1L), eq("SKILL"), anyString(), eq("directory-skill"),
+                eq("Racing skill"), eq("OSS_ZIP"), eq("artifact-bucket/" + key), eq("directory-skill.zip"),
+                eq((long) archive.length), eq(md5(archive)), eq(3), eq(2L))).thenReturn(0);
+
+        BizException ex = assertThrows(BizException.class, () -> service.updateFromDirectory(10020L, files,
+                "SKILL", null, null, 1L, 2L));
+
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), ex.getCode());
+        verify(storage, never()).delete(anyString());
+    }
+
+    @Test
+    void updateFromDirectoryRejectsForeignTenantAndNonSkillRecordsBeforePackaging() {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("directory-skill", "Skill")));
+        SkillDO foreign = new SkillDO();
+        foreign.setId(10030L);
+        foreign.setTenantId(99L);
+        foreign.setType("SKILL");
+        when(skillDao.findById(10030L)).thenReturn(foreign);
+        BizException notFound = assertThrows(BizException.class,
+                () -> service.updateFromDirectory(10030L, files, "SKILL", null, null, 1L, 2L));
+        assertEquals(ErrorCode.SKILL_NOT_FOUND.getCode(), notFound.getCode());
+
+        SkillDO plugin = new SkillDO();
+        plugin.setId(10031L);
+        plugin.setTenantId(1L);
+        plugin.setType("PLUGIN");
+        when(skillDao.findById(10031L)).thenReturn(plugin);
+        BizException unsupported = assertThrows(BizException.class,
+                () -> service.updateFromDirectory(10031L, files, null, null, null, 1L, 2L));
+        assertEquals("skill.directory_type_unsupported", unsupported.getMessageKey());
+
+        SkillDO skill = new SkillDO();
+        skill.setId(10020L);
+        skill.setTenantId(1L);
+        skill.setType("SKILL");
+        when(skillDao.findById(10020L)).thenReturn(skill);
+        BizException explicitType = assertThrows(BizException.class,
+                () -> service.updateFromDirectory(10020L, files, "HOOK", null, null, 1L, 2L));
+        assertEquals("skill.directory_type_unsupported", explicitType.getMessageKey());
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void updateFromDirectoryRejectsNameOwnedByAnotherRecordBeforeUpload() {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("directory-skill", "Skill")));
+        SkillDO existing = new SkillDO();
+        existing.setId(10020L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setVersion(3);
+        existing.setPackageMd5("old-md5");
+        SkillDO other = new SkillDO();
+        other.setId(20000L);
+        when(skillDao.findById(10020L)).thenReturn(existing);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "directory-skill")).thenReturn(other);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.updateFromDirectory(10020L, files, null, null, null, 1L, 2L));
+
+        assertEquals(ErrorCode.SKILL_DUPLICATE_NAME.getCode(), ex.getCode());
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void updateFromDirectoryOssFailureDoesNotTouchExistingRecord() {
+        Map<String, String> files = directoryFiles(Map.of("SKILL.md", skillMd("directory-skill", "Skill")));
+        SkillDO existing = new SkillDO();
+        existing.setId(10020L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setVersion(3);
+        existing.setPackageMd5("old-md5");
+        when(skillDao.findById(10020L)).thenReturn(existing);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "directory-skill")).thenReturn(existing);
+        when(storage.put(anyString(), anyString(), any())).thenThrow(new IllegalStateException("oss down"));
+
+        assertThrows(IllegalStateException.class,
+                () -> service.updateFromDirectory(10020L, files, null, null, null, 1L, 2L));
+
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+        verify(storage, never()).delete(anyString());
     }
 
     @Test
@@ -1482,6 +1826,7 @@ class SkillPackageServiceTest {
     void createUploadedSkillReleasesSoftDeletedNameBeforeInsert() throws Exception {
         MockMultipartFile file = skillZip("revived-skill", "Revived after delete");
         when(skillDao.findByTypeAndName(1L, "SKILL", "revived-skill")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "revived-skill")).thenReturn(1);
         doAnswer(invocation -> { invocation.<SkillDO>getArgument(0).setId(10003L); return null; })
                 .when(skillDao).insert(any(SkillDO.class));
         when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10003/skill.zip"), any()))
@@ -1503,6 +1848,34 @@ class SkillPackageServiceTest {
         InOrder inOrder = inOrder(skillDao);
         inOrder.verify(skillDao).releaseSoftDeletedName(1L, "SKILL", "revived-skill");
         inOrder.verify(skillDao).insert(any(SkillDO.class));
+    }
+
+    @Test
+    void createUploadedSkillSkipsSoftDeletedReleaseWhenNoPlaceholderExists() throws Exception {
+        MockMultipartFile file = skillZip("fresh-skill", "Fresh skill");
+        when(skillDao.findByTypeAndName(1L, "SKILL", "fresh-skill")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "fresh-skill")).thenReturn(0);
+        doAnswer(invocation -> { invocation.<SkillDO>getArgument(0).setId(10004L); return null; })
+                .when(skillDao).insert(any(SkillDO.class));
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10004/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10004/skill.zip", "md5", file.getSize()));
+        when(skillDao.updatePackage(eq(10004L), eq(1L), eq("SKILL"), anyString(), eq("fresh-skill"),
+                eq("Fresh skill"), eq("OSS_ZIP"), anyString(), eq("fresh-skill.zip"),
+                eq(file.getSize()), eq("md5"), eq(0), eq(2L))).thenReturn(1);
+        SkillDO stored = new SkillDO();
+        stored.setId(10004L);
+        stored.setTenantId(1L);
+        stored.setType("SKILL");
+        stored.setName("fresh-skill");
+        stored.setSourceType("OSS_ZIP");
+        when(skillDao.findById(10004L)).thenReturn(stored);
+
+        SkillVO vo = service.createFromPackage(file, 1L, 2L);
+
+        assertEquals("fresh-skill", vo.getName());
+        verify(skillDao).countSoftDeletedName(1L, "SKILL", "fresh-skill");
+        verify(skillDao, never()).releaseSoftDeletedName(anyLong(), anyString(), anyString());
+        verify(skillDao).insert(any(SkillDO.class));
     }
 
     @Test
@@ -1532,6 +1905,7 @@ class SkillPackageServiceTest {
         existing.setVersion(3);
         when(skillDao.findById(10000L)).thenReturn(existing);
         when(skillDao.findByTypeAndName(1L, "SKILL", "revived-skill")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "revived-skill")).thenReturn(1);
         when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
                 .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", "md5", file.getSize()));
         when(skillDao.updatePackage(eq(10000L), eq(1L), eq("SKILL"), anyString(), eq("revived-skill"),
@@ -1543,6 +1917,70 @@ class SkillPackageServiceTest {
         InOrder inOrder = inOrder(skillDao, storage);
         inOrder.verify(skillDao).releaseSoftDeletedName(1L, "SKILL", "revived-skill");
         inOrder.verify(storage).put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any());
+    }
+
+    @Test
+    void managedPreparedSkillPublishReleasesOnlyExistingSoftDeletedPlaceholder() throws Exception {
+        MockMultipartFile file = skillZip("managed-skill", "Managed skill");
+        byte[] bytes = file.getBytes();
+        Object parsed = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "parseByType", "SKILL", "managed-skill.zip", bytes, "managed-skill", "Managed skill");
+
+        when(skillDao.findByTypeAndName(1L, "SKILL", "managed-skill")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "managed-skill")).thenReturn(1);
+        doAnswer(invocation -> { invocation.<SkillDO>getArgument(0).setId(10020L); return null; })
+                .when(skillDao).insert(any(SkillDO.class));
+        when(skillDao.updatePackage(eq(10020L), eq(1L), eq("SKILL"), anyString(), eq("managed-skill"),
+                eq("Managed skill"), eq("OSS_ZIP"), anyString(), eq("managed-skill.zip"),
+                anyLong(), anyString(), eq(0), eq(2L))).thenReturn(1);
+        SkillDO created = new SkillDO();
+        created.setId(10020L);
+        created.setTenantId(1L);
+        created.setType("SKILL");
+        created.setName("managed-skill");
+        created.setSourceType("OSS_ZIP");
+        when(skillDao.findById(10020L)).thenReturn(created);
+
+        SkillVO vo = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "createPrepared",
+                parsed, "SKILL", null, 1L, 2L, null,
+                new StoredObject("artifact-bucket/t/1/skills/packages/x/managed-skill.zip", md5(bytes), bytes.length));
+
+        assertEquals("managed-skill", vo.getName());
+        InOrder createOrder = inOrder(skillDao);
+        createOrder.verify(skillDao).countSoftDeletedName(1L, "SKILL", "managed-skill");
+        createOrder.verify(skillDao).releaseSoftDeletedName(1L, "SKILL", "managed-skill");
+        createOrder.verify(skillDao).insert(any(SkillDO.class));
+
+        MockMultipartFile updatedFile = skillZip("managed-updated", "Managed updated");
+        byte[] updatedBytes = updatedFile.getBytes();
+        Object updatedParsed = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "parseByType", "SKILL", "managed-updated.zip", updatedBytes, "managed-updated", "Managed updated");
+        SkillDO existing = new SkillDO();
+        existing.setId(10021L);
+        existing.setTenantId(1L);
+        existing.setType("SKILL");
+        existing.setName("old-name");
+        existing.setVersion(3);
+        SkillDO updated = new SkillDO();
+        updated.setId(10021L);
+        updated.setTenantId(1L);
+        updated.setType("SKILL");
+        updated.setName("managed-updated");
+        updated.setSourceType("OSS_ZIP");
+        when(skillDao.findById(10021L)).thenReturn(existing, updated);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "managed-updated")).thenReturn(null);
+        when(skillDao.countSoftDeletedName(1L, "SKILL", "managed-updated")).thenReturn(0);
+        when(skillDao.updatePackage(eq(10021L), eq(1L), eq("SKILL"), anyString(), eq("managed-updated"),
+                eq("Managed updated"), eq("OSS_ZIP"), anyString(), eq("managed-updated.zip"),
+                anyLong(), anyString(), eq(3), eq(2L))).thenReturn(1);
+
+        SkillVO updatedVo = org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "updatePrepared",
+                10021L, updatedParsed, "SKILL", null, 1L, 2L,
+                new StoredObject("artifact-bucket/t/1/skills/packages/y/managed-updated.zip", md5(updatedBytes), updatedBytes.length), 3);
+
+        assertEquals("managed-updated", updatedVo.getName());
+        verify(skillDao).countSoftDeletedName(1L, "SKILL", "managed-updated");
+        verify(skillDao, never()).releaseSoftDeletedName(1L, "SKILL", "managed-updated");
     }
 
     private static MockMultipartFile skillZip(String name, String description) throws Exception {
@@ -1708,6 +2146,24 @@ class SkillPackageServiceTest {
         return "---\nname: " + name + "\ndescription: " + description + "\n---\n# " + name + "\n";
     }
 
+    private static Map<String, String> directoryFiles(Map<String, String> textFiles) {
+        Map<String, String> files = new LinkedHashMap<>();
+        textFiles.forEach((path, content) -> files.put(path,
+                java.util.Base64.getEncoder().encodeToString(content.getBytes(StandardCharsets.UTF_8))));
+        return files;
+    }
+
+    private static Map<String, byte[]> unzip(byte[] archive) throws Exception {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(archive))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                entries.put(entry.getName(), zip.readAllBytes());
+            }
+        }
+        return entries;
+    }
+
     /** 合法 ZIP_STORED 构造（正确 CRC），供零 CRC 与损坏对照复用。 */
     private static byte[] storedZip(Map<String, byte[]> entries) throws Exception {
         java.util.zip.CRC32 crc = new java.util.zip.CRC32();
@@ -1822,5 +2278,353 @@ class SkillPackageServiceTest {
 
     private static String sha256(byte[] bytes) throws Exception {
         return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    // ---- 展示信息与包提交边界 ----
+
+    private SkillDO existingPackageSkill(long id, String name, String description, String packageMd5) {
+        SkillDO skill = new SkillDO();
+        skill.setId(id);
+        skill.setTenantId(1L);
+        skill.setType("SKILL");
+        skill.setName(name);
+        skill.setDescription(description);
+        skill.setSourceType("OSS_ZIP");
+        skill.setPackageMd5(packageMd5);
+        skill.setPackageOssRef("artifact-bucket/t/1/skills/" + id + "/skill.zip");
+        skill.setVersion(3);
+        skill.setDisplayVersion(0);
+        return skill;
+    }
+
+    @Test
+    void sameDigestUpdatesDisplayWithoutPutObject() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        String md5 = md5(file.getBytes());
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "Custom skill for AutoWonder", md5);
+        SkillDO updated = existingPackageSkill(10000L, "custom-skill", "Custom skill for AutoWonder", md5);
+        updated.setDisplayName("中文展示名");
+        updated.setDisplayDescription("");
+        updated.setDisplayVersion(1);
+        when(skillDao.findById(10000L)).thenReturn(existing, updated);
+        when(skillDao.updateDisplay(10000L, 1L, "中文展示名", "", 3, 0)).thenReturn(1);
+
+        SkillVO vo = service.updatePackage(10000L, file, null, null, null,
+                "中文展示名", "", 3, 0, 1L, 2L);
+
+        assertEquals("custom-skill", vo.getName());
+        verify(skillDao).updateDisplay(10000L, 1L, "中文展示名", "", 3, 0);
+        verify(storage, never()).put(anyString(), anyString(), any());
+        verify(storage, never()).get(anyString());
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+        verify(skillDao, never()).updatePackageWithDisplay(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                anyInt(), anyInt(), any(), anyLong());
+    }
+
+    @Test
+    void sameDigestDisplayMatchingDefaultsSkipsWrite() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        String md5 = md5(file.getBytes());
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "Custom skill for AutoWonder", md5);
+        when(skillDao.findById(10000L)).thenReturn(existing);
+
+        SkillVO vo = service.updatePackage(10000L, file, null, null, null,
+                " custom-skill ", "Custom skill for AutoWonder", 3, 0, 1L, 2L);
+
+        assertEquals("custom-skill", vo.getName());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+        verify(storage, never()).put(anyString(), anyString(), any());
+    }
+
+    @Test
+    void staleReplacementRejectedBeforeStorage() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "old", "old-md5");
+        existing.setDisplayVersion(1);
+        when(skillDao.findById(10000L)).thenReturn(existing);
+
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "新名称", "", 2, 1, 1L, 2L)).getCode());
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "新名称", "", 3, 0, 1L, 2L)).getCode());
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "新名称", "", 3, null, 1L, 2L)).getMessageKey());
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "新名称", "", null, 1, 1L, 2L)).getMessageKey());
+
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+        verify(skillDao, never()).updatePackageWithDisplay(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                anyInt(), anyInt(), any(), anyLong());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void replaceWithDisplayUpdatesPackageAndDisplayAtomically() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "old", "old-md5");
+        existing.setVersion(4);
+        existing.setDisplayVersion(2);
+        existing.setDisplayName("旧展示");
+        existing.setDisplayDescription("旧描述");
+        SkillDO updated = existingPackageSkill(10000L, "custom-skill-v2", "Updated description", "md5-v2");
+        updated.setVersion(5);
+        updated.setDisplayVersion(3);
+        updated.setDisplayName("v2 展示");
+        updated.setDisplayDescription(null);
+        when(skillDao.findById(10000L)).thenReturn(existing, updated);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill-v2")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", "md5-v2", file.getSize()));
+        when(skillDao.updatePackageWithDisplay(eq(10000L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("v2 展示"), isNull(),
+                eq(1), eq(2), eq(4), eq(2L))).thenReturn(1);
+
+        SkillVO vo = service.updatePackage(10000L, file, null, null, null,
+                " v2 展示 ", "Updated description", 4, 2, 1L, 2L);
+
+        assertEquals("custom-skill-v2", vo.getName());
+        verify(skillDao).updatePackageWithDisplay(eq(10000L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("v2 展示"), isNull(),
+                eq(1), eq(2), eq(4), eq(2L));
+        verify(storage, times(1)).put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+    }
+
+    @Test
+    void replaceWithUnchangedDisplayKeepsDisplayVersion() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "old", "old-md5");
+        existing.setVersion(4);
+        existing.setDisplayVersion(2);
+        existing.setDisplayName("保留展示");
+        existing.setDisplayDescription("保留描述");
+        when(skillDao.findById(10000L)).thenReturn(existing);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill-v2")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", "md5-v2", file.getSize()));
+        when(skillDao.updatePackageWithDisplay(eq(10000L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("保留展示"), eq("保留描述"),
+                eq(0), eq(2), eq(4), eq(2L))).thenReturn(1);
+
+        service.updatePackage(10000L, file, null, null, null,
+                "保留展示", "保留描述", 4, 2, 1L, 2L);
+
+        verify(skillDao).updatePackageWithDisplay(eq(10000L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("保留展示"), eq("保留描述"),
+                eq(0), eq(2), eq(4), eq(2L));
+    }
+
+    @Test
+    void replaceWithLegacyRequestPreservesCustomDisplay() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "old", "old-md5");
+        existing.setDisplayName("自定义旧名");
+        existing.setDisplayDescription("自定义旧描述");
+        SkillDO updated = existingPackageSkill(10000L, "custom-skill-v2", "Updated description", "md5-v2");
+        when(skillDao.findById(10000L)).thenReturn(existing, updated);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill-v2")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", "md5-v2", file.getSize()));
+        when(skillDao.updatePackage(eq(10000L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill-v2"),
+                eq("Updated description"), eq("OSS_ZIP"), anyString(), eq("custom-skill-v2.zip"),
+                eq(file.getSize()), eq("md5-v2"), eq(3), eq(2L))).thenReturn(1);
+
+        service.updatePackage(10000L, file, 1L, 2L);
+
+        verify(skillDao).updatePackage(eq(10000L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill-v2"),
+                eq("Updated description"), eq("OSS_ZIP"), anyString(), eq("custom-skill-v2.zip"),
+                eq(file.getSize()), eq("md5-v2"), eq(3), eq(2L));
+        verify(skillDao, never()).updatePackageWithDisplay(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                anyInt(), anyInt(), any(), anyLong());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void createWithCustomDisplayStoresOverridesAndDefaultsAsNull() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill")).thenReturn(null);
+        doAnswer(invocation -> {
+            invocation.<SkillDO>getArgument(0).setId(10000L);
+            return null;
+        }).when(skillDao).insert(any(SkillDO.class));
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10000/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10000/skill.zip", "md5", file.getSize()));
+        when(skillDao.updatePackage(eq(10000L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill"),
+                eq("Custom skill for AutoWonder"), eq("OSS_ZIP"), anyString(), eq("custom-skill.zip"),
+                eq(file.getSize()), eq("md5"), eq(0), eq(2L))).thenReturn(1);
+        when(skillDao.findById(10000L)).thenReturn(existingPackageSkill(10000L, "custom-skill",
+                "Custom skill for AutoWonder", "md5"));
+
+        service.createFromPackage(file, "SKILL", null, null, null, " 中文展示 ", "", 1L, 2L);
+
+        ArgumentCaptor<SkillDO> captor = ArgumentCaptor.forClass(SkillDO.class);
+        verify(skillDao).insert(captor.capture());
+        assertEquals("custom-skill", captor.getValue().getName());
+        assertEquals("Custom skill for AutoWonder", captor.getValue().getDescription());
+        assertEquals("中文展示", captor.getValue().getDisplayName());
+        assertEquals("", captor.getValue().getDisplayDescription());
+        verify(skillDao).updatePackage(eq(10000L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill"),
+                eq("Custom skill for AutoWonder"), eq("OSS_ZIP"), anyString(), eq("custom-skill.zip"),
+                eq(file.getSize()), eq("md5"), eq(0), eq(2L));
+
+        // 展示值与解析默认值相同则存 NULL（跟随默认）
+        MockMultipartFile second = skillZip("custom-skill", "Custom skill for AutoWonder");
+        reset(skillDao, storage);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill")).thenReturn(null);
+        doAnswer(invocation -> {
+            invocation.<SkillDO>getArgument(0).setId(10001L);
+            return null;
+        }).when(skillDao).insert(any(SkillDO.class));
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10001/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10001/skill.zip", "md5", second.getSize()));
+        when(skillDao.updatePackage(eq(10001L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill"),
+                eq("Custom skill for AutoWonder"), eq("OSS_ZIP"), anyString(), eq("custom-skill.zip"),
+                eq(second.getSize()), eq("md5"), eq(0), eq(2L))).thenReturn(1);
+        when(skillDao.findById(10001L)).thenReturn(existingPackageSkill(10001L, "custom-skill",
+                "Custom skill for AutoWonder", "md5"));
+
+        service.createFromPackage(second, "SKILL", null, null, null,
+                "custom-skill", "Custom skill for AutoWonder", 1L, 2L);
+
+        ArgumentCaptor<SkillDO> defaults = ArgumentCaptor.forClass(SkillDO.class);
+        verify(skillDao).insert(defaults.capture());
+        assertNull(defaults.getValue().getDisplayName());
+        assertNull(defaults.getValue().getDisplayDescription());
+        verify(skillDao).updatePackage(eq(10001L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill"),
+                eq("Custom skill for AutoWonder"), eq("OSS_ZIP"), anyString(), eq("custom-skill.zip"),
+                eq(second.getSize()), eq("md5"), eq(0), eq(2L));
+    }
+
+    @Test
+    void displayParamsWithoutPairedVersionsRejectedBeforeStorage() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10000L, "custom-skill", "old", "old-md5");
+        existing.setDisplayVersion(1);
+        when(skillDao.findById(10000L)).thenReturn(existing);
+
+        // 仅传展示参数而未传双版本：在解析与写 OSS 之前拒绝
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "展示", "描述", null, null, 1L, 2L)).getMessageKey());
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "展示", null, null, null, 1L, 2L)).getMessageKey());
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, null, "描述", null, null, 1L, 2L)).getMessageKey());
+        assertEquals("skill.package_versions_required", assertThrows(BizException.class,
+                () -> service.updatePackage(10000L, file, null, null, null, "展示", "描述", 3, null, 1L, 2L)).getMessageKey());
+
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+        verify(skillDao, never()).updatePackageWithDisplay(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyString(), anyString(),
+                anyInt(), anyInt(), any(), anyLong());
+        verify(skillDao, never()).updateDisplay(anyLong(), anyLong(), any(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void invalidDisplayParamsRejectedBeforeStorage() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        assertEquals("skill.display_name_invalid", assertThrows(BizException.class,
+                () -> service.createFromPackage(file, "SKILL", null, null, null, "   ", "x", 1L, 2L)).getMessageKey());
+        assertEquals("skill.display_name_invalid", assertThrows(BizException.class,
+                () -> service.createFromPackage(file, "SKILL", null, null, null, "名".repeat(129), "x", 1L, 2L)).getMessageKey());
+        assertEquals("skill.display_description_too_long", assertThrows(BizException.class,
+                () -> service.createFromPackage(file, "SKILL", null, null, null, "ok", "字".repeat(2049), 1L, 2L)).getMessageKey());
+        MockMultipartFile plugin = zip("team-tools.zip", "plugin.json", "{\"name\":\"team-tools\"}");
+        assertEquals("skill.display_unsupported", assertThrows(BizException.class,
+                () -> service.createFromPackage(plugin, "PLUGIN", "team-tools", "Team tools", List.of("claude"),
+                        "ok", "x", 1L, 2L)).getMessageKey());
+
+        verifyNoInteractions(storage);
+        verify(skillDao, never()).insert(any(SkillDO.class));
+        verify(skillDao, never()).updatePackage(anyLong(), anyLong(), anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyString(), anyLong(), anyString(), anyInt(), anyLong());
+    }
+
+    @Test
+    void createWithDescriptionOnlyAndNullFileUpdateCoverage() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill")).thenReturn(null);
+        doAnswer(invocation -> {
+            invocation.<SkillDO>getArgument(0).setId(10100L);
+            return null;
+        }).when(skillDao).insert(any(SkillDO.class));
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10100/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10100/skill.zip", "md5", file.getSize()));
+        when(skillDao.updatePackage(eq(10100L), eq(1L), eq("SKILL"), anyString(), eq("custom-skill"),
+                eq("Custom skill for AutoWonder"), eq("OSS_ZIP"), anyString(), eq("custom-skill.zip"),
+                eq(file.getSize()), eq("md5"), eq(0), eq(2L))).thenReturn(1);
+        when(skillDao.findById(10100L)).thenReturn(
+                existingPackageSkill(10100L, "custom-skill", "Custom skill for AutoWonder", "md5"));
+
+        service.createFromPackage(file, "SKILL", null, null, null,
+                null, "仅清空展示描述", 1L, 2L);
+
+        ArgumentCaptor<SkillDO> captor = ArgumentCaptor.forClass(SkillDO.class);
+        verify(skillDao).insert(captor.capture());
+        assertNull(captor.getValue().getDisplayName());
+        assertEquals("仅清空展示描述", captor.getValue().getDisplayDescription());
+
+        MockMultipartFile missing = null;
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.updatePackage(10100L, missing, null, null, null, "名称", "", 3, 0, 1L, 2L)).getCode());
+    }
+
+    @Test
+    void sameDigestDisplayOnlyDescriptionChangeAndZeroRowConflict() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill", "Custom skill for AutoWonder");
+        String md5 = md5(file.getBytes());
+        SkillDO existing = existingPackageSkill(10101L, "custom-skill", "Custom skill for AutoWonder", md5);
+        existing.setDisplayName(null);
+        existing.setDisplayDescription(null);
+        when(skillDao.findById(10101L)).thenReturn(existing);
+        when(skillDao.updateDisplay(10101L, 1L, null, "新描述", 3, 0)).thenReturn(1);
+
+        service.updatePackage(10101L, file, null, null, null, "custom-skill", "新描述", 3, 0, 1L, 2L);
+
+        verify(skillDao).updateDisplay(10101L, 1L, null, "新描述", 3, 0);
+        verify(storage, never()).put(anyString(), anyString(), any());
+
+        when(skillDao.updateDisplay(10101L, 1L, null, "另一描述", 3, 0)).thenReturn(0);
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updatePackage(10101L, file, null, null, null, "custom-skill", "另一描述", 3, 0, 1L, 2L)).getCode());
+    }
+
+    @Test
+    void replaceDisplayUpdateZeroRowConflictAndSecondFieldDelta() throws Exception {
+        MockMultipartFile file = skillZip("custom-skill-v2", "Updated description");
+        SkillDO existing = existingPackageSkill(10102L, "custom-skill", "old", "old-md5");
+        existing.setDisplayName("保留展示");
+        existing.setDisplayDescription("旧描述");
+        existing.setVersion(4);
+        existing.setDisplayVersion(2);
+        when(skillDao.findById(10102L)).thenReturn(existing);
+        when(skillDao.findByTypeAndName(1L, "SKILL", "custom-skill-v2")).thenReturn(null);
+        when(storage.put(eq("artifact-bucket"), eq("t/1/skills/10102/skill.zip"), any()))
+                .thenReturn(new StoredObject("artifact-bucket/t/1/skills/10102/skill.zip", "md5-v2", file.getSize()));
+        when(skillDao.updatePackageWithDisplay(eq(10102L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("保留展示"), eq("新描述"),
+                eq(1), eq(2), eq(4), eq(2L))).thenReturn(0);
+
+        assertEquals(ErrorCode.SKILL_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.updatePackage(10102L, file, null, null, null,
+                        "保留展示", "新描述", 4, 2, 1L, 2L)).getCode());
+        verify(skillDao).updatePackageWithDisplay(eq(10102L), eq(1L), eq("SKILL"), anyString(),
+                eq("custom-skill-v2"), eq("Updated description"), eq("OSS_ZIP"), anyString(),
+                eq("custom-skill-v2.zip"), eq(file.getSize()), eq("md5-v2"), eq("保留展示"), eq("新描述"),
+                eq(1), eq(2), eq(4), eq(2L));
     }
 }

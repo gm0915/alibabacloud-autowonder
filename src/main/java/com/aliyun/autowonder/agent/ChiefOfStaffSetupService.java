@@ -41,8 +41,16 @@ public class ChiefOfStaffSetupService {
         this.chiefConfig=new ChiefEffectiveConfigResolver(catalog); this.seeder=seeder;
         this.executors=executors; this.executorService=executorService; this.presence=presence; this.workspaces=workspaces; this.launchConfigs=launchConfigs; this.launchOptions=launchOptions;
     }
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.aliyun.autowonder.conversation.ConversationExecutorRouter executorRouter;
     public record Status(Long agentId, Long executorId, boolean agentConfigured, boolean skillsConfigured,
-            boolean executorConfigured, boolean launchConfigured, boolean ready, List<String> missingSkills) {}
+            boolean executorConfigured, boolean launchConfigured, boolean ready, List<String> missingSkills,
+            String managementMode,String runtimeInstanceId,String readinessReason) {
+        public Status(Long agentId,Long executorId,boolean agentConfigured,boolean skillsConfigured,
+                boolean executorConfigured,boolean launchConfigured,boolean ready,List<String> missingSkills) {
+            this(agentId,executorId,agentConfigured,skillsConfigured,executorConfigured,launchConfigured,ready,missingSkills,null,null,null);
+        }
+    }
 
     public Status inspect(long workspaceId) {
         var agent = agents.findPlatformAgent(workspaceId);
@@ -58,6 +66,9 @@ public class ChiefOfStaffSetupService {
                 missing.add("skill:" + binding.getSkillId());
             }
         }
+        // Official capabilities are composed from the current catalog by the production resolver.
+        // Authentic installed copies retain their IDs/bindings; optional runtime tools never
+        // become a requirement for legacy Chief readiness or original-session continuation.
         try { chiefConfig.resolve(capabilities); }
         catch (IllegalArgumentException conflict) { missing.add("workspace-capabilities"); }
         var registered = executors.listByAgent(workspaceId, agent.getId());
@@ -69,8 +80,11 @@ public class ChiefOfStaffSetupService {
                     com.aliyun.autowonder.dispatch.ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1))).findFirst();
         Long executorId = online.map(e -> e.getId()).orElse(registered.stream().filter(this::completeLaunch).findFirst().map(e -> e.getId()).orElse(registered.isEmpty() ? null : registered.get(0).getId()));
         boolean launchConfigured=registered.stream().anyMatch(this::completeLaunch);
-        return new Status(agent.getId(), executorId, true, missing.isEmpty(), !registered.isEmpty(), launchConfigured,
-                missing.isEmpty() && online.isPresent(), List.copyOf(missing));
+        boolean ready=missing.isEmpty() && online.isPresent() && (executorRouter==null || executorRouter.canStartPlatform(workspaceId,agent.getId(),agent.getOnlineVersionId()));
+        var selected=registered.stream().filter(e->java.util.Objects.equals(e.getId(),executorId)).findFirst().orElse(null);
+        return new Status(agent.getId(),executorId,true,missing.isEmpty(),!registered.isEmpty(),launchConfigured,ready,List.copyOf(missing),
+                selected==null?null:selected.getManagementMode(),selected==null || selected.getRuntimeInstanceId()==null?null:selected.getRuntimeInstanceId().toString(),
+                ready?null:!missing.isEmpty() || !launchConfigured?"CONFIGURATION_REQUIRED":online.isEmpty()?"EXECUTOR_OFFLINE":"NEW_WORK_UNAVAILABLE");
     }
 
     private boolean completeLaunch(com.aliyun.autowonder.executor.ExecutorDO executor) {

@@ -50,6 +50,17 @@ public class FeishuBindingDao {
                 mapper, platformConfigId, groupId).stream().findFirst().orElse(null);
     }
 
+    /** Number of workspace group bindings that follow this shared platform configuration. */
+    public long countSharedByConfig(Long platformConfigId) {
+        if (platformConfigId == null) {
+            return 0L;
+        }
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM feishu_robot_binding WHERE platform_config_id=? AND binding_mode='SHARED'",
+                Long.class, platformConfigId);
+        return count == null ? 0L : count;
+    }
+
     public void insert(FeishuBinding row) {
         var keys = new GeneratedKeyHolder();
         jdbc.update(connection -> {
@@ -85,9 +96,16 @@ public class FeishuBindingDao {
     }
 
     public int updateShared(FeishuBinding row) {
-        return jdbc.update("UPDATE feishu_robot_binding SET group_id=?,agent_id=?,status=?,route_version=?,modifier_id=?,version=version+1 WHERE tenant_id=? AND id=? AND version=? AND binding_mode='SHARED'",
+        return jdbc.update("UPDATE feishu_robot_binding SET group_id=?,agent_id=?,status=?,needs_rebind=0,route_version=?,modifier_id=?,version=version+1 WHERE tenant_id=? AND id=? AND version=? AND binding_mode='SHARED'",
                 row.getGroupId(), row.getAgentId(), row.getStatus(), row.getRouteVersion(),
                 row.getModifierId(), row.getTenantId(), row.getId(), row.getVersion());
+    }
+
+    /** A changed platform group application invalidates every shared binding until it is re-confirmed. */
+    public int markSharedNeedsRebind(Long platformConfigId, Long modifierId) {
+        return jdbc.update("UPDATE feishu_robot_binding SET needs_rebind=1,modifier_id=? "
+                        + "WHERE platform_config_id=? AND binding_mode='SHARED'",
+                modifierId, platformConfigId);
     }
 
     public void delete(Long tenantId, Long id) {

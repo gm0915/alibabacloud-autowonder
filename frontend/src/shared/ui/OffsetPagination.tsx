@@ -1,4 +1,4 @@
-import { Pagination } from 'antd';
+import { Pagination } from './Pagination';
 import { usePageSizePreference } from '@/shared/lib/usePageSizePreference';
 
 interface OffsetPaginationProps {
@@ -32,6 +32,8 @@ export function OffsetPagination({
       current={Math.floor(offset / pageSize) + 1}
       pageSize={pageSize}
       total={total}
+      unknownTotal
+      pageSizeOptions={[...pageSizeOptions]}
       showSizeChanger
       onChange={(page, nextSize) => {
         if (nextSize !== pageSize) {

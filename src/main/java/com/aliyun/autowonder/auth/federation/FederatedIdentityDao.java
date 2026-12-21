@@ -4,6 +4,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
+import java.util.Collection;
 
 @Mapper
 public interface FederatedIdentityDao {
@@ -17,6 +18,8 @@ public interface FederatedIdentityDao {
 
     List<FederatedIdentityDO> listByUser(@Param("userId") Long userId);
 
+    List<FederatedIdentityDO> listByUsers(@Param("userIds") Collection<Long> userIds);
+
     long countByUser(@Param("userId") Long userId);
 
     /** 加锁读该账号的首条身份绑定：自动绑定前用它确认账号尚未被其它 SSO 身份占用。 */
@@ -26,7 +29,8 @@ public interface FederatedIdentityDao {
 
     int updateLastLogin(@Param("id") Long id,
                         @Param("displayName") String displayName,
-                        @Param("email") String email);
+                        @Param("email") String email,
+                        @Param("externalUsername") String externalUsername);
 
     int deleteById(@Param("id") Long id);
 }

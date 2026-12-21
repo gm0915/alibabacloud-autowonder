@@ -17,6 +17,8 @@ public class WorkitemAssignedEvent {
     private final int assignmentVersion;
     private final long userId;
     private final AssignmentActor actor;
+    /** ASSIGN event of this reassignment, used to record the formal dispatch it creates. */
+    private final Long assignEventId;
 
     public WorkitemAssignedEvent(long tenantId, long workitemId,
                                  Long sdlcStepId, Long agentId, int assignmentVersion, long userId) {
@@ -27,6 +29,12 @@ public class WorkitemAssignedEvent {
     public WorkitemAssignedEvent(long tenantId, long workitemId,
                                  Long sdlcStepId, Long agentId, int assignmentVersion, long userId,
                                  AssignmentActor actor) {
+        this(tenantId, workitemId, sdlcStepId, agentId, assignmentVersion, userId, actor, null);
+    }
+
+    public WorkitemAssignedEvent(long tenantId, long workitemId,
+                                 Long sdlcStepId, Long agentId, int assignmentVersion, long userId,
+                                 AssignmentActor actor, Long assignEventId) {
         this.tenantId = tenantId;
         this.workitemId = workitemId;
         this.sdlcStepId = sdlcStepId;
@@ -34,5 +42,6 @@ public class WorkitemAssignedEvent {
         this.assignmentVersion = assignmentVersion;
         this.userId = userId;
         this.actor = java.util.Objects.requireNonNull(actor, "actor");
+        this.assignEventId = assignEventId;
     }
 }

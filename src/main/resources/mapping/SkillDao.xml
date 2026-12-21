@@ -4,11 +4,11 @@
 <mapper namespace="com.aliyun.autowonder.skill.SkillDao">
     <insert id="insert" parameterType="com.aliyun.autowonder.skill.SkillDO"
             useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO skill (tenant_id, type, name, install_spec, description, source_type,
-                           package_oss_ref, package_file_name, package_size, package_md5,
+        INSERT INTO skill (tenant_id, type, name, install_spec, description, display_name, display_description,
+                           source_type, package_oss_ref, package_file_name, package_size, package_md5,
                            creator_id, is_deleted, version)
-        VALUES (#{tenantId}, #{type}, #{name}, #{installSpec}, #{description}, #{sourceType},
-                #{packageOssRef}, #{packageFileName}, #{packageSize}, #{packageMd5},
+        VALUES (#{tenantId}, #{type}, #{name}, #{installSpec}, #{description}, #{displayName}, #{displayDescription},
+                #{sourceType}, #{packageOssRef}, #{packageFileName}, #{packageSize}, #{packageMd5},
                 #{creatorId}, 0, 0)
     </insert>
     <select id="findById" resultType="com.aliyun.autowonder.skill.SkillDO">
@@ -71,6 +71,25 @@
             version = version + 1, modifier_id = #{modifierId}
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
     </update>
+    <!-- 展示信息写入显式保持 gmt_modified 与 modifier_id，避免仅展示变化影响历史比对；版本与归属在 WHERE 中双重校验 -->
+    <update id="updateDisplay">
+        UPDATE skill SET display_name = #{displayName}, display_description = #{displayDescription},
+            display_version = display_version + 1, gmt_modified = gmt_modified
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND is_deleted = 0
+          AND type = 'SKILL' AND source_type = 'OSS_ZIP'
+          AND version = #{expectedVersion} AND display_version = #{expectedDisplayVersion}
+    </update>
+    <update id="updatePackageWithDisplay">
+        UPDATE skill SET name = #{name}, type = #{type}, description = #{description}, source_type = #{sourceType},
+            package_oss_ref = #{packageOssRef}, package_file_name = #{packageFileName},
+            package_size = #{packageSize}, package_md5 = #{packageMd5},
+            install_spec = #{installSpec},
+            display_name = #{displayName}, display_description = #{displayDescription},
+            display_version = display_version + #{displayVersionDelta},
+            version = version + 1, modifier_id = #{modifierId}
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND is_deleted = 0
+          AND type = 'SKILL' AND version = #{version} AND display_version = #{expectedDisplayVersion}
+    </update>
     <!-- 软删除时把 name 置为墓碑值 '#deleted-<id>'，释放 uk_type_name 占用的名称，避免重新上传/创建同名 skill 唯一键冲突 -->
     <update id="softDelete">
         UPDATE skill SET is_deleted = 1, name = CONCAT('#deleted-', id), version = version + 1, modifier_id = #{modifierId}
@@ -78,6 +97,11 @@
     </update>
     <select id="findByTypeAndName" resultType="com.aliyun.autowonder.skill.SkillDO">
         SELECT * FROM skill WHERE tenant_id = #{tenantId} AND type = #{type} AND name = #{name} AND is_deleted = 0 LIMIT 1
+    </select>
+    <!-- 先确认软删除行存在再执行释放 UPDATE，避免无匹配行时在 RR 下对 uk_type_name 加间隙锁 -->
+    <select id="countSoftDeletedName" resultType="int">
+        SELECT COUNT(*) FROM skill
+        WHERE tenant_id = #{tenantId} AND type = #{type} AND name = #{name} AND is_deleted = 1
     </select>
     <!-- 软删除行可能仍占用 uk_type_name 名称槽位（历史数据未墓碑化、迁移未执行、旧实例写入），
          写入同名前释放该槽位，避免 INSERT 撞唯一键被兜底成 409 数据冲突 -->

@@ -13,8 +13,8 @@ const flowSteps = [
   { get label() { return i18n.t('auth:intro.develop'); } },
   { get label() { return i18n.t('auth:intro.verify'); } },
   { get label() { return i18n.t('auth:intro.review'); } },
-  { get label() { return i18n.t('auth:intro.deploy'); } },
   { get label() { return i18n.t('auth:intro.test'); } },
+  { get label() { return i18n.t('auth:intro.deploy'); } },
   { get label() { return i18n.t('auth:intro.deliver'); } },
 ];
 

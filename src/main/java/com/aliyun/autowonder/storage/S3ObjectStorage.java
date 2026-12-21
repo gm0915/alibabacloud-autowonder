@@ -131,6 +131,28 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
+    public java.io.InputStream openStream(String ossRef) {
+        String[] bk = StorageRefs.split(ossRef);
+        try {
+            return serviceClient.getObject(GetObjectRequest.builder().bucket(bk[0]).key(bk[1]).build());
+        } catch (NoSuchKeyException e) {
+            LOGGER.info("s3 object not found ref={}", ossRef);
+            return null;
+        } catch (S3Exception e) {
+            String code = errorCode(e);
+            if (e.statusCode() == 404) {
+                LOGGER.info("s3 object not found ref={}", ossRef);
+                return null;
+            }
+            LOGGER.error("s3 stream failed ref={} errorCode={}", ossRef, code, e);
+            throw new ObjectStorageException("s3 stream failed", bk[0], bk[1], code, e);
+        } catch (Exception e) {
+            LOGGER.error("s3 stream failed ref={} errorType={}", ossRef, e.getClass().getSimpleName(), e);
+            throw new ObjectStorageException("s3 stream failed", bk[0], bk[1], null, e);
+        }
+    }
+
+    @Override
     public StoredObject putFile(String bucket, String key, java.nio.file.Path file) {
         try {
             serviceClient.putObject(PutObjectRequest.builder().bucket(bucket).key(key).build(), RequestBody.fromFile(file));
@@ -155,10 +177,15 @@ public class S3ObjectStorage implements ObjectStorage {
 
     @Override
     public String presignPut(String bucket, String key, Duration ttl) {
+        return presignPut(bucket, key, ttl, null);
+    }
+
+    @Override
+    public String presignPut(String bucket, String key, Duration ttl, String contentType) {
         PresignedPutObjectRequest presigned = presigner.presignPutObject(
                 PutObjectPresignRequest.builder()
                         .signatureDuration(ttl)
-                        .putObjectRequest(PutObjectRequest.builder().bucket(bucket).key(key).build())
+                        .putObjectRequest(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build())
                         .build());
         return presigned.url().toString();
     }
@@ -191,5 +218,12 @@ public class S3ObjectStorage implements ObjectStorage {
 
     private static String errorCode(S3Exception e) {
         return e.awsErrorDetails() != null ? e.awsErrorDetails().errorCode() : null;
+    }
+    @Override public boolean supportsListing() { return true; }
+    @Override public ObjectPage listPage(String bucket,String prefix,String cursor,int limit) {
+        if(limit<1 || limit>100) throw new IllegalArgumentException("invalid object page bound");
+        var response=serviceClient.listObjectsV2(software.amazon.awssdk.services.s3.model.ListObjectsV2Request.builder()
+                .bucket(bucket).prefix(prefix).continuationToken(cursor).maxKeys(limit).build());
+        return new ObjectPage(response.contents().stream().map(software.amazon.awssdk.services.s3.model.S3Object::key).toList(),Boolean.TRUE.equals(response.isTruncated())?response.nextContinuationToken():null);
     }
 }

@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.im.notification;
 
+import com.aliyun.autowonder.configuration.RedisConfig.PollingRedis;
 import com.aliyun.autowonder.redis.RedisManager;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -13,13 +14,37 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
-import static org.mockito.ArgumentMatchers.eq;
 
 class RedisImNotificationQueueTest {
+
+    @Test
+    void pollsOnDedicatedConnectionsButKeepsWritesOnTheOnlinePool() {
+        RedisManager online = mock(RedisManager.class);
+        RedisManager polling = mock(RedisManager.class);
+        ImNotificationProperties properties = new ImNotificationProperties();
+        var queue = new RedisImNotificationQueue(online, properties, null, new PollingRedis(polling));
+        String stream = properties.getStreamKey();
+        String group = properties.getGroup();
+
+        queue.readNew("worker", 1);
+        queue.claimStale("worker", 1);
+        queue.enqueue(task());
+        queue.ack("1-0");
+
+        verify(polling).ensureConsumerGroup(stream, group);
+        verify(polling).xreadGroup(stream, group, "worker", 1, 0);
+        verify(polling).xautoClaim(stream, group, "worker", properties.getClaimIdleMs(), 1);
+        verify(online).xadd(eq(stream), anyMap(), eq(properties.getMaxLength()));
+        verify(online).xack(stream, group, "1-0");
+        verifyNoMoreInteractions(online, polling);
+    }
 
     @Test
     void enqueueUsesBoundedStreamAndPayloadDoesNotLeakSecretsOrExternalIdentity() {
@@ -164,7 +189,7 @@ class RedisImNotificationQueueTest {
 
         queue.sendToDlq(ImNotificationEnvelope.invalid("1-0", 1L, "r", "len=0", null), "r");
 
-        verify(redis).xadd(eq("custom:dlq"), org.mockito.ArgumentMatchers.anyMap(), eq(500L));
+        verify(redis).xadd(eq("custom:dlq"), anyMap(), eq(500L));
     }
 
     @Test

@@ -33,6 +33,8 @@ import com.aliyun.autowonder.workitem.WorkitemService;
 import com.aliyun.autowonder.workitem.dto.CommentVO;
 import com.aliyun.autowonder.workspace.WorkspaceService;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.http.MediaType;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -69,6 +71,28 @@ class McpCommentDeliveryClosedTransactionTest {
     private static final long WORKITEM_ID = 99L;
     private static final long AGENT_ID = 40013L;
     private static final long DISPATCH_ID = 321L;
+
+    @Test
+    void workitemViewPostsAndCommitsAnOrdinaryComment() throws Exception {
+        Fixture fixture = fixture();
+        var tokens = mock(McpAccessTokenService.class);
+        when(tokens.authenticate("Bearer editor", null)).thenReturn(personal());
+        var mvc = MockMvcBuilders.standaloneSetup(
+                new McpController(tokens, fixture.service, mock(McpSseService.class))).build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/api/mcp/views/workitems")
+                        .header("Authorization", "Bearer editor").contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                             "name":"autowonder.add_workitem_comment",
+                             "arguments":{"workspaceId":100,"id":99,"contentMd":"保留 **Markdown**"}}}
+                            """))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.result.structuredContent.id").value(1));
+        assertEquals(1, fixture.comments());
+        assertEquals("保留 **Markdown**", fixture.jdbc.queryForObject(
+                "SELECT content_md FROM workitem_comment WHERE id=1 AND tenant_id=? AND workitem_id=?",
+                String.class, WORKSPACE_ID, WORKITEM_ID));
+    }
 
     @Test
     void closedDeliveryRollsBackTheCommentOfThePersonalCredential() {

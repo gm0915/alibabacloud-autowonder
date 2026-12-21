@@ -12,6 +12,7 @@ public class AiSessionDO {
     private String scene;
     private String bizRefType;
     private Long bizRefId;
+    private Integer bizRefVersionNo;
     private String status;
     private String cliSessionRef;
     private String nodeId;

@@ -115,21 +115,21 @@ describe('WorkitemCreatePage attachments', () => {
     expect(await screen.findByText(/^粘贴-.*\.png$/)).toBeInTheDocument();
   });
 
-  it('rejects an oversized pasted image without staging it', async () => {
+  it('rejects an oversized pasted file without staging it', async () => {
     const errorSpy = vi.spyOn(message, 'error').mockImplementation(
       () => undefined as unknown as ReturnType<typeof message.error>,
     );
     renderPage();
     await fillForm();
+    const huge = new File(['x'], 'huge.bin', { type: 'application/octet-stream' });
+    Object.defineProperty(huge, 'size', { value: 100 * 1024 * 1024 + 1 });
 
     fireEvent.paste(screen.getByLabelText('描述'), {
-      clipboardData: clipboardWith([
-        new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'huge.png', { type: 'image/png' }),
-      ]),
+      clipboardData: clipboardWith([huge]),
     });
 
-    expect(screen.queryByText(/^粘贴-.*\.png$/)).not.toBeInTheDocument();
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('单个附件大小不能超过 5 MB'));
+    expect(screen.queryByText('huge.bin')).not.toBeInTheDocument();
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('单个附件不能超过平台限制 100 MB'));
   });
 
   it('still opens the created work item when the attachment upload fails', async () => {
@@ -155,7 +155,62 @@ describe('WorkitemCreatePage attachments', () => {
 
     expect(await screen.findByText('工单详情')).toBeInTheDocument();
     expect(uploadCalls).toBe(1);
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('附件上传失败，工单已创建，请在详情页重新上传。'));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith(
+      '已成功上传 0 个，第 1/1 批上传失败：storage down。工单已创建，请在详情页重新上传剩余附件。',
+    ));
+  });
+
+  it('uploads attachments created with more than ten files', async () => {
+    const appendSpy = vi.spyOn(FormData.prototype, 'append');
+    let uploadCalls = 0;
+    server.use(
+      http.post('/api/workitems', () => ok(createdWorkitem(91))),
+      http.post('/api/workitems/91/requirement-documents', () => { uploadCalls += 1; return ok([]); }),
+    );
+    renderPage();
+    await fillForm();
+    const files = Array.from({ length: 12 }, (_, index) => new File([new Uint8Array(4)], `bulk-${index}.md`, { type: 'text/markdown' }));
+    fireEvent.change(screen.getByTestId('workitem-create-file-input'), { target: { files } });
+    expect(await screen.findByText('已选 12 个')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /创\s*建/ }));
+
+    expect(await screen.findByText('工单详情')).toBeInTheDocument();
+    expect(uploadCalls).toBe(1);
+    expect(appendSpy.mock.calls.filter(([field]) => field === 'files')).toHaveLength(12);
+  });
+
+  it('reports the uploaded count and failed batch when a later batch fails, then opens the work item', async () => {
+    const errorSpy = vi.spyOn(message, 'error').mockImplementation(
+      () => undefined as unknown as ReturnType<typeof message.error>,
+    );
+    let uploadCalls = 0;
+    server.use(
+      http.post('/api/workitems', () => ok(createdWorkitem(92))),
+      http.post('/api/workitems/92/requirement-documents', () => {
+        uploadCalls += 1;
+        if (uploadCalls === 1) {
+          return ok([{ id: 1, workitemId: 92, dispatchId: null, name: 'requirements/first.bin', type: 'REQUIREMENT_DOC', size: 100 * 1024 * 1024, gmtCreate: '' }]);
+        }
+        return HttpResponse.json({ success: false, code: '50000', message: 'storage down', traceId: null }, { status: 500 });
+      }),
+    );
+    renderPage();
+    await fillForm();
+    const first = new File(['a'], 'first.bin', { type: 'application/octet-stream' });
+    Object.defineProperty(first, 'size', { value: 100 * 1024 * 1024 });
+    const second = new File(['b'], 'second.bin', { type: 'application/octet-stream' });
+    Object.defineProperty(second, 'size', { value: 100 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId('workitem-create-file-input'), { target: { files: [first, second] } });
+    expect(await screen.findByText('已选 2 个')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /创\s*建/ }));
+
+    expect(await screen.findByText('工单详情')).toBeInTheDocument();
+    expect(uploadCalls).toBe(2);
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith(
+      '已成功上传 1 个，第 2/2 批上传失败：storage down。工单已创建，请在详情页重新上传剩余附件。',
+    ));
   });
 
   it('submits without uploading after the staged file is removed', async () => {

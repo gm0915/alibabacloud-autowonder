@@ -1,7 +1,7 @@
 .aw-requests-hint {
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-request-user {
@@ -14,9 +14,9 @@
 .aw-request-name {
   overflow: hidden;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -24,24 +24,24 @@
 .aw-request-uid {
   color: var(--aw-text-2);
   font-family: var(--aw-mono);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-request-time {
   display: flex;
   flex-direction: column;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
 }
 
 .aw-request-date {
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .aw-request-clock {
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 15px;
+  font-size: var(--aw-fs-micro);
+  line-height: calc(15px + var(--aw-line-boost));
 }
 
 .aw-request-reason {
@@ -49,7 +49,7 @@
   max-width: 360px;
   overflow: hidden;
   color: var(--aw-text-2);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -99,15 +99,15 @@
 
 .aw-requests-empty-title {
   color: var(--aw-text-2);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-requests-empty-sub {
   margin-top: 4px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-requests-empty .ant-btn {
@@ -121,15 +121,15 @@
   gap: 8px;
   margin-top: 10px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-request-reject-desc {
   margin: 0 0 12px;
   color: var(--aw-text-2);
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-request-reject-field {
@@ -141,11 +141,11 @@
 }
 
 .aw-request-reject-field .ant-input-data-count {
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
 }
 
 .aw-request-reject-label {
   color: var(--aw-text);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }

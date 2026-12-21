@@ -46,7 +46,7 @@ import static org.mockito.Mockito.when;
 class DispatchAdmissionMySqlTest {
 
     @Container
-    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4.4")
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>(org.testcontainers.utility.DockerImageName.parse(System.getProperty("managed.mysql.image","mysql:8.4.4")).asCompatibleSubstituteFor("mysql"))
             .withDatabaseName("dispatch_admission").withUsername("test").withPassword("test");
 
     private static final long TENANT = 1L;

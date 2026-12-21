@@ -219,4 +219,202 @@ class AgentRollbackTest {
         verify(versionDao, never()).findById(99L);
     }
 
+    @Test
+    void listVersionsPage_returns_summaries_with_page_metadata() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        AgentVersionDO v25 = new AgentVersionDO();
+        v25.setId(20L);
+        v25.setVersionNo(25);
+        v25.setStatus("ONLINE");
+        v25.setRoleName("coder");
+        v25.setRoleCode("BACKEND_DEV");
+        v25.setSubmitNote("note");
+        v25.setGmtCreate(new java.util.Date(0L));
+        AgentVersionDO v24 = new AgentVersionDO();
+        v24.setId(21L);
+        v24.setVersionNo(24);
+        v24.setStatus("APPROVED");
+        when(versionDao.listPage(10L, 0L, 10)).thenReturn(List.of(v25, v24));
+        when(versionDao.countByAgent(10L)).thenReturn(25L);
+
+        var page = service.listVersionsPage(10L, 100L, 1, 10);
+
+        assertEquals(2, page.getList().size());
+        assertEquals(25L, page.getTotal());
+        assertEquals(1, page.getPageNum());
+        assertEquals(10, page.getPageSize());
+        AgentVersionSummaryVO first = page.getList().get(0);
+        assertEquals(Long.valueOf(20L), first.getId());
+        assertEquals(Integer.valueOf(25), first.getVersionNo());
+        assertEquals("ONLINE", first.getStatus());
+        assertEquals("coder", first.getRoleName());
+        assertEquals("BACKEND_DEV", first.getRoleCode());
+        assertEquals("note", first.getSubmitNote());
+        assertEquals(new java.util.Date(0L), first.getGmtCreate());
+    }
+
+    @Test
+    void listVersionsPage_normalizes_page_and_size() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        when(versionDao.listPage(eq(10L), anyLong(), anyInt())).thenReturn(List.of());
+        when(versionDao.countByAgent(10L)).thenReturn(0L);
+
+        var defaults = service.listVersionsPage(10L, 100L, 0, 0);
+        assertEquals(1, defaults.getPageNum());
+        assertEquals(10, defaults.getPageSize());
+        assertEquals(0, defaults.getTotal());
+        verify(versionDao).listPage(10L, 0L, 10);
+
+        var capped = service.listVersionsPage(10L, 100L, -3, 100);
+        assertEquals(1, capped.getPageNum());
+        assertEquals(50, capped.getPageSize());
+        verify(versionDao).listPage(10L, 0L, 50);
+
+        var offset = service.listVersionsPage(10L, 100L, 3, 20);
+        assertEquals(3, offset.getPageNum());
+        assertEquals(20, offset.getPageSize());
+        verify(versionDao).listPage(10L, 40L, 20);
+    }
+
+    @Test
+    void listVersionsPage_out_of_range_page_returns_empty_list_with_total() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        when(versionDao.listPage(10L, 30L, 10)).thenReturn(List.of());
+        when(versionDao.countByAgent(10L)).thenReturn(25L);
+
+        var page = service.listVersionsPage(10L, 100L, 4, 10);
+
+        assertTrue(page.getList().isEmpty());
+        assertEquals(25L, page.getTotal());
+        assertEquals(4, page.getPageNum());
+        assertEquals(10, page.getPageSize());
+    }
+
+    @Test
+    void listVersionsPage_rejects_agent_from_another_tenant() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(200L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.listVersionsPage(10L, 100L, 1, 10));
+
+        assertEquals("14001", error.getCode());
+        verify(versionDao, never()).listPage(anyLong(), anyLong(), anyInt());
+        verify(versionDao, never()).countByAgent(anyLong());
+    }
+
+    @Test
+    void get_populates_online_version_no_from_resolved_online_version() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        agent.setOnlineVersionId(30L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        AgentVersionDO online = new AgentVersionDO();
+        online.setId(30L);
+        online.setVersionNo(5);
+        online.setStatus("ONLINE");
+        online.setRoleName("coder");
+        online.setRoleCode("BACKEND_DEV");
+        when(versionDao.findById(30L)).thenReturn(online);
+
+        com.aliyun.autowonder.agent.dto.AgentVO vo = service.get(10L, 100L);
+
+        assertEquals(Long.valueOf(30L), vo.getOnlineVersionId());
+        assertEquals(Integer.valueOf(5), vo.getOnlineVersionNo());
+        verify(versionDao, times(1)).findById(30L);
+        verify(versionDao, never()).listApprovedByAgent(anyLong());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(vo);
+        assertEquals(5, json.path("onlineVersionNo").asInt());
+        assertTrue(json.has("onlineVersionNo"));
+    }
+
+    @Test
+    void list_populates_online_version_no_without_per_row_version_queries() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        agent.setOnlineVersionId(30L);
+        AgentVersionDO online = new AgentVersionDO();
+        online.setId(30L);
+        online.setVersionNo(5);
+        online.setStatus("ONLINE");
+        online.setRoleName("coder");
+        online.setRoleCode("BACKEND_DEV");
+        when(agentDao.list(100L, null, null, null, 0, 20)).thenReturn(List.of(agent));
+        when(versionDao.findById(30L)).thenReturn(online);
+
+        List<AgentVO> rows = service.list(100L, null, null, null, 1, 20);
+
+        assertEquals(1, rows.size());
+        assertEquals(Integer.valueOf(5), rows.get(0).getOnlineVersionNo());
+        verify(versionDao, times(1)).findById(30L);
+        verify(versionDao, never()).listByAgent(anyLong());
+        verify(versionDao, never()).listApprovedByAgent(anyLong());
+    }
+
+    @Test
+    void get_leaves_online_version_no_null_when_offline() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        agent.setOnlineVersionId(null);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        when(versionDao.listApprovedByAgent(10L)).thenReturn(List.of());
+
+        com.aliyun.autowonder.agent.dto.AgentVO vo = service.get(10L, 100L);
+
+        assertNull(vo.getOnlineVersionNo());
+        verify(versionDao, never()).findById(anyLong());
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(vo);
+        assertTrue(json.has("onlineVersionNo"));
+        assertTrue(json.get("onlineVersionNo").isNull());
+    }
+
+    @Test
+    void get_leaves_online_version_no_null_for_stale_pointer_with_fallback_version() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        agent.setOnlineVersionId(99L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        when(versionDao.findById(99L)).thenReturn(null);
+        AgentVersionDO approved = new AgentVersionDO();
+        approved.setId(30L);
+        approved.setVersionNo(5);
+        approved.setStatus("APPROVED");
+        when(versionDao.listApprovedByAgent(10L)).thenReturn(List.of(approved));
+
+        com.aliyun.autowonder.agent.dto.AgentVO vo = service.get(10L, 100L);
+
+        assertNull(vo.getOnlineVersionNo());
+        assertEquals("APPROVED", approved.getStatus());
+    }
+
+    @Test
+    void get_leaves_online_version_no_null_for_stale_pointer_without_display_version() {
+        AgentDO agent = new AgentDO();
+        agent.setId(10L);
+        agent.setTenantId(100L);
+        agent.setOnlineVersionId(99L);
+        when(agentDao.findById(10L)).thenReturn(agent);
+        when(versionDao.findById(99L)).thenReturn(null);
+        when(versionDao.listApprovedByAgent(10L)).thenReturn(List.of());
+
+        com.aliyun.autowonder.agent.dto.AgentVO vo = service.get(10L, 100L);
+
+        assertNull(vo.getOnlineVersionNo());
+    }
+
 }

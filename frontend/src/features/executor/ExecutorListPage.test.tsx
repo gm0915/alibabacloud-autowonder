@@ -13,8 +13,9 @@ import {
 } from '@/test/mocks/handlers';
 import type { SeededLaunchConfig } from '@/test/mocks/handlers';
 import {
-  ExecutorListPage, isQoderClientKind, isClientKindMissing, CREATABLE_CLIENT_KINDS, isLaunchConfigured, launchErrorMessage,
+  ExecutorListPage, ExecutorNameLink, isQoderClientKind, isClientKindMissing, CREATABLE_CLIENT_KINDS, isLaunchConfigured, launchErrorMessage,
   isUpdateInProgress, updateStatusLabel, updateStatusColor, upgradeBlockReason, describeUpdateAllResult,
+  isManagedWaitingForRuntime, managedUnavailableReasonKey,
 } from './ExecutorListPage';
 import type { ExecutorUpdateAllResultVO, ExecutorUpdateVO, ExecutorVO } from './api';
 import { resolveQoderModelOptions, qoderOptionsForModel, resolveQoderLaunchOptions } from './qoderOptions';
@@ -124,6 +125,210 @@ describe('ExecutorListPage', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    { providerRegion: 'china', providerEndpointHost: null, label: 'Qoder Cloud Agent（国内版）' },
+    { providerRegion: 'custom', providerEndpointHost: 'qca.example.com', label: 'Qoder Cloud Agent（自定义：qca.example.com）' },
+  ])('displays the reported QCA region in the executor overview (%j)', async ({ label, ...provider }) => {
+    const user = userEvent.setup();
+    serveExecutor({ managementMode: 'managed', runtimeInstanceId: '9', providerId: 'qca', clientKind: 'QODER_CLOUD_AGENT', ...provider });
+    renderPage(); await expandAgentGroup(user, 'A（未编队）');
+    expect(screen.getByText(label)).toBeInTheDocument();
+  });
+  it.each([
+    { clientKind: 'QODER_CLOUD_AGENT', providerId: 'qca' },
+    { clientKind: null, providerId: 'qca' },
+  ])('labels managed QCA in the overview without adding a standalone creatable option (%j)', async (provider) => {
+    const user = userEvent.setup();
+    serveExecutor({ managementMode: 'managed', runtimeInstanceId: '9', ...provider });
+    renderPage(); await expandAgentGroup(user, 'A（未编队）');
+    expect(screen.getByText('Qoder Cloud Agent（国际版）')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '启动命令' })).not.toBeInTheDocument();
+    expect(CREATABLE_CLIENT_KINDS.map(k => k.value)).toEqual(['QODER_CN_CLI', 'QODER_CLI']);
+  });
+  it('shows the localized cloud-auto model label for QCA instead of the raw auto id', async () => {
+    const user = userEvent.setup();
+    serveExecutor({ managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLOUD_AGENT', providerId: 'qca', model: 'auto' });
+    renderPage(); await expandAgentGroup(user, 'A（未编队）');
+    expect(screen.getByText('自动（由云服务选择）')).toBeInTheDocument();
+    expect(screen.queryByText('auto')).not.toBeInTheDocument();
+  });
+  it('keeps an explicit QCA model id verbatim', async () => {
+    const user = userEvent.setup();
+    serveExecutor({ managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLOUD_AGENT', providerId: 'qca', model: 'a-model' });
+    renderPage(); await expandAgentGroup(user, 'A（未编队）');
+    expect(screen.getByText('a-model')).toBeInTheDocument();
+    expect(screen.queryByText('自动（由云服务选择）')).not.toBeInTheDocument();
+  });
+  it.each(['name', 'maintenance'])('routes managed %s to its instance without a standalone launch command', async (target) => {
+    const user = userEvent.setup();
+    serveExecutor({ managementMode: 'managed', runtimeInstanceId: '9', providerId: 'qoder', desiredState: 'NO_NEW_ASSIGNMENTS' });
+    function Location() { return <output data-testid="managed-location">{useLocation().pathname}</output>; }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    ownedQueryClients.add(client);
+    render(<QueryClientProvider client={client}><MemoryRouter><ExecutorListPage /><Location /></MemoryRouter></QueryClientProvider>);
+    await expandAgentGroup(user, 'A（未编队）');
+    expect(screen.getByRole('button', { name: '实例维护' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '启动命令' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: target === 'name' ? 'dev-machine-01' : '实例维护' }));
+    expect(screen.getByTestId('managed-location')).toHaveTextContent('/runtimes/9');
+  });
+
+  it('classifies managed waiting state only for online managed rows explicitly marked non-dispatchable', () => {
+    expect(isManagedWaitingForRuntime({ managementMode: 'managed', status: 'ONLINE', dispatchable: false })).toBe(true);
+    expect(isManagedWaitingForRuntime({ managementMode: 'managed', status: 'ONLINE', dispatchable: true })).toBe(false);
+    expect(isManagedWaitingForRuntime({ managementMode: 'managed', status: 'ONLINE', dispatchable: undefined })).toBe(false);
+    expect(isManagedWaitingForRuntime({ managementMode: 'managed', status: 'OFFLINE', dispatchable: false })).toBe(false);
+    expect(isManagedWaitingForRuntime({ managementMode: 'legacy', status: 'ONLINE', dispatchable: false })).toBe(false);
+    expect(managedUnavailableReasonKey('RUNTIME_MANAGER_OFFLINE')).toBe('managedRuntimeManagerOffline');
+    expect(managedUnavailableReasonKey('RUNTIME_ADMISSION_CLOSED')).toBe('managedRuntimeAdmissionClosed');
+    expect(managedUnavailableReasonKey('RUNTIME_NOT_READY')).toBe('managedRuntimeNotReady');
+    expect(managedUnavailableReasonKey(null)).toBe('managedRuntimeUnavailable');
+    expect(managedUnavailableReasonKey('OTHER')).toBe('managedRuntimeUnavailable');
+  });
+
+  it.each([
+    ['RUNTIME_MANAGER_OFFLINE', '所属运行时管理连接已断开，Worker 进程仍在运行但暂不接收新任务'],
+    ['RUNTIME_ADMISSION_CLOSED', '所属运行时已关闭新任务准入，Worker 进程仍在运行但暂不接收新任务'],
+    ['RUNTIME_NOT_READY', '所属运行时状态未就绪，Worker 进程仍在运行但暂不接收新任务'],
+    ['UNKNOWN_REASON', '所属运行时暂不可派单，Worker 进程仍在运行但暂不接收新任务'],
+  ])('shows the managed waiting state with reason hint for %s', async (reason, hint) => {
+    const user = userEvent.setup();
+    serveExecutor({
+      managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLI', status: 'ONLINE',
+      dispatchable: false, unavailableReason: reason,
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+
+    const groupHeader = collapseItemOf('A（未编队）').querySelector('.aw-executor-group-head') as HTMLElement;
+    expect(groupHeader.querySelector('.executor-status-badge--green')).toBeNull();
+    expect(within(groupHeader).getByText('等待恢复 1')).toHaveClass('executor-status-badge--amber');
+    expect(within(groupHeader).queryByText('在线 1')).not.toBeInTheDocument();
+    expect(screen.queryByText('在线')).not.toBeInTheDocument();
+    const link = screen.getByRole('link', { name: '等待运行状态恢复' });
+    expect(link).toHaveAttribute('href', '/runtimes/9');
+    expect(link.closest('.executor-state-line')?.querySelector('.executor-state-dot--processing')).not.toBeNull();
+    await user.hover(link);
+    expect(await screen.findByText(hint)).toBeInTheDocument();
+  });
+
+  it('localizes the managed waiting label and reason hint in English', async () => {
+    const user = userEvent.setup();
+    serveExecutor({
+      managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLI', status: 'ONLINE',
+      dispatchable: false, unavailableReason: 'RUNTIME_MANAGER_OFFLINE',
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+
+    const link = await screen.findByRole('link', { name: 'Waiting for runtime recovery' });
+    await waitFor(() => {
+      const header = collapseItemOf('(Unassigned)').querySelector('.aw-executor-group-head') as HTMLElement;
+      expect(within(header).getByText('Waiting 1')).toBeInTheDocument();
+      expect(within(header).queryByText('Online 1')).not.toBeInTheDocument();
+      expect(header.querySelector('.executor-status-badge--green')).toBeNull();
+    });
+    await user.hover(link);
+    expect(await screen.findByText(
+      "The owning runtime's management connection is disconnected. The worker is still running but will not accept new tasks.",
+    )).toBeInTheDocument();
+  });
+
+  it('renders the managed waiting state without a link when runtimeInstanceId is absent', async () => {
+    const user = userEvent.setup();
+    serveExecutor({
+      managementMode: 'managed', clientKind: 'QODER_CLI', status: 'ONLINE',
+      dispatchable: false, unavailableReason: 'RUNTIME_NOT_READY',
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+
+    expect(screen.getByText('等待运行状态恢复')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '等待运行状态恢复' })).not.toBeInTheDocument();
+  });
+
+  it('keeps managed executors green online when the runtime admits dispatch', async () => {
+    const user = userEvent.setup();
+    serveExecutor({
+      managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLI', status: 'ONLINE', dispatchable: true,
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+
+    const groupHeader = collapseItemOf('A（未编队）').querySelector('.aw-executor-group-head') as HTMLElement;
+    expect(within(groupHeader).getByText('在线 1')).toBeInTheDocument();
+    expect(within(groupHeader).queryByText('等待恢复 1')).not.toBeInTheDocument();
+    expect(screen.getByText('在线')).toBeInTheDocument();
+    expect(screen.queryByText('等待运行状态恢复')).not.toBeInTheDocument();
+  });
+
+  it('keeps a managed offline worker as gray offline instead of the waiting state', async () => {
+    const user = userEvent.setup();
+    serveExecutor({
+      managementMode: 'managed', runtimeInstanceId: '9', clientKind: 'QODER_CLI', status: 'OFFLINE',
+      dispatchable: false, unavailableReason: 'RUNTIME_MANAGER_OFFLINE',
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+
+    expect(screen.getByText('离线')).toBeInTheDocument();
+    expect(screen.queryByText('等待运行状态恢复')).not.toBeInTheDocument();
+  });
+
+  it('keeps legacy executor heartbeat status regardless of dispatchable field', async () => {
+    const user = userEvent.setup();
+    serveExecutor({
+      clientKind: 'QODER_CLI', status: 'ONLINE', dispatchable: false, unavailableReason: 'RUNTIME_MANAGER_OFFLINE',
+    });
+    renderPage();
+    await expandAgentGroup(user, 'A（未编队）');
+
+    expect(screen.getByText('在线')).toBeInTheDocument();
+    expect(screen.queryByText('等待运行状态恢复')).not.toBeInTheDocument();
+  });
+
+  it('excludes waiting managed executors from the agent group green online count', async () => {
+    const user = userEvent.setup();
+    mockGroupedExecutorApis([
+      mockGroupedExecutor({
+        id: 10, agentId: 1, agentName: 'Alpha', name: 'managed-waiting', status: 'ONLINE',
+        managementMode: 'managed', runtimeInstanceId: '9', dispatchable: false, unavailableReason: 'RUNTIME_MANAGER_OFFLINE',
+      }),
+      mockGroupedExecutor({ id: 11, agentId: 1, agentName: 'Alpha', name: 'legacy-online', status: 'ONLINE' }),
+    ]);
+    renderPage();
+    await expandAgentGroup(user, 'Alpha（未编队）');
+
+    const header = collapseItemOf('Alpha（未编队）').querySelector('.aw-executor-group-head') as HTMLElement;
+    expect(within(header).getByText('在线 1')).toBeInTheDocument();
+    expect(within(header).getByText('等待恢复 1')).toHaveClass('executor-status-badge--amber');
+    expect(within(header).queryByText('在线 2')).not.toBeInTheDocument();
+    expect(header.querySelectorAll('.executor-status-badge--green')).toHaveLength(1);
+  });
+
+  it('excludes waiting managed executors from the squad group green online count', async () => {
+    const user = userEvent.setup();
+    mockSquadFilterApis([
+      mockGroupedExecutor({
+        id: 10, agentId: 1, agentName: 'Alpha', name: 'managed-waiting', status: 'ONLINE',
+        managementMode: 'managed', runtimeInstanceId: '9', dispatchable: false, unavailableReason: 'RUNTIME_MANAGER_OFFLINE',
+        squadIds: [7], squadNames: ['Squad A'],
+      }),
+      mockGroupedExecutor({ id: 11, agentId: 1, agentName: 'Alpha', name: 'legacy-online', status: 'ONLINE', squadIds: [7], squadNames: ['Squad A'] }),
+    ], [mockAgent(1, 'Alpha', ['Squad A'])]);
+    renderPage();
+    await screen.findByText('Alpha（Squad A）');
+    await user.click(screen.getByText('按小队分组'));
+
+    await waitFor(() => expect(collapseItemOf('Squad A').querySelector('.aw-executor-group-name')?.textContent).toBe('Squad A'));
+    const header = collapseItemOf('Squad A').querySelector('.aw-executor-group-head') as HTMLElement;
+    expect(within(header).getByText('在线 1')).toBeInTheDocument();
+    expect(within(header).getByText('等待恢复 1')).toHaveClass('executor-status-badge--amber');
+    expect(within(header).queryByText('在线 2')).not.toBeInTheDocument();
+    expect(header.querySelectorAll('.executor-status-badge--green')).toHaveLength(1);
+  });
+
   it('switches a routed create draft and its visible validation without changing values', async () => {
     await i18n.changeLanguage('zh-CN');
     const user = userEvent.setup();
@@ -186,15 +391,84 @@ describe('ExecutorListPage', () => {
     expect(within(dialog).queryByRole('button', { name: 'Increase Value' })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'Decrease Value' })).not.toBeInTheDocument();
     await act(async () => { await user.clear(concurrent); });
-    await act(async () => { await user.type(concurrent, '9'); });
+    await act(async () => { await user.type(concurrent, '9998'); });
     await act(async () => { await user.keyboard('{ArrowUp}'); });
     await act(async () => { await user.keyboard('{ArrowUp}'); });
-    expect(concurrent).toHaveValue('10');
+    expect(concurrent).toHaveValue('9999');
     await act(async () => { await user.clear(concurrent); });
     await act(async () => { await user.type(concurrent, '2'); });
     await act(async () => { await user.keyboard('{ArrowDown}'); });
     await act(async () => { await user.keyboard('{ArrowDown}'); });
     expect(concurrent).toHaveValue('1');
+  });
+
+  it('rejects out-of-range create concurrency and localizes validation and help', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    server.use(mockSameNameAgents(), ...mockSquadApis(), mockEmptyExecutors());
+    renderPage();
+    const create = await screen.findByRole('button', { name: '新建执行器' });
+    await act(async () => { await user.click(create); });
+    const dialog = await findModalByTitle('新建执行器');
+    const concurrent = within(dialog).getByLabelText('最大并发任务数');
+    expect(within(dialog).getByText('默认 10，范围 1–9999，重启生效。')).toBeInTheDocument();
+    fireEvent.change(concurrent, { target: { value: '10000' } });
+    fireEvent.blur(concurrent);
+    await waitFor(() => expect(concurrent).toHaveValue('9999'));
+    await act(async () => { await user.clear(concurrent); });
+    await act(async () => { await user.click(within(dialog).getByRole('button', { name: 'OK' })); });
+    expect(await within(dialog).findByText('请输入 1 到 9999 的整数')).toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(await within(dialog).findByText('Enter an integer from 1 to 9999')).toBeInTheDocument();
+    expect(within(dialog).getByText('Default: 10. Range: 1–9999. Takes effect after restart.')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Maximum concurrent tasks')).toBe(concurrent);
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+  });
+
+  it('rejects out-of-range startup concurrency and localizes validation and help', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const user = userEvent.setup();
+    serveExecutor({ clientKind: 'QODER_CLI' });
+    const { container } = renderPage();
+    await expandAgentGroup(user, 'A（未编队）', container);
+    await user.click(within(container).getByRole('button', { name: '启动命令' }));
+    const dialog = await findModalByTitle('启动命令 · dev-machine-01');
+    const concurrent = within(dialog).getByLabelText('最大并发任务数');
+    expect(within(dialog).getByText('默认 10，范围 1–9999，重启生效。')).toBeInTheDocument();
+    fireEvent.change(concurrent, { target: { value: '10000' } });
+    fireEvent.blur(concurrent);
+    await waitFor(() => expect(concurrent).toHaveValue('9999'));
+    await act(async () => { await user.clear(concurrent); });
+    await act(async () => { await user.click(within(dialog).getByRole('button', { name: '保存配置' })); });
+    expect(await within(dialog).findByText('请输入 1 到 9999 的整数')).toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(await within(dialog).findByText('Enter an integer from 1 to 9999')).toBeInTheDocument();
+    expect(within(dialog).getByText('Default: 10. Range: 1–9999. Takes effect after restart.')).toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+  });
+
+  it('defaults startup concurrency to 10 when a non-Qoder config has no saved value', async () => {
+    const user = userEvent.setup();
+    serveExecutor({ clientKind: 'CLAUDE_CODE' });
+    const { container } = renderPage();
+    await expandAgentGroup(user, 'A（未编队）', container);
+    await user.click(within(container).getByRole('button', { name: '启动命令' }));
+    const dialog = await findModalByTitle('启动命令 · dev-machine-01');
+    const concurrent = within(dialog).getByLabelText('最大并发任务数');
+    await waitFor(() => expect(concurrent).toHaveValue('10'));
+    expect(within(dialog).getByText('默认 10，范围 1–9999，重启生效。')).toBeInTheDocument();
+  });
+
+  it('warns when the saved concurrency exceeds the executor ceiling', async () => {
+    const user = userEvent.setup();
+    serveExecutor({ clientKind: 'QODER_CLI' }, { maxConcurrentDispatches: 9999, maxConcurrentDispatchesCeiling: 10 });
+    const { container } = renderPage();
+    await expandAgentGroup(user, 'A（未编队）', container);
+    await user.click(within(container).getByRole('button', { name: '启动命令' }));
+    const dialog = await findModalByTitle('启动命令 · dev-machine-01');
+    expect(await within(dialog).findByText(/当前执行器版本最多支持 10/)).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: /最大并发任务数/ }), { target: { value: '10' } });
+    await waitFor(() => expect(within(dialog).queryByText(/当前执行器版本最多支持/)).not.toBeInTheDocument());
   });
 
   it('keeps an issued token unchanged when toggling visibility by keyboard and switching locale', async () => {
@@ -316,9 +590,9 @@ describe('ExecutorListPage', () => {
       const input = within(dialog).getByLabelText('最大并发任务数');
       await user.clear(input);
       await user.click(within(dialog).getByRole('button', { name: '保存配置' }));
-      expect(await within(dialog).findByText('请输入 1 到 10 的整数')).toBeInTheDocument();
+      expect(await within(dialog).findByText('请输入 1 到 9999 的整数')).toBeInTheDocument();
       await act(async () => { await i18n.changeLanguage('en-US'); });
-      expect(await within(dialog).findByText('Enter an integer from 1 to 10')).toBeInTheDocument();
+      expect(await within(dialog).findByText('Enter an integer from 1 to 9999')).toBeInTheDocument();
       expect(input).toHaveValue('');
       await user.clear(input);
       await user.type(input, '6');
@@ -1263,7 +1537,7 @@ describe('ExecutorListPage', () => {
       const preview = previewedCommand(dialog);
       // 数据库里固定的 0.3.9 不进入命令：包版本恒为平台推荐版本
       for (const arg of ['--model ultimate', '--reasoning-effort low', '--context-window 1000000',
-        '--memory-mode provider-local', '--max-tasks 7', '@alicloud/autowonder@0.3.48', "--workspace-root '/data/saved tasks'"]) {
+        '--memory-mode provider-local', '--max-tasks 7', '@alicloud/autowonder@0.3.63', "--workspace-root '/data/saved tasks'"]) {
         expect(preview).toContain(arg);
       }
       expect(preview).not.toContain('autowonder@0.3.9');
@@ -1418,8 +1692,9 @@ describe('ExecutorListPage', () => {
     await waitFor(() => expect(appliedVersion).toBe(3));
     expect(appliedMode).toBe('WHEN_IDLE');
     expect(launchConfigUpdatesFor(10000)).toEqual([expect.objectContaining({ version: 2, model: 'ultimate', maxConcurrentDispatches: 7 })]);
-    expect(preview).toHaveTextContent('npx -y autowonder@0.3.9 connect');
-    expect(preview).not.toHaveTextContent('@alicloud/autowonder@0.3.48');
+    // 应用请求到达时，保存后重新拉取的命令预览可能尚未渲染。
+    await waitFor(() => expect(preview).toHaveTextContent('npx -y autowonder@0.3.9 connect'));
+    expect(preview).not.toHaveTextContent('@alicloud/autowonder@0.3.63');
     expect(preview).toHaveTextContent("--workspace-root '/data/new tasks'");
     expect(await within(dialog).findByText('等待响应')).toBeInTheDocument();
     expect(within(dialog).queryByText('重启成功')).not.toBeInTheDocument();
@@ -1778,7 +2053,7 @@ describe('ExecutorListPage', () => {
     const bodies = launchConfigUpdatesFor(10000);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
-      clientKind: 'QODER_CN_CLI', memoryMode: 'platform', maxConcurrentDispatches: 5,
+      clientKind: 'QODER_CN_CLI', memoryMode: 'platform', maxConcurrentDispatches: 10,
       model: 'auto', reasoningEffort: 'medium', contextWindow: '260000', version: 1,
     });
     expect(writeText).toHaveBeenCalledTimes(1);
@@ -1845,7 +2120,7 @@ describe('ExecutorListPage', () => {
     const bodies = launchConfigUpdatesFor(10000);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]).toMatchObject({
-      clientKind: 'QODER_CN_CLI', memoryMode: 'platform', maxConcurrentDispatches: 5,
+      clientKind: 'QODER_CN_CLI', memoryMode: 'platform', maxConcurrentDispatches: 10,
       model: 'auto', reasoningEffort: 'medium', contextWindow: '260000', version: 1,
     });
     // 类型与参数补齐后，同一弹窗内即可预览并复制正确命令
@@ -2257,7 +2532,7 @@ describe('ExecutorListPage', () => {
     await user.click(formItemSelect(dialog, '上下文窗口'));
     await user.click(await screen.findByText('1M', { selector: '.ant-select-item-option-content' }));
     const concurrency = within(dialog).getByRole('spinbutton', { name: '最大并发任务数' });
-    expect(concurrency).toHaveValue('5');
+    expect(concurrency).toHaveValue('10');
     await user.clear(concurrency);
     await user.type(concurrency, '5');
     await user.click(within(dialog).getByRole('button', { name: '保存配置' }));
@@ -2957,12 +3232,15 @@ describe('ExecutorListPage', () => {
     root: HTMLElement = document.body,
   ): Promise<HTMLElement> {
     await within(root).findByText(label);
+    // 标题出现时，首屏默认展开的 effect 可能还未提交。先刷出它，
+    // 否则判断为收起后再点击，反而会把刚自动展开的分组关闭。
+    await act(async () => {});
     const item = collapseItemOf(label, root);
     if (!item.classList.contains('ant-collapse-item-active')) {
       await toggleGroup(user, label, root);
     }
-    expectExpanded(item, true);
-    return item;
+    await waitFor(() => expectExpanded(collapseItemOf(label, root), true));
+    return collapseItemOf(label, root);
   }
 
   it('renders one panel per owning agent expanded by default with count and status summary', async () => {
@@ -3225,6 +3503,15 @@ describe('ExecutorListPage', () => {
     expect(within(opened).getByText('a-runner')).toBeInTheDocument();
     await user.click(within(opened).getByRole('link', { name: '查看小队：Squad A' }));
     expectExpanded(opened, true);
+  });
+
+  it('gives the squad filter a wider box so long squad names are not clipped', async () => {
+    mockSquadFilterApis([]);
+    renderPage();
+
+    await screen.findByRole('combobox', { name: '按小队筛选' });
+    expect(screen.getByRole('combobox', { name: '按小队筛选' }).closest('.ant-select'))
+      .toHaveStyle({ width: '220px' });
   });
 
   it('re-requests the executors with the selected squad ids comma joined', async () => {
@@ -4199,5 +4486,49 @@ describe('executor agent direct link', () => {
     renderAt('/executors?agentId=888&view=agent');
 
     expect(await screen.findByText('目标数字员工不存在或无权访问，未显示其他数字员工的执行器。')).toBeInTheDocument();
+  });
+});
+
+describe('ExecutorNameLink', () => {
+  const LONG_NAME = 'fsdev-runner-mac-超长名称测试-数字化交付与效能平台专用执行器节点';
+
+  function mockMeasurements(overflowing: boolean) {
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => (overflowing ? 600 : 100) });
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 100 });
+  }
+
+  afterEach(() => {
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+  });
+
+  it('opens the detail and shows the full name on hover when truncated', async () => {
+    mockMeasurements(true);
+    const onOpen = vi.fn();
+    render(<ExecutorNameLink name={LONG_NAME} onOpen={onOpen} />);
+    const name = screen.getByText(LONG_NAME);
+    expect(name).toHaveClass('executor-name-text');
+
+    fireEvent.mouseEnter(name);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(LONG_NAME);
+
+    fireEvent.click(screen.getByRole('button', { name: LONG_NAME }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the full name tooltip when the truncated name link receives keyboard focus', async () => {
+    mockMeasurements(true);
+    render(<ExecutorNameLink name={LONG_NAME} onOpen={vi.fn()} />);
+    const button = screen.getByRole('button', { name: LONG_NAME });
+    button.focus();
+    expect(button).toHaveFocus();
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(LONG_NAME);
+  });
+
+  it('renders no tooltip when the name fits the column', () => {
+    mockMeasurements(false);
+    render(<ExecutorNameLink name="runner-100" onOpen={vi.fn()} />);
+    fireEvent.mouseEnter(screen.getByText('runner-100'));
+    expect(screen.queryByRole('tooltip')).toBeNull();
   });
 });

@@ -25,7 +25,8 @@ import java.util.List;
 @Service
 public class ExecutorLaunchConfigService {
 
-    public static final int DEFAULT_MAX_CONCURRENT_DISPATCHES = 5;
+    public static final int DEFAULT_MAX_CONCURRENT_DISPATCHES = 10;
+    public static final int MAX_CONCURRENT_DISPATCHES = ExecutorConcurrencyPolicy.MAX_CONCURRENT_DISPATCHES;
 
     private static final Logger log = LoggerFactory.getLogger(ExecutorLaunchConfigService.class);
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper()
@@ -34,6 +35,96 @@ public class ExecutorLaunchConfigService {
 
     private final ExecutorDao executorDao;
     private final ExecutorLaunchOptionsService options;
+    private ExecutorConcurrencyPolicy concurrencyPolicy;
+    private com.aliyun.autowonder.runtimeinstance.QcaBindingService qcaBindings;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setConcurrencyPolicy(ExecutorConcurrencyPolicy concurrencyPolicy) {
+        this.concurrencyPolicy = concurrencyPolicy;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setQcaBindings(com.aliyun.autowonder.runtimeinstance.QcaBindingService service) { qcaBindings = service; }
+
+    /** Credentials stay in the server; the browser receives only enabled model identifiers and names. */
+    public List<com.aliyun.autowonder.runtimeinstance.QcaBindingService.ModelChoice> availableQcaModels(long id, long tenantId) {
+        ExecutorDO executor = requireExecutor(id, tenantId);
+        requireManagedQca(executor);
+        return qcaBindings.availableModelsForBinding(executor);
+    }
+
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService managedControl;
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDao managedOperations;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configureManagedControl(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceService control,
+            com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDao operations) {managedControl=control;managedOperations=operations;}
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao managedInstances;
+    private org.springframework.jdbc.core.JdbcTemplate managedJdbc;
+    private com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate managedGate;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    public void configureManagedUpdates(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao instances,
+            org.springframework.jdbc.core.JdbcTemplate jdbc,
+            com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate gate) {
+        managedInstances=instances;managedJdbc=jdbc;managedGate=gate;
+    }
+
+    /** Preserve the instance snapshot revision contract for the existing managed-only writer. */
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO beginManagedUpdate(ExecutorDO executor) {
+        return beginManagedUpdate(executor,null,false);
+    }
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO beginManagedUpdate(ExecutorDO executor,String proposedRoot,boolean checkRoot) {
+        if(!"managed".equals(executor.getManagementMode())) return null;
+        if(managedInstances==null || managedJdbc==null || managedGate==null
+                || executor.getRuntimeInstanceId()==null
+                || !org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("managed configuration transaction unavailable");
+        managedGate.requireMode("managed");
+        var instance=managedInstances.lockById(executor.getTenantId(),executor.getRuntimeInstanceId());
+        if(instance==null) throw new IllegalStateException("managed configuration instance unavailable");
+        var current=managedJdbc.queryForList("SELECT id FROM executor WHERE tenant_id=? AND runtime_instance_id=? AND id=? AND management_mode='managed' AND config_version=? AND worker_generation=? AND is_deleted=0 FOR UPDATE",executor.getTenantId(),executor.getRuntimeInstanceId(),executor.getId(),executor.getConfigVersion(),executor.getWorkerGeneration());
+        if(current.size()!=1) throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_VERSION_CONFLICT);
+        com.aliyun.autowonder.runtimeinstance.QcaBindingService.requireActiveForUpdate(managedJdbc,executor);
+        if(instance.getActiveOperationId()!=null) {
+            if(managedOperations==null)throw new IllegalStateException("managed operation scope unavailable");
+            var active=managedOperations.findById(executor.getTenantId(),instance.getId(),instance.getActiveOperationId());
+            if(active==null)throw new IllegalStateException("managed operation scope unavailable");
+            if(com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.isWorkerOperation(active.getOperationType())) {
+                try {
+                    var scope=JSON_MAPPER.readTree(active.getFrozenInventory()).path("workerTransition");
+                    if(Long.toString(executor.getId()).equals(scope.path("targetExecutorId").asText()))throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_VERSION_CONFLICT);
+                } catch(JsonProcessingException invalid) {throw new IllegalStateException("managed operation scope unavailable");}
+            }
+        }
+        if(checkRoot && proposedRoot!=null && !proposedRoot.isBlank()) {
+            if(managedControl==null)throw BizException.keyed(ErrorCode.PARAM_INVALID,"runtime.control.workspace_static_incompatible",null,"managed root observation unavailable");
+            managedControl.requireCanonicalWorkspaceRoot(instance,executor,proposedRoot);
+        }
+        return instance;
+    }
+    private void finishManagedUpdate(com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO instance) {
+        if(instance==null) return;
+        long previous=instance.getDesiredRevision();
+        instance.setDesiredRevision(Math.addExact(previous,1));instance.setAdmissionState("CLOSED");
+        if(managedInstances.updateState(instance,instance.getManagerEpoch(),previous)!=1)
+            throw new IllegalStateException("managed configuration revision changed");
+    }
+
+    /**
+     * A managed binding's protected configuration must stay byte-identical for one config version, so the
+     * capability ceiling is frozen here and refreshed only when a new version is saved.
+     */
+    void freezeManagedCeiling(ExecutorDO executor,
+            com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO instance, LaunchConfig stored) {
+        if (!"managed".equals(executor.getManagementMode())) return;
+        if (ExecutorConcurrencyPolicy.isQca(executor)) {
+            stored.managedConcurrencyCeiling = ExecutorConcurrencyPolicy.MAX_CONCURRENT_DISPATCHES;
+            return;
+        }
+        if (concurrencyPolicy == null) return;
+        String release = instance == null ? null
+                : instance.getObservedRelease() == null ? instance.getDesiredRelease() : instance.getObservedRelease();
+        stored.managedConcurrencyCeiling = concurrencyPolicy.managedCeiling(executor, release);
+    }
 
     public ExecutorLaunchConfigService(ExecutorDao executorDao, ExecutorLaunchOptionsService options) {
         this.executorDao = executorDao;
@@ -56,7 +147,9 @@ public class ExecutorLaunchConfigService {
         LaunchConfig stored = parse(executor.getLaunchConfig());
         int version = versionOf(executor);
         String provider = ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind());
-        return toVo(stored, version, ExecutorLaunchOptionsService.isQoderFamily(provider));
+        ExecutorLaunchConfigVO vo = toVo(stored, version, "qca".equals(provider) || ExecutorLaunchOptionsService.isQoderFamily(provider));
+        vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor));
+        return vo;
     }
 
     /**
@@ -68,6 +161,7 @@ public class ExecutorLaunchConfigService {
      * pick QODER_CLI/QODER_CN_CLI once and the kind is persisted with the config in the same guarded write, so the
      * row is command-ready afterwards. An executor that already has a kind never has it changed.
      */
+    @org.springframework.transaction.annotation.Transactional
     public ExecutorLaunchConfigVO updateConfig(long id, long tenantId, UpdateExecutorLaunchConfigRequest req,
             long userId) {
         ExecutorDO executor = requireExecutor(id, tenantId);
@@ -78,6 +172,8 @@ public class ExecutorLaunchConfigService {
         String kindToPersist = resolveRecoveryClientKind(executor.getClientKind(), req.getClientKind());
         LaunchConfig stored = resolveUpdatedConfig(tenantId, executor, req,
                 kindToPersist != null ? kindToPersist : executor.getClientKind());
+        var managedUpdate=beginManagedUpdate(executor,stored.workspaceRoot,true);
+        freezeManagedCeiling(executor, managedUpdate, stored);
         int rows = kindToPersist != null
                 ? executorDao.updateLaunchConfigWithClientKind(id, tenantId, toJson(stored), kindToPersist,
                         expectedVersion, userId)
@@ -85,8 +181,11 @@ public class ExecutorLaunchConfigService {
         if (rows == 0) {
             throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_VERSION_CONFLICT);
         }
-        return toVo(stored, expectedVersion + 1, ExecutorLaunchOptionsService.isQoderFamily(
-                ExecutorLaunchOptionsService.resolveProvider(kindToPersist != null ? kindToPersist : executor.getClientKind())));
+        finishManagedUpdate(managedUpdate);
+        String provider = ExecutorLaunchOptionsService.resolveProvider(kindToPersist != null ? kindToPersist : executor.getClientKind());
+        ExecutorLaunchConfigVO vo = toVo(stored, expectedVersion + 1, "qca".equals(provider) || ExecutorLaunchOptionsService.isQoderFamily(provider));
+        vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor, stored));
+        return vo;
     }
 
     public LaunchConfig previewConfig(long id, long tenantId, UpdateExecutorLaunchConfigRequest request) {
@@ -105,9 +204,28 @@ public class ExecutorLaunchConfigService {
     private LaunchConfig resolveUpdatedConfig(long tenantId, ExecutorDO executor,
             UpdateExecutorLaunchConfigRequest req, String clientKind) {
         LaunchConfig previous = parse(executor.getLaunchConfig());
+        if ("QODER_CLOUD_AGENT".equals(clientKind)) {
+            requireManagedQca(executor);
+            // An existing binding's authority/environment is immutable here. No provisioning or credential rewrite.
+            if (req.getReasoningEffort() != null || req.getContextWindow() != null || req.getRuntimeVersion() != null
+                    || req.getWorkspaceRoot() != null || req.getDaemonName() != null || req.getDebug() != null
+                    || req.getModelUpgradePolicy() != null
+                    || req.getMemoryMode() != null && !java.util.Objects.equals(req.getMemoryMode(), previous.memoryMode))
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "runtime.qca.config_invalid", null, "Only model and concurrency may change on an existing QCA binding");
+            var draft = new CreateExecutorRequest();
+            draft.setClientKind(clientKind); draft.setName(executor.getName()); draft.setMemoryMode(previous.memoryMode);
+            draft.setModel(req.getModel() == null ? previous.model : req.getModel());
+            draft.setMaxConcurrentDispatches(req.getMaxConcurrentDispatches() == null ? previous.maxConcurrentDispatches : req.getMaxConcurrentDispatches());
+            LaunchConfig validated = resolveManagedQca(draft);
+            previous.model = validated.model;
+            previous.maxConcurrentDispatches = validated.maxConcurrentDispatches;
+            return previous;
+        }
         LaunchConfig stored = resolve(tenantId, clientKind,
                 req.getMemoryMode(), req.getModel(),
                 req.getReasoningEffort(), req.getContextWindow(), true);
+        stored.runtimeStorageHandoff = previous.runtimeStorageHandoff;
+        stored.managedConcurrencyCeiling = previous.managedConcurrencyCeiling;
         stored.maxConcurrentDispatches = resolveMaxConcurrentDispatches(req.getMaxConcurrentDispatches() != null
                 ? req.getMaxConcurrentDispatches() : previous.maxConcurrentDispatches);
         stored.modelUpgradePolicy = req.getModelUpgradePolicy() == null
@@ -122,7 +240,14 @@ public class ExecutorLaunchConfigService {
         return stored;
     }
 
+    private static void requireManagedQca(ExecutorDO executor) {
+        if (!"managed".equals(executor.getManagementMode()) || !"qca".equals(executor.getProviderId())
+                || !"QODER_CLOUD_AGENT".equals(executor.getClientKind()) || executor.getRuntimeInstanceId() == null)
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "runtime.qca.config_invalid", null, "Managed QCA binding required");
+    }
+
     /** Policy-only write: preserve every launch field, including legacy and retired model values. */
+    @org.springframework.transaction.annotation.Transactional
     public ExecutorLaunchConfigVO updateModelUpgradePolicy(long id, long tenantId,
             UpdateExecutorLaunchConfigRequest request, long userId) {
         ExecutorDO executor = requireExecutor(id, tenantId);
@@ -133,10 +258,27 @@ public class ExecutorLaunchConfigService {
         LaunchConfig stored = parse(executor.getLaunchConfig());
         stored.modelUpgradePolicy = validatePolicy(tenantId, request.getModelUpgradePolicy(),
                 executor.getClientKind());
+        var managedUpdate=beginManagedUpdate(executor);
         if (executorDao.updateLaunchConfig(id, tenantId, mergePolicy(executor.getLaunchConfig(), stored.modelUpgradePolicy), request.getVersion(), userId) == 0)
             throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_VERSION_CONFLICT);
-        return toVo(stored, request.getVersion() + 1, ExecutorLaunchOptionsService.isQoderFamily(
+        finishManagedUpdate(managedUpdate);
+        ExecutorLaunchConfigVO vo = toVo(stored, request.getVersion() + 1, ExecutorLaunchOptionsService.isQoderFamily(
                 ExecutorLaunchOptionsService.resolveProvider(executor.getClientKind())));
+        vo.setMaxConcurrentDispatchesCeiling(ceilingOf(executor));
+        return vo;
+    }
+
+    private Integer ceilingOf(ExecutorDO executor) {
+        return ceilingOf(executor, parse(executor.getLaunchConfig()));
+    }
+
+    private Integer ceilingOf(ExecutorDO executor, LaunchConfig stored) {
+        if (concurrencyPolicy == null) return null;
+        if ("managed".equals(executor.getManagementMode())) {
+            // Frozen when the saved config version was created: this is exactly what the worker applies.
+            return concurrencyPolicy.frozenManagedCeiling(executor, stored.managedConcurrencyCeiling);
+        }
+        return concurrencyPolicy.ceiling(executor);
     }
 
     private String mergePolicy(String json, ModelUpgradePolicy policy) {
@@ -182,6 +324,24 @@ public class ExecutorLaunchConfigService {
      * is command-ready the moment it exists. An omitted value takes the same default the create dialog pre-fills; an
      * explicitly passed model the catalog no longer offers is rejected rather than silently replaced.
      */
+    public static LaunchConfig resolveManagedQca(CreateExecutorRequest req) {
+        if (req == null || !"QODER_CLOUD_AGENT".equals(req.getClientKind()) || req.getName() == null
+                || req.getName().isBlank() || req.getName().trim().length() > 128
+                || req.getReasoningEffort() != null || req.getContextWindow() != null)
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "runtime.qca.config_invalid", null, "Invalid managed QCA configuration");
+        String memory = req.getMemoryMode() == null ? "platform" : req.getMemoryMode();
+        if (!java.util.Set.of("platform", "none").contains(memory))
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "runtime.qca.config_invalid", null, "Invalid managed QCA configuration");
+        String model = req.getModel() == null ? "auto" : req.getModel();
+        if (!model.matches("[A-Za-z0-9_.:/+-]{1,200}"))
+            throw new BizException(ErrorCode.EXECUTOR_LAUNCH_CONFIG_MODEL_INVALID);
+        LaunchConfig config = new LaunchConfig();
+        config.memoryMode = memory;
+        config.model = model;
+        config.maxConcurrentDispatches = resolveMaxConcurrentDispatches(req.getMaxConcurrentDispatches());
+        return config;
+    }
+
     public LaunchConfig resolveForCreate(long tenantId, CreateExecutorRequest req) {
         boolean explicitModel = req != null && isNotBlank(req.getModel());
         // An omitted model takes the same catalog-derived default the create dialog pre-fills; an explicitly passed
@@ -341,8 +501,8 @@ public class ExecutorLaunchConfigService {
 
     public static int resolveMaxConcurrentDispatches(Integer value) {
         if (value == null) return DEFAULT_MAX_CONCURRENT_DISPATCHES;
-        if (value < 1 || value > 10) {
-            throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.config.concurrency_invalid", null, "最大并发任务数必须为 1 到 10 的整数");
+        if (value < 1 || value > MAX_CONCURRENT_DISPATCHES) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.config.concurrency_invalid", null, "最大并发任务数必须为 1 到 9999 的整数");
         }
         return value;
     }
@@ -379,6 +539,7 @@ public class ExecutorLaunchConfigService {
     /** Persisted shape of executor.launch_config; public fields mirror the repo's JSON-column POJO style. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static final class LaunchConfig {
+        public com.fasterxml.jackson.databind.JsonNode runtimeStorageHandoff;
         public ModelUpgradePolicy modelUpgradePolicy;
         public String model;
         public String reasoningEffort;
@@ -390,5 +551,12 @@ public class ExecutorLaunchConfigService {
         public String workspaceRoot;
         public String daemonName;
         public Boolean debug;
+        /** Managed QCA display only (non-secret): international|china|custom, and the custom host[:port].
+         * Never part of the runtime config bytes; the SDK base URL lives in the encrypted credential. */
+        public String qcaRegion;
+        public String qcaEndpointHost;
+        /** Server-managed ceiling frozen when this config version was created; never part of the protected
+         * config bytes, so an instance release upgrade cannot change a version's protected configuration. */
+        public Integer managedConcurrencyCeiling;
     }
 }

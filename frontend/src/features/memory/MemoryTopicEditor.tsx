@@ -1,7 +1,8 @@
 import { i18n } from '@/shared/i18n';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
-import { Alert, Form, Input, Modal, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Form, Input, Modal } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useEffect, useRef } from 'react';
 import type { MemoryDocument, MemoryOwner, MemoryScope, MemoryTopicInput, MemoryType } from './api';

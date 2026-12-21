@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { WorkitemDetailPage } from './WorkitemDetailPage';
 import { useAuthStore } from '@/shared/auth/store';
 import { BRANDING_QUERY_KEY } from '@/features/platform/brandingApi';
@@ -68,13 +70,13 @@ function privateDeploymentBrandingHandler() {
   }));
 }
 
-function renderPage() {
+function renderPage(mobile = false) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={['/workitems/1']}>
         <Routes>
-          <Route path="/workitems/:id" element={<WorkitemDetailPage />} />
+          <Route path="/workitems/:id" element={mobile ? <DisplayModeProvider><WorkitemDetailPage /></DisplayModeProvider> : <WorkitemDetailPage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -87,6 +89,118 @@ describe('WorkitemDetailPage right panel surface', () => {
     copyMock.mockClear();
     useAuthStore.getState().clear();
     useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+  });
+
+  it('switches mobile sections and saves in the full-page editor without losing the current section', async () => {
+    const request = vi.fn();
+    server.use(http.put('/api/workitems/1/content', async ({ request: req }) => {
+      const values = await req.json() as { title: string; contentMd: string };
+      request(values);
+      return ok({ ...mockWorkitem, ...values });
+    }), ...surfaceHandlers());
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
+    const layout = document.documentElement.dataset.uiLayout;
+    try {
+      renderPage(true);
+      await screen.findByRole('heading', { name: mockWorkitem.title });
+      expect(screen.getByRole('button', { name: '概览' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: '关联' }));
+      expect(screen.getByTestId('workitem-right-panel')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: '动态' }));
+      expect(screen.getByTestId('workitem-sticky-comment')).toBeVisible();
+      await userEvent.click(screen.getByRole('button', { name: '更多工单操作' }));
+      await userEvent.click(await screen.findByRole('button', { name: '编辑工单' }));
+      const title = await screen.findByRole('textbox', { name: '工单标题' });
+      expect(title).toHaveValue(mockWorkitem.title);
+      fireEvent.change(title, { target: { value: '  ' } });
+      expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+      fireEvent.change(title, { target: { value: mockWorkitem.title } });
+      fireEvent.change(screen.getByRole('textbox', { name: '工单正文' }), { target: { value: '修订后的正文' } });
+      fireEvent.click(screen.getByRole('button', { name: '保存' }));
+      expect(await screen.findByRole('button', { name: '动态' })).toHaveAttribute('aria-pressed', 'true');
+      expect(request).toHaveBeenCalledWith({ title: mockWorkitem.title, contentMd: '修订后的正文' });
+      fireEvent.click(screen.getByRole('button', { name: '概览' }));
+      expect(screen.getByText('修订后的正文')).toBeVisible();
+    } finally {
+      agent.mockRestore();
+      if (layout) document.documentElement.dataset.uiLayout = layout;
+      else delete document.documentElement.dataset.uiLayout;
+    }
+  });
+
+  it('keeps the discussion card between the human intervention alert and dispatch requests', async () => {
+    server.use(
+      http.get('/api/workitems/1', () => ok({
+        ...mockWorkitem, statusCategory: 'PENDING_DECISION', statusName: '待决策',
+        assigneeType: 'HUMAN', assigneeRef: '9', assigneeName: 'Alice',
+      })),
+      http.get('/api/workitems/1/dispatch-requests', () => ok([{
+        id: '1', dispatchId: '2', kind: 'APPROVAL', status: 'RESOLVED', canReply: false,
+        body: { message: '请确认', stepId: 's1', stepName: '评审', stepAttempt: 1 },
+      }])),
+      ...surfaceHandlers(),
+    );
+    const { container } = renderPage();
+
+    await waitFor(() => expect(container.querySelector('.aw-workitem-intervention')).not.toBeNull());
+    await waitFor(() => expect(container.querySelector('[data-testid="dispatch-request-1"]')).not.toBeNull());
+    const flow = container.querySelector('.aw-wi-flow');
+    expect(flow).not.toBeNull();
+    const alert = flow!.querySelector('.aw-workitem-intervention')!;
+    const discussion = flow!.querySelector('.workitem-discussion-card')!;
+    const request = flow!.querySelector('[data-testid="dispatch-request-1"]')!;
+    expect(alert).not.toBeNull();
+    expect(discussion).not.toBeNull();
+    expect(request).not.toBeNull();
+    expect(alert.compareDocumentPosition(discussion) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(discussion.compareDocumentPosition(request) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the configured SDLC label separate from whether delivery has started on mobile', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
+    const layout = document.documentElement.dataset.uiLayout;
+    try {
+      server.use(...surfaceHandlers());
+      const first = renderPage(true);
+      await screen.findByRole('heading', { name: mockWorkitem.title });
+      // sdlcId 已配置：绑定信息按实际配置展示；尚未启动交付时主操作仍是启动交付。
+      expect(first.container.querySelector('.aw-wi-facts')).toHaveTextContent('已启动');
+      expect(screen.getByRole('button', { name: '启动交付' })).toBeInTheDocument();
+      first.unmount();
+
+      server.use(
+        http.get('/api/workitems/1', () => ok({ ...mockWorkitem, currentStepId: '5' })),
+        ...surfaceHandlers(),
+      );
+      const second = renderPage(true);
+      await screen.findByRole('heading', { name: mockWorkitem.title });
+      expect(second.container.querySelector('.aw-wi-facts')).toHaveTextContent('已启动');
+      expect(screen.queryByRole('button', { name: '启动交付' })).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: '更多工单操作' }));
+      expect(await screen.findByRole('button', { name: '重新指派' })).toBeInTheDocument();
+    } finally {
+      agent.mockRestore();
+      if (layout) document.documentElement.dataset.uiLayout = layout;
+      else delete document.documentElement.dataset.uiLayout;
+    }
+  });
+
+  it('labels a scheduled configured mobile delivery as deferred', async () => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPhone');
+    const layout = document.documentElement.dataset.uiLayout;
+    try {
+      server.use(
+        http.get('/api/workitems/1', () => ok({ ...mockWorkitem, scheduledStartAt: '2026-12-20T10:00:00Z' })),
+        ...surfaceHandlers(),
+      );
+      const { container } = renderPage(true);
+      await screen.findByRole('heading', { name: mockWorkitem.title });
+      expect(container.querySelector('.aw-wi-facts')).toHaveTextContent('待执行');
+    } finally {
+      agent.mockRestore();
+      if (layout) document.documentElement.dataset.uiLayout = layout;
+      else delete document.documentElement.dataset.uiLayout;
+    }
   });
 
   it('keeps the themed right panel independently scrollable', async () => {
@@ -112,7 +226,7 @@ describe('WorkitemDetailPage right panel surface', () => {
 
     fireEvent.click(screen.getByTestId('workitem-share-button'));
 
-    expect(copyMock).toHaveBeenCalledWith('https://wonder.example.com/workitems/1 《跨境支付重构》');
+    expect(copyMock).toHaveBeenCalledWith('https://wonder.example.com/workitems/1?workspaceId=1 《跨境支付重构》');
     // 把 ✓ 反馈的状态更新冲掉，免得 act 警告漏到下一个用例
     await act(async () => {});
     expect(screen.getByTestId('workitem-share-button')).toHaveTextContent('已复制');
@@ -130,7 +244,7 @@ it('projects the backend external assignee marker from the held detail response 
     assigneeNameFallback: { provider: 'JIRA', subjectId: null, displayName: null } };
   server.use(http.get('/api/workitems/1', () => { calls++; return ok(fixture); }), ...surfaceHandlers());
   renderPage();
-  expect(await screen.findByText(raw)).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByText(raw)).toBeInTheDocument());
   await act(async () => { await i18n.changeLanguage('en-US'); });
   expect(screen.getByText('JIRA user (ID: null)')).toBeInTheDocument();
   await act(async () => { await i18n.changeLanguage('zh-CN'); });

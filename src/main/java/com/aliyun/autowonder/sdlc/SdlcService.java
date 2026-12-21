@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -28,6 +29,9 @@ import java.util.Set;
 
 @Service
 public class SdlcService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
@@ -37,6 +41,7 @@ public class SdlcService {
     private final WorkitemDao workitemDao;
     private final AgentVersionDao agentVersionDao;
     private final AgentDao agentDao;
+    private final SdlcVersionService versionService;
     private SquadAttributionService squadAttributionService;
 
     @Autowired(required = false)
@@ -46,17 +51,20 @@ public class SdlcService {
 
     public SdlcService(SdlcDao sdlcDao, SdlcStepDao stepDao,
                        StatusNodeDao statusNodeDao, WorkitemDao workitemDao,
-                       AgentVersionDao agentVersionDao, AgentDao agentDao) {
+                       AgentVersionDao agentVersionDao, AgentDao agentDao,
+                       SdlcVersionService versionService) {
         this.sdlcDao = sdlcDao;
         this.stepDao = stepDao;
         this.statusNodeDao = statusNodeDao;
         this.workitemDao = workitemDao;
         this.agentVersionDao = agentVersionDao;
         this.agentDao = agentDao;
+        this.versionService = versionService;
     }
 
     @Transactional
     public SdlcVO create(CreateSdlcRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getName() == null || req.getName().isBlank()) {
             throw new BizException(ErrorCode.SDLC_NAME_REQUIRED);
         }
@@ -71,6 +79,7 @@ public class SdlcService {
         s.setCreatorId(userId);
         s.setVersion(0);
         sdlcDao.insert(s);
+        versionService.record(s, List.of(), "CREATE", "创建流程", tenantId, userId);
         return toVO(s, List.of());
     }
 
@@ -80,7 +89,11 @@ public class SdlcService {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
         }
         List<SdlcStepDO> steps = stepDao.listBySdlc(id);
-        return toVO(s, steps);
+        SdlcVO vo = toVO(s, steps);
+        if (s.getTenantId() != null) {
+            vo.setContentVersionNo(versionService.latestVersionNo(id, s.getTenantId()));
+        }
+        return vo;
     }
 
     public List<SdlcVO> list(Long tenantId, String workType, String status, List<Long> squadIds, int page, int size) {
@@ -92,6 +105,7 @@ public class SdlcService {
             result.add(toVO(s, null));
         }
         fillStepCounts(result);
+        versionService.fillContentVersionNos(result, tenantId);
         if (squadAttributionService != null) {
             squadAttributionService.fillSdlcSquads(tenantId, result);
         }
@@ -104,6 +118,35 @@ public class SdlcService {
         int sz = Math.min(size < 1 ? 20 : size, 100);
         List<SdlcVO> items = list(tenantId, workType, status, squadIds, p, sz);
         return new PageResult<>(items, sdlcDao.count(workType, status, tenantId, squadIds), p, sz);
+    }
+
+    /**
+     * includeDetails 列表：先用一次批量查询取回本页全部流程的步骤再逐条挂载，
+     * 避免调用方对每条流程再调 get_sdlc；默认 list 的轻量摘要行为保持不变。
+     */
+    public List<SdlcVO> listWithDetails(Long tenantId, String workType, String status,
+                                        List<Long> squadIds, int page, int size) {
+        List<SdlcVO> result = list(tenantId, workType, status, squadIds, page, size);
+        if (result.isEmpty()) {
+            return result;
+        }
+        List<Long> ids = new ArrayList<>(result.size());
+        for (SdlcVO vo : result) {
+            ids.add(vo.getId());
+        }
+        Map<Long, List<SdlcStepDO>> stepsById = new HashMap<>();
+        for (SdlcStepDO step : stepDao.listBySdlcIds(ids)) {
+            stepsById.computeIfAbsent(step.getSdlcId(), key -> new ArrayList<>()).add(step);
+        }
+        for (SdlcVO vo : result) {
+            List<StepVO> steps = new ArrayList<>();
+            for (SdlcStepDO step : stepsById.getOrDefault(vo.getId(), List.of())) {
+                steps.add(toStepVO(step));
+            }
+            vo.setSteps(steps);
+            vo.setStepCount(steps.size());
+        }
+        return result;
     }
 
     // 列表 VO 的 steps 恒为 null（不拉 MEDIUMTEXT 明细），改用一次聚合查询填 stepCount，
@@ -129,29 +172,79 @@ public class SdlcService {
 
     @Transactional
     public SdlcVO update(long id, UpdateSdlcRequest req, long tenantId, long userId) {
-        SdlcDO s = sdlcDao.findById(id);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(id));
+        // 版本号在流程行锁内串行分配，update 也需要行锁。
+        SdlcDO s = sdlcDao.findByIdForUpdate(id, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
         }
         String name = req.getName() != null ? req.getName().trim() : s.getName();
         String description = req.getDescription() != null ? req.getDescription() : s.getDescription();
         String workType = req.getWorkType() != null ? req.getWorkType() : s.getWorkType();
+        boolean stageTimingEnabled = req.getStageTimingEnabled() != null
+                ? req.getStageTimingEnabled() : s.isStageTimingEnabled();
         if (req.getStageTimingEnabled() != null && Objects.equals(name, s.getName())
                 && Objects.equals(description, s.getDescription()) && Objects.equals(workType, s.getWorkType())) {
             requireContentEditable(s);
         } else {
             requireEditable(s);
         }
+        boolean changed = !Objects.equals(name, s.getName())
+                || !Objects.equals(description, s.getDescription())
+                || !Objects.equals(workType, s.getWorkType())
+                || stageTimingEnabled != s.isStageTimingEnabled();
+        if (changed) {
+            // 无实际变化不生成版本；存量流程也不应因此被补出一条 BASELINE。
+            versionService.ensureBaseline(s, stepDao.listBySdlc(id), tenantId, userId);
+        }
         int rows = sdlcDao.update(id, tenantId, name, description, workType,
                 req.getStageTimingEnabled(), s.getVersion(), userId);
         if (rows == 0) {
             throw new BizException(ErrorCode.SDLC_VERSION_CONFLICT);
         }
+        if (changed) {
+            SdlcDO after = copyForSnapshot(s);
+            after.setName(name);
+            after.setDescription(description);
+            after.setWorkType(workType);
+            after.setStageTimingEnabled(stageTimingEnabled);
+            versionService.record(after, stepDao.listBySdlc(id), "UPDATE_INFO",
+                    describeInfoChanges(s, name, description, workType, stageTimingEnabled), tenantId, userId);
+        }
         return get(id);
     }
 
-    @Transactional
+    private String describeInfoChanges(SdlcDO before, String name, String description,
+                                       String workType, boolean stageTimingEnabled) {
+        List<String> changed = new ArrayList<>();
+        if (!Objects.equals(name, before.getName())) changed.add("流程名称");
+        if (!Objects.equals(description, before.getDescription())) changed.add("描述");
+        if (!Objects.equals(workType, before.getWorkType())) changed.add("工单类型");
+        if (stageTimingEnabled != before.isStageTimingEnabled()) changed.add("阶段耗时");
+        if (changed.isEmpty()) return "更新流程信息";
+        return "更新流程信息：" + String.join("、", changed.subList(0, Math.min(3, changed.size())));
+    }
+
+    private SdlcDO copyForSnapshot(SdlcDO source) {
+        SdlcDO copy = new SdlcDO();
+        copy.setId(source.getId());
+        copy.setTenantId(source.getTenantId());
+        copy.setName(source.getName());
+        copy.setDescription(source.getDescription());
+        copy.setWorkType(source.getWorkType());
+        copy.setStageTimingEnabled(source.isStageTimingEnabled());
+        copy.setStatus(source.getStatus());
+        copy.setIsDefault(source.getIsDefault());
+        copy.setEntryStepId(source.getEntryStepId());
+        copy.setVersion(source.getVersion());
+        copy.setGmtCreate(source.getGmtCreate());
+        copy.setCreatorId(source.getCreatorId());
+        return copy;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(id));
         SdlcDO s = sdlcDao.findByIdForUpdate(id, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
@@ -168,6 +261,7 @@ public class SdlcService {
             throw new BizException(ErrorCode.SDLC_VERSION_CONFLICT);
         }
         stepDao.deleteAllForDeletedParent(id, tenantId);
+        versionService.deleteForSdlc(id, tenantId);
     }
 
     private BizException buildInUseException(long workitemCount, List<Long> workitemIds, List<Long> agentIds) {
@@ -217,8 +311,11 @@ public class SdlcService {
                         String.valueOf(agentIds.size()), agentReferences}, diagnostic);
     }
 
-    @Transactional
+    // The parent row serializes this flow. Avoid RR empty-range gap locks between unrelated flows.
+    // Enclosing MCP and harness creation transactions must use the same isolation level.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StepVO addStep(long sdlcId, CreateStepRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(sdlcId));
         SdlcDO s = sdlcDao.findByIdForUpdate(sdlcId, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
@@ -229,6 +326,7 @@ public class SdlcService {
         requireValidJson("checklistJson", checklistJson);
         ChecklistDefinitionValidator.validate(checklistJson);
         requireValidJson("gatePolicyJson", gatePolicyJson);
+        versionService.ensureBaseline(s, stepDao.listBySdlcForUpdate(sdlcId, tenantId), tenantId, userId);
         SdlcStepDO step = new SdlcStepDO();
         step.setTenantId(tenantId);
         step.setSdlcId(sdlcId);
@@ -251,6 +349,8 @@ public class SdlcService {
         step.setOnFail(req.getOnFail());
         step.setCreatorId(userId);
         insertStepWithOrderRetry(step, sdlcId, tenantId);
+        versionService.record(s, stepDao.listBySdlc(sdlcId), "ADD_STEP",
+                "新增步骤「" + step.getName() + "」", tenantId, userId);
         return toStepVO(step);
     }
 
@@ -272,9 +372,11 @@ public class SdlcService {
         }
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public StepVO updateStep(long sdlcId, long stepId, UpdateStepRequest req, long tenantId, long userId) {
-        SdlcDO s = sdlcDao.findById(sdlcId);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(sdlcId));
+        // 版本号在流程行锁内串行分配，步骤内容编辑同样需要行锁。
+        SdlcDO s = sdlcDao.findByIdForUpdate(sdlcId, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
         }
@@ -288,6 +390,7 @@ public class SdlcService {
         requireValidJson("checklistJson", checklistJson);
         ChecklistDefinitionValidator.validate(checklistJson);
         requireValidJson("gatePolicyJson", gatePolicyJson);
+        versionService.ensureBaseline(s, stepDao.listBySdlcForUpdate(sdlcId, tenantId), tenantId, userId);
         // 读出原行后按「请求是否携带」逐字段覆盖再整行写回：未携带的字段保留原值而不是被写成 NULL
         if (req.getName() != null) {
             step.setName(req.getName());
@@ -322,27 +425,34 @@ public class SdlcService {
         step.setModifierId(userId);
         stepDao.update(step);
         SdlcStepDO updated = stepDao.findById(stepId);
-        return toStepVO(updated != null ? updated : step);
+        SdlcStepDO effective = updated != null ? updated : step;
+        versionService.record(s, stepDao.listBySdlc(sdlcId), "UPDATE_STEP",
+                "修改步骤「" + effective.getName() + "」", tenantId, userId);
+        return toStepVO(effective);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void deleteStep(long sdlcId, long stepId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(sdlcId));
         SdlcDO s = sdlcDao.findByIdForUpdate(sdlcId, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
         }
         requireEditable(s);
         List<SdlcStepDO> live = stepDao.listBySdlcForUpdate(sdlcId, tenantId);
-        if (live.stream().noneMatch(step -> step.getId() == stepId)) {
-            throw new BizException(ErrorCode.SDLC_STEP_NOT_FOUND);
-        }
+        SdlcStepDO target = live.stream().filter(step -> step.getId() == stepId).findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.SDLC_STEP_NOT_FOUND));
+        versionService.ensureBaseline(s, live, tenantId, userId);
         int order = new SdlcStepOrderAllocator(stepDao).allocate(sdlcId, tenantId, 1).get(0);
         requireStepWrite(stepDao.softDelete(stepId, tenantId, sdlcId, order, userId));
         renumberSteps(live.stream().filter(step -> step.getId() != stepId).toList(), sdlcId, tenantId, userId);
+        versionService.record(s, stepDao.listBySdlc(sdlcId), "DELETE_STEP",
+                "删除步骤「" + target.getName() + "」", tenantId, userId);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void reorderSteps(long sdlcId, ReorderRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(sdlcId));
         SdlcDO s = sdlcDao.findByIdForUpdate(sdlcId, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
@@ -358,6 +468,7 @@ public class SdlcService {
         if (ids.size() != live.size() || !validIds.equals(new HashSet<>(ids))) {
             throw new BizException(ErrorCode.SDLC_STEP_NOT_FOUND);
         }
+        versionService.ensureBaseline(s, live, tenantId, userId);
         List<Integer> temporaryOrders = new SdlcStepOrderAllocator(stepDao).allocate(sdlcId, tenantId, ids.size());
         for (int i = 0; i < ids.size(); i++) {
             requireStepWrite(stepDao.updateOrder(ids.get(i), tenantId, sdlcId, temporaryOrders.get(i), userId));
@@ -365,11 +476,14 @@ public class SdlcService {
         for (int i = 0; i < ids.size(); i++) {
             requireStepWrite(stepDao.updateOrder(ids.get(i), tenantId, sdlcId, i + 1, userId));
         }
+        versionService.record(s, stepDao.listBySdlc(sdlcId), "REORDER_STEPS", "调整步骤顺序", tenantId, userId);
     }
 
     @Transactional
     public SdlcVO enable(long id, Long statusTemplateId, long tenantId, long userId) {
-        SdlcDO s = sdlcDao.findById(id);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(id));
+        // 版本号在流程行锁内串行分配，启停同样需要行锁。
+        SdlcDO s = sdlcDao.findByIdForUpdate(id, tenantId);
         if (s == null) {
             throw new BizException(ErrorCode.SDLC_NOT_FOUND);
         }
@@ -380,16 +494,22 @@ public class SdlcService {
         if (steps.isEmpty()) {
             throw new BizException(ErrorCode.SDLC_ENABLE_NO_STEPS);
         }
+        versionService.ensureBaseline(s, steps, tenantId, userId);
         Long entryStepId = steps.get(0).getId();
         int rows = sdlcDao.updateStatus(id, tenantId, "ENABLED", entryStepId, s.getVersion(), userId);
         if (rows == 0) {
             throw new BizException(ErrorCode.SDLC_VERSION_CONFLICT);
         }
+        SdlcDO after = copyForSnapshot(s);
+        after.setStatus("ENABLED");
+        after.setEntryStepId(entryStepId);
+        versionService.record(after, steps, "ENABLE", "启用流程", tenantId, userId);
         return get(id);
     }
 
     @Transactional
     public void disable(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.sdlc(id));
         // Row lock makes disable the linearization peer of dispatch admission: whichever
         // transaction commits first decides whether an in-flight attempt may be sent.
         SdlcDO s = sdlcDao.findByIdForUpdate(id, tenantId);
@@ -399,10 +519,163 @@ public class SdlcService {
         if (!"ENABLED".equals(s.getStatus())) {
             throw new BizException(ErrorCode.SDLC_NOT_ENABLED);
         }
+        versionService.ensureBaseline(s, stepDao.listBySdlc(id), tenantId, userId);
         int rows = sdlcDao.updateStatus(id, tenantId, "DISABLED", null, s.getVersion(), userId);
         if (rows == 0) {
             throw new BizException(ErrorCode.SDLC_VERSION_CONFLICT);
         }
+        SdlcDO after = copyForSnapshot(s);
+        after.setStatus("DISABLED");
+        after.setEntryStepId(null);
+        versionService.record(after, stepDao.listBySdlc(id), "DISABLE", "停用流程", tenantId, userId);
+    }
+
+    /** 导出当前生效配置；不含数据库主键与审计字段，可在另一空间导入还原。 */
+    public SdlcExportVO exportConfiguration(long id, long tenantId) {
+        SdlcDO s = sdlcDao.findById(id);
+        if (s == null || s.getTenantId() == null || s.getTenantId() != tenantId) {
+            throw new BizException(ErrorCode.SDLC_NOT_FOUND);
+        }
+        SdlcExportVO export = new SdlcExportVO();
+        export.setConfiguration(SdlcConfigurationSnapshot.of(s, stepDao.listBySdlc(id)));
+        return export;
+    }
+
+    /**
+     * 从导出 JSON 在当前空间创建一条新的草稿流程。导入只还原配置内容（名称/描述/工单类型/
+     * 步骤），不恢复启停状态、入口步骤或版本历史，避免把来源空间的运行状态一并带入。
+     */
+    @Transactional
+    public SdlcVO importSdlc(ImportSdlcRequest req, long tenantId, long userId) {
+        if (managedWrites != null) managedWrites.verifyForCommit(tenantId);
+        if (req == null || req.getConfiguration() == null) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "sdlc.import.configuration_required",
+                    null, "import payload missing configuration");
+        }
+        if (!SdlcExportVO.FORMAT.equals(req.getFormat())
+                || req.getFormatVersion() == null
+                || req.getFormatVersion() != SdlcExportVO.FORMAT_VERSION) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "sdlc.import.format_unsupported",
+                    new Object[]{SdlcExportVO.FORMAT, String.valueOf(SdlcExportVO.FORMAT_VERSION)},
+                    "unsupported import format: " + req.getFormat() + " v" + req.getFormatVersion());
+        }
+        SdlcConfigurationSnapshot configuration = req.getConfiguration();
+        String name = configuration.getName() == null ? null : configuration.getName().trim();
+        if (name == null || name.isBlank()) {
+            throw new BizException(ErrorCode.SDLC_NAME_REQUIRED);
+        }
+        List<SdlcConfigurationSnapshot.Step> snapshotSteps = configuration.orderedSteps();
+        for (int i = 0; i < snapshotSteps.size(); i++) {
+            SdlcConfigurationSnapshot.Step step = snapshotSteps.get(i);
+            if (step.getName() == null || step.getName().isBlank()) {
+                throw BizException.keyed(ErrorCode.PARAM_INVALID, "sdlc.import.step_name_required",
+                        new Object[]{String.valueOf(i + 1)}, "step " + (i + 1) + " missing name");
+            }
+            step.setChecklistJson(normalizeJson(step.getChecklistJson()));
+            step.setGatePolicyJson(normalizeJson(step.getGatePolicyJson()));
+            requireValidJson("checklistJson", step.getChecklistJson());
+            ChecklistDefinitionValidator.validate(step.getChecklistJson());
+            requireValidJson("gatePolicyJson", step.getGatePolicyJson());
+        }
+        SdlcDO s = new SdlcDO();
+        s.setTenantId(tenantId);
+        s.setName(name);
+        s.setDescription(configuration.getDescription());
+        s.setWorkType(configuration.getWorkType());
+        s.setStageTimingEnabled(configuration.isStageTimingEnabled());
+        s.setStatus("DRAFT");
+        s.setIsDefault(0);
+        s.setCreatorId(userId);
+        s.setVersion(0);
+        sdlcDao.insert(s);
+        int order = 1;
+        for (SdlcConfigurationSnapshot.Step snapshotStep : snapshotSteps) {
+            insertStepWithOrderRetry(fromSnapshotStep(s.getId(), tenantId, order++, snapshotStep, userId),
+                    s.getId(), tenantId);
+        }
+        versionService.record(s, stepDao.listBySdlc(s.getId()), "CREATE", "导入流程", tenantId, userId);
+        return get(s.getId());
+    }
+
+    /**
+     * 用目标版本快照覆盖当前配置：基础信息、全部步骤与入口步骤；状态保持不变，
+     * 并强制追加一条 ROLLBACK 版本记录，便于再次回退。
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public SdlcVO rollback(long id, Integer versionNo, long tenantId, long userId) {
+        if (versionNo == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+        SdlcDO s = sdlcDao.findByIdForUpdate(id, tenantId);
+        if (s == null) {
+            throw new BizException(ErrorCode.SDLC_NOT_FOUND);
+        }
+        SdlcVersionDO target = versionService.requireVersion(id, versionNo, tenantId);
+        SdlcConfigurationSnapshot snapshot;
+        try {
+            snapshot = SdlcConfigurationSnapshot.fromJson(target.getConfigurationJson());
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.SYSTEM_ERROR, e);
+        }
+        List<SdlcConfigurationSnapshot.Step> snapshotSteps = snapshot.orderedSteps();
+        boolean enabled = "ENABLED".equals(s.getStatus());
+        if (enabled && snapshotSteps.isEmpty()) {
+            throw new BizException(ErrorCode.SDLC_ROLLBACK_NO_STEPS);
+        }
+        List<SdlcStepDO> live = stepDao.listBySdlcForUpdate(id, tenantId);
+        if (!live.isEmpty()) {
+            List<Integer> temporaryOrders = new SdlcStepOrderAllocator(stepDao).allocate(id, tenantId, live.size());
+            for (int i = 0; i < live.size(); i++) {
+                requireStepWrite(stepDao.softDelete(live.get(i).getId(), tenantId, id, temporaryOrders.get(i), userId));
+            }
+        }
+        List<SdlcStepDO> rebuilt = new ArrayList<>(snapshotSteps.size());
+        int order = 1;
+        for (SdlcConfigurationSnapshot.Step snapshotStep : snapshotSteps) {
+            SdlcStepDO step = fromSnapshotStep(id, tenantId, order++, snapshotStep, userId);
+            insertStepWithOrderRetry(step, id, tenantId);
+            rebuilt.add(step);
+        }
+        // 回退不改变启停状态：仅启用中的流程把入口步骤指向重建后的首步。
+        Long entryStepId = enabled
+                ? (rebuilt.isEmpty() ? null : rebuilt.get(0).getId()) : s.getEntryStepId();
+        int rows = sdlcDao.updateContentAndEntry(id, tenantId, snapshot.getName(), snapshot.getDescription(),
+                snapshot.getWorkType(), snapshot.isStageTimingEnabled(), entryStepId, s.getVersion(), userId);
+        if (rows == 0) {
+            throw new BizException(ErrorCode.SDLC_VERSION_CONFLICT);
+        }
+        SdlcDO after = copyForSnapshot(s);
+        after.setName(snapshot.getName());
+        after.setDescription(snapshot.getDescription());
+        after.setWorkType(snapshot.getWorkType());
+        after.setStageTimingEnabled(snapshot.isStageTimingEnabled());
+        // 回退是显式动作：即使内容与最新版本一致也强制留下记录。
+        versionService.record(after, rebuilt, "ROLLBACK", "回退到 v" + versionNo, tenantId, userId, true);
+        return get(id);
+    }
+
+    private SdlcStepDO fromSnapshotStep(long sdlcId, long tenantId, int order,
+                                        SdlcConfigurationSnapshot.Step snapshotStep, long userId) {
+        SdlcStepDO step = new SdlcStepDO();
+        step.setTenantId(tenantId);
+        step.setSdlcId(sdlcId);
+        step.setStepOrder(order);
+        step.setName(snapshotStep.getName());
+        step.setKind(snapshotStep.getKind());
+        step.setInstructionMd(snapshotStep.getInstructionMd());
+        step.setChecklistJson(snapshotStep.getChecklistJson());
+        step.setGatePolicyJson(snapshotStep.getGatePolicyJson());
+        step.setRequired(snapshotStep.getRequired() == null ? Boolean.TRUE : snapshotStep.getRequired());
+        step.setTimeoutSeconds(snapshotStep.getTimeoutSeconds());
+        step.setRetryBudget(snapshotStep.getRetryBudget());
+        step.setCode(snapshotStep.getCode());
+        step.setHandlerType(snapshotStep.getHandlerType());
+        step.setHandlerRoleRef(snapshotStep.getHandlerRoleRef());
+        step.setStatusOnEnterCode(snapshotStep.getStatusOnEnterCode());
+        step.setOnSuccess(snapshotStep.getOnSuccess());
+        step.setOnFail(snapshotStep.getOnFail());
+        step.setCreatorId(userId);
+        return step;
     }
 
     private void requireEditable(SdlcDO sdlc) {

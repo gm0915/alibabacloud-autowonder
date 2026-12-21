@@ -13,16 +13,22 @@ import { SsoCompletePage } from '@/features/auth/SsoCompletePage';
 import { EmailVerificationRequiredPage } from '@/features/auth/EmailVerificationRequiredPage';
 import { WorkspaceSelectPage } from '@/features/auth/WorkspaceSelectPage';
 import { WorkspaceRecycleBinPage } from '@/features/auth/WorkspaceRecycleBinPage';
+import { LoginPolicyPage } from '@/features/auth/LoginPolicyPage';
 import { DeliveryOverviewPage } from '@/features/overview/DeliveryOverviewPage';
 import { WorkbenchPage } from '@/features/workbench/WorkbenchPage';
 import { WorkitemListPage } from '@/features/workitem/WorkitemListPage';
 import { WorkitemRecycleBinPage } from '@/features/workitem/WorkitemRecycleBinPage';
 import { WorkitemCreatePage } from '@/features/workitem/WorkitemCreatePage';
+import { DiscussionListPage } from '@/features/discussion/DiscussionListPage';
+import { ExecutionApprovalPage } from '@/features/settings/ExecutionApprovalPage';
+import { DiscussionPage } from '@/features/discussion/DiscussionPage';
 import { AgentCreatePage } from '@/features/agent/AgentCreatePage';
 import { AgentDetailPage } from '@/features/agent/AgentDetailPage';
 import { AgentEditPage } from '@/features/agent/AgentEditPage';
 import { AgentsHubPage } from '@/features/agent/AgentsHubPage';
 import { SquadListPage } from '@/features/squad/SquadListPage';
+import { RuntimeListPage } from '@/features/runtime/RuntimeListPage';
+import { RuntimeDetailPage } from '@/features/runtime/RuntimeDetailPage';
 import { ExecutorListPage } from '@/features/executor/ExecutorListPage';
 import { ExecutionListPage } from '@/features/execution/ExecutionListPage';
 import { SdlcListPage } from '@/features/sdlc/SdlcListPage';
@@ -34,7 +40,7 @@ import { NotificationCenterPage } from '@/features/notification/NotificationCent
 import { SkillListPage } from '@/features/skill/SkillListPage';
 import { AuditLogPage } from '@/features/audit/AuditLogPage';
 import { ProjectBackupsPage } from '@/features/settings/ProjectBackupsPage';
-import { SettingsPage } from '@/features/settings/SettingsPage';
+import { AdaptiveSettingsPage } from './mobile/MobileSettingsPage';
 import { SettingsShell } from '@/features/settings/SettingsShell';
 import { MemberRoleSettingsPage } from '@/features/settings/MemberRoleSettingsPage';
 import { StatusTemplatePage } from '@/features/statemachine/StatusTemplatePage';
@@ -43,6 +49,7 @@ import { IntegrationsHubPage } from '@/features/integration/IntegrationsHubPage'
 import { AboutAutoWonderPage } from '@/features/about/AboutAutoWonderPage';
 import { EvolutionPage } from '@/features/evolution/EvolutionPage';
 import { BrandingConfigPage } from '@/features/platform/BrandingConfigPage';
+import { EnterpriseIdentityPage } from '@/features/platform/EnterpriseIdentityPage';
 import { ProfileSettingsPage } from '@/features/profile/ProfileSettingsPage';
 import { ScheduledTaskListPage } from '@/features/scheduledTask/ScheduledTaskListPage';
 import { ScheduledTaskCreatePage } from '@/features/scheduledTask/ScheduledTaskCreatePage';
@@ -60,6 +67,10 @@ const PrdDesignWorkbench = lazyWithChunkReload(() => import('@/features/prd/PrdD
   .then(module => ({ default: module.PrdDesignWorkbench })));
 const ReposHubPage = lazyWithChunkReload(() => import('@/features/repo/ReposHubPage')
   .then(module => ({ default: module.ReposHubPage })));
+const AutopilotPage = lazyWithChunkReload(() => import('@/features/autopilot/AutopilotPage')
+  .then(module => ({ default: module.AutopilotPage })));
+const OfficePage = lazyWithChunkReload(() => import('@/features/office/OfficePage')
+  .then(module => ({ default: module.OfficePage })));
 
 export function createAppRoutes(): RouteObject[] {
   const routes: RouteObject[] = [
@@ -91,6 +102,15 @@ export function createAppRoutes(): RouteObject[] {
       element: <RouteGuard requireWorkspace={false}><BrandingConfigPage /></RouteGuard>,
     },
     {
+      // 登录与注册策略是平台配置的独立页面，仍沿用平台配置的登录态边界。
+      path: '/workspaces/branding/login-config',
+      element: <RouteGuard requireWorkspace={false}><LoginPolicyPage /></RouteGuard>,
+    },
+    {
+      path: '/workspaces/branding/identity-config',
+      element: <RouteGuard requireWorkspace={false}><EnterpriseIdentityPage /></RouteGuard>,
+    },
+    {
       // requireWorkspace is false on purpose: the user may have just deleted the workspace their
       // token was bound to, and F5 says restore must not depend on that workspace at all.
       path: '/workspaces/recycle-bin',
@@ -115,17 +135,22 @@ export function createAppRoutes(): RouteObject[] {
       element: <RouteGuard><AppLayout /></RouteGuard>,
       children: [
         { index: true, element: <Navigate to="/workbench" replace /> },
+        { path: '/chief', element: null },
         { path: '/workbench', element: <WorkbenchPage /> },
         { path: '/overview', element: <DeliveryOverviewPage /> },
         { path: '/workitems', element: <WorkitemListPage /> },
+        { path: '/autopilot', element: <Suspense fallback={<Spin />}><AutopilotPage /></Suspense> },
         { path: '/workitems/new', element: <WorkitemCreatePage /> },
         { path: '/workitems/recycled', element: <WorkitemRecycleBinPage /> },
         { path: '/workitems/:id', element: <Suspense fallback={<Spin />}><WorkitemDetailPage /></Suspense> },
+        { path: '/discussions', element: <DiscussionListPage /> },
+        { path: '/discussions/:key', element: <DiscussionPage /> },
         { path: '/workitems/:workitemId/design', element: <Suspense fallback={<Spin />}><PrdDesignWorkbench /></Suspense> },
         { path: '/agents/:id', element: <AgentDetailPage /> },
         { path: '/agents/:id/edit', element: <AgentEditPage /> },
         { path: '/sdlcs/:id', element: <SdlcDetailPage /> },
         { path: '/repos/:id', element: <RepoDetailPage /> },
+        { path: '/runtimes/:id', element: <RuntimeDetailPage /> },
         {
           // 空间页共用外层页框：导航在轨道面板，正文渲染各页面；详情页仍走独立页。
           element: <SettingsShell />,
@@ -142,7 +167,9 @@ export function createAppRoutes(): RouteObject[] {
             { path: '/memories', element: <MemoryListPage /> },
             { path: '/skills', element: <SkillListPage /> },
             { path: '/executors', element: <ExecutorListPage /> },
+            { path: '/runtimes', element: <RuntimeListPage /> },
             { path: '/status-templates', element: <StatusTemplatePage /> },
+            { path: '/settings/execution-approval', element: <ExecutionApprovalPage /> },
             { path: '/integrations', element: <IntegrationsHubPage /> },
             { path: '/integrations/aone', element: <Navigate to="/integrations" replace /> },
             { path: '/integrations/channels', element: <RedirectWithQuery to="/integrations" tab="channels" /> },
@@ -153,7 +180,7 @@ export function createAppRoutes(): RouteObject[] {
             { path: '/settings/roles', element: <Navigate to="/settings/members" replace /> },
             { path: '/settings/backups', element: <ProjectBackupsPage /> },
             { path: '/settings/environment-variables', element: <EnvironmentVariablesPage /> },
-            { path: '/settings', element: <SettingsPage /> },
+            { path: '/settings', element: <AdaptiveSettingsPage /> },
           ],
         },
         { path: '/scheduled-tasks', element: <ScheduledTaskCapabilityGate><ScheduledTaskListPage /></ScheduledTaskCapabilityGate> },
@@ -172,13 +199,18 @@ export function createAppRoutes(): RouteObject[] {
         { path: '/settings/members-roles', element: <Navigate to="/settings/members" replace /> },
         { path: '/settings/members-roles/:tab', element: <Navigate to="/settings/members" replace /> },
         { path: '/settings/roles', element: <Navigate to="/settings/members" replace /> },
-        { path: '/settings', element: <SettingsPage /> },
+        { path: '/settings', element: <AdaptiveSettingsPage /> },
         { path: '/settings/backups', element: <ProjectBackupsPage /> },
         { path: '/settings/environment-variables', element: <EnvironmentVariablesPage /> },
+        { path: '/office', element: <Suspense fallback={<Spin />}><OfficePage /></Suspense> },
         { path: '/insights', element: <InsightsPage /> },
         { path: '/about', element: <AboutAutoWonderPage /> },
       ],
     },
+    ...(import.meta.env.DEV ? [
+      { path: '/office-preview', element: <RouteGuard><div className="awo-preview"><Suspense fallback={<Spin />}><OfficePage /></Suspense></div></RouteGuard> },
+      { path: '/office-demo', element: <Suspense fallback={<Spin />}><OfficePage preview /></Suspense> },
+    ] : []),
     { path: '*', element: <Navigate to="/login" replace /> },
   ];
   const protect = (route: RouteObject): RouteObject => ({

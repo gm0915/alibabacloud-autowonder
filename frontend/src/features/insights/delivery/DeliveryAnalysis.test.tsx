@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { init } from 'echarts/core';
 import { server } from '@/test/mocks/server';
 import { i18n } from '@/shared/i18n';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { DeliveryAnalysis } from './DeliveryAnalysis';
 
 vi.mock('echarts/core', () => ({ use: vi.fn(), init: vi.fn() }));
@@ -22,6 +23,7 @@ const metrics = (overrides: Record<string, unknown> = {}) => ({
   resolution: 87.5, resolutionEligible: 8, resolutionSolved: 7, resolutionObserving: 0,
   night: 3, holiday: 1, workhours: 12.5, offhours: 3, regularhours: 9.5,
   skill: 6, versions: 8, versionTypes: { SKILL: 5, MCP: 2, HOOK: 1 },
+  credits: 820, creditsWorkitems: 18, creditsPerTask: 45.56,
   ...overrides,
 });
 
@@ -55,7 +57,7 @@ function renderAnalysis() {
 
 // 卡片把前缀/数值/单位拆成三段排版，整段文案不再落在单个文本节点里。
 function valueEls(text: string) {
-  return screen.getAllByText((_, element) => (
+  return screen.queryAllByText((_, element) => (
     element instanceof HTMLElement
     && element.classList.contains('delivery-value')
     && (element.textContent ?? '').replace(/\s+/g, '') === text
@@ -92,6 +94,9 @@ describe('DeliveryAnalysis duration caliber', () => {
     // Other indicators on the same page keep their values and wording.
     expect(valueEls('总完成需求21个')).toHaveLength(1);
     expect(valueEls('2.3次')).toHaveLength(1);
+    expect(screen.getByText('真人评论 9 次，共 5 次有效交付')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '查看真人评论统计口径' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '查看自主交付统计口径' })).toBeInTheDocument();
     expect(valueEls('共计4次交付')).toHaveLength(1);
     expect(screen.getByText('12.5')).toBeInTheDocument();
   });
@@ -194,14 +199,17 @@ describe('DeliveryAnalysis natural-week presentation', () => {
     return found;
   };
 
-  it('renders all eight charts with two-line ranges, no rotation and dimmed partial buckets', async () => {
+  it('renders all ten charts with two-line ranges, no rotation and dimmed partial buckets', async () => {
     server.use(deliveryHandler({ ...report, weeks: [fullWeek, currentWeek] }));
     renderAnalysis();
 
     await waitFor(() => expect(valueEls('总完成需求21个')).toHaveLength(1));
-    await waitFor(() => expect(chart.setOption.mock.calls.length).toBeGreaterThanOrEqual(8));
+    await waitFor(() => expect(chart.setOption.mock.calls.length).toBeGreaterThanOrEqual(10));
     const options = capturedOptions();
-    expect(new Set(options.map(option => option.series[0]?.name)).size).toBe(8);
+    const human = chartOption(options, '每次交付平均真人评论数');
+    expect(human.series).toHaveLength(1);
+    expect(human.tooltip.formatter([{ dataIndex: 1 }])).toContain('真人评论 9 次，共 5 次有效交付');
+    expect(new Set(options.map(option => option.series[0]?.name)).size).toBe(10);
     for (const option of options) {
       expect(option.xAxis.data).toEqual(['09/01\n09/07', '11/09\n11/17']);
       expect(option.xAxis.axisLabel.rotate).toBe(0);
@@ -233,10 +241,10 @@ describe('DeliveryAnalysis natural-week presentation', () => {
     const hours = chartOption(options, '工作时间段');
     const hoursTooltip = hours.tooltip.formatter([
       { seriesName: '工作时间段', dataIndex: 1, value: 4 },
-      { seriesName: '非工作时间段（含夜间和周末节假日）', dataIndex: 1, value: 2 },
+      { seriesName: '非工作时间段（含夜间 18:00–次日 09:00、周末及法定节假日；仅 2026 年含法定节假日与调休）', dataIndex: 1, value: 2 },
     ]);
     expect(hoursTooltip).toContain('工作时间段');
-    expect(hoursTooltip).toContain('非工作时间段（含夜间和周末节假日）');
+    expect(hoursTooltip).toContain('非工作时间段（含夜间 18:00–次日 09:00、周末及法定节假日；仅 2026 年含法定节假日与调休）');
     expect(hours.tooltip.formatter([{ seriesName: '工作时间段', dataIndex: 1, value: 4 }])).toContain('本周尚未结束');
     expect(delivered.tooltip.formatter([{ seriesName: '趋势拟合', dataIndex: 0, value: 1 }])).toBe('');
     expect(delivered.tooltip.formatter({ seriesName: '需求周交付吞吐趋势', value: 5 })).toContain('2026/09/01 – 2026/09/07');
@@ -269,7 +277,7 @@ describe('DeliveryAnalysis natural-week presentation', () => {
       renderAnalysis();
 
       await waitFor(() => expect(valueEls('总完成需求21个')).toHaveLength(1));
-      await waitFor(() => expect(chart.setOption.mock.calls.length).toBeGreaterThanOrEqual(8));
+      await waitFor(() => expect(chart.setOption.mock.calls.length).toBeGreaterThanOrEqual(10));
       const delivered = chartOption(capturedOptions(), '需求周交付吞吐趋势');
       expect(delivered.xAxis.axisLabel.interval).toBe(1);
       expect(delivered.series[0].label.show).toBe(false);
@@ -294,7 +302,7 @@ describe('DeliveryAnalysis natural-week presentation', () => {
       renderAnalysis();
 
       await waitFor(() => expect(valueEls('总完成需求21个')).toHaveLength(1));
-      await waitFor(() => expect(callbacks.length).toBe(8));
+      await waitFor(() => expect(callbacks.length).toBe(10));
       const initial = chart.setOption.mock.calls.length;
 
       act(() => { callbacks.forEach(callback => callback([], {} as ResizeObserver)); });
@@ -308,5 +316,115 @@ describe('DeliveryAnalysis natural-week presentation', () => {
       if (original) Object.defineProperty(HTMLElement.prototype, 'clientWidth', original);
       else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
     }
+  });
+});
+
+describe('DeliveryAnalysis credits weekly charts', () => {
+  const creditWeek = {
+    start: '2026-09-01T00:00:00', end: '2026-09-08T00:00:00', partial: false,
+    displayStart: '2026-09-01', displayEnd: '2026-09-07',
+    metrics: metrics({ credits: 820, creditsWorkitems: 18, creditsPerTask: 45.56 }),
+  };
+  const emptyWeek = {
+    start: '2026-09-08T00:00:00', end: '2026-09-15T00:00:00', partial: false,
+    displayStart: '2026-09-08', displayEnd: '2026-09-14',
+    metrics: metrics({ credits: null, creditsWorkitems: null, creditsPerTask: null }),
+  };
+  interface CreditsSeries {
+    name?: string;
+    type?: string;
+    data: unknown[];
+    label: { formatter: (point: { value?: unknown }) => string };
+  }
+  interface CreditsOption {
+    series: CreditsSeries[];
+  }
+  const capturedOptions = () => vi.mocked(chart.setOption).mock.calls.map(call => call[0] as unknown as CreditsOption);
+  const chartOption = (options: CreditsOption[], seriesName: string) => {
+    const found = options.find(option => option.series[0]?.name === seriesName);
+    if (!found) throw new Error(`chart ${seriesName} was not rendered`);
+    return found;
+  };
+
+  it('inserts the two credits cards in the second row with their totals', async () => {
+    server.use(deliveryHandler({
+      ...report,
+      summary: metrics({ credits: 17200, creditsWorkitems: 291, creditsPerTask: 59.11 }),
+      weeks: [creditWeek, emptyWeek],
+    }));
+    renderAnalysis();
+
+    await waitFor(() => expect(valueEls('总消耗Credits17200')).toHaveLength(1));
+    expect(valueEls('单任务均值59.11')).toHaveLength(1);
+    const creditsCard = screen.getByText('Credits每周消耗量').closest('.delivery-card') as HTMLElement;
+    expect(creditsCard.className).toContain('delivery-card--credits');
+    const perTaskCard = screen.getByText('单任务消耗Credits').closest('.delivery-card') as HTMLElement;
+    expect(perTaskCard.className).toContain('delivery-card--creditsPerTask');
+    const group = creditsCard.closest('.delivery-row-group') as HTMLElement;
+    expect(group.previousElementSibling?.querySelector('.delivery-card--delivered')).not.toBeNull();
+    expect(group.querySelector('.delivery-row--1')).not.toBeNull();
+    const platform = screen.getByRole('heading', { name: i18n.t('deliveryInsights:platform') });
+    expect(platform.nextElementSibling?.querySelector('.delivery-card--offtime')).toBeInTheDocument();
+  });
+
+  it('shows credits in the mobile 30-day view without also rendering desktop charts', async () => {
+    await i18n.changeLanguage('en-US');
+    server.use(http.get('/api/insights/delivery-analysis', ({ request }) => {
+      expect(new URL(request.url).searchParams.get('days')).toBe('30');
+      return HttpResponse.json(ok({ status: 'READY', report: { ...report, days: 30 }, errorCode: null }));
+    }));
+    const userAgent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    try {
+      render(<DisplayModeProvider>
+        <QueryClientProvider client={new QueryClient()}><DeliveryAnalysis /></QueryClientProvider>
+      </DisplayModeProvider>);
+      const perTask = await screen.findByRole('button', { name: /Credits per task/ });
+      expect(perTask).toHaveTextContent('45.56 Credits');
+      fireEvent.click(perTask);
+      expect(screen.getByRole('group', { name: 'Credits per task' })).toBeInTheDocument();
+      expect(init).not.toHaveBeenCalled();
+    } finally {
+      userAgent.mockRestore();
+      delete document.documentElement.dataset.uiLayout;
+    }
+  });
+
+  it('renders no credits totals when an older backend omits the new fields', async () => {
+    const legacyMetrics: Record<string, unknown> = { ...metrics() };
+    delete legacyMetrics.credits;
+    delete legacyMetrics.creditsWorkitems;
+    delete legacyMetrics.creditsPerTask;
+    server.use(deliveryHandler({
+      ...report,
+      summary: legacyMetrics,
+      weeks: report.weeks.map(week => ({ ...week, metrics: legacyMetrics })),
+    }));
+    renderAnalysis();
+
+    expect(await screen.findByText('Credits每周消耗量')).toBeInTheDocument();
+    expect(screen.getByText('单任务消耗Credits')).toBeInTheDocument();
+    expect(valueEls('总消耗Credits0')).toHaveLength(0);
+    expect(valueEls('单任务均值0')).toHaveLength(0);
+  });
+
+  it('renders credits as bars and per-task credits as lines with trend series', async () => {
+    server.use(deliveryHandler({ ...report, weeks: [creditWeek, emptyWeek] }));
+    renderAnalysis();
+
+    await waitFor(() => expect(chart.setOption.mock.calls.length).toBeGreaterThanOrEqual(10));
+    const options = capturedOptions();
+    const credits = chartOption(options, 'Credits每周消耗量');
+    expect(credits.series[0].type).toBe('bar');
+    expect(credits.series[0].data[0]).toBe(820);
+    expect(credits.series[0].data[1]).toBeNull();
+    expect(credits.series[0].label.formatter({ value: 820 })).toBe('820');
+    expect(credits.series[1].name).toBe('趋势拟合');
+
+    const perTask = chartOption(options, '单任务消耗Credits');
+    expect(perTask.series[0].type).toBe('line');
+    expect(perTask.series[0].data[0]).toBe(45.56);
+    expect(perTask.series[0].data[1]).toBeNull();
+    expect(perTask.series[0].label.formatter({ value: 45.56 })).toBe('45.56');
+    expect(perTask.series[1].name).toBe('趋势拟合');
   });
 });

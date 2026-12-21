@@ -126,6 +126,18 @@ class EmailVerificationControllerTest {
     }
 
     @Test
+    void enterpriseSessionCannotRequestPlatformEmailCodes() {
+        when(jwtService.parse(JWT)).thenReturn(new TokenPayload(USER_ID, null, "jti",
+                com.aliyun.autowonder.auth.session.AuthMethod.SSO));
+        when(sessionService.isBlacklisted("jti")).thenReturn(false);
+        when(userDao.findById(USER_ID)).thenReturn(user());
+
+        assertEquals("36020", assertThrows(BizException.class, () -> controller.sendCode(
+                codeRequest("PROFILE_EMAIL", "new@example.com"), request(JWT))).getCode());
+        org.mockito.Mockito.verifyNoInteractions(verificationService);
+    }
+
+    @Test
     void profileSendCodeWithoutSessionIsUnauthorized() {
         assertEquals("10401", assertThrows(BizException.class, () -> controller.sendCode(
                 codeRequest("PROFILE_EMAIL", "new@example.com"), request(null))).getCode());
@@ -155,6 +167,14 @@ class EmailVerificationControllerTest {
     }
 
     @Test
+    void passwordResetPurposeIsOnlyAvailableOnTheDedicatedEndpoint() {
+        assertEquals("10001", assertThrows(BizException.class, () -> controller.sendCode(
+                codeRequest("PASSWORD_RESET", "user@example.com"), request(JWT))).getCode());
+        assertEquals("10001", assertThrows(BizException.class, () -> controller.verify(
+                verifyRequest("PASSWORD_RESET", "user@example.com"), request(JWT))).getCode());
+    }
+
+    @Test
     void invalidPurposeIsParamInvalid() {
         assertEquals("10001", assertThrows(BizException.class, () -> controller.sendCode(
                 codeRequest("SOMETHING", "a@b.com"), request(null))).getCode());
@@ -178,7 +198,7 @@ class EmailVerificationControllerTest {
     void restrictedVerifyReturnsFreshSessionAndRevokesToken() {
         when(tokenService.resolveRestricted("awev_ok")).thenReturn(USER_ID);
         LoginResponse session = new LoginResponse(USER_ID, "access", "refresh", new UserVO());
-        when(verificationService.completeRestricted(USER_ID, "user@example.com", "challenge", "123456"))
+        when(verificationService.completeRestricted(USER_ID, "user@example.com", "challenge", "123456", null))
                 .thenReturn(session);
 
         Result<VerifyEmailCodeResponse> result = controller.verify(

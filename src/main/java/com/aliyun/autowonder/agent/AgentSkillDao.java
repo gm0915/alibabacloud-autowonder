@@ -11,4 +11,5 @@ public interface AgentSkillDao {
     int deleteByVersionAndSkill(@Param("agentVersionId") Long agentVersionId, @Param("skillId") Long skillId, @Param("tenantId") Long tenantId);
     int deleteByVersion(@Param("agentVersionId") Long agentVersionId);
     int countBySkillId(@Param("skillId") Long skillId, @Param("tenantId") Long tenantId);
+    List<AgentSkillRefDO> listActiveRefsBySkillId(@Param("skillId") Long skillId, @Param("tenantId") Long tenantId);
 }

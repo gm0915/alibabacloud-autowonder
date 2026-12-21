@@ -41,6 +41,7 @@ import com.aliyun.autowonder.statemachine.StatusTransitionDao;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
 import com.aliyun.autowonder.websocket.PresenceManager;
+import com.aliyun.autowonder.workspace.WorkspaceMemberDao;
 import com.aliyun.autowonder.workitem.dto.AgentDeliveryProgressVO;
 import com.aliyun.autowonder.workitem.dto.CreateWorkitemRequest;
 import com.aliyun.autowonder.workitem.dto.DeliveryProgressVO;
@@ -165,14 +166,14 @@ class WorkitemServiceTest {
 
     private void stubProgressEvents(List<DispatchRuntimeEventDO> events) {
         doAnswer(invocation -> {
-            org.apache.ibatis.session.ResultHandler<DispatchRuntimeEventDO> handler = invocation.getArgument(2);
+            org.apache.ibatis.session.ResultHandler<DispatchRuntimeEventDO> handler = invocation.getArgument(3);
             var context = new org.apache.ibatis.executor.result.DefaultResultContext<DispatchRuntimeEventDO>();
             for (DispatchRuntimeEventDO event : events) {
                 context.nextResultObject(event);
                 handler.handleResult(context);
             }
             return null;
-        }).when(runtimeEventDao).streamForProgress(eq(7L), eq(100L), any());
+        }).when(runtimeEventDao).streamForProgress(eq(7L), eq(100L), anyList(), any());
     }
 
     @Test
@@ -381,6 +382,94 @@ class WorkitemServiceTest {
     }
 
     @Test
+    void configureDeliverySavesPreparedTargetWithoutStartingOrScheduling() {
+        WorkitemDO initial = assignableWorkitem();
+        initial.setAssigneeType("HUMAN"); initial.setAssigneeRef(7L);
+        initial.setSdlcId(null); initial.setCurrentStepId(null);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(initial);
+        var flow = new SdlcDO(); flow.setId(30003L); flow.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(flow);
+        when(workitemDao.updateAssignee(500L, 100L, "AGENT", 41L, 3, 7L)).thenReturn(1);
+        when(workitemDao.updateSdlcAndStep(500L, 100L, 30003L, null, 4, 7L)).thenReturn(1);
+        when(workitemDao.updateAssignOperator(500L, 100L, 7L, 5, 7L)).thenReturn(1);
+        WorkitemDO prepared = assignableWorkitem(); prepared.setCurrentStepId(null);
+        prepared.setAssigneeType("AGENT"); prepared.setAssigneeRef(41L); prepared.setVersion(6);
+        when(workitemDao.findById(500L)).thenReturn(prepared);
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+
+        var result = service.configureDelivery(500, 41, null, null, 100, 7);
+
+        assertEquals(41L, result.getAssigneeRef());
+        assertEquals(30003L, result.getSdlcId());
+        assertNull(result.getCurrentStepId());
+        assertNull(result.getScheduledStartAt());
+        verify(guard).executionConfigurationChanged(100, 500);
+        verify(guard, never()).requireExecutionStart(anyLong(), anyLong());
+        verifyNoInteractions(eventPublisher, restartHandler);
+        verify(workitemDao, never()).updateScheduledStartAt(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void savingTheSamePreparedTargetDoesNotInvalidateApprovalOrBumpVersion() {
+        WorkitemDO prepared = assignableWorkitem(); prepared.setCurrentStepId(null);
+        prepared.setAssigneeType("AGENT"); prepared.setAssigneeRef(41L);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(prepared);
+        var flow = new SdlcDO(); flow.setId(30003L); flow.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(flow);
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+
+        assertEquals(3, service.configureDelivery(500, 41, 30003L, null, 100, 7).getVersion());
+
+        verifyNoInteractions(guard, eventPublisher, restartHandler);
+        verify(workitemDao, never()).updateAssignee(any(), any(), any(), any(), any(), any());
+        verify(workitemDao, never()).updateSdlcAndStep(any(), any(), any(), any(), any(), any());
+        verify(workitemDao, never()).updateAssignOperator(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void startingPreparedTargetBindsTheEntryWithoutRestartingOrChangingItsApprovedTarget() {
+        WorkitemDO prepared = assignableWorkitem(); prepared.setCurrentStepId(null);
+        prepared.setAssigneeType("AGENT"); prepared.setAssigneeRef(41L); prepared.setAssignOperatorId(7L);
+        WorkitemDO started = assignableWorkitem(); started.setAssigneeType("AGENT");
+        started.setAssigneeRef(41L); started.setAssignOperatorId(7L); started.setVersion(4);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(prepared);
+        when(workitemDao.findById(500L)).thenReturn(started);
+        when(workitemDao.updateSdlcAndStep(500L, 100L, 30003L, 300031L, 3, 7L)).thenReturn(1);
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+
+        var result = service.assign(500, "AGENT", 41L, null, null, 100, 7);
+
+        assertEquals(300031L, result.getCurrentStepId());
+        verify(guard).requireExecutionStart(100L, 500L, 41L, 30003L);
+        verify(eventPublisher).publishEvent(isA(WorkitemAssignedEvent.class));
+        verify(restartHandler, never()).restartAgentDelivery(anyLong(), anyLong(), anyLong(), any(), any(), any(), anyLong(), any());
+        verify(workitemDao, never()).updateAssignee(any(), any(), any(), any(), any(), any());
+        verify(workitemDao, never()).updateAssignOperator(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void approvalRejectionDoesNotWriteAssignmentOrStartEvents() {
+        WorkitemDO prepared = assignableWorkitem(); prepared.setCurrentStepId(null);
+        prepared.setAssigneeType("AGENT"); prepared.setAssigneeRef(41L);
+        when(workitemDao.findByIdForUpdate(500L, 100L)).thenReturn(prepared);
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        var rejection = BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked", new Object[0], "missing approval");
+        doThrow(rejection).when(guard).requireExecutionStart(100L, 500L, 41L, 30003L);
+
+        assertSame(rejection, assertThrows(BizException.class,
+                () -> service.assign(500, "AGENT", 41L, null, null, 100, 7)));
+
+        verifyNoInteractions(eventPublisher, eventDao);
+        verify(workitemDao, never()).updateAssignee(any(), any(), any(), any(), any(), any());
+        verify(workitemDao, never()).updateSdlcAndStep(any(), any(), any(), any(), any(), any());
+        verify(restartHandler, never()).restartAgentDelivery(anyLong(), anyLong(), anyLong(), any(), any(), any(), anyLong(), any());
+    }
+
+    @Test
     void assign_agent_with_disabled_sdlc_is_rejected_before_any_write() {
         ExecutionAvailabilityService availability = mock(ExecutionAvailabilityService.class);
         service.setExecutionAvailabilityService(availability);
@@ -573,6 +662,7 @@ class WorkitemServiceTest {
         WorkitemVO vo = service.get(9L);
         assertEquals(9L, vo.getId());
         assertEquals("t", vo.getTitle());
+        assertNull(vo.getExecutionStatus());
         assertEquals("NATIVE", vo.getSourceType());
         assertTrue(vo.getDeletable());
         assertNull(vo.getDeletableReason());
@@ -603,16 +693,21 @@ class WorkitemServiceTest {
         w.setTitle("t");
         w.setWorkType("REQ");
         DispatchDO dispatch = new DispatchDO();
+        dispatch.setId(8L);
         dispatch.setStatus(DispatchStatus.RUNNING);
+        DispatchDO previous = new DispatchDO();
+        previous.setId(7L);
+        previous.setStatus(DispatchStatus.SUCCEEDED);
         when(workitemDao.findById(9L)).thenReturn(w);
         when(externalWorkitemLinkDao.listByWorkitem(100L, 9L)).thenReturn(List.of());
-        when(dispatchDao.listByWorkitem(100L, 9L)).thenReturn(List.of(dispatch));
+        when(dispatchDao.listByWorkitem(100L, 9L)).thenReturn(List.of(dispatch, previous));
 
         WorkitemVO vo = service.get(9L);
 
         assertEquals("NATIVE", vo.getSourceType());
         assertFalse(vo.getDeletable());
         assertEquals("工单正在执行中，请等待完成或结束后再删除", vo.getDeletableReason());
+        assertEquals("RUNNING", vo.getExecutionStatus());
     }
 
     @Test
@@ -737,6 +832,24 @@ class WorkitemServiceTest {
         assertEquals(1, page.getList().size());
         verify(workitemDao).count(100L, null, null, null, null, null, false, null, 7L, null, null, null, null, null, null, null, null, squadIds, false);
         verify(workitemDao).list(100L, null, null, null, null, null, false, null, 7L, null, null, null, null, null, null, null, null, squadIds, false, 0, 20);
+    }
+
+    @Test
+    void listItems_preserves_squad_filter_and_pagination_without_counting() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(1L);
+        when(workitemDao.list(100L, null, null, null, null, null, false, null, 7L,
+                null, null, null, null, null, null, null, null, List.of(11L, 12L), false, 20, 20))
+                .thenReturn(List.of(w));
+
+        List<WorkitemVO> items = service.listItems(null, null, null, null, null, false, null,
+                100L, 7L, null, null, " 11,12,11 ", false, 2, 20);
+
+        assertEquals(List.of(1L), items.stream().map(WorkitemVO::getId).toList());
+        verify(workitemDao).list(100L, null, null, null, null, null, false, null, 7L,
+                null, null, null, null, null, null, null, null, List.of(11L, 12L), false, 20, 20);
+        assertTrue(org.mockito.Mockito.mockingDetails(workitemDao).getInvocations().stream()
+                .noneMatch(invocation -> invocation.getMethod().getName().startsWith("count")));
     }
 
     @Test
@@ -1564,6 +1677,129 @@ class WorkitemServiceTest {
     }
 
     @Test
+    void failedHandoffStepExposesLocalizedDetailButKeepsTheRawReasonCode() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L); w.setSdlcId(10L); w.setCurrentStepId(20L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        SdlcStepDO step = new SdlcStepDO();
+        step.setId(20L); step.setName("代码评审"); step.setStepOrder(1);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(step)));
+        DispatchDO dispatch = new DispatchDO();
+        dispatch.setId(30L); dispatch.setTenantId(7L); dispatch.setSdlcStepId(20L); dispatch.setAgentId(40L);
+        dispatch.setStatus(DispatchStatus.FAILED); dispatch.setError("HANDOFF_TARGET_AGENT_HAS_NO_SDLC");
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(dispatch));
+        AgentDO agent = new AgentDO();
+        agent.setId(40L);
+        agent.setName("代码评审员");
+        when(agentDao.findById(40L)).thenReturn(agent);
+        DispatchRuntimeEventDO event = new DispatchRuntimeEventDO();
+        event.setDispatchId(30L);
+        event.setEventType("dispatch.handoff_rejected");
+        event.setDetailJson("{\"reasonCode\":\"TARGET_AGENT_HAS_NO_SDLC\",\"targetType\":\"AGENT\","
+                + "\"targetRef\":12,\"targetName\":\"FS开发数字人\",\"targetRoleCode\":\"FS_DEV\","
+                + "\"missingItems\":[\"AGENT_SDLC_BINDING\"],"
+                + "\"suggestionKey\":\"handoff.suggestion.bind_agent_sdlc\",\"candidateCount\":1}");
+        when(runtimeEventDao.findLatestByDispatchAndType(7L, 30L, "dispatch.handoff_rejected")).thenReturn(event);
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        DeliveryStepVO stepVO = progress.getSteps().get(0);
+        assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", stepVO.getError());
+        var detail = stepVO.getFailureDetail();
+        assertNotNull(detail);
+        assertEquals("TARGET_AGENT_HAS_NO_SDLC", detail.getReasonCode());
+        assertEquals("FS_DEV", detail.getTargetRoleCode());
+        assertEquals(12L, detail.getTargetRef());
+        assertEquals("FS开发数字人", detail.getTargetName());
+        assertEquals(List.of("AGENT_SDLC_BINDING"), detail.getMissingItems());
+        assertEquals("handoff.suggestion.bind_agent_sdlc", detail.getSuggestionKey());
+        assertNotNull(detail.getMessage());
+        assertTrue(detail.getMessage().contains("FS_DEV"));
+        DispatchAttemptVO attempt = stepVO.getAttempts().get(0);
+        assertNotNull(attempt.getFailureDetail());
+        assertEquals("TARGET_AGENT_HAS_NO_SDLC", attempt.getFailureDetail().getReasonCode());
+        assertNotNull(detail.getSuggestion());
+        assertTrue(detail.getSuggestion().contains("SDLC"));
+        var graphNode = progress.getProcessGraph().getNodes().stream()
+                .filter(node -> Long.valueOf(30L).equals(node.getDispatchId())).findFirst().orElse(null);
+        assertNotNull(graphNode);
+        assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", graphNode.getError());
+        assertNotNull(graphNode.getFailureMessage());
+        assertTrue(graphNode.getFailureMessage().contains("FS_DEV"));
+    }
+
+    @Test
+    void handoffRejectionSubStepRendersInViewerLanguageFromStreamedDetail() {
+        var previous = org.springframework.context.i18n.LocaleContextHolder.getLocaleContext();
+        try {
+            WorkitemDO w = new WorkitemDO();
+            w.setId(100L); w.setTenantId(7L); w.setSdlcId(10L); w.setCurrentStepId(101L);
+            w.setAssigneeType("AGENT"); w.setAssigneeRef(41L);
+            when(workitemDao.findById(100L)).thenReturn(w);
+            when(sdlcResolver.resolveSdlcId(7L, 41L)).thenReturn(10L);
+            when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(step(101L, 10L, 1, "代码评审"))));
+            when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                    dispatch(301L, 101L, 41L, DispatchStatus.FAILED, 1_000L, 301_000L, "HANDOFF_TARGET_AGENT_HAS_NO_SDLC")));
+            DispatchRuntimeEventDO handoff = runtimeEvent(1L, 301L, 41L, "dispatch.handoff_rejected", 1, "代码评审",
+                    2_000L, "移交失败：落盘中文消息");
+            handoff.setError("HANDOFF_TARGET_AGENT_HAS_NO_SDLC");
+            handoff.setDetailJson("{\"reasonCode\":\"TARGET_AGENT_HAS_NO_SDLC\",\"targetType\":\"AGENT\","
+                    + "\"targetRef\":12,\"targetName\":\"FS Dev\",\"targetRoleCode\":\"FS_DEV\","
+                    + "\"missingItems\":[\"AGENT_SDLC_BINDING\"],\"candidateCount\":1}");
+            stubProgressEvents(List.of(handoff));
+            when(agentDao.findById(41L)).thenReturn(agent(41L, "AW代码评审"));
+
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.US);
+            DeliveryProgressVO english = service.getDeliveryProgress(100L, 7L);
+            DeliveryStepVO englishStep = english.getSteps().get(0);
+            var englishNames = englishStep.getSubSteps().stream()
+                    .map(com.aliyun.autowonder.workitem.dto.SubStepVO::getName).toList();
+            assertTrue(englishNames.stream().anyMatch(name -> name.startsWith("Handoff failed")),
+                    "en-US substep must render the handoff failure from the projected detail: " + englishNames);
+            assertFalse(englishNames.contains("移交失败：落盘中文消息"),
+                    "the write-time Chinese event message must not leak into the English timeline");
+            assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", englishStep.getError());
+
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.CHINA);
+            DeliveryProgressVO chinese = service.getDeliveryProgress(100L, 7L);
+            var chineseNames = chinese.getSteps().get(0).getSubSteps().stream()
+                    .map(com.aliyun.autowonder.workitem.dto.SubStepVO::getName).toList();
+            assertTrue(chineseNames.stream().anyMatch(name -> name.startsWith("移交失败：目标数字员工")),
+                    "zh-CN substep renders the localized failure: " + chineseNames);
+            assertFalse(chineseNames.contains("移交失败：落盘中文消息"));
+        } finally { org.springframework.context.i18n.LocaleContextHolder.setLocaleContext(previous); }
+    }
+
+    @Test
+    void unreadableHandoffDetailFallsBackToTheRawReasonCode() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L); w.setSdlcId(10L); w.setCurrentStepId(20L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        SdlcStepDO step = new SdlcStepDO();
+        step.setId(20L); step.setName("代码评审"); step.setStepOrder(1);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(step)));
+        DispatchDO dispatch = new DispatchDO();
+        dispatch.setId(30L); dispatch.setTenantId(7L); dispatch.setSdlcStepId(20L); dispatch.setAgentId(40L);
+        dispatch.setStatus(DispatchStatus.FAILED); dispatch.setError("HANDOFF_TARGET_AGENT_HAS_NO_SDLC");
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(dispatch));
+        AgentDO agent = new AgentDO();
+        agent.setId(40L);
+        agent.setName("代码评审员");
+        when(agentDao.findById(40L)).thenReturn(agent);
+        DispatchRuntimeEventDO event = new DispatchRuntimeEventDO();
+        event.setDispatchId(30L);
+        event.setDetailJson("{not-json");
+        when(runtimeEventDao.findLatestByDispatchAndType(7L, 30L, "dispatch.handoff_rejected")).thenReturn(event);
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        DeliveryStepVO stepVO = progress.getSteps().get(0);
+        assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", stepVO.getError());
+        assertNull(stepVO.getFailureDetail());
+        assertNull(stepVO.getAttempts().get(0).getFailureDetail());
+    }
+
+    @Test
     void delivery_progress_keeps_attempt_duration_but_not_step_duration_without_runtime_events() {
         WorkitemDO w = new WorkitemDO();
         w.setId(100L);
@@ -1653,13 +1889,18 @@ class WorkitemServiceTest {
                 {"timing":{"version":1,"segmentId":"first","elapsedMs":4000,
                            "externalWaitMs":3000,"processingMs":0,"unknownMs":1000}}
                 """);
+        // Telemetry such as agent.tool_result is no longer streamed; the open stage reads its last
+        // activity from the same full activity set insights uses, scoped to the executions that need it.
         stubProgressEvents(List.of(
                 runtimeEvent(1, 301, 41, "step.started", 1, "Build", 1000, null),
                 runtimeEvent(2, 301, 41, "session.interrupted", null, null, 4000, null),
                 runtimeEvent(3, 301, 41, "session.resumed", null, null, 8000, null),
-                runtimeEvent(4, 301, 41, "agent.tool_result", null, null, 11_000, null),
-                runtimeEvent(5, 301, 99, "agent.tool_result", null, null, 12_000, null),
                 summary));
+        var ownActivity = runtimeEvent(4, 301, 41, "agent.tool_result", null, null, 11_000, null);
+        ownActivity.setEventTime(new Date(11_000));
+        var foreignActivity = runtimeEvent(5, 301, 99, "agent.tool_result", null, null, 12_000, null);
+        foreignActivity.setEventTime(new Date(12_000));
+        when(runtimeEventDao.lastActivityTimes(7L, List.of(301L))).thenReturn(List.of(ownActivity, foreignActivity));
 
         var progress = service.getDeliveryProgress(100L, 7L);
         var timing = progress.getExecutions().getFirst().getStepTimings().getFirst();
@@ -1673,6 +1914,7 @@ class WorkitemServiceTest {
         var legacy = service.getDeliveryProgress(100L, 7L);
         assertEquals(99_000L, legacy.getExecutions().getFirst().getStepTimings().getFirst().getDurationMs());
         assertEquals(99_000L, legacy.getAgents().getFirst().getSteps().getFirst().getDurationMs());
+        verify(runtimeEventDao, times(2)).lastActivityTimes(7L, List.of(301L));
     }
 
     @Test
@@ -1705,7 +1947,8 @@ class WorkitemServiceTest {
         assertEquals(101L, executions.get(1).getStepTimings().get(0).getStepId());
         assertEquals("Historical triage", executions.get(1).getStepTimings().get(0).getName());
         assertNull(executions.get(2).getStepTimings());
-        verify(runtimeEventDao, times(1)).streamForProgress(eq(7L), eq(100L), any());
+        verify(runtimeEventDao, times(1)).streamForProgress(eq(7L), eq(100L), eq(List.of(301L, 302L, 303L)), any());
+        verify(runtimeEventDao, never()).lastActivityTimes(anyLong(), anyList());
         verify(sdlcStepDao, times(1)).listBySdlc(10L);
     }
 
@@ -2183,6 +2426,602 @@ class WorkitemServiceTest {
     }
 
     @Test
+    void delivery_progress_links_each_human_round_between_formal_dispatches() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(10002L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40030L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+
+        DispatchDO conflict = dispatch(21038L, 101L, 40044L, DispatchStatus.SUCCEEDED,
+                1_000L, 121_000L, null);
+        DispatchDO side = dispatch(21054L, 101L, 40044L, DispatchStatus.SUCCEEDED,
+                130_000L, 140_000L, null);
+        side.setResumeMode("CANONICAL_INTERACTION");
+        DispatchDO rework = dispatch(21055L, 101L, 40014L, DispatchStatus.RUNNING,
+                145_000L, 160_000L, null);
+        rework.setResumeMode("COMMENT_REWORK");
+        rework.setIdempotencyKey("interaction-rework:21054");
+        DispatchDO merge = dispatch(21063L, 101L, 40030L, DispatchStatus.SUCCEEDED,
+                200_000L, 260_000L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(conflict, side, rework, merge));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(agentDao.findById(40030L)).thenReturn(agent(40030L, "合并发布"));
+        GuidanceDO guidance = new GuidanceDO();
+        guidance.setId(900L);
+        guidance.setDispatchId(21054L);
+        guidance.setCommentId(168284L);
+        when(guidanceDao.listByWorkitem(7L, 100L)).thenReturn(List.of(guidance));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(162160L, "40044", "10002", "AGENT", "HUMAN", null, null, 122_000L),
+                assignEvent(162218L, "10002", "40014", "HUMAN", "AGENT", null, null, 145_000L),
+                assignEvent(162263L, "40030", "10002", "AGENT", "HUMAN", null, null, 261_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenAnswer(invocation -> {
+            List<UserDO> users = new ArrayList<>();
+            for (Long id : invocation.<java.util.Collection<Long>>getArgument(0)) {
+                users.add(human(id, "过载", "guozai"));
+            }
+            return users;
+        });
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:21038", "human:assign:162160", "dispatch:21055",
+                        "dispatch:21063", "human:assign:162263"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals(List.of(21038L, 21055L, 21063L), graph.getNodes().stream()
+                .map(node -> node.getDispatchId()).filter(java.util.Objects::nonNull).toList());
+        var firstHuman = graph.getNodes().get(1);
+        assertEquals("过载", firstHuman.getAgentName());
+        assertEquals("HUMAN", firstHuman.getStatus());
+        assertEquals(168284L, graph.getNodes().get(2).getTriggerCommentId());
+
+        assertEquals(3, graph.getEdges().size());
+        var takeover = graph.getEdges().get(0);
+        assertEquals("HUMAN_HANDOFF", takeover.getType());
+        assertEquals(21038L, takeover.getSourceDispatchId());
+        assertEquals("human:assign:162160", takeover.getTargetKey());
+        var handback = graph.getEdges().get(1);
+        assertEquals("COMMENT_REWORK", handback.getType());
+        assertEquals("human:assign:162160", handback.getSourceKey());
+        assertEquals(21055L, handback.getTargetDispatchId());
+        assertEquals(168284L, handback.getCommentId());
+        var secondTakeover = graph.getEdges().get(2);
+        assertEquals("HUMAN_HANDOFF", secondTakeover.getType());
+        assertEquals(21063L, secondTakeover.getSourceDispatchId());
+        assertEquals("human:assign:162263", secondTakeover.getTargetKey());
+        assertTrue(graph.getNodes().stream()
+                .noneMatch(node -> node.getDispatchId() != null && node.getDispatchId() >= 21054L
+                        && node.getDispatchId() < 21055L));
+        assertTrue(graph.getEdges().stream().noneMatch(edge ->
+                Long.valueOf(21038L).equals(edge.getSourceDispatchId())
+                        && Long.valueOf(21055L).equals(edge.getTargetDispatchId())));
+    }
+
+    @Test
+    void delivery_progress_prefers_explicit_assign_dispatch_ids_over_legacy_matching() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+
+        DispatchDO first = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null);
+        DispatchDO newerSameAgent = dispatch(302L, 101L, 40044L, DispatchStatus.SUCCEEDED,
+                4_000L, 4_500L, null);
+        DispatchDO handback = dispatch(303L, 101L, 40014L, DispatchStatus.RUNNING, 5_900L, 7_000L, null);
+        handback.setResumeMode("COMMENT_REWORK");
+        handback.setIdempotencyKey("interaction-rework:305");
+        DispatchDO otherSameAgent = dispatch(304L, 101L, 40014L, DispatchStatus.SUCCEEDED,
+                5_950L, 6_500L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(first, newerSameAgent, handback, otherSameAgent));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(1L, "40044", "10002", "AGENT", "HUMAN", 301L, null, 5_000L),
+                assignEvent(2L, "10002", "40014", "HUMAN", "AGENT", null, 303L, 6_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:1", "dispatch:302", "dispatch:303", "dispatch:304"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals(2, graph.getEdges().size());
+        assertEquals(301L, graph.getEdges().get(0).getSourceDispatchId());
+        assertEquals("human:assign:1", graph.getEdges().get(0).getTargetKey());
+        assertEquals("human:assign:1", graph.getEdges().get(1).getSourceKey());
+        assertEquals(303L, graph.getEdges().get(1).getTargetDispatchId());
+        assertEquals("COMMENT_REWORK", graph.getEdges().get(1).getType());
+    }
+
+    @Test
+    void delivery_progress_rejects_out_of_workitem_dispatch_ids_from_assignment_detail() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO conflict = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null);
+        DispatchDO reassigned = dispatch(302L, 101L, 40014L, DispatchStatus.PENDING, 4_100L, 4_100L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(conflict, reassigned));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "40044", "10002", "AGENT", "HUMAN", 999L, null, 3_000L),
+                assignEvent(12L, "10002", "40014", "HUMAN", "AGENT", null, 998L, 4_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(3, graph.getNodes().size());
+        assertTrue(graph.getEdges().isEmpty());
+    }
+
+    @Test
+    void delivery_progress_keeps_the_restart_edge_between_formal_dispatches() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(41L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 41L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "编码实现")
+        )));
+        DispatchDO original = dispatch(301L, 101L, 41L, DispatchStatus.CANCELED, 1_000L, 2_000L, null);
+        DispatchDO restarted = dispatch(302L, 101L, 41L, DispatchStatus.RUNNING, 3_000L, 4_000L, null);
+        restarted.setIdempotencyKey("restart:100:1");
+        restarted.setDeliverySourceDispatchId(301L);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(original, restarted));
+        when(agentDao.findById(41L)).thenReturn(agent(41L, "交付数字人"));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(2, graph.getNodes().size());
+        assertEquals(1, graph.getEdges().size());
+        assertEquals("RESTART", graph.getEdges().get(0).getType());
+        assertEquals(301L, graph.getEdges().get(0).getSourceDispatchId());
+        assertEquals(302L, graph.getEdges().get(0).getTargetDispatchId());
+    }
+
+    @Test
+    void delivery_progress_routes_a_human_handback_over_the_restart_edge() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(41L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 41L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "编码实现")
+        )));
+        DispatchDO original = dispatch(301L, 101L, 41L, DispatchStatus.CANCELED, 1_000L, 2_000L, null);
+        DispatchDO restarted = dispatch(302L, 101L, 41L, DispatchStatus.RUNNING, 3_000L, 4_000L, null);
+        restarted.setIdempotencyKey("restart:100:1");
+        restarted.setDeliverySourceDispatchId(301L);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(original, restarted));
+        when(agentDao.findById(41L)).thenReturn(agent(41L, "交付数字人"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "41", "10002", "AGENT", "HUMAN", 301L, null, 2_500L),
+                assignEvent(12L, "10002", "41", "HUMAN", "AGENT", null, 302L, 3_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(2, graph.getEdges().size());
+        assertEquals("HUMAN_HANDOFF", graph.getEdges().get(0).getType());
+        assertEquals("HUMAN_RETURN", graph.getEdges().get(1).getType());
+        assertEquals(302L, graph.getEdges().get(1).getTargetDispatchId());
+        assertTrue(graph.getEdges().stream().noneMatch(edge -> "RESTART".equals(edge.getType())));
+    }
+
+    @Test
+    void delivery_progress_draws_manual_human_return_edge_to_the_formal_dispatch() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO conflict = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null);
+        DispatchDO reassigned = dispatch(302L, 101L, 40014L, DispatchStatus.PENDING, 4_100L, 4_100L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(conflict, reassigned));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "40044", "10002", "AGENT", "HUMAN", 301L, null, 3_000L),
+                assignEvent(12L, "10002", "40014", "HUMAN", "AGENT", null, 302L, 4_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(3, graph.getNodes().size());
+        assertEquals(2, graph.getEdges().size());
+        var returned = graph.getEdges().get(1);
+        assertEquals("HUMAN_RETURN", returned.getType());
+        assertEquals("human:assign:11", returned.getSourceKey());
+        assertEquals("dispatch:302", returned.getTargetKey());
+        assertEquals(302L, returned.getTargetDispatchId());
+        assertEquals("交回数字人", returned.getLabel());
+    }
+
+    @Test
+    void delivery_progress_does_not_guess_ambiguous_legacy_handback_edges() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO source = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null);
+        DispatchDO candidateA = dispatch(302L, 101L, 40014L, DispatchStatus.SUCCEEDED, 5_000L, 5_500L, null);
+        DispatchDO candidateB = dispatch(303L, 101L, 40014L, DispatchStatus.SUCCEEDED, 5_500L, 5_800L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(source, candidateA, candidateB));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(1L, null, "40044", null, "AGENT", null, null, 500L),
+                assignEvent(2L, "40044", "10002", "AGENT", "HUMAN", null, null, 3_000L),
+                assignEvent(3L, "10002", "40014", "HUMAN", "AGENT", null, null, 6_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:2", "dispatch:302", "dispatch:303"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals(1, graph.getEdges().size());
+        assertEquals("HUMAN_HANDOFF", graph.getEdges().get(0).getType());
+        assertEquals(301L, graph.getEdges().get(0).getSourceDispatchId());
+    }
+
+    @Test
+    void delivery_progress_keeps_repeated_same_human_and_human_to_human_rounds_distinct() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(10002L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO first = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 4_000L, null);
+        DispatchDO second = dispatch(302L, 101L, 40014L, DispatchStatus.SUCCEEDED, 6_000L, 7_000L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(first, second));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "40044", "10002", "AGENT", "HUMAN", null, null, 5_000L),
+                assignEvent(12L, "10002", "10002", "HUMAN", "HUMAN", null, null, 5_500L),
+                assignEvent(13L, "40014", "10002", "AGENT", "HUMAN", null, null, 8_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, "过载", "guozai")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:11", "human:assign:12", "dispatch:302", "human:assign:13"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals(3, graph.getNodes().stream().filter(node -> "HUMAN".equals(node.getStatus())).count());
+        assertEquals(3, graph.getEdges().size());
+        assertEquals("human:assign:11", graph.getEdges().get(1).getSourceKey());
+        assertEquals("human:assign:12", graph.getEdges().get(1).getTargetKey());
+        assertNotEquals(graph.getNodes().get(1).getKey(), graph.getNodes().get(2).getKey());
+    }
+
+    @Test
+    void delivery_progress_links_different_humans_taking_over_from_each_other() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO first = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 4_000L, null);
+        DispatchDO handback = dispatch(302L, 101L, 40014L, DispatchStatus.RUNNING, 7_000L, 8_000L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(first, handback));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "代码评审"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "40044", "10002", "AGENT", "HUMAN", 301L, null, 5_000L),
+                assignEvent(12L, "10002", "10003", "HUMAN", "HUMAN", null, null, 5_500L),
+                assignEvent(13L, "10003", "40014", "HUMAN", "AGENT", null, 302L, 6_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(
+                human(10002L, "过载", "guozai"), human(10003L, "许仙", "xuxian")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:11", "human:assign:12", "dispatch:302"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals("过载", graph.getNodes().get(1).getAgentName());
+        assertEquals("许仙", graph.getNodes().get(2).getAgentName());
+        assertNotEquals(graph.getNodes().get(1).getKey(), graph.getNodes().get(2).getKey());
+        assertEquals(3, graph.getEdges().size());
+        assertEquals("HUMAN_HANDOFF", graph.getEdges().get(0).getType());
+        assertEquals(301L, graph.getEdges().get(0).getSourceDispatchId());
+        assertEquals("human:assign:11", graph.getEdges().get(1).getSourceKey());
+        assertEquals("human:assign:12", graph.getEdges().get(1).getTargetKey());
+        assertEquals("HANDOFF", graph.getEdges().get(1).getType());
+        assertEquals("human:assign:12", graph.getEdges().get(2).getSourceKey());
+        assertEquals(302L, graph.getEdges().get(2).getTargetDispatchId());
+        assertEquals("HUMAN_RETURN", graph.getEdges().get(2).getType());
+        assertTrue(graph.getEdges().stream().noneMatch(edge ->
+                Long.valueOf(301L).equals(edge.getSourceDispatchId())
+                        && Long.valueOf(302L).equals(edge.getTargetDispatchId())));
+    }
+
+    @Test
+    void delivery_progress_distinguishes_a_human_and_an_agent_sharing_one_numeric_id() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40014L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcResolver.resolveSdlcId(7L, 40014L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        DispatchDO conflict = dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 4_000L, null);
+        DispatchDO sameIdAgentHandback = dispatch(302L, 101L, 40014L, DispatchStatus.RUNNING,
+                7_000L, 8_000L, null);
+        DispatchDO pureAgentHandoff = dispatch(303L, 101L, 40044L, DispatchStatus.PENDING,
+                8_500L, 8_500L, null);
+        pureAgentHandoff.setIdempotencyKey("handoff:302");
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                conflict, sameIdAgentHandback, pureAgentHandoff));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(agentDao.findById(40014L)).thenReturn(agent(40014L, "数字员工四百一十四"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, "40044", "40014", "AGENT", "HUMAN", 301L, null, 5_000L),
+                assignEvent(12L, "40014", "40014", "HUMAN", "AGENT", null, 302L, 6_000L)));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(
+                human(40014L, "人类四百一十四", "human414")));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:11", "dispatch:302", "dispatch:303"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals("人类四百一十四", graph.getNodes().get(1).getAgentName());
+        assertEquals("HUMAN", graph.getNodes().get(1).getStatus());
+        assertEquals("数字员工四百一十四", graph.getNodes().get(2).getAgentName());
+        assertEquals(3, graph.getEdges().size());
+        assertEquals("human:assign:11", graph.getEdges().get(1).getSourceKey());
+        assertEquals(302L, graph.getEdges().get(1).getTargetDispatchId());
+        assertEquals("HUMAN_RETURN", graph.getEdges().get(1).getType());
+        assertEquals("HANDOFF", graph.getEdges().get(2).getType());
+        assertEquals(302L, graph.getEdges().get(2).getSourceDispatchId());
+        assertEquals(303L, graph.getEdges().get(2).getTargetDispatchId());
+    }
+
+    @Test
+    void delivery_progress_ignores_untyped_malformed_and_non_assignment_events() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("AGENT");
+        w.setAssigneeRef(40044L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null)));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        WorkitemEventDO statusChange = assignEvent(1L, "40044", "10002", "AGENT", "HUMAN", null, null, 500L);
+        statusChange.setEventType("STATUS_CHANGE");
+        WorkitemEventDO noDetail = assignEvent(2L, "40044", "10002", null, null, null, null, 600L);
+        noDetail.setDetailJson(null);
+        WorkitemEventDO unknownTypes = assignEvent(3L, "40044", "10002", "ROBOT", "ORACLE", null, null, 700L);
+        WorkitemEventDO malformed = assignEvent(4L, "40044", "10002", "AGENT", "HUMAN", null, null, 800L);
+        malformed.setDetailJson("{oops");
+        WorkitemEventDO unresolvedRef = assignEvent(5L, "not-a-number", "10002", "AGENT", "HUMAN", null, null, 900L);
+        WorkitemEventDO malformedId = assignEvent(6L, "40044", "10002", "AGENT", "HUMAN", null, null, 950L);
+        malformedId.setDetailJson("{\"fromType\":\"AGENT\",\"toType\":\"HUMAN\",\"fromDispatchId\":\"abc\"}");
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                statusChange, noDetail, unknownTypes, malformed, unresolvedRef, malformedId));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301"), graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertTrue(graph.getEdges().isEmpty());
+    }
+
+    @Test
+    void delivery_progress_keeps_a_human_round_without_timestamp_unlinked_and_named_by_fallback() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(10002L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null)));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        WorkitemEventDO event = assignEvent(11L, "40044", "10002", "AGENT", "HUMAN", null, null, 0L);
+        event.setGmtCreate(null);
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(event));
+        when(userDao.listByIdsIncludingDeleted(anyCollection())).thenReturn(List.of(human(10002L, null, null)));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:assign:11"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        var humanNode = graph.getNodes().get(1);
+        assertEquals("HUMAN", humanNode.getAgentNameFallback());
+        assertEquals("真人", humanNode.getAgentName());
+        assertNull(humanNode.getStartedAt());
+        assertTrue(graph.getEdges().isEmpty());
+    }
+
+    @Test
+    void delivery_progress_does_not_turn_creator_assignment_into_a_handoff_round() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(10002L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 40044L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "代码冲突解决")
+        )));
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 101L, 40044L, DispatchStatus.SUCCEEDED, 1_000L, 2_000L, null)));
+        when(agentDao.findById(40044L)).thenReturn(agent(40044L, "代码冲突解决"));
+        when(eventDao.listAssignEventsByWorkitemIds(7L, List.of(100L))).thenReturn(List.of(
+                assignEvent(11L, null, "10002", null, "HUMAN", null, null, 500L)));
+        when(userDao.findByIdIncludingDeleted(10002L)).thenReturn(human(10002L, "过载", "guozai"));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(List.of("dispatch:301", "human:10002"),
+                graph.getNodes().stream().map(node -> node.getKey()).toList());
+        assertEquals(1, graph.getEdges().size());
+    }
+
+    @Test
+    void delivery_progress_falls_back_to_tail_human_handoff_without_assign_events() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(11L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 41L)).thenReturn(10L);
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "编码实现")
+        )));
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 101L, 41L, DispatchStatus.SUCCEEDED, 1_000L, 121_000L, null)));
+        when(agentDao.findById(41L)).thenReturn(agent(41L, "交付数字人"));
+        when(userDao.findByIdIncludingDeleted(11L)).thenReturn(human(11L, "需求方", "requester"));
+
+        DeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L);
+
+        var graph = progress.getProcessGraph();
+        assertEquals(2, graph.getNodes().size());
+        assertEquals("human:11", graph.getNodes().get(1).getKey());
+        assertEquals("HUMAN", graph.getNodes().get(1).getStatus());
+        assertEquals(1, graph.getEdges().size());
+        assertEquals("HUMAN_HANDOFF", graph.getEdges().get(0).getType());
+        assertEquals(301L, graph.getEdges().get(0).getSourceDispatchId());
+    }
+
+    @Test
+    void interactionReworkAssignmentRecordsTheTargetDispatchId() {
+        WorkitemDO reviewerOwned = assignableWorkitem();
+        reviewerOwned.setAssigneeType("HUMAN");
+        reviewerOwned.setAssigneeRef(77L);
+        WorkitemDO stepRebound = assignableWorkitem();
+        stepRebound.setVersion(4);
+        stepRebound.setSdlcId(810L);
+        stepRebound.setCurrentStepId(812L);
+        stepRebound.setAssigneeType("HUMAN");
+        stepRebound.setAssigneeRef(77L);
+        when(workitemDao.findById(500L)).thenReturn(reviewerOwned, stepRebound);
+        when(workitemDao.updateSdlcAndStep(500L, 100L, 810L, 812L, 3, 0L)).thenReturn(1);
+        when(workitemDao.updateAssignee(500L, 100L, "AGENT", 40013L, 4, 0L)).thenReturn(1);
+
+        service.rebindForInteractionRework(100L, 500L, 40013L, 810L, 812L, 0L, 9001L);
+
+        verify(eventDao).insert(argThat((WorkitemEventDO event) -> {
+            if (!"ASSIGN".equals(event.getEventType()) || event.getDetailJson() == null) {
+                return false;
+            }
+            com.aliyun.autowonder.json.JSONObject detail =
+                    com.aliyun.autowonder.json.JSON.parseObject(event.getDetailJson());
+            return "HUMAN".equals(detail.getString("fromType"))
+                    && "AGENT".equals(detail.getString("toType"))
+                    && Long.valueOf(9001L).equals(detail.getLong("toDispatchId"));
+        }));
+    }
+
+    @Test
     void delivery_progress_marks_agent_internal_sdlc_done_when_dispatch_succeeds() {
         WorkitemDO w = new WorkitemDO();
         w.setId(100L);
@@ -2211,6 +3050,39 @@ class WorkitemServiceTest {
         assertEquals("finished", agent.getStatus());
         assertEquals(List.of("done", "done", "done", "done"),
                 agent.getSteps().stream().map(DeliveryStepVO::getStatus).toList());
+    }
+
+    @Test
+    void delivery_progress_keeps_future_steps_pending_after_successful_handoff() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        w.setSdlcId(10L);
+        w.setCurrentStepId(101L);
+        w.setAssigneeType("HUMAN");
+        w.setAssigneeRef(11L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(sdlcResolver.resolveSdlcId(7L, 41L)).thenReturn(10L);
+        SdlcStepDO future = step(103L, 10L, 3, "Publication approval");
+        future.setGatePolicyJson("{\"humanApprovalRequired\":true}");
+        when(sdlcStepDao.listBySdlc(10L)).thenReturn(new ArrayList<>(List.of(
+                step(101L, 10L, 1, "Generate"),
+                step(102L, 10L, 2, "Verify and hand off"), future)));
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 101L, 41L, DispatchStatus.SUCCEEDED, 1_000L, 121_000L, null)));
+        stubProgressEvents(List.of(
+                runtimeEvent(1L, 301L, 41L, "step.started", 1, "Generate", 1_000L, "Generate"),
+                runtimeEvent(2L, 301L, 41L, "step.completed", 1, "Generate", 61_000L, "Generated"),
+                runtimeEvent(3L, 301L, 41L, "step.started", 2, "Verify and hand off", 62_000L, "Verify"),
+                runtimeEvent(4L, 301L, 41L, "step.completed", 2, "Verify and hand off", 121_000L, "Handed off")));
+        when(agentDao.findById(41L)).thenReturn(agent(41L, "Delivery worker"));
+
+        AgentDeliveryProgressVO progress = service.getDeliveryProgress(100L, 7L).getAgents().get(0);
+
+        assertEquals(List.of("done", "done", "pending"),
+                progress.getSteps().stream().map(DeliveryStepVO::getStatus).toList());
+        assertTrue(progress.getSteps().get(2).getAttempts().isEmpty());
+        assertNull(progress.getSteps().get(2).getDurationMs());
     }
 
     @Test
@@ -3125,6 +3997,113 @@ class WorkitemServiceTest {
         assertTrue(participants.get(1).isCurrentSquad());
     }
 
+    @Test
+    void mention_candidates_match_workspace_member_username_email_nickname_and_user_id() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of());
+        when(agentDao.listByTenant(7L)).thenReturn(List.of());
+
+        WorkspaceMemberDao workspaceMemberDao = mock(WorkspaceMemberDao.class);
+        when(workspaceMemberDao.listByTenant(7L)).thenReturn(List.of(
+                workspaceMember(7L, 10471L, 0),
+                workspaceMember(7L, 10472L, 1),
+                workspaceMember(7L, 10473L, 0)));
+        UserDO active = human(10471L, "奇阳", "hzonqquan");
+        active.setEmail("qiyang@example.com");
+        active.setStatus(0);
+        UserDO inactive = human(10472L, "停用账号", "inactiveuser");
+        inactive.setStatus(1);
+        UserDO fallback = human(10473L, " ", "fallbackuser");
+        fallback.setStatus(0);
+        when(userDao.findById(10471L)).thenReturn(active);
+        when(userDao.findById(10472L)).thenReturn(inactive);
+        when(userDao.findById(10473L)).thenReturn(fallback);
+        WorkitemService withMembers = serviceWithWorkspaceMembers(workspaceMemberDao);
+
+        List<ParticipantVO> byUsername = withMembers.getMentionCandidates(100L, 7L, "hzonqquan", 100);
+        assertEquals(List.of(10471L), byUsername.stream().map(ParticipantVO::getUserId).toList());
+        assertEquals("奇阳", byUsername.get(0).getName());
+        assertEquals("10471", byUsername.get(0).getDisplayId());
+
+        assertEquals(List.of(10471L), withMembers.getMentionCandidates(100L, 7L, "Qiyang@Example.com", 100)
+                .stream().map(ParticipantVO::getUserId).toList());
+        assertEquals(List.of(10471L), withMembers.getMentionCandidates(100L, 7L, "奇阳", 100)
+                .stream().map(ParticipantVO::getUserId).toList());
+        assertEquals(List.of(10471L), withMembers.getMentionCandidates(100L, 7L, "10471", 100)
+                .stream().map(ParticipantVO::getUserId).toList());
+
+        assertTrue(withMembers.getMentionCandidates(100L, 7L, "inactiveuser", 100).isEmpty());
+
+        assertEquals(List.of(10471L, 10473L), withMembers.getMentionCandidates(100L, 7L, "真人", 100)
+                .stream().map(ParticipantVO::getUserId).toList());
+        List<ParticipantVO> byFallbackUsername = withMembers.getMentionCandidates(100L, 7L, "fallbackuser", 100);
+        assertEquals(List.of(10473L), byFallbackUsername.stream().map(ParticipantVO::getUserId).toList());
+        assertEquals("fallbackuser", byFallbackUsername.get(0).getName());
+
+        List<ParticipantVO> allActive = withMembers.getMentionCandidates(100L, 7L, null, 100);
+        assertEquals(List.of(10471L, 10473L), allActive.stream().map(ParticipantVO::getUserId).toList());
+    }
+
+    @Test
+    void mention_candidates_find_late_joined_member_beyond_first_hundred_by_server_query() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L);
+        w.setTenantId(7L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of());
+        when(agentDao.listByTenant(7L)).thenReturn(List.of());
+
+        java.util.Map<Long, UserDO> users = new java.util.LinkedHashMap<>();
+        List<com.aliyun.autowonder.workspace.WorkspaceMemberDO> members = new ArrayList<>();
+        for (int i = 0; i < 120; i++) {
+            long userId = 10000L + i;
+            UserDO user = human(userId, "成员" + i, "member" + i);
+            user.setStatus(0);
+            users.put(userId, user);
+            members.add(workspaceMember(7L, userId, 0));
+        }
+        UserDO late = human(10471L, "奇阳", "hzonqquan");
+        late.setEmail("qiyang@example.com");
+        late.setStatus(0);
+        users.put(10471L, late);
+        members.add(workspaceMember(7L, 10471L, 0));
+        when(userDao.findById(anyLong())).thenAnswer(invocation -> users.get(invocation.getArgument(0)));
+
+        WorkspaceMemberDao workspaceMemberDao = mock(WorkspaceMemberDao.class);
+        when(workspaceMemberDao.listByTenant(7L)).thenReturn(members);
+        WorkitemService withMembers = serviceWithWorkspaceMembers(workspaceMemberDao);
+
+        List<ParticipantVO> unfiltered = withMembers.getMentionCandidates(100L, 7L, null, 100);
+        assertEquals(100, unfiltered.size());
+        assertTrue(unfiltered.stream().noneMatch(candidate -> Long.valueOf(10471L).equals(candidate.getUserId())));
+
+        for (String query : List.of("hzonqquan", "qiyang@example.com", "奇阳", "10471")) {
+            List<ParticipantVO> matched = withMembers.getMentionCandidates(100L, 7L, query, 100);
+            assertEquals(List.of(10471L), matched.stream().map(ParticipantVO::getUserId).toList(), query);
+        }
+    }
+
+    private WorkitemService serviceWithWorkspaceMembers(WorkspaceMemberDao memberDao) {
+        WorkitemService withMembers = new WorkitemService(workitemDao, commentDao,
+                (WorkitemCommentMentionDao) null, eventDao,
+                templateDao, nodeDao, transitionDao, sdlcDao, sdlcStepDao,
+                dispatchDao, runtimeEventDao, agentDao, sdlcResolver, squadMemberDao, executorDao,
+                userDao, memberDao, guidanceDao, presenceManager, externalWorkitemLinkDao, eventPublisher);
+        withMembers.setSquadNameResolver(new SquadNameResolver(squadDao, squadMemberDao));
+        return withMembers;
+    }
+
+    private com.aliyun.autowonder.workspace.WorkspaceMemberDO workspaceMember(long tenantId, long userId, int status) {
+        com.aliyun.autowonder.workspace.WorkspaceMemberDO member = new com.aliyun.autowonder.workspace.WorkspaceMemberDO();
+        member.setTenantId(tenantId);
+        member.setUserId(userId);
+        member.setStatus(status);
+        return member;
+    }
+
     private SquadDO squad(long id, String name) {
         SquadDO squad = new SquadDO();
         squad.setId(id);
@@ -3156,6 +4135,33 @@ class WorkitemServiceTest {
         dispatch.setGmtModified(new Date(modifiedMs));
         dispatch.setError(error);
         return dispatch;
+    }
+
+    private WorkitemEventDO assignEvent(long id, String fromVal, String toVal, String fromType, String toType,
+                                        Long fromDispatchId, Long toDispatchId, long createMs) {
+        WorkitemEventDO event = new WorkitemEventDO();
+        event.setId(id);
+        event.setTenantId(7L);
+        event.setWorkitemId(100L);
+        event.setEventType("ASSIGN");
+        event.setFromVal(fromVal);
+        event.setToVal(toVal);
+        java.util.Map<String, Object> detail = new java.util.LinkedHashMap<>();
+        if (fromType != null) {
+            detail.put("fromType", fromType);
+        }
+        if (toType != null) {
+            detail.put("toType", toType);
+        }
+        if (fromDispatchId != null) {
+            detail.put("fromDispatchId", fromDispatchId);
+        }
+        if (toDispatchId != null) {
+            detail.put("toDispatchId", toDispatchId);
+        }
+        event.setDetailJson(detail.isEmpty() ? null : com.aliyun.autowonder.json.JSON.toJSONString(detail));
+        event.setGmtCreate(new Date(createMs));
+        return event;
     }
 
     private DispatchRuntimeEventDO runtimeEvent(long id, long dispatchId, long agentId, String eventType,
@@ -4496,6 +5502,111 @@ class WorkitemServiceTest {
 
 
     @Test
+    void delivery_progress_summary_is_a_bounded_revision_and_never_streams_the_full_history() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L); w.setGmtModified(new Date(170_000L));
+        when(workitemDao.findById(100L)).thenReturn(w);
+        DispatchDO running = dispatch(301L, 0L, 41L, DispatchStatus.RUNNING, 10_000L, 90_000L, null);
+        DispatchDO done = dispatch(302L, 0L, 41L, DispatchStatus.SUCCEEDED, 20_000L, 120_000L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(running, done));
+        when(runtimeEventDao.latestProgressEventId(7L, 100L, List.of(301L, 302L))).thenReturn(900L);
+
+        var summary = service.getDeliveryProgressSummary(100L, 7L);
+
+        assertEquals("900:120000:170000", summary.getRevision());
+        assertTrue(summary.getActive());
+        assertFalse(summary.getClosed());
+        verify(runtimeEventDao).latestProgressEventId(7L, 100L, List.of(301L, 302L));
+        verify(runtimeEventDao, never()).streamForProgress(anyLong(), anyLong(), anyList(), any());
+    }
+
+    @Test
+    void delivery_progress_summary_folds_control_flags_and_closed_into_the_revision() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L); w.setGmtModified(new Date(170_000L));
+        when(workitemDao.findById(100L)).thenReturn(w);
+        DispatchDO paused = dispatch(301L, 0L, 41L, DispatchStatus.PAUSING, 10_000L, 90_000L, null);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(paused));
+        when(runtimeEventDao.latestProgressEventId(7L, 100L, List.of(301L))).thenReturn(900L);
+        var recovery = mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
+        when(recovery.closed(7L, 100L)).thenReturn(true);
+        when(recovery.controlStates(7L, List.of(301L))).thenReturn(java.util.Map.of(301L,
+                new com.aliyun.autowonder.dispatch.DispatchRecoveryService.ControlState(
+                        false, false, false, 5L, null, null)));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "deliveryRecoveryService", recovery);
+
+        var idle = service.getDeliveryProgressSummary(100L, 7L);
+
+        when(recovery.controlStates(7L, List.of(301L))).thenReturn(java.util.Map.of(301L,
+                new com.aliyun.autowonder.dispatch.DispatchRecoveryService.ControlState(
+                        true, false, false, 5L, null, null)));
+        var cancelRequested = service.getDeliveryProgressSummary(100L, 7L);
+
+        assertTrue(idle.getClosed());
+        assertTrue(idle.getActive());
+        assertTrue(idle.getRevision().startsWith("900:90000:170000:"));
+        assertNotEquals(idle.getRevision(), cancelRequested.getRevision());
+        assertTrue(cancelRequested.getRevision().startsWith("900:90000:170000:"));
+
+        when(recovery.controlStates(7L, List.of(301L))).thenReturn(java.util.Collections.singletonMap(301L, null));
+        assertEquals("900:90000:170000:c", service.getDeliveryProgressSummary(100L, 7L).getRevision());
+        when(recovery.controlStates(7L, List.of(301L))).thenReturn(null);
+        assertEquals("900:90000:170000:c", service.getDeliveryProgressSummary(100L, 7L).getRevision());
+        when(recovery.controlStates(7L, List.of(301L))).thenReturn(java.util.Map.of());
+        assertEquals("900:90000:170000:c", service.getDeliveryProgressSummary(100L, 7L).getRevision());
+
+        when(recovery.closed(7L, 100L)).thenReturn(false);
+        var reopened = service.getDeliveryProgressSummary(100L, 7L);
+        assertEquals("900:90000:170000:o", reopened.getRevision());
+        assertFalse(reopened.getClosed());
+        assertNotEquals(idle.getRevision(), reopened.getRevision(), "关闭/重开翻转必须改变 revision");
+    }
+
+    @Test
+    void delivery_progress_summary_without_dispatches_skips_the_event_scan_and_control_lookup() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L); w.setGmtModified(new Date(50_000L));
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(null);
+        var recovery = mock(com.aliyun.autowonder.dispatch.DispatchRecoveryService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "deliveryRecoveryService", recovery);
+
+        var summary = service.getDeliveryProgressSummary(100L, 7L);
+
+        assertEquals("0:0:50000:o", summary.getRevision());
+        assertFalse(summary.getActive());
+        assertFalse(summary.getClosed());
+        verify(runtimeEventDao, never()).latestProgressEventId(anyLong(), anyLong(), anyList());
+        verify(recovery, never()).controlStates(anyLong(), anyList());
+    }
+
+    @Test
+    void delivery_progress_summary_treats_a_missing_event_row_as_zero() {
+        WorkitemDO w = new WorkitemDO();
+        w.setId(100L); w.setTenantId(7L);
+        when(workitemDao.findById(100L)).thenReturn(w);
+        when(dispatchDao.listByWorkitem(7L, 100L)).thenReturn(List.of(
+                dispatch(301L, 0L, 41L, DispatchStatus.PENDING, 10_000L, 0L, null)));
+        when(runtimeEventDao.latestProgressEventId(7L, 100L, List.of(301L))).thenReturn(null);
+
+        var summary = service.getDeliveryProgressSummary(100L, 7L);
+
+        assertEquals("0:0:0", summary.getRevision());
+        assertTrue(summary.getActive());
+    }
+
+    @Test
+    void delivery_progress_summary_requires_an_existing_workitem() {
+        when(workitemDao.findById(404L)).thenReturn(null);
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.getDeliveryProgressSummary(404L, 7L));
+
+        assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), error.getCode());
+        verify(dispatchDao, never()).listByWorkitem(anyLong(), anyLong());
+    }
+
+    @Test
     void queued_handoff_does_not_surface_previous_dispatch_failure_as_current_error() {
         WorkitemDO w = new WorkitemDO(); w.setId(100L); w.setTenantId(7L); w.setSdlcId(10L);
         w.setCurrentStepId(101L); w.setAssigneeType("AGENT"); w.setAssigneeRef(41L);
@@ -4522,5 +5633,369 @@ class WorkitemServiceTest {
         queued.setStatus(DispatchStatus.RUNNING);
         var started = service.getDeliveryProgress(100L,7L).getAgents().getFirst();
         assertEquals("RUNNING",started.getExecutionStatus()); assertNull(started.getWaitingReason());
+    }
+
+    @Test
+    void lifecycleHookObservesTerminalReopenAndOrdinaryTransitions() {
+        com.aliyun.autowonder.approval.ApprovalLifecycleHook hook =
+                mock(com.aliyun.autowonder.approval.ApprovalLifecycleHook.class);
+        service.setApprovalLifecycleHook(hook);
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(200L);
+        workitem.setTenantId(100L);
+        workitem.setTemplateId(200L);
+        workitem.setStatusNodeId(300L);
+        workitem.setVersion(0);
+        when(workitemDao.findById(200L)).thenReturn(workitem);
+        when(templateDao.findById(200L)).thenReturn(template(200L));
+        when(nodeDao.findById(300L)).thenReturn(lifecycleNode(300L, "new", "INIT"));
+        when(nodeDao.findById(400L)).thenReturn(lifecycleNode(400L, "done", "DONE"));
+        when(nodeDao.findById(500L)).thenReturn(lifecycleNode(500L, "canceled", "CANCELED"));
+        when(nodeDao.findById(600L)).thenReturn(lifecycleNode(600L, "doing", "IN_PROGRESS"));
+        when(workitemDao.updateStatus(anyLong(), anyLong(), anyLong(), any(), any())).thenReturn(1);
+
+        service.transition(200L, 400L, 100L, 7L);
+        verify(hook).onTerminal(100L, 200L, "DONE");
+
+        workitem.setStatusNodeId(400L);
+        service.transition(200L, 300L, 100L, 7L);
+        verify(hook).onReopened(100L, 200L);
+
+        workitem.setStatusNodeId(300L);
+        service.transition(200L, 500L, 100L, 7L);
+        verify(hook).onTerminal(100L, 200L, "CANCELED");
+
+        reset(hook);
+        workitem.setStatusNodeId(300L);
+        service.transition(200L, 600L, 100L, 7L);
+        verify(hook, never()).onTerminal(anyLong(), anyLong(), anyString());
+        verify(hook, never()).onReopened(anyLong(), anyLong());
+    }
+
+    private StatusNodeDO lifecycleNode(long id, String code, String category) {
+        StatusNodeDO node = new StatusNodeDO();
+        node.setId(id);
+        node.setTenantId(100L);
+        node.setTemplateId(200L);
+        node.setCode(code);
+        node.setCategory(category);
+        return node;
+    }
+
+    @Test
+    void configure_delivery_validates_workitem_agent_and_sdlc_targets() {
+        assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+
+        WorkitemDO foreign = new WorkitemDO();
+        foreign.setId(1L);
+        foreign.setTenantId(200L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(foreign);
+        assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("AGENT");
+        workitem.setAssigneeRef(41L);
+        workitem.setSdlcId(30003L);
+        workitem.setAssignOperatorId(7L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 0L, 30003L, null, 100L, 7L)).getCode());
+
+        AgentDO foreignAgent = new AgentDO();
+        foreignAgent.setId(40013L);
+        foreignAgent.setTenantId(200L);
+        when(agentDao.findById(40013L)).thenReturn(foreignAgent);
+        assertEquals(ErrorCode.AGENT_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+
+        AgentDO agent = new AgentDO();
+        agent.setId(40013L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(40013L)).thenReturn(agent);
+
+        when(squadMemberDao.findBySquadAndAgent(55L, 40013L)).thenReturn(null);
+        assertEquals(ErrorCode.SQUAD_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, 55L, 100L, 7L)).getCode());
+
+        when(sdlcDao.findById(999L)).thenReturn(null);
+        assertEquals(ErrorCode.SDLC_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 999L, null, 100L, 7L)).getCode());
+    }
+
+    @Test
+    void configure_delivery_rejects_busy_or_scheduled_execution() {        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("AGENT");
+        workitem.setAssigneeRef(41L);
+        workitem.setSdlcId(30003L);
+        workitem.setAssignOperatorId(7L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+
+        DispatchDO running = new DispatchDO();
+        running.setStatus("RUNNING");
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of(running));
+        BizException busy = assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+        assertEquals("workitem.execution_configuration_busy", busy.getMessageKey());
+
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of());
+        workitem.setScheduledStartAt(new Date());
+        BizException scheduled = assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+        assertEquals("workitem.execution_configuration_busy", scheduled.getMessageKey());
+    }
+
+    @Test
+    void configure_delivery_rejects_negative_targets_null_agent_and_foreign_sdlc() {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("AGENT");
+        workitem.setAssigneeRef(41L);
+        workitem.setSdlcId(30003L);
+        workitem.setAssignOperatorId(7L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, -1L, null, 100L, 7L)).getCode());
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, -1L, 100L, 7L)).getCode());
+
+        when(agentDao.findById(40013L)).thenReturn(null);
+        assertEquals(ErrorCode.AGENT_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+
+        AgentDO agent = new AgentDO();
+        agent.setId(40013L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(40013L)).thenReturn(agent);
+        SdlcDO foreignSdlc = new SdlcDO();
+        foreignSdlc.setId(30003L);
+        foreignSdlc.setTenantId(200L);
+        when(sdlcDao.findById(30003L)).thenReturn(foreignSdlc);
+        assertEquals(ErrorCode.SDLC_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+    }
+
+    @Test
+    void configure_delivery_updates_targets_and_invalidates_approvals() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("HUMAN");
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        AgentDO agent = new AgentDO();
+        agent.setId(40013L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(40013L)).thenReturn(agent);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of());
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(1);
+        when(workitemDao.updateSdlcAndStep(1L, 100L, 30003L, null, 1, 7L)).thenReturn(1);
+        when(workitemDao.updateAssignOperator(1L, 100L, 7L, 2, 7L)).thenReturn(1);
+
+        WorkitemDO updated = new WorkitemDO();
+        updated.setId(1L);
+        updated.setTenantId(100L);
+        updated.setAssigneeType("AGENT");
+        updated.setAssigneeRef(40013L);
+        updated.setSdlcId(30003L);
+        updated.setVersion(2);
+        when(workitemDao.findById(1L)).thenReturn(updated);
+
+        assertNotNull(service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+        verify(guard).executionConfigurationChanged(100L, 1L);
+    }
+
+    @Test
+    void interaction_rebind_returns_false_when_the_guard_denies() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        when(guard.preflight(100L, 200L, 40013L, 30003L))
+                .thenReturn(new com.aliyun.autowonder.approval.ApprovalService.ExecutionPreflight(true, false, "SPEC_CHANGED", null));
+
+        assertFalse(service.tryRebindForInteractionRework(100L, 200L, 40013L, 30003L, 300031L, 7L, null));
+    }
+
+    @Test
+    void discussion_summary_rejects_missing_or_foreign_workitems() {
+        when(workitemDao.findById(1L)).thenReturn(null);
+        assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.addDiscussionSummary(1L, "s", 100L, 3L)).getCode());
+
+        WorkitemDO foreign = new WorkitemDO();
+        foreign.setId(1L);
+        foreign.setTenantId(200L);
+        when(workitemDao.findById(1L)).thenReturn(foreign);
+        assertEquals(ErrorCode.WORKITEM_NOT_FOUND.getCode(), assertThrows(BizException.class,
+                () -> service.addDiscussionSummary(1L, "s", 100L, 3L)).getCode());
+    }
+
+    @Test
+    void configure_delivery_returns_unchanged_when_the_target_already_matches() {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("AGENT");
+        workitem.setAssigneeRef(40013L);
+        workitem.setSdlcId(30003L);
+        workitem.setAssignOperatorId(7L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        AgentDO agent = new AgentDO();
+        agent.setId(40013L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(40013L)).thenReturn(agent);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+
+        assertNotNull(service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+        verify(workitemDao, never()).updateAssignee(anyLong(), anyLong(), anyString(), anyLong(), anyInt(), anyLong());
+    }
+
+    @Test
+    void configure_delivery_checks_availability_and_reports_version_conflicts() {
+        var availability = mock(ExecutionAvailabilityService.class);
+        service.setExecutionAvailabilityService(availability);
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("HUMAN");
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        AgentDO agent = new AgentDO();
+        agent.setId(40013L);
+        agent.setTenantId(100L);
+        when(agentDao.findById(40013L)).thenReturn(agent);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(null);
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(0);
+
+        assertEquals(ErrorCode.WORKITEM_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+        verify(availability).requireStartable(100L, 40013L, 30003L);
+    }
+
+    @Test
+    void configure_delivery_skips_an_unchanged_sdlc_and_reports_sdlc_conflicts() {
+        WorkitemDO unchanged = new WorkitemDO();
+        unchanged.setId(1L);
+        unchanged.setTenantId(100L);
+        unchanged.setVersion(0);
+        unchanged.setAssigneeType("HUMAN");
+        unchanged.setSdlcId(30003L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(unchanged);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of());
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(1);
+        when(workitemDao.updateAssignOperator(1L, 100L, 7L, 1, 7L)).thenReturn(1);
+        WorkitemDO updated = new WorkitemDO();
+        updated.setId(1L);
+        updated.setTenantId(100L);
+        when(workitemDao.findById(1L)).thenReturn(updated);
+
+        assertNotNull(service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+        verify(workitemDao, never()).updateSdlcAndStep(anyLong(), anyLong(), anyLong(), any(), anyInt(), anyLong());
+
+        WorkitemDO noSdlc = new WorkitemDO();
+        noSdlc.setId(1L);
+        noSdlc.setTenantId(100L);
+        noSdlc.setVersion(0);
+        noSdlc.setAssigneeType("HUMAN");
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(noSdlc);
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(1);
+        when(workitemDao.updateSdlcAndStep(1L, 100L, 30003L, null, 1, 7L)).thenReturn(0);
+
+        assertEquals(ErrorCode.WORKITEM_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+    }
+
+    @Test
+    void configure_delivery_reports_operator_version_conflicts() {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("HUMAN");
+        workitem.setSdlcId(30003L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of());
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(1);
+        when(workitemDao.updateAssignOperator(1L, 100L, 7L, 1, 7L)).thenReturn(0);
+
+        assertEquals(ErrorCode.WORKITEM_VERSION_CONFLICT.getCode(), assertThrows(BizException.class,
+                () -> service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L)).getCode());
+    }
+
+    @Test
+    void configure_delivery_ignores_paused_dispatches() {
+        WorkitemDO workitem = new WorkitemDO();        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        workitem.setAssigneeType("AGENT");
+        workitem.setAssigneeRef(41L);
+        workitem.setSdlcId(30003L);
+        workitem.setAssignOperatorId(7L);
+        when(workitemDao.findByIdForUpdate(1L, 100L)).thenReturn(workitem);
+        SdlcDO sdlc = new SdlcDO();
+        sdlc.setId(30003L);
+        sdlc.setTenantId(100L);
+        when(sdlcDao.findById(30003L)).thenReturn(sdlc);
+        DispatchDO paused = new DispatchDO();
+        paused.setStatus("PAUSED");
+        when(dispatchDao.listByWorkitem(100L, 1L)).thenReturn(List.of(paused));
+        when(workitemDao.updateAssignee(1L, 100L, "AGENT", 40013L, 0, 7L)).thenReturn(1);
+        when(workitemDao.updateSdlcAndStep(1L, 100L, 30003L, null, 1, 7L)).thenReturn(1);
+        when(workitemDao.updateAssignOperator(1L, 100L, 7L, 2, 7L)).thenReturn(1);
+        WorkitemDO updated = new WorkitemDO();
+        updated.setId(1L);
+        updated.setTenantId(100L);
+        when(workitemDao.findById(1L)).thenReturn(updated);
+
+        assertNotNull(service.configureDelivery(1L, 40013L, 30003L, null, 100L, 7L));
+    }
+
+    @Test
+    void scheduled_start_rejects_a_past_timestamp() {
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(1L);
+        workitem.setTenantId(100L);
+        workitem.setVersion(0);
+        when(workitemDao.findById(1L)).thenReturn(workitem);
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), assertThrows(BizException.class,
+                () -> service.updateScheduledStart(1L, new Date(System.currentTimeMillis() - 60_000L), false,
+                        100L, 7L)).getCode());
     }
 }

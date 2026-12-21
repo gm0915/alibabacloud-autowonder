@@ -9,6 +9,7 @@ import com.aliyun.autowonder.conversation.AgentConversationDO;
 import com.aliyun.autowonder.conversation.AgentConversationDao;
 import com.aliyun.autowonder.conversation.PlatformConversationChannel;
 import com.aliyun.autowonder.conversation.PlatformIntelligenceChannelSink;
+import com.aliyun.autowonder.conversation.WorkitemChiefChannel;
 import com.aliyun.autowonder.squad.workflow.SquadWorkflowChannelSink;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -193,6 +194,22 @@ class ConversationMcpTokenServiceTest {
 
             // 澄清会话要能上传确认稿并推进工单状态，对它降权会直接弄坏既有能力。
             assertEquals(WorkspaceAccessLevel.READ_WRITE, principal.accessLevel(), channel);
+        }
+    }
+
+    @Test
+    void workitemChiefChannelsAreCappedAtReadOnlyEvenWithoutAnOwner() {
+        for (String channel : List.of(WorkitemChiefChannel.DISCUSSION,
+                WorkitemChiefChannel.APPROVAL_CLASSIFICATION)) {
+            AgentConversationDO row = conversation(channel, null);
+            stub(row);
+
+            McpAccessTokenService.Principal principal =
+                    tokens.authenticate(tokens.issue(row, INTRUDER_ID));
+
+            // 讨论总结、提案与分类都只产出文本，不能借会话令牌调用通用写工具。
+            assertEquals(WorkspaceAccessLevel.READ_ONLY, principal.accessLevel(), channel);
+            assertEquals(INTRUDER_ID, principal.userId(), channel);
         }
     }
 

@@ -1,7 +1,7 @@
 import { i18n } from '@/shared/i18n';
-import { runtimeStatusLabel } from './runtimeLabels';
 import { basename } from '@/shared/lib/artifactLinking';
-import type { Artifact, DeliveryStep, DispatchAttempt } from '@/shared/types/workitem';
+import { filePreviewKind } from '@/shared/ui/FilePreview';
+import type { Artifact } from '@/shared/types/workitem';
 
 export const artifactCategories = [
   { key: 'deliverables', get label() { return i18n.t('workitem:artifacts.deliverables'); }, get hint() { return i18n.t('workitem:artifacts.deliverablesHint'); } },
@@ -52,31 +52,11 @@ function readingPriority(path: string): number {
   return /(?:^|[-_])(report|summary)\.(md|markdown|html|pdf)$/.test(name) ? 1 : 2;
 }
 
-export function groupArtifactsByExecution(steps: Pick<DeliveryStep, 'name' | 'attempts'>[], artifacts: Artifact[], attempts: DispatchAttempt[] = []) {
-  const executions = new Map<number | null, { dispatchId: number | null; status: string; artifacts: Artifact[] }>();
-  steps.forEach(step => step.attempts?.forEach(attempt => {
-    if (attempt.dispatchId == null) return;
-    const dispatchId = Number(attempt.dispatchId);
-    if (!executions.has(dispatchId)) executions.set(dispatchId, {
-      dispatchId,
-      status: attempt.status || 'UNKNOWN',
-      artifacts: [],
-    });
-  }));
-  attempts.forEach(attempt => {
-    executions.set(Number(attempt.dispatchId), {
-      dispatchId: Number(attempt.dispatchId), status: attempt.status || 'UNKNOWN', artifacts: [],
-    });
-  });
-  artifacts.forEach(artifact => {
-    const dispatchId = artifact.dispatchId == null ? null : Number(artifact.dispatchId);
-    if (!executions.has(dispatchId)) executions.set(dispatchId, { dispatchId, status: 'UNKNOWN', artifacts: [] });
-    executions.get(dispatchId)!.artifacts.push(artifact);
-  });
-  // Dispatch IDs are creation-ordered; step traversal order is not execution order.
-  let executionNumber = 0;
-  return [...executions.values()]
-    .sort((a, b) => (a.dispatchId ?? -Infinity) - (b.dispatchId ?? -Infinity))
-    .map(execution => ({ ...execution, label: execution.dispatchId == null ? i18n.t('workitem:artifacts.unassignedExecution') : i18n.t('workitem:artifacts.execution', { number: ++executionNumber, status: runtimeStatusLabel(execution.status) }) }))
-    .reverse();
+const screenshotOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+/** Images only, ordered by filename so screenshots page in generation order. */
+export function imageArtifactsInNaturalOrder(artifacts: Artifact[]): Artifact[] {
+  return artifacts
+    .filter(artifact => filePreviewKind(artifact.name) === 'image')
+    .sort((left, right) => screenshotOrder.compare(basename(left.name), basename(right.name)) || left.id - right.id);
 }

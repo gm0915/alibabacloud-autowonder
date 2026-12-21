@@ -19,6 +19,8 @@ function config(overrides: Record<string, unknown> = {}) {
     selected: true,
     appKey: 'ding-shared',
     robotCode: 'robot_shared',
+    subscriptionMode: 'HTTP',
+    connectionStatus: 'NOT_APPLICABLE',
     secretConfigured: true,
     verificationTokenConfigured: false,
     encryptKeyConfigured: false,
@@ -138,6 +140,7 @@ describe('GroupChatConfigPanel', () => {
       verificationToken: 'verify-token',
       encryptKey: 'encrypt-key',
       clearEncryptKey: true,
+      subscriptionMode: 'HTTP',
     }));
   });
 
@@ -169,6 +172,7 @@ describe('GroupChatConfigPanel', () => {
       version: 6,
       appId: 'cli_shared',
       baseUrl: 'https://gw.sanyi.example.com/feishu/open-apis',
+      subscriptionMode: 'HTTP',
     }));
   });
 
@@ -408,5 +412,136 @@ describe('GroupChatConfigPanel', () => {
     await screen.findByText('平台群聊接入: 运行中');
     expect(screen.getByLabelText('群聊 AppKey')).toBeDisabled();
     expect(screen.getByRole('button', { name: '保存群聊机器人' })).toBeDisabled();
+  });
+
+  it('selects the HTTP callback for a legacy Feishu config and saves the mode', async () => {
+    let saved: Record<string, unknown> | null = null;
+    mockConfig('FEISHU', config({
+      provider: 'FEISHU',
+      appKey: 'cli_shared',
+      robotCode: null,
+      verificationTokenConfigured: true,
+      connectionStatus: 'NOT_APPLICABLE',
+    }));
+    server.use(http.put('/api/platform/im-channels/FEISHU/group-chat', async ({ request }) => {
+      saved = await request.json() as Record<string, unknown>;
+      return HttpResponse.json(ok(config({ provider: 'FEISHU', version: 5 })));
+    }));
+    renderPanel('FEISHU');
+
+    expect(await screen.findByText('飞书事件订阅方式')).toBeInTheDocument();
+    expect(screen.getByText('将事件发送至开发者服务器（HTTP 回调）')).toBeInTheDocument();
+    expect(screen.getByText('使用长连接接收事件')).toBeInTheDocument();
+    expect(screen.getByText(/在飞书开放平台的「事件配置」中选择「将事件发送至开发者服务器」/))
+      .toBeInTheDocument();
+    expect(screen.getByLabelText('群聊 Verification Token')).toBeInTheDocument();
+    expect(screen.queryByText(/^连接状态:/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '保存群聊机器人' }));
+
+    await waitFor(() => expect(saved).toEqual({
+      enabled: true,
+      version: 4,
+      appId: 'cli_shared',
+      baseUrl: '',
+      subscriptionMode: 'HTTP',
+    }));
+  });
+
+  it('hides callback-only fields and shows the connection state in persistent mode', async () => {
+    let saved: Record<string, unknown> | null = null;
+    mockConfig('FEISHU', config({
+      provider: 'FEISHU',
+      appKey: 'cli_shared',
+      robotCode: null,
+      subscriptionMode: 'LONG_CONNECTION',
+      connectionStatus: 'CONNECTED',
+      encryptKeyConfigured: true,
+      verificationTokenConfigured: true,
+    }));
+    server.use(http.put('/api/platform/im-channels/FEISHU/group-chat', async ({ request }) => {
+      saved = await request.json() as Record<string, unknown>;
+      return HttpResponse.json(ok(config({
+        provider: 'FEISHU',
+        subscriptionMode: 'LONG_CONNECTION',
+        connectionStatus: 'CONNECTING',
+        version: 5,
+      })));
+    }));
+    renderPanel('FEISHU');
+
+    expect(await screen.findByText('连接状态: 已连接')).toBeInTheDocument();
+    expect(screen.getByText(/保存后 AutoWonder 主动连接飞书/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('群聊 Verification Token')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('群聊 Encrypt Key（可选）')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: '清除 Encrypt Key（需同时关闭飞书端加密）' }))
+      .not.toBeInTheDocument();
+    // The platform access tag stays independent from the connection state.
+    expect(screen.getByText('平台群聊接入: 运行中')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '保存群聊机器人' }));
+
+    await waitFor(() => expect(saved).toEqual({
+      enabled: true,
+      version: 4,
+      appId: 'cli_shared',
+      baseUrl: '',
+      subscriptionMode: 'LONG_CONNECTION',
+    }));
+    expect(await screen.findByText('连接状态: 连接中')).toBeInTheDocument();
+  });
+
+  it('switching to the persistent connection drops callback draft inputs', async () => {
+    let saved: Record<string, unknown> | null = null;
+    mockConfig('FEISHU', config({
+      provider: 'FEISHU',
+      appKey: 'cli_shared',
+      robotCode: null,
+      verificationTokenConfigured: true,
+      encryptKeyConfigured: true,
+    }));
+    server.use(http.put('/api/platform/im-channels/FEISHU/group-chat', async ({ request }) => {
+      saved = await request.json() as Record<string, unknown>;
+      return HttpResponse.json(ok(config({
+        provider: 'FEISHU',
+        subscriptionMode: 'LONG_CONNECTION',
+        version: 5,
+      })));
+    }));
+    renderPanel('FEISHU');
+
+    await userEvent.type(await screen.findByLabelText('群聊 Verification Token'), 'verify-token');
+    await userEvent.type(screen.getByLabelText('群聊 Encrypt Key（可选）'), 'encrypt-key');
+    await userEvent.click(screen.getByText('使用长连接接收事件'));
+
+    expect(await screen.findByText(/保存后 AutoWonder 主动连接飞书/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('群聊 Verification Token')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '保存群聊机器人' }));
+
+    await waitFor(() => expect(saved).toEqual({
+      enabled: true,
+      version: 4,
+      appId: 'cli_shared',
+      baseUrl: '',
+      subscriptionMode: 'LONG_CONNECTION',
+    }));
+  });
+
+  it('explains a failed persistent connection on focus', async () => {
+    mockConfig('FEISHU', config({
+      provider: 'FEISHU',
+      appKey: 'cli_shared',
+      robotCode: null,
+      subscriptionMode: 'LONG_CONNECTION',
+      connectionStatus: 'FAILED',
+      verificationTokenConfigured: true,
+    }));
+    renderPanel('FEISHU');
+
+    const tag = await screen.findByText('连接状态: 连接失败');
+    expect(tag).toHaveAttribute('tabindex', '0');
+    fireEvent.focus(tag);
+    expect(await screen.findByText('连接失败，请检查应用凭据与服务器出网，等待重连'))
+      .toBeInTheDocument();
   });
 });

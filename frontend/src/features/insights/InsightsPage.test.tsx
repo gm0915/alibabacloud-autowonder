@@ -70,6 +70,7 @@ describe('InsightsPage', () => {
       http.get('/api/insights/audit', () => HttpResponse.json(ok({ items: [], total: 0 }))),
       http.get('/api/insights/workers', () => HttpResponse.json(ok([{ id: 12, name: '验收数字员工' }]))),
       http.get('/api/insights/member-delivery', () => HttpResponse.json(ok(memberDeliveryPayload))),
+      http.get('/api/insights/squad-delivery', () => HttpResponse.json(ok({ startDate: '', endDate: '', timezone: 'Asia/Shanghai', squads: [] }))),
       // 下线后页面（含切换 tab）不得再请求需求交付接口：命中即记录，断言为零。
       http.get('/api/insights/requirement-delivery', ({ request }) => {
         legacyRequests.push(new URL(request.url).search);

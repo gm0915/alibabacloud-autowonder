@@ -22,13 +22,34 @@ import static org.mockito.Mockito.*;
 class EnvironmentVariableServiceTest {
 
     private final EnvironmentVariableDao dao = mock(EnvironmentVariableDao.class);
-    private final SecretCrypto keyCenter = mock(SecretCrypto.class);
+    private final SecretCrypto secretCrypto = mock(SecretCrypto.class);
     private final AuditLogService audit = mock(AuditLogService.class);
-    private final EnvironmentVariableService service = new EnvironmentVariableService(dao, keyCenter, audit);
+    private final EnvironmentVariableService service = new EnvironmentVariableService(dao, secretCrypto, audit);
+
+    @Test
+    void fullUtf8TextValueSurvivesSecretStorageWithoutPublicReadback() {
+        var crypto = com.aliyun.autowonder.security.crypto.TestSecretCrypto.create();
+        var actual = new EnvironmentVariableService(dao, crypto, audit);
+        var stored = new java.util.concurrent.atomic.AtomicReference<EnvironmentVariableDO>();
+        doAnswer(invocation -> {
+            EnvironmentVariableDO row = invocation.getArgument(0);
+            row.setId(9L);
+            stored.set(row);
+            return 1;
+        }).when(dao).insert(any());
+        when(dao.findActiveById(41L, 9L)).thenAnswer(invocation -> stored.get());
+        String value = "密".repeat(21845);
+        var view = actual.create(41L, 7L, new CreateEnvironmentVariableRequest("API_TOKEN", value, null));
+        assertEquals("**", view.getValue());
+        assertNull(stored.get().getPlainValue());
+        String encrypted = stored.get().getCredentialRef();
+        assertTrue(encrypted.startsWith("enc:v1:") && encrypted.length() > 65535);
+        assertEquals(value, crypto.decrypt(encrypted));
+    }
 
     @Test
     void createEncryptsValueAndScopesRecordToTenant() throws Exception {
-        when(keyCenter.encrypt("plain-secret")).thenReturn("kc:v1:opaque");
+        when(secretCrypto.encrypt("plain-secret")).thenReturn("kc:v1:opaque");
         when(dao.findActiveByNameIgnoreCase(41L, "API_TOKEN")).thenReturn(null);
         doAnswer(invocation -> {
             EnvironmentVariableDO row = invocation.getArgument(0);
@@ -46,7 +67,10 @@ class EnvironmentVariableServiceTest {
         assertEquals(41L, inserted.getTenantId());
         assertEquals(7L, inserted.getCreatorId());
         assertEquals("kc:v1:opaque", inserted.getCredentialRef());
+        assertEquals("SECRET", inserted.getValueType());
+        assertNull(inserted.getPlainValue());
         assertEquals("**", result.getValue());
+        assertEquals("SECRET", result.getValueType());
         assertEquals(0, result.getOnlineMountCount().intValue());
         assertEquals(0, result.getDraftMountCount().intValue());
         String json = new ObjectMapper().writeValueAsString(result);
@@ -64,7 +88,234 @@ class EnvironmentVariableServiceTest {
         List<EnvironmentVariableVO> result = service.list(41L);
 
         assertEquals(List.of("**", "**"), result.stream().map(EnvironmentVariableVO::getValue).toList());
-        verifyNoInteractions(keyCenter);
+        assertEquals(List.of("SECRET", "SECRET"), result.stream().map(EnvironmentVariableVO::getValueType).toList());
+        verifyNoInteractions(secretCrypto);
+    }
+
+    @Test
+    void listReturnsPlainValueForPlainRowsWithoutDecryptingAnyRow() {
+        EnvironmentVariableDO plain = row(1L, 41L, "UI_THEME", "", 0);
+        plain.setValueType("PLAIN");
+        plain.setPlainValue("dark");
+        EnvironmentVariableDO secret = row(2L, 41L, "TOKEN", "kc:a", 0);
+        secret.setValueType("SECRET");
+        secret.setPlainValue("must-not-leak");
+        when(dao.listActive(41L)).thenReturn(List.of(plain, secret));
+
+        List<EnvironmentVariableVO> result = service.list(41L);
+
+        assertEquals("dark", result.get(0).getValue());
+        assertEquals("PLAIN", result.get(0).getValueType());
+        assertEquals("**", result.get(1).getValue());
+        assertEquals("SECRET", result.get(1).getValueType());
+        verifyNoInteractions(secretCrypto);
+    }
+
+    @Test
+    void createPlainVariableStoresPlaintextWithoutEncrypting() {
+        when(dao.findActiveByNameIgnoreCase(41L, "PUBLIC_BASE_URL")).thenReturn(null);
+        doAnswer(invocation -> {
+            invocation.<EnvironmentVariableDO>getArgument(0).setId(21L);
+            return 1;
+        }).when(dao).insert(any());
+        EnvironmentVariableDO persisted = row(21L, 41L, "PUBLIC_BASE_URL", "", 0);
+        persisted.setValueType("PLAIN");
+        persisted.setPlainValue("https://example.test");
+        when(dao.findActiveById(41L, 21L)).thenReturn(persisted);
+
+        EnvironmentVariableVO result = service.create(41L, 7L, new CreateEnvironmentVariableRequest(
+                "PUBLIC_BASE_URL", "https://example.test", null, null, " plain "));
+
+        EnvironmentVariableDO inserted = captureInserted();
+        assertEquals("PLAIN", inserted.getValueType());
+        assertEquals("https://example.test", inserted.getPlainValue());
+        assertEquals("", inserted.getCredentialRef());
+        assertEquals("https://example.test", result.getValue());
+        assertEquals("PLAIN", result.getValueType());
+        verify(secretCrypto, never()).encrypt(anyString());
+        var captor = org.mockito.ArgumentCaptor.forClass(AuditLogRecord.class);
+        verify(audit).recordRequired(captor.capture());
+        String detail = captor.getValue().getDetail().toString();
+        assertFalse(detail.contains("https://example.test"));
+        assertEquals("PLAIN", captor.getValue().getDetail().get("valueType"));
+    }
+
+    @Test
+    void rejectsUnknownValueTypeBeforeEncryptingOrPersisting() {
+        BizException error = assertThrows(BizException.class, () -> service.create(41L, 7L,
+                new CreateEnvironmentVariableRequest("TOKEN", "v", null, null, "PUBLIC")));
+
+        assertEquals("10001", error.getCode());
+        verify(secretCrypto, never()).encrypt(anyString());
+        verify(dao, never()).insert(any());
+    }
+
+    @Test
+    void rejectsUnknownValueTypeOnUpdateWithoutWriting() {
+        when(dao.findActiveById(41L, 9L)).thenReturn(row(9L, 41L, "TOKEN", "kc:old", 3));
+
+        BizException error = assertThrows(BizException.class, () -> service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, false, null, "OTHER")));
+
+        assertEquals("10001", error.getCode());
+        verify(dao, never()).updateMetadata(anyLong(), anyLong(), any(), any(), anyLong(), any());
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
+        verifyNoInteractions(secretCrypto);
+    }
+
+    @Test
+    void switchingSecretToPlainWithoutReplacementValueIsRejectedBeforeAnyRead() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:stored", 3);
+        when(dao.findActiveById(41L, 9L)).thenReturn(current);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, false, null, "PLAIN")));
+
+        assertEquals("10001", error.getCode());
+        verifyNoInteractions(secretCrypto);
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
+        verify(dao, never()).updateMetadata(anyLong(), anyLong(), any(), any(), anyLong(), any());
+    }
+
+    @Test
+    void switchingSecretToPlainWithBlankReplacementValueIsRejectedBeforeAnyRead() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:stored", 3);
+        when(dao.findActiveById(41L, 9L)).thenReturn(current);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, true, "   ", "PLAIN")));
+
+        assertEquals("10001", error.getCode());
+        verifyNoInteractions(secretCrypto);
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
+    }
+
+    @Test
+    void switchingSecretToPlainStoresOnlyTheNewValueWithoutDecryptingOldCiphertext() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:stored", 3);
+        EnvironmentVariableDO persisted = row(9L, 41L, "TOKEN", "", 4);
+        persisted.setValueType("PLAIN");
+        persisted.setPlainValue("new-plain");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current, persisted);
+        when(dao.updateValue(41L, 9L, "TOKEN", null, "PLAIN", "", "new-plain", 7L, 3))
+                .thenReturn(1);
+
+        EnvironmentVariableVO result = service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, true, "new-plain", "PLAIN"));
+
+        assertEquals("PLAIN", result.getValueType());
+        assertEquals("new-plain", result.getValue());
+        verify(secretCrypto, never()).decrypt(anyString());
+        verify(secretCrypto, never()).encrypt(anyString());
+    }
+
+    @Test
+    void switchingPlainToSecretEncryptsStoredPlaintextAndDropsPlainRepresentation() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "", 3);
+        current.setValueType("PLAIN");
+        current.setPlainValue("visible-value");
+        EnvironmentVariableDO persisted = row(9L, 41L, "TOKEN", "kc:new", 4);
+        persisted.setValueType("SECRET");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current, persisted);
+        when(secretCrypto.encrypt("visible-value")).thenReturn("kc:new");
+        when(dao.updateValue(41L, 9L, "TOKEN", null, "SECRET", "kc:new", null, 7L, 3))
+                .thenReturn(1);
+
+        EnvironmentVariableVO result = service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, false, null, "SECRET"));
+
+        assertEquals("SECRET", result.getValueType());
+        assertEquals("**", result.getValue());
+        verify(secretCrypto).encrypt("visible-value");
+        verify(secretCrypto, never()).decrypt(anyString());
+    }
+
+    @Test
+    void replacingPlainValueStoresNewPlaintextWithoutEncryption() {
+        EnvironmentVariableDO current = row(9L, 41L, "THEME", "", 3);
+        current.setValueType("PLAIN");
+        current.setPlainValue("dark");
+        EnvironmentVariableDO persisted = row(9L, 41L, "THEME", "", 4);
+        persisted.setValueType("PLAIN");
+        persisted.setPlainValue("light");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current, persisted);
+        when(dao.updateValue(41L, 9L, "THEME", null, "PLAIN", "", "light", 7L, 3)).thenReturn(1);
+
+        EnvironmentVariableVO result = service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("THEME", null, true, "light", "PLAIN"));
+
+        assertEquals("light", result.getValue());
+        verifyNoInteractions(secretCrypto);
+    }
+
+    @Test
+    void updateWithoutValueTypeKeepsExistingPlainTypeAndMetadataOnlyPath() {
+        EnvironmentVariableDO current = row(9L, 41L, "THEME", "", 3);
+        current.setValueType("PLAIN");
+        current.setPlainValue("dark");
+        EnvironmentVariableDO persisted = row(9L, 41L, "THEME_RENAMED", "", 4);
+        persisted.setValueType("PLAIN");
+        persisted.setPlainValue("dark");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current, persisted);
+        when(dao.findActiveByNameIgnoreCase(41L, "THEME_RENAMED")).thenReturn(null);
+        when(dao.updateMetadata(41L, 9L, "THEME_RENAMED", null, 7L, 3)).thenReturn(1);
+
+        EnvironmentVariableVO result = service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("THEME_RENAMED", null, false, null));
+
+        assertEquals("PLAIN", result.getValueType());
+        assertEquals("dark", result.getValue());
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
+        verifyNoInteractions(secretCrypto);
+    }
+
+    @Test
+    void switchingSecretToPlainWithNewValueIgnoresUnreadableOldCiphertext() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:broken", 3);
+        EnvironmentVariableDO persisted = row(9L, 41L, "TOKEN", "", 4);
+        persisted.setValueType("PLAIN");
+        persisted.setPlainValue("fresh");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current, persisted);
+        when(dao.updateValue(41L, 9L, "TOKEN", null, "PLAIN", "", "fresh", 7L, 3)).thenReturn(1);
+
+        EnvironmentVariableVO result = service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, true, "fresh", "PLAIN"));
+
+        assertEquals("fresh", result.getValue());
+        verify(secretCrypto, never()).decrypt(anyString());
+    }
+
+    @Test
+    void switchingSecretToPlainWithMissingValueIsRejectedBeforeAnyRead() {
+        EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:empty", 3);
+        when(dao.findActiveById(41L, 9L)).thenReturn(current);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("TOKEN", null, true, null, "PLAIN")));
+
+        assertEquals("10001", error.getCode());
+        verifyNoInteractions(secretCrypto);
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
+    }
+
+    @Test
+    void plainRowWithoutStoredValueFailsConversionBeforeWriting() {
+        EnvironmentVariableDO current = row(9L, 41L, "THEME", "", 3);
+        current.setValueType("PLAIN");
+        when(dao.findActiveById(41L, 9L)).thenReturn(current);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(41L, 7L, 9L,
+                new UpdateEnvironmentVariableRequest("THEME", null, false, null, "SECRET")));
+
+        assertEquals("10000", error.getCode());
+        verifyNoInteractions(secretCrypto);
+        verify(dao, never()).updateValue(anyLong(), anyLong(), any(), any(), any(), any(),
+                any(), anyLong(), anyInt());
     }
 
     @Test
@@ -128,7 +379,7 @@ class EnvironmentVariableServiceTest {
         BizException error = assertThrows(BizException.class,
                 () -> service.create(41L, 7L, new CreateEnvironmentVariableRequest(name, "v", null)));
         assertEquals("33002", error.getCode());
-        verifyNoInteractions(keyCenter);
+        verifyNoInteractions(secretCrypto);
     }
 
     @Test
@@ -137,7 +388,7 @@ class EnvironmentVariableServiceTest {
                 new CreateEnvironmentVariableRequest("A".repeat(129), "v", null)));
 
         assertEquals("33002", error.getCode());
-        verifyNoInteractions(keyCenter);
+        verifyNoInteractions(secretCrypto);
         verify(dao, never()).insert(any());
     }
 
@@ -145,7 +396,7 @@ class EnvironmentVariableServiceTest {
     void createReturnsTimestampsReadBackFromPersistedRow() {
         Date created = new Date(5_000);
         Date modified = new Date(6_000);
-        when(keyCenter.encrypt("value")).thenReturn("kc:ref");
+        when(secretCrypto.encrypt("value")).thenReturn("kc:ref");
         when(dao.findActiveByNameIgnoreCase(41L, "TOKEN")).thenReturn(null);
         doAnswer(invocation -> {
             invocation.<EnvironmentVariableDO>getArgument(0).setId(9L);
@@ -178,7 +429,7 @@ class EnvironmentVariableServiceTest {
         BizException error = assertThrows(BizException.class,
                 () -> service.create(41L, 7L, new CreateEnvironmentVariableRequest(name, "v", null)));
         assertEquals("33003", error.getCode());
-        verifyNoInteractions(keyCenter);
+        verifyNoInteractions(secretCrypto);
     }
 
     @Test
@@ -191,7 +442,7 @@ class EnvironmentVariableServiceTest {
                         new CreateEnvironmentVariableRequest("token", "v", null)));
 
         assertEquals("33004", error.getCode());
-        verifyNoInteractions(keyCenter);
+        verifyNoInteractions(secretCrypto);
     }
 
     @Test
@@ -205,22 +456,23 @@ class EnvironmentVariableServiceTest {
                 new UpdateEnvironmentVariableRequest("RENAMED", "new description", false, null));
 
         verify(dao).updateMetadata(41L, 9L, "RENAMED", "new description", 7L, 3);
-        verify(dao, never()).updateWithValue(anyLong(), anyLong(), anyString(), any(), anyString(), anyLong(), anyInt());
-        verifyNoInteractions(keyCenter);
+        verify(dao, never()).updateValue(anyLong(), anyLong(), anyString(), any(), anyString(),
+                anyString(), any(), anyLong(), anyInt());
+        verifyNoInteractions(secretCrypto);
     }
 
     @Test
     void explicitValueUpdateEncryptsEvenAnEmptyValue() {
         EnvironmentVariableDO current = row(9L, 41L, "TOKEN", "kc:existing", 3);
         when(dao.findActiveById(41L, 9L)).thenReturn(current);
-        when(keyCenter.encrypt("")).thenReturn("kc:empty");
-        when(dao.updateWithValue(41L, 9L, "TOKEN", null, "kc:empty", 7L, 3)).thenReturn(1);
+        when(secretCrypto.encrypt("")).thenReturn("kc:empty");
+        when(dao.updateValue(41L, 9L, "TOKEN", null, "SECRET", "kc:empty", null, 7L, 3)).thenReturn(1);
 
         service.update(41L, 7L, 9L,
                 new UpdateEnvironmentVariableRequest("TOKEN", null, true, ""));
 
-        verify(keyCenter).encrypt("");
-        verify(dao).updateWithValue(41L, 9L, "TOKEN", null, "kc:empty", 7L, 3);
+        verify(secretCrypto).encrypt("");
+        verify(dao).updateValue(41L, 9L, "TOKEN", null, "SECRET", "kc:empty", null, 7L, 3);
     }
 
     @Test
@@ -325,7 +577,7 @@ class EnvironmentVariableServiceTest {
 
     @Test
     void createAuditMetadataDoesNotContainSensitiveValues() {
-        when(keyCenter.encrypt("plain-secret")).thenReturn("kc:v1:opaque");
+        when(secretCrypto.encrypt("plain-secret")).thenReturn("kc:v1:opaque");
         when(dao.findActiveByNameIgnoreCase(41L, "API_TOKEN")).thenReturn(null);
         doAnswer(invocation -> {
             EnvironmentVariableDO row = invocation.getArgument(0);
@@ -370,7 +622,7 @@ class EnvironmentVariableServiceTest {
         var error=assertThrows(BizException.class,()->service.update(41L,7L,9L,
             new UpdateEnvironmentVariableRequest("TOKEN",branch.equals("description")?"x".repeat(513):null,branch.equals("choice")?null:false,null)));
         assertEquals(raw,error.getMessage()); assertEquals(raw,error.getLocalizedMessage()); assertEquals("10001",error.getCode());
-        assertEquals(BizException.class,error.getClass()); assertNull(error.getCause()); verifyNoInteractions(keyCenter,audit);
+        assertEquals(BizException.class,error.getClass()); assertNull(error.getCause()); verifyNoInteractions(secretCrypto,audit);
         verify(dao,never()).updateMetadata(anyLong(),anyLong(),any(),any(),anyLong(),any());
         try {for(var locale:List.of(java.util.Locale.CHINA,java.util.Locale.US)) {
             org.springframework.context.i18n.LocaleContextHolder.setLocale(locale);
@@ -393,7 +645,7 @@ class EnvironmentVariableServiceTest {
         String detail="数字员工(#1234567890123) 在线版本 v1234；<b>O'Brien {0}</b>(#1234) 编辑草稿；数字员工(#null) 编辑草稿；数字员工(#99) 编辑草稿 v4";
         String raw="环境变量仍被数字员工引用,无法删除:"+detail+"。请先在对应草稿解除挂载并发布后再删除。";
         assertEquals(raw,error.getMessage());assertEquals(raw,error.getLocalizedMessage());assertEquals("33005",error.getCode());
-        assertEquals(BizException.class,error.getClass());assertNull(error.getCause());verifyNoInteractions(keyCenter,audit);
+        assertEquals(BizException.class,error.getClass());assertNull(error.getCause());verifyNoInteractions(secretCrypto,audit);
         verify(dao,never()).softDelete(anyLong(),anyLong(),anyInt(),anyLong());
         org.springframework.context.i18n.LocaleContextHolder.setLocale(language.equals("en")?java.util.Locale.US:java.util.Locale.CHINA);
         try {
@@ -406,7 +658,7 @@ class EnvironmentVariableServiceTest {
 
     @Test
     void createRecordsRegisteredPresetDescriptionKey() {
-        when(keyCenter.encrypt("pat")).thenReturn("kc:pat");
+        when(secretCrypto.encrypt("pat")).thenReturn("kc:pat");
         when(dao.findActiveByNameIgnoreCase(41L, "QODER_PERSONAL_ACCESS_TOKEN")).thenReturn(null);
         doAnswer(invocation -> {
             EnvironmentVariableDO inserted = invocation.getArgument(0);
@@ -478,8 +730,8 @@ class EnvironmentVariableServiceTest {
         current.setDescription("preset description");
         current.setDescriptionLabelKey("envPreset.qoder");
         when(dao.findActiveById(41L, 9L)).thenReturn(current, current);
-        when(keyCenter.encrypt("new-secret")).thenReturn("kc:new");
-        when(dao.updateWithValue(41L, 9L, "TOKEN", "preset description", "kc:new", 7L, 3)).thenReturn(1);
+        when(secretCrypto.encrypt("new-secret")).thenReturn("kc:new");
+        when(dao.updateValue(41L, 9L, "TOKEN", "preset description", "SECRET", "kc:new", null, 7L, 3)).thenReturn(1);
 
         service.update(41L, 7L, 9L,
                 new UpdateEnvironmentVariableRequest("TOKEN", "preset description", true, "new-secret"));

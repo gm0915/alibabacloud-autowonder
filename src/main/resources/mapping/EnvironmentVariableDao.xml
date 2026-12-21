@@ -5,9 +5,9 @@
     <insert id="insert" parameterType="com.aliyun.autowonder.environment.EnvironmentVariableDO"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO environment_variable
-            (tenant_id, name, credential_ref, description, description_label_key, creator_id, modifier_id, is_deleted, version)
+            (tenant_id, name, value_type, credential_ref, plain_value, description, description_label_key, creator_id, modifier_id, is_deleted, version)
         VALUES
-            (#{tenantId}, #{name}, #{credentialRef}, #{description}, #{descriptionLabelKey}, #{creatorId}, #{modifierId}, 0, 0)
+            (#{tenantId}, #{name}, #{valueType}, #{credentialRef}, #{plainValue}, #{description}, #{descriptionLabelKey}, #{creatorId}, #{modifierId}, 0, 0)
     </insert>
 
     <!-- Mount counters and listActiveReferences share one boundary: only an Agent's current online
@@ -30,7 +30,9 @@
     </sql>
 
     <select id="listActive" resultType="com.aliyun.autowonder.environment.EnvironmentVariableDO">
-        SELECT ev.id, ev.tenant_id, ev.name, ev.description, ev.description_label_key, ev.gmt_create, ev.gmt_modified,
+        SELECT ev.id, ev.tenant_id, ev.name, ev.value_type AS valueType,
+               CASE WHEN UPPER(ev.value_type) = 'PLAIN' THEN ev.plain_value ELSE NULL END AS plainValue,
+               ev.description, ev.description_label_key, ev.gmt_create, ev.gmt_modified,
                ev.creator_id, ev.modifier_id, ev.is_deleted, ev.version,
                COALESCE(m.online_agent_count, 0) AS onlineMountCount,
                COALESCE(m.draft_agent_count, 0) AS draftMountCount
@@ -49,16 +51,16 @@
     </select>
 
     <select id="findActiveById" resultType="com.aliyun.autowonder.environment.EnvironmentVariableDO">
-        SELECT id, tenant_id, name, credential_ref, description, description_label_key, gmt_create, gmt_modified,
-               creator_id, modifier_id, is_deleted, version
+        SELECT id, tenant_id, name, value_type, credential_ref, plain_value, description, description_label_key,
+               gmt_create, gmt_modified, creator_id, modifier_id, is_deleted, version
         FROM environment_variable
         WHERE tenant_id = #{tenantId} AND id = #{id} AND is_deleted = 0
         LIMIT 1
     </select>
 
     <select id="findActiveByIdForUpdate" resultType="com.aliyun.autowonder.environment.EnvironmentVariableDO">
-        SELECT id, tenant_id, name, credential_ref, description, description_label_key, gmt_create, gmt_modified,
-               creator_id, modifier_id, is_deleted, version
+        SELECT id, tenant_id, name, value_type, credential_ref, plain_value, description, description_label_key,
+               gmt_create, gmt_modified, creator_id, modifier_id, is_deleted, version
         FROM environment_variable
         WHERE tenant_id = #{tenantId} AND id = #{id} AND is_deleted = 0
         LIMIT 1 FOR UPDATE
@@ -79,9 +81,10 @@
         WHERE tenant_id = #{tenantId} AND id = #{id} AND is_deleted = 0 AND version = #{version}
     </update>
 
-    <update id="updateWithValue">
+    <update id="updateValue">
         UPDATE environment_variable
-        SET name = #{name}, description = #{description}, credential_ref = #{credentialRef},
+        SET name = #{name}, description = #{description}, value_type = #{valueType},
+            credential_ref = #{credentialRef}, plain_value = #{plainValue},
             modifier_id = #{modifierId}, version = version + 1
         WHERE tenant_id = #{tenantId} AND id = #{id} AND is_deleted = 0 AND version = #{version}
     </update>

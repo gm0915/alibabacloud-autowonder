@@ -139,9 +139,25 @@ class CompletionFactQueryTest {
     @Test
     void includesRealtimeTailOnlyFromTodayOnwards() {
         LocalDate today = LocalDate.now(ZONE);
-        assertTrue(query.includesRealtimeTail(today));
-        assertFalse(query.includesRealtimeTail(today.minusDays(1)));
-        assertFalse(query.includesRealtimeTail(null));
+        assertTrue(query.includesRealtimeTail(1L, today));
+        assertFalse(query.includesRealtimeTail(1L, today.minusDays(1)));
+        assertFalse(query.includesRealtimeTail(1L, null));
+    }
+
+    @Test
+    void usesWorkspaceTimezoneForRangeAndRealtimeTailBoundaries() {
+        ZoneId newYork = ZoneId.of("America/New_York");
+        when(refreshService.zoneFor(1L)).thenReturn(newYork);
+        Instant at = Instant.parse("2026-11-01T02:00:00Z");
+        // 2026-10-31 22:00 in New York, but 2026-11-01 10:00 in Shanghai.
+        LocalDate nyDay = LocalDate.of(2026, 10, 31);
+        List<HumanAgentParticipationFact> facts = query.range(
+                Optional.of(snapshot(nyDay, fact(1, at, 60))), 1L, nyDay, nyDay);
+        assertEquals(List.of(1L), facts.stream().map(HumanAgentParticipationFact::workitemId).toList());
+
+        LocalDate todayNy = LocalDate.now(newYork);
+        assertTrue(query.includesRealtimeTail(1L, todayNy));
+        assertFalse(query.includesRealtimeTail(1L, todayNy.minusDays(1)));
     }
 
     @Test
@@ -259,5 +275,16 @@ class CompletionFactQueryTest {
         HumanAgentParticipationFact fact = new HumanAgentParticipationFact(id, "w" + id, completedAt, 0, 0, 0);
         fact.setExclusionReason("MISSING_CREATE");
         return fact;
+    }
+
+    @Test
+    void fallsBackToServerTimezoneWhenTenantZoneMissingAndToleratesBlankOrNullServerConfig() {
+        when(refreshService.zoneFor(1L)).thenReturn(null);
+        properties.setTimezone(" ");
+        assertTrue(query.includesRealtimeTail(1L, LocalDate.now(ZONE)));
+        properties.setTimezone(null);
+        assertTrue(query.includesRealtimeTail(1L, LocalDate.now(ZONE)));
+        properties.setTimezone("UTC");
+        assertTrue(query.includesRealtimeTail(1L, LocalDate.now(ZoneId.of("UTC"))));
     }
 }

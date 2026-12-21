@@ -45,6 +45,21 @@ public class ExecutorService {
     private ExecutorRestartService restartService;
     private ExecutorUpdateService updateService;
     private ProviderModelCatalogService providerModelCatalogService;
+    @Autowired private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao runtimeInstances;
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy providerBindings;
+    private ExecutorConcurrencyPolicy concurrencyPolicy;
+    private ManagedExecutorAvailability managedAvailability;
+    @Autowired public void setProviderBindings(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy policy) { providerBindings=policy; }
+    @Autowired(required = false)
+    public void setManagedAvailability(ManagedExecutorAvailability managedAvailability) { this.managedAvailability = managedAvailability; }
+    @Autowired(required = false)
+    public void setConcurrencyPolicy(ExecutorConcurrencyPolicy policy) { concurrencyPolicy=policy; }
+    public com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.BindingId replaceProvider(long executorId,long tenantId,
+            com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.ProviderConfig config,long expectedRevision) {
+        if(providerBindings==null) throw new IllegalStateException("provider policy unavailable");
+        return providerBindings.replaceProvider(new com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.BindingId(tenantId,executorId),config,expectedRevision);
+    }
+
 
     @Autowired
     public void setRestartService(ExecutorRestartService service) { this.restartService = service; }
@@ -87,6 +102,28 @@ public class ExecutorService {
         // 先校验启动配置再落库：非法取值不能留下一个已创建的执行器和一个已签发的 Token。
         ExecutorLaunchConfigService.LaunchConfig launchConfig = launchConfigService.resolveForCreate(tenantId, req);
 
+        return persistCreation(agentId, req, tenantId, userId, launchConfig);
+    }
+
+    /** Only runtime binding orchestration calls this; legacy REST/MCP create stays local-only. */
+    @Transactional
+    public IssuedExecutorVO createManaged(long agentId, CreateExecutorRequest req, long tenantId, long userId) {
+        return createManaged(agentId, req, tenantId, userId, null, null);
+    }
+
+    /** Same as {@link #createManaged(long, CreateExecutorRequest, long, long)}, recording the non-secret QCA
+     * region and custom endpoint host for display. */
+    @Transactional
+    public IssuedExecutorVO createManaged(long agentId, CreateExecutorRequest req, long tenantId, long userId,
+            String qcaRegion, String qcaEndpointHost) {
+        ExecutorLaunchConfigService.LaunchConfig config = ExecutorLaunchConfigService.resolveManagedQca(req);
+        config.qcaRegion = qcaRegion;
+        config.qcaEndpointHost = qcaEndpointHost;
+        return persistCreation(agentId, req, tenantId, userId, config);
+    }
+
+    private IssuedExecutorVO persistCreation(long agentId, CreateExecutorRequest req, long tenantId,
+            long userId, ExecutorLaunchConfigService.LaunchConfig launchConfig) {
         ExecutorDO e = new ExecutorDO();
         e.setTenantId(tenantId);
         e.setAgentId(agentId);
@@ -123,6 +160,12 @@ public class ExecutorService {
         if (e == null || e.getTenantId() == null || e.getTenantId() != tenantId) {
             throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
         }
+        if (e.getManagementMode() != null && !"legacy".equals(e.getManagementMode()))
+            throw BizException.keyed(
+                    ErrorCode.PARAM_INVALID,
+                    "runtime.control.use_instance",
+                    null,
+                    "managed binding credentials require instance authorization");
         String plaintext = tokenService.resolve(e.getTokenRef());
         if (plaintext == null || plaintext.isBlank()) {
             throw new BizException(ErrorCode.EXECUTOR_TOKEN_NOT_RETRIEVABLE);
@@ -173,6 +216,7 @@ public class ExecutorService {
         }
         ExecutorVO vo = toVO(e, presenceManager.presenceState(e.getId()),
                 restartService == null ? null : restartService.status(e.getId()));
+        applyManagedAvailability(tenantId, List.of(e), List.of(vo));
         fillModelNames(tenantId, List.of(vo));
         fillUpdates(tenantId, List.of(vo));
         return vo;
@@ -198,15 +242,42 @@ public class ExecutorService {
         }
         Map<Long, PresenceManager.ExecutorPresence> presences = presenceManager.presenceStates(ids);
         Map<Long, JSONObject> restarts = restartService == null ? Map.of() : restartService.statuses(ids);
+        Map<Long, ManagedExecutorAvailability.Availability> availabilities = managedAvailability == null
+                ? Map.of() : managedAvailability.evaluate(tenantId, executors);
         List<ExecutorVO> result = new ArrayList<>(executors.size());
         for (ExecutorDO e : executors) {
-            result.add(toVO(e, presences.getOrDefault(e.getId(), PresenceManager.ExecutorPresence.ABSENT),
-                    restarts.get(e.getId())));
+            ExecutorVO vo = toVO(e, presences.getOrDefault(e.getId(), PresenceManager.ExecutorPresence.ABSENT),
+                    restarts.get(e.getId()));
+            applyManagedAvailability(vo, e, availabilities.get(e.getId()));
+            result.add(vo);
         }
         fillSquads(tenantId, result);
         fillModelNames(tenantId, result);
         fillUpdates(tenantId, result);
         return result;
+    }
+
+    private void applyManagedAvailability(long tenantId, List<ExecutorDO> executors, List<ExecutorVO> result) {
+        Map<Long, ManagedExecutorAvailability.Availability> availabilities = managedAvailability == null
+                ? Map.of() : managedAvailability.evaluate(tenantId, executors);
+        for (int index = 0; index < executors.size(); index++) {
+            applyManagedAvailability(result.get(index), executors.get(index),
+                    availabilities.get(executors.get(index).getId()));
+        }
+    }
+
+    private void applyManagedAvailability(ExecutorVO vo, ExecutorDO e,
+            ManagedExecutorAvailability.Availability availability) {
+        boolean online = "ONLINE".equals(vo.getStatus());
+        if (!"managed".equals(e.getManagementMode()) || availability == null) {
+            vo.setDispatchable(online);
+            return;
+        }
+        vo.setDispatchable(online && availability.dispatchable());
+        vo.setUnavailableReason(availability.unavailableReason());
+        vo.setRuntimeManagerOnline(availability.runtimeManagerOnline());
+        vo.setRuntimeLifecycleState(availability.runtimeLifecycleState());
+        vo.setRuntimeAdmissionState(availability.runtimeAdmissionState());
     }
 
     /** Resolves catalog display names from the owning workspace's catalog, one read per provider. */
@@ -220,7 +291,8 @@ public class ExecutorService {
                 continue;
             }
             String provider = ProviderModelCatalogService.providerForClientKind(vo.getClientKind());
-            if (provider == null) {
+            // QCA has no local model catalog (read() rejects it); its "auto" label is rendered by the page.
+            if (provider == null || "qca".equals(provider) || "qca".equals(vo.getProviderId())) {
                 continue;
             }
             String name = namesByProvider.computeIfAbsent(provider, key -> catalogNames(tenantId, key))
@@ -254,21 +326,69 @@ public class ExecutorService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        deleteInternal(id, tenantId, userId, null);
+    }
+
+    @Transactional
+    public void deleteQca(long id, long tenantId, long userId,
+            com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.QcaRetirement retirement) {
+        if (retirement == null) throw new BizException(ErrorCode.EXECUTOR_BINDING_PINNED);
+        deleteInternal(id, tenantId, userId, retirement);
+    }
+
+    private void deleteInternal(long id, long tenantId, long userId,
+            com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.QcaRetirement retirement) {
         ExecutorDO e = executorDao.findById(id);
+        if (e == null && retirement == null && runtimeInstances != null)
+            e = executorDao.findDeletedManagedById(tenantId, id);
         if (e == null || e.getTenantId() == null || e.getTenantId() != tenantId) {
             throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
         }
-        executorDao.softDelete(id, tenantId, userId);
-
+        com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO instance = null;
+        if ("managed".equals(e.getManagementMode()) && runtimeInstances != null && e.getRuntimeInstanceId() != null) {
+            instance = runtimeInstances.lockById(tenantId, e.getRuntimeInstanceId());
+            if (instance == null) throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
+            e = Integer.valueOf(1).equals(e.getIsDeleted())
+                    ? executorDao.lockDeletedManagedById(tenantId, id) : executorDao.lockById(tenantId, id);
+            if (e == null) throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
+        }
+        boolean cloud = "managed".equals(e.getManagementMode()) && "qca".equals(e.getProviderId());
+        if (retirement != null && !cloud) throw new BizException(ErrorCode.EXECUTOR_BINDING_PINNED);
+        if (retirement != null) e = providerBindings.lockFinalizedQcaRetirement(retirement, tenantId, id);
+        int deleted = executorDao.softDelete(id, tenantId, userId);
+        if (instance != null && (deleted == 1 || Integer.valueOf(1).equals(e.getIsDeleted()))) {
+            long revision = instance.getDesiredRevision();
+            instance.setDesiredRevision(Math.addExact(revision, 1));
+            instance.setAdmissionState("CLOSED");
+            if (runtimeInstances.updateState(instance, instance.getManagerEpoch(), revision) != 1)
+                throw new IllegalStateException("instance changed during binding deletion");
+        }
+        if (retirement != null) {
+            if (deleted != 1) throw new BizException(ErrorCode.EXECUTOR_BINDING_PINNED);
+            providerBindings.discardFinalizedQcaCredentials(retirement);
+        }
         long agentId = e.getAgentId();
+        Runnable revoke = () -> revokeDeletedExecutor(id, agentId);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()
+                && org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { revoke.run(); }
+                    });
+        } else revoke.run();
+    }
+
+    private void revokeDeletedExecutor(long id, long agentId) {
 
         if (redisManager != null) {
-            redisManager.setIfAbsent(ExecutorRegistry.deletedKey(id), "1",
-                    ExecutorRegistry.TOMBSTONE_TTL_SECONDS);
+            try {
+                redisManager.setIfAbsent(ExecutorRegistry.deletedKey(id), "1", ExecutorRegistry.TOMBSTONE_TTL_SECONDS);
+            } catch (RuntimeException error) { log.warn("executor deletion tombstone notification failed id={}", id, error); }
         }
 
         if (presenceManager != null) {
-            presenceManager.unregister(id, agentId);
+            try { presenceManager.unregister(id, agentId); }
+            catch (RuntimeException error) { log.warn("executor deletion presence notification failed id={}", id, error); }
         }
 
         if (sessionRegistry != null) {
@@ -284,8 +404,9 @@ public class ExecutorService {
         }
 
         if (redisManager != null) {
-            redisManager.publish(BROADCAST_CHANNEL,
-                    "{\"type\":\"SESSION_CLOSE\",\"executorId\":" + id + "}");
+            try {
+                redisManager.publish(BROADCAST_CHANNEL, "{\"type\":\"SESSION_CLOSE\",\"executorId\":" + id + "}");
+            } catch (RuntimeException error) { log.warn("executor deletion close notification failed id={}", id, error); }
         }
 
         log.info("executor deleted id={} agentId={}", id, agentId);
@@ -293,6 +414,10 @@ public class ExecutorService {
 
     private ExecutorVO toVO(ExecutorDO e, PresenceManager.ExecutorPresence presence, JSONObject restart) {
         ExecutorVO vo = new ExecutorVO();
+        vo.setManagementMode(e.getManagementMode());
+        vo.setRuntimeInstanceId(e.getRuntimeInstanceId()==null?null:e.getRuntimeInstanceId().toString());
+        vo.setProviderId(e.getProviderId()); vo.setDesiredState(e.getDesiredState());
+        vo.setObservedConfigVersion(e.getObservedConfigVersion()); vo.setWorkerGeneration(e.getWorkerGeneration());
         vo.setId(e.getId());
         vo.setAgentId(e.getAgentId());
         vo.setAgentName(e.getAgentName());
@@ -303,7 +428,15 @@ public class ExecutorService {
         vo.setLastConnectHostname(e.getLastConnectHostname());
         vo.setLastHeartbeat(e.getLastHeartbeat());
         vo.setVersion(presence.version());
-        vo.setModel(presence.model());
+        if ("QODER_CLOUD_AGENT".equals(e.getClientKind())) {
+            ExecutorLaunchConfigService.LaunchConfig cloud = ExecutorLaunchConfigService.parse(e.getLaunchConfig());
+            vo.setModel(cloud.model);
+            // Bindings created before region selection were international-only.
+            vo.setProviderRegion(cloud.qcaRegion == null ? "international" : cloud.qcaRegion);
+            vo.setProviderEndpointHost(cloud.qcaEndpointHost);
+        } else {
+            vo.setModel(presence.model());
+        }
         vo.setGmtCreate(e.getGmtCreate());
         vo.setLastStartedAt(e.getLastStartedAt());
         Set<String> features = presence.protocolFeatures();
@@ -311,11 +444,26 @@ public class ExecutorService {
         vo.setUpdateRestartSupported(features.contains("EXECUTOR_UPDATE_RESTART_V1"));
         vo.setRestartPolicySupported(features.contains("EXECUTOR_RESTART_POLICY_V1"));
         vo.setLaunchCommandSupported(features.contains("EXECUTOR_LAUNCH_COMMAND_V1"));
+        if (concurrencyPolicy != null) {
+            vo.setMaxConcurrentDispatchesCeiling(concurrencyPolicy.ceiling(e, presence));
+        }
         vo.setRestart(restart);
+        boolean managed = "managed".equals(e.getManagementMode());
+        if (managed) {
+            boolean supported=restartService!=null && restartService.managedAvailable(e);
+            vo.setRestartUnavailableReason(supported?null:"MANAGED_WORKER_SOURCE_UNOBSERVED");
+            vo.setRestartSupported(supported); vo.setUpdateRestartSupported(supported);
+            vo.setRestartPolicySupported(supported); vo.setLaunchCommandSupported(supported);
+        }
         if (updateService != null) {
-            String target = updateService.targetVersion();
+            String target = managed
+                    ? updateService.managedTargetVersion() : updateService.targetVersion();
             vo.setTargetVersion(target);
-            vo.setUpgradeSupported(updateService.supportsUpgrade(features));
+            // A Managed worker delegates package updates to its instance, including while offline.
+            vo.setUpgradeSupported(managed
+                    ? e.getRuntimeInstanceId() != null && target != null && !target.isBlank()
+                            && restartService != null && restartService.managedAvailable()
+                    : updateService.supportsUpgrade(features));
             // One comparison feeds both flags: an empty result means the versions could not be read, which
             // is not 无需升级 — updateOne only rejects when the comparison succeeded and came out >= 0.
             OptionalInt comparison = RuntimeVersion.compare(vo.getVersion(), target);

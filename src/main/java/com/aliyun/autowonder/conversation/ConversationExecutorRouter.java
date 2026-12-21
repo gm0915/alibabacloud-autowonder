@@ -10,6 +10,22 @@ import org.springframework.stereotype.Component;
 public class ConversationExecutorRouter {
     private final AgentEnvironmentVariableRefDao refs;
     private final ExecutorSelector selector;
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy bindingPolicy;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setBindingPolicy(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy value) { bindingPolicy=value; }
+    public boolean isManagedContinuation(AgentConversationDO conversation) {
+        return bindingPolicy!=null && bindingPolicy.continuationOwner(conversation)!=null;
+    }
+    public Long selectContinuation(AgentConversationDO conversation, boolean platform) {
+        if(bindingPolicy==null) throw new IllegalStateException("provider policy unavailable");
+        Long owner=bindingPolicy.continuationOwner(conversation);
+        if(owner==null) throw new IllegalStateException("managed continuation required");
+        var bindings=refs.listByVersion(conversation.getTenantId(),conversation.getAgentVersionId());
+        String required=platform?ConversationProtocolFeatures.TURN_EVENT:null;
+        if(bindings!=null && !bindings.isEmpty()) required=required==null?ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1:required+","+ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
+        return selector.selectContinuation(conversation.getAgentId(),owner,required);
+    }
+
 
     public ConversationExecutorRouter(AgentEnvironmentVariableRefDao refs,
             ExecutorSelector selector) {
@@ -20,19 +36,24 @@ public class ConversationExecutorRouter {
     public Long select(long tenantId, long agentId, long agentVersionId,
             Long preferredExecutorId) {
         var bindings = refs.listByVersion(tenantId, agentVersionId);
-        if (bindings == null || bindings.isEmpty()) {
-            return selector.select(agentId, preferredExecutorId);
-        }
-        return selector.select(agentId, preferredExecutorId,
-                ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1);
+        String required=bindings==null || bindings.isEmpty()?null:ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
+        if(bindingPolicy!=null) return selector.selectNewExecution(new ExecutorSelector.TaskRequirements(agentId,preferredExecutorId,required,java.util.Set.of("conversation")));
+        return required==null?selector.select(agentId,preferredExecutorId):selector.select(agentId,preferredExecutorId,required);
     }
     public Long selectPlatform(long tenantId, long agentId, long agentVersionId, Long preferredExecutorId) {
         var bindings = refs.listByVersion(tenantId, agentVersionId);
         String required = ConversationProtocolFeatures.TURN_EVENT;
         if (bindings != null && !bindings.isEmpty()) required += "," + ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
+        if(bindingPolicy!=null) return selector.selectNewExecution(new ExecutorSelector.TaskRequirements(agentId,preferredExecutorId,required,java.util.Set.of("conversation")));
         return selector.select(agentId, preferredExecutorId, required);
     }
 
+    public boolean canStartPlatform(long tenant,long agent,long version) {
+        var bindings=refs.listByVersion(tenant,version);
+        String required=ConversationProtocolFeatures.TURN_EVENT;
+        if(bindings!=null && !bindings.isEmpty()) required+=","+ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
+        return selector.canStartNewExecution(new ExecutorSelector.TaskRequirements(agent,null,required,java.util.Set.of("conversation")));
+    }
     /** Same route requirements as selection, without permission to dispatch. */
     public boolean canQueueOnOwner(long tenantId, long agentId, long agentVersionId,
             Long ownerExecutorId, boolean platform) {
@@ -43,6 +64,17 @@ public class ConversationExecutorRouter {
                     : required + "," + ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
         }
         return selector.canQueueOnOwner(agentId, ownerExecutorId, required);
+    }
+
+    /** Establish a new restricted Chief owner without granting continuation-only permissions. */
+    public boolean canQueueNewPlatformOnOwner(long tenantId, long agentId, long agentVersionId,
+            Long executorId) {
+        var bindings = refs.listByVersion(tenantId, agentVersionId);
+        String required = ConversationProtocolFeatures.TURN_EVENT;
+        if (bindings != null && !bindings.isEmpty()) {
+            required += "," + ExecutorProtocolFeatures.AGENT_ENVIRONMENT_VARIABLES_V1;
+        }
+        return selector.canQueueNewOnOwner(agentId, executorId, required);
     }
 
 }

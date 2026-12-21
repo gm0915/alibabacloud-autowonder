@@ -23,4 +23,31 @@
         WHERE sk.skill_id = #{skillId} AND sk.tenant_id = #{tenantId}
           AND (av.id = a.online_version_id OR av.id = a.editing_version_id)
     </select>
+    <select id="listActiveRefsBySkillId" resultType="com.aliyun.autowonder.agent.AgentSkillRefDO">
+        SELECT a.id AS agentId,
+               a.name AS agentName,
+               av.id AS agentVersionId,
+               av.version_no AS versionNo,
+               CASE WHEN a.online_version_id = av.id THEN 'ONLINE'
+                    WHEN av.status = 'PENDING_REVIEW' THEN 'PENDING_REVIEW'
+                    ELSE 'DRAFT' END AS refSource,
+               ev.status AS editingStatus
+        FROM agent_skill sk
+        JOIN agent_version av ON av.id = sk.agent_version_id
+            AND av.tenant_id = sk.tenant_id
+        JOIN agent a ON a.id = av.agent_id
+            AND a.tenant_id = av.tenant_id
+        LEFT JOIN agent_version ev ON ev.id = a.editing_version_id
+            AND ev.tenant_id = a.tenant_id
+            AND ev.agent_id = a.id
+            AND ev.is_deleted = 0
+        WHERE sk.tenant_id = #{tenantId}
+          AND sk.skill_id = #{skillId}
+          AND a.is_deleted = 0
+          AND av.is_deleted = 0
+          AND (a.online_version_id = av.id OR a.editing_version_id = av.id)
+        ORDER BY a.id,
+                 CASE WHEN a.online_version_id = av.id THEN 0 ELSE 1 END,
+                 av.id
+    </select>
 </mapper>

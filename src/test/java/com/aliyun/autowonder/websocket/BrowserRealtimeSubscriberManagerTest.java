@@ -1,14 +1,20 @@
 package com.aliyun.autowonder.websocket;
 
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+import com.aliyun.autowonder.auth.directory.DirectoryLifecycleService;
+import com.aliyun.autowonder.auth.session.SessionService;
+import com.aliyun.autowonder.email.EmailVerificationPolicyService;
+import com.aliyun.autowonder.user.UserDO;
+import com.aliyun.autowonder.user.UserDao;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
-import javax.websocket.Session;
-import javax.websocket.RemoteEndpoint;
-import javax.websocket.SendHandler;
-import javax.websocket.SendResult;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.net.SocketTimeoutException;
@@ -18,8 +24,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import javax.websocket.RemoteEndpoint;
+import javax.websocket.SendHandler;
+import javax.websocket.SendResult;
+import javax.websocket.Session;
 
 class BrowserRealtimeSubscriberManagerTest {
 
@@ -28,7 +36,7 @@ class BrowserRealtimeSubscriberManagerTest {
     @BeforeEach
     void setUp() {
         clearStaticMaps();
-        manager = new BrowserRealtimeSubscriberManager();
+        manager = transportManager(5_000L);
     }
 
     @AfterEach
@@ -40,7 +48,8 @@ class BrowserRealtimeSubscriberManagerTest {
     @SuppressWarnings("unchecked")
     private void clearStaticMaps() {
         try {
-            for (String name : new String[]{"SESSION_PRINCIPALS", "SESSION_CHANNELS", "CHANNEL_SESSIONS"}) {
+            for (String name :
+                    new String[] {"SESSION_PRINCIPALS", "SESSION_CHANNELS", "CHANNEL_SESSIONS"}) {
                 Field f = BrowserRealtimeSubscriberManager.class.getDeclaredField(name);
                 f.setAccessible(true);
                 ((ConcurrentHashMap<?, ?>) f.get(null)).clear();
@@ -170,7 +179,8 @@ class BrowserRealtimeSubscriberManagerTest {
 
     @Test
     void failedOrTimedOutSendRemovesTheSessionAndDiscardsPendingFrames() {
-        for (Exception failure : List.of(new IOException("disconnected"), new SocketTimeoutException("slow"))) {
+        for (Exception failure :
+                List.of(new IOException("disconnected"), new SocketTimeoutException("slow"))) {
             List<String> frames = new ArrayList<>();
             List<SendHandler> completions = new ArrayList<>();
             Session session = subscriber(failure.getClass().getSimpleName(), frames, completions);
@@ -198,7 +208,7 @@ class BrowserRealtimeSubscriberManagerTest {
     @Test
     void independentWatchdogReleasesSessionWhenTransportNeverCallsBack() throws Exception {
         manager.shutdown();
-        manager = new BrowserRealtimeSubscriberManager(30L);
+        manager = transportManager(30L);
         Session session = subscriber("timeout", new ArrayList<>(), new ArrayList<>());
         manager.recordPrincipal(session, 100L, 42L);
         manager.deliverToChannel("conversation:10", "first");
@@ -251,6 +261,22 @@ class BrowserRealtimeSubscriberManagerTest {
         }
     }
 
+    private BrowserRealtimeSubscriberManager transportManager(long timeout) {
+        var result = new BrowserRealtimeSubscriberManager(timeout);
+        var users = mock(UserDao.class);
+        var user = new UserDO();
+        user.setId(42L);
+        user.setStatus(0);
+        user.setIsDeleted(0);
+        when(users.findById(42L)).thenReturn(user);
+        ReflectionTestUtils.setField(result, "users", users);
+        ReflectionTestUtils.setField(
+                result, "emailPolicy", mock(EmailVerificationPolicyService.class));
+        ReflectionTestUtils.setField(result, "lifecycle", mock(DirectoryLifecycleService.class));
+        ReflectionTestUtils.setField(result, "sessions", mock(SessionService.class));
+        return result;
+    }
+
     private Session subscriber(String id, List<String> frames, List<SendHandler> completions) {
         Session session = mock(Session.class);
         RemoteEndpoint.Async remote = mock(RemoteEndpoint.Async.class);
@@ -261,18 +287,25 @@ class BrowserRealtimeSubscriberManagerTest {
         when(session.getAsyncRemote()).thenReturn(remote);
         when(session.getBasicRemote()).thenReturn(basic);
         try {
-            doAnswer(invocation -> {
-                frames.add(invocation.getArgument(0));
-                return null;
-            }).when(basic).sendText(anyString());
+            doAnswer(
+                            invocation -> {
+                                frames.add(invocation.getArgument(0));
+                                return null;
+                            })
+                    .when(basic)
+                    .sendText(anyString());
         } catch (IOException e) {
             throw new AssertionError(e);
         }
-        doAnswer(invocation -> {
-            frames.add(invocation.getArgument(0));
-            completions.add(invocation.getArgument(1));
-            return null;
-        }).when(remote).sendText(anyString(), any(SendHandler.class));
+        doAnswer(
+                        invocation -> {
+                            frames.add(invocation.getArgument(0));
+                            completions.add(invocation.getArgument(1));
+                            return null;
+                        })
+                .when(remote)
+                .sendText(anyString(), any(SendHandler.class));
+        manager.recordPrincipal(session, 100L, 42L);
         manager.addSubscription(session, "conversation:10");
         return session;
     }

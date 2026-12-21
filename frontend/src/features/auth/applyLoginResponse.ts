@@ -1,4 +1,5 @@
 import { useAuthStore } from '@/shared/auth/store';
+import { restoreMissingUserProfile } from '@/shared/api/client';
 import type { LoginResponse } from '@/shared/types/common';
 
 /**
@@ -11,10 +12,12 @@ export function applyLoginResponse(resp: LoginResponse): boolean {
     // 进入受限模式前丢弃旧会话令牌，避免旧 access/refresh 继续参与请求。
     store.clearSession();
     store.setRestrictedToken(resp.restrictedToken ?? null);
-    store.setUser(resp.user);
+    if (resp.user) store.setUser(resp.user);
     return true;
   }
   store.setTokens(resp.accessToken, resp.refreshToken);
-  store.setUser(resp.user);
+  // 签发响应缺 user 时不能写入空身份，否则会停在半登录状态；改用资料接口补拉。
+  if (resp.user) store.setUser(resp.user);
+  else void restoreMissingUserProfile();
   return false;
 }

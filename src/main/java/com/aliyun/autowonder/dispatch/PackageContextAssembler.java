@@ -1,6 +1,5 @@
 package com.aliyun.autowonder.dispatch;
 
-import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.agent.*;
 import com.aliyun.autowonder.artifact.ArtifactDO;
 import com.aliyun.autowonder.artifact.ArtifactDao;
@@ -16,6 +15,8 @@ import com.aliyun.autowonder.skill.SkillDO;
 import com.aliyun.autowonder.skill.SkillDao;
 import com.aliyun.autowonder.clarification.ClarificationDO;
 import com.aliyun.autowonder.clarification.ClarificationDao;
+import com.aliyun.autowonder.json.JSON;
+import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.memory.MemoryDO;
 import com.aliyun.autowonder.memory.MemoryDao;
 import com.aliyun.autowonder.guidance.GuidanceDO;
@@ -54,6 +55,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -179,15 +181,28 @@ public class PackageContextAssembler {
         this.subjectRegistry = java.util.Objects.requireNonNull(subjectRegistry, "subjectRegistry");
     }
 
+    private com.aliyun.autowonder.approval.ApprovalService approvalService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setApprovalService(com.aliyun.autowonder.approval.ApprovalService value) {
+        this.approvalService = value;
+    }
+
     public PackageContext assemble(DispatchDO dispatch, AgentVersionDO version) {
+        if (approvalService != null && dispatch.executionSourceType() == ExecutionSourceType.WORKITEM) {
+            return approvalService.withApprovedPackagingInputs(dispatch, () -> assembleSubject(dispatch, version));
+        }
+        return assembleSubject(dispatch, version);
+    }
+
+    private PackageContext assembleSubject(DispatchDO dispatch, AgentVersionDO version) {
         ExecutionSubjectProvider provider = subjectRegistry.require(dispatch);
         ExecutionSubject subject = provider.load(dispatch.getTenantId(), dispatch.getWorkitemId());
         return provider.assemble(dispatch, subject, version);
     }
 
     /** Existing Workitem assembler retained as the adapter's compatibility implementation. */
-    public PackageContext assembleWorkitem(DispatchDO dispatch, AgentVersionDO version) {
-        return assembleWorkitem(dispatch, version, workitemDao.findById(dispatch.getWorkitemId()));
+    public PackageContext assembleWorkitem(DispatchDO dispatch, AgentVersionDO version) {        return assembleWorkitem(dispatch, version, workitemDao.findById(dispatch.getWorkitemId()));
     }
 
     public PackageContext assembleWorkitem(DispatchDO dispatch, AgentVersionDO version, WorkitemDO loadedWorkitem) {
@@ -214,7 +229,6 @@ public class PackageContextAssembler {
             ctx.setSdlcId(w.getSdlcId());
             ctx.setWorkitemStatus(buildWorkitemStatus(w));
         }
-
         ClarificationDO c = clarificationDao.findByWorkitem(dispatch.getWorkitemId());
         if (c != null && tenantId == c.getTenantId()) {
             ctx.setClarificationMd(c.getContentMd());
@@ -224,6 +238,21 @@ public class PackageContextAssembler {
         ctx.setCommentsMd(buildComments(comments));
         populateSideInteractionContext(ctx, dispatch);
         ctx.setRequirementDocuments(buildRequirementDocuments(tenantId, dispatch.getWorkitemId()));
+        // Controlled executions package the frozen approved snapshot, never any latest input.
+        if (approvalService != null) {
+            approvalService.approvedFrozenSnapshot(tenantId, dispatch.getWorkitemId()).ifPresent(snapshot -> {
+                ctx.setApprovalSpecDigest(snapshot.contentDigest());
+                ctx.setWorkitemTitle(snapshot.title());
+                ctx.setWorkitemContentMd(snapshot.contentMd());
+                ctx.setClarificationMd(snapshot.clarificationMd());
+                // Live side-interaction turns are new instructions, outside the approved snapshot.
+                ctx.setInteractionContextMd(null);
+                applyFrozenComments(ctx, snapshot);
+                if (snapshot.requirementDocumentsJson() != null) {
+                    ctx.setRequirementDocuments(parseFrozenDocuments(snapshot.requirementDocumentsJson()));
+                }
+            });
+        }
 
         ctx.setIdentity(buildIdentity(version));
         ctx.setRepos(buildRepos(tenantId, version.getId(),
@@ -244,24 +273,32 @@ public class PackageContextAssembler {
             ctx.setSdlc(buildSdlc(tenantId, dispatch.getSdlcStepId(), current));
         }
         boolean commentRework = "COMMENT_REWORK".equals(dispatch.getResumeMode());
-        Long legacySourceDispatchId = interaction || commentRework
-                ? dispatch.getResumeFromDispatchId() : parseSourceDispatchId(dispatch.getIdempotencyKey());
-        Long sourceDispatchId = dispatch.getDeliverySourceDispatchId() != null
-                ? dispatch.getDeliverySourceDispatchId() : legacySourceDispatchId;
+        Long sourceDispatchId = dispatch.getDeliverySourceDispatchId();
+        if (sourceDispatchId == null) {
+            sourceDispatchId = interaction || commentRework
+                    ? dispatch.getResumeFromDispatchId() : parseSourceDispatchId(dispatch.getIdempotencyKey());
+        }
         boolean recoverySource = "RECOVERY".equals(dispatch.getResumeMode())
                 || interaction
                 || commentRework
                 || (dispatch.getIdempotencyKey() != null && dispatch.getIdempotencyKey().startsWith("restart:"))
                 || (dispatch.getIdempotencyKey() != null && dispatch.getIdempotencyKey().startsWith("continue:"));
         ctx.setSourceDispatchId(sourceDispatchId);
-        if (snapshot != null && snapshot.sourceDispatchId() != null) ctx.setSourceDispatchId(snapshot.sourceDispatchId());
+        if (dispatch.getDeliverySourceDispatchId() == null && snapshot != null
+                && snapshot.sourceDispatchId() != null) ctx.setSourceDispatchId(snapshot.sourceDispatchId());
         ctx.setPrdDesign(resolvePrdDesign(tenantId, dispatch, version.getId(), sourceDispatchId));
         ctx.setTeammates(buildTeammates(tenantId, dispatch.getWorkitemId(), dispatch.getId(),
                 sourceDispatchId, recoverySource));
+        // Business delivery and runtime recovery are independent lineages. A retry
+        // must materialize its latest checkpoint base before older delivery HEADs.
+        Long revisionSourceDispatchId = "RECOVERY".equals(dispatch.getResumeMode())
+                && dispatch.getResumeFromDispatchId() != null
+                ? dispatch.getResumeFromDispatchId() : sourceDispatchId;
         ctx.setSourceRevisionArtifacts(buildSourceRevisionArtifacts(tenantId,
-                dispatch.getWorkitemId(), dispatch.getId(), sourceDispatchId, recoverySource));
+                dispatch.getWorkitemId(), dispatch.getId(), revisionSourceDispatchId, recoverySource));
         ctx.setRoster(buildRoster(tenantId, dispatch.getAgentId(), w));
         ctx.setMemory(buildMemoryMap(memoryRefDao, memoryDao, tenantId, version.getId()));
+        if (approvalService != null) approvalService.requireApprovedPackageProjection(ctx);
         log.info("package assembled dispatchId={} repos={} skills={} teammates={}",
                 dispatch.getId(), ctx.getRepos().size(), ctx.getSkills().size(), ctx.getTeammates().size());
         return ctx;
@@ -297,6 +334,37 @@ public class PackageContextAssembler {
                     .append("\n\n");
         }
         return markdown.toString();
+    }
+
+    private void applyFrozenComments(PackageContext ctx, com.aliyun.autowonder.approval.ApprovalService.FrozenSnapshot snapshot) {
+        if (snapshot.commentsJson() != null) {
+            List<TaskComment> frozen = new ArrayList<>();
+            for (Object item : JSON.parseArray(snapshot.commentsJson())) {
+                if (!(item instanceof JSONObject object)) {
+                    continue;
+                }
+                frozen.add(new TaskComment(object.getLongValue("id"), object.getString("authorType"),
+                        object.getLong("authorRef"), object.getString("contentMd")));
+            }
+            ctx.setComments(frozen);
+            ctx.setCommentsMd(snapshot.commentsMd() != null ? snapshot.commentsMd() : buildComments(frozen));
+        } else if (snapshot.commentsMd() != null) {
+            ctx.setCommentsMd(snapshot.commentsMd());
+        }
+    }
+
+    private List<TaskArtifactRef> parseFrozenDocuments(String json) {
+        List<TaskArtifactRef> refs = new ArrayList<>();
+        for (Object item : JSON.parseArray(json)) {
+            if (!(item instanceof JSONObject object)) {
+                continue;
+            }
+            TaskArtifactRef ref = new TaskArtifactRef();
+            ref.setName(object.getString("name"));
+            ref.setOssRef(object.getString("ossRef"));
+            refs.add(ref);
+        }
+        return refs;
     }
 
     private void populateSideInteractionContext(PackageContext ctx, DispatchDO dispatch) {
@@ -847,25 +915,71 @@ public class PackageContextAssembler {
         if (peerVersion != null && tenantId == peerVersion.getTenantId()) {
             t.setRoleName(peerVersion.getRoleName());
         }
-        List<TaskArtifactRef> refs = new ArrayList<>();
-        List<ArtifactDO> artifacts = artifactDao.listByDispatch(tenantId, d.getId());
-        if (artifacts != null) {
-            for (ArtifactDO a : artifacts) {
-                if (a == null || a.getTenantId() == null || tenantId != a.getTenantId()) {
-                    continue;
-                }
-                if (!isTeammateHandoffArtifact(a)) {
-                    continue;
-                }
-                TaskArtifactRef ref = new TaskArtifactRef();
-                ref.setName(a.getName());
-                ref.setOssRef(a.getOssRef());
-                refs.add(ref);
-            }
-        }
-        t.setArtifacts(refs);
+        t.setArtifacts(buildDeliveryArtifactRefs(d));
         teammates.add(t);
         return teammates;
+    }
+
+    /** A resumed delivery also owns the accepted outputs of its reused steps. */
+    private List<TaskArtifactRef> buildDeliveryArtifactRefs(DispatchDO direct) {
+        Map<String, TaskArtifactRef> refs = new LinkedHashMap<>();
+        Set<Long> visited = new HashSet<>();
+        DispatchDO current = direct;
+        while (current != null && visited.add(current.getId()) && visited.size() <= 64) {
+            List<ArtifactDO> artifacts = artifactDao.listByDispatch(direct.getTenantId(), current.getId());
+            if (artifacts != null) {
+                for (ArtifactDO artifact : artifacts) {
+                    if (artifact == null || !Objects.equals(direct.getTenantId(), artifact.getTenantId())
+                            || !isTeammateHandoffArtifact(artifact)) continue;
+                    TaskArtifactRef ref = new TaskArtifactRef();
+                    ref.setName(artifact.getName());
+                    ref.setOssRef(artifact.getOssRef());
+                    // Newer accepted bytes win. Do not resurrect a superseded output
+                    // under a second spelling of the artifact-root prefix.
+                    refs.putIfAbsent(teammateArtifactPath(artifact.getName()), ref);
+                }
+            }
+            current = recoveryArtifactPredecessor(current);
+        }
+        return new ArrayList<>(refs.values());
+    }
+
+    private DispatchDO recoveryArtifactPredecessor(DispatchDO current) {
+        if (!"RECOVERY".equals(current.getResumeMode()) || current.getResumeFromDispatchId() == null
+                || current.getId() == null || current.getResumeFromDispatchId() >= current.getId()
+                || workflowSnapshots == null) return null;
+        DispatchDO parent = dispatchDao.findById(current.getResumeFromDispatchId());
+        if (parent == null || !Objects.equals(current.getResumeFromDispatchId(), parent.getId())
+                || !Objects.equals(current.getTenantId(), parent.getTenantId())
+                || !Objects.equals(current.getWorkitemId(), parent.getWorkitemId())
+                || current.executionSourceType() != parent.executionSourceType()
+                || current.getAgentId() == null || !Objects.equals(current.getAgentId(), parent.getAgentId())
+                || current.getAgentVersionId() == null
+                || !Objects.equals(current.getAgentVersionId(), parent.getAgentVersionId())
+                || DispatchService.isInteractionDispatchValue(parent)
+                || (!DispatchStatus.isTerminal(parent.getStatus())
+                    && !DispatchStatus.PAUSED.equals(parent.getStatus()))) return null;
+        var childSnapshot = workflowSnapshots.find(current.getTenantId(), current.getId());
+        var parentSnapshot = workflowSnapshots.find(parent.getTenantId(), parent.getId());
+        if (childSnapshot == null || parentSnapshot == null || childSnapshot.roundId() <= 0
+                || childSnapshot.roundId() != parentSnapshot.roundId()
+                || childSnapshot.sdlcId() == null
+                || !Objects.equals(childSnapshot.sdlcId(), parentSnapshot.sdlcId())
+                || !Objects.equals(childSnapshot.stepId(), parentSnapshot.stepId())
+                || !Objects.equals(childSnapshot.agentVersionId(), current.getAgentVersionId())
+                || !Objects.equals(parentSnapshot.agentVersionId(), parent.getAgentVersionId())
+                || childSnapshot.sha256() == null || childSnapshot.sha256().isBlank()
+                || !childSnapshot.sha256().equals(parentSnapshot.sha256())
+                || (childSnapshot.fencedBy() != null && !childSnapshot.fencedBy().isBlank())
+                || (parentSnapshot.fencedBy() != null && !parentSnapshot.fencedBy().isBlank())) return null;
+        return parent;
+    }
+
+    private static String teammateArtifactPath(String name) {
+        String path = name.replace('\\', '/');
+        while (path.startsWith("/")) path = path.substring(1);
+        if (path.startsWith("artifacts/output/")) path = path.substring("artifacts/output/".length());
+        return path;
     }
 
     /**

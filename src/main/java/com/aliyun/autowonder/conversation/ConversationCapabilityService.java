@@ -78,23 +78,28 @@ public class ConversationCapabilityService {
         if (agent == null || !conversation.getTenantId().equals(agent.getTenantId())) {
             throw new IllegalStateException("conversation agent is unavailable");
         }
-        boolean web = PlatformConversationChannel.CHANNEL.equals(conversation.getChannel())
-                || "WORKITEM_CLARIFICATION".equals(conversation.getChannel())
-                || "WORKITEM_PRD".equals(conversation.getChannel());
+        String channel = conversation.getChannel();
+        boolean workitemChief = WorkitemChiefChannel.isRestricted(channel);
+        boolean web = PlatformConversationChannel.CHANNEL.equals(channel)
+                || "WORKITEM_CLARIFICATION".equals(channel)
+                || "WORKITEM_PRD".equals(channel)
+                || workitemChief;
         AgentConversationTurnDO turn = web && turnDao != null
                 ? turnDao.findByConversationTurn(conversation.getTenantId(), conversation.getId(), turnId) : null;
         boolean actorScoped = web && turn != null && turn.getSubmittedUserId() != null;
-        if (("WORKITEM_CLARIFICATION".equals(conversation.getChannel())
-                || "WORKITEM_PRD".equals(conversation.getChannel())) && !actorScoped) {
+        boolean actorRequired = "WORKITEM_CLARIFICATION".equals(channel) || "WORKITEM_PRD".equals(channel)
+                || workitemChief;
+        if (actorRequired && !actorScoped) {
             throw com.aliyun.autowonder.common.error.BizException.keyed(
                     com.aliyun.autowonder.common.error.ErrorCode.NO_PERMISSION,
                     "conversation.actor_unknown", null, "conversation turn sender is unavailable; send a new message");
         }
         long principalId = actorScoped ? turn.getSubmittedUserId() : resolvePrincipal(conversation, agent);
-        // 小队工作流与后台一次性调用只做纯文本判断：不给仓库、不给技能，避免 Chief 用
-        // 全量能力包去调用与本次判断无关的工具。
-        boolean restricted = SquadWorkflowChannelSink.CHANNEL.equals(conversation.getChannel())
-                || PlatformIntelligenceChannelSink.CHANNEL.equals(conversation.getChannel());
+        // 小队工作流、后台一次性调用与工单 Chief 通道只做纯文本判断：不给仓库、不给技能，
+        // 避免 Chief 用全量能力包去调用与本次判断无关的工具。
+        boolean restricted = SquadWorkflowChannelSink.CHANNEL.equals(channel)
+                || PlatformIntelligenceChannelSink.CHANNEL.equals(channel)
+                || workitemChief;
         boolean officialChief = !restricted && PlatformAgentSeeder.PLATFORM_KIND.equals(agent.getKind());
         List<Map<String, Object>> capabilities = restricted ? List.of()
                 : PackageContextAssembler.buildCapabilities(bindingDao, skillDao,
@@ -127,7 +132,7 @@ public class ConversationCapabilityService {
         return new ConversationCapabilitySnapshot(conversation.getAgentVersionId(),
                 bundle.getDownloadUrl(), bundle.getSha256(), bundle.getContentHash(), token,
                 resolveMcpSecrets(bundle.getMcpSecretRefs()), actorScoped ? 1 : null,
-                official == null ? null : official.systemPrompt());
+                official == null ? null : official.systemPrompt(), principalId);
     }
 
     /**

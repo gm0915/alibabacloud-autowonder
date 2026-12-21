@@ -65,7 +65,7 @@ export function WorkitemTimeline({ events, loading }: WorkitemTimelineProps) {
     children: (
       <div>
         <div>{renderEventContent(event)}</div>
-        <Text type="secondary" style={{ fontSize: 12 }}>
+        <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>
           {event.gmtCreate ? formatDateTime(event.gmtCreate) : ''}
         </Text>
       </div>

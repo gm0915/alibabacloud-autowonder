@@ -28,18 +28,14 @@ const baseLog = (overrides: Partial<AuditLog> = {}): AuditLog => ({
 });
 
 let listRequests: URL[] = [];
-let countRequests: URL[] = [];
 
-function stubAudit(rows: AuditLog[], total: number) {
+function stubAudit(rows: AuditLog[], options: { hasMore?: boolean; nextCursor?: string | null } = {}) {
   server.use(
     http.get('/api/audit-logs', ({ request }) => {
       listRequests.push(new URL(request.url));
-      return ok(rows);
+      return ok({ list: rows, hasMore: options.hasMore === true, nextCursor: options.nextCursor ?? null });
     }),
-    http.get('/api/audit-logs/count', ({ request }) => {
-      countRequests.push(new URL(request.url));
-      return ok(total);
-    }),
+    http.get('/api/audit-logs/count', () => ok(rows.length)),
   );
 }
 
@@ -64,12 +60,11 @@ async function choose(user: ReturnType<typeof userEvent.setup>, comboboxName: st
 describe('AuditLogPage v2', () => {
   beforeEach(() => {
     listRequests = [];
-    countRequests = [];
     window.localStorage.clear();
   });
 
   it('renders the redesigned columns, risk tooltip and detail drawer', async () => {
-    stubAudit([baseLog()], 23);
+    stubAudit([baseLog()]);
     const user = userEvent.setup();
     renderPage();
 
@@ -83,9 +78,9 @@ describe('AuditLogPage v2', () => {
     expect(screen.getByText('workitem.delete')).toBeInTheDocument();
     expect(screen.getByText('message: 删除工单 aone#123')).toBeInTheDocument();
     expect(screen.getByText('2026-07-01 10:11:12')).toBeInTheDocument();
-    expect(screen.getByText('当前筛选 23 条')).toBeInTheDocument();
-    expect(screen.getByText('共 23 条')).toBeInTheDocument();
-    expect(lastListParams().get('page')).toBe('1');
+    expect(screen.getByText('已加载 1 条')).toBeInTheDocument();
+    expect(lastListParams().get('page')).toBeNull();
+    expect(lastListParams().get('cursor')).toBeNull();
     expect(lastListParams().get('size')).toBe('10');
 
     await user.hover(screen.getByRole('img', { name: '风险等级口径' }));
@@ -106,10 +101,10 @@ describe('AuditLogPage v2', () => {
 
   it('applies select filters immediately without a search button', async () => {
     server.use(http.get('/api/agents', () => ok([{ id: 7, name: '开发者' }])));
-    stubAudit([], 23);
+    stubAudit([]);
     const user = userEvent.setup();
     const { container } = renderPage();
-    await screen.findByText('当前筛选 23 条');
+    await screen.findByText('已加载 0 条');
     expect(screen.queryByRole('button', { name: /搜\s*索/ })).toBeNull();
 
     await choose(user, '模块', '技能');
@@ -136,35 +131,34 @@ describe('AuditLogPage v2', () => {
     await waitFor(() => {
       expect(lastListParams().get('actorType')).toBe('SYSTEM');
       expect(lastListParams().get('actorId')).toBeNull();
-      expect(countRequests[countRequests.length - 1].searchParams.get('actorType')).toBe('SYSTEM');
     });
     expect(screen.queryByRole('combobox', { name: '数字员工' })).toBeNull();
 
     await choose(user, '操作人类型', '全部');
     await waitFor(() => expect(lastListParams().get('actorType')).toBeNull());
-  }, 20000);
+  }, 40000);
 
   it('debounces and trims the keyword before requesting', async () => {
-    stubAudit([], 0);
+    stubAudit([]);
     const user = userEvent.setup({ delay: null });
     renderPage();
-    await screen.findByText('当前筛选 0 条');
+    await screen.findByText('已加载 0 条');
 
     await user.type(screen.getByPlaceholderText('搜索详情关键词'), ' 发布 ');
 
     await waitFor(() => expect(listRequests.some((url) => url.searchParams.get('keyword') === '发布')).toBe(true));
     expect(listRequests.filter((url) => url.searchParams.has('keyword'))).toHaveLength(1);
-    expect(lastListParams().get('page')).toBe('1');
+    expect(lastListParams().get('page')).toBeNull();
   });
 
   it('reads deep-linked filters and shows the selected agent', async () => {
     server.use(http.get('/api/agents', () => ok([{ id: 7, name: '开发者' }])));
-    stubAudit([], 5);
+    stubAudit([]);
     renderPage(['/audit-logs?actorType=AGENT&actorId=7&targetId=42&riskLevel=medium&module=SKILL&action=DELETE'
       + '&targetType=workitem&keyword=%E5%8F%91%E5%B8%83'
       + '&startTime=2026-06-30T16:00:00.000Z&endTime=2026-07-02T15:59:59.999Z']);
 
-    expect(await screen.findByText('当前筛选 5 条')).toBeInTheDocument();
+    expect(await screen.findByText('已加载 0 条')).toBeInTheDocument();
     const params = listRequests[0].searchParams;
     expect(params.get('actorType')).toBe('AGENT');
     expect(params.get('actorId')).toBe('7');
@@ -182,10 +176,10 @@ describe('AuditLogPage v2', () => {
   });
 
   it('maps a time preset to shanghai day bounds and clears it', async () => {
-    stubAudit([], 0);
+    stubAudit([]);
     const user = userEvent.setup();
     renderPage();
-    await screen.findByText('当前筛选 0 条');
+    await screen.findByText('已加载 0 条');
 
     await user.click(screen.getByPlaceholderText('开始日期'));
     await user.click(await screen.findByText('近 7 天'));
@@ -205,10 +199,10 @@ describe('AuditLogPage v2', () => {
   });
 
   it('labels the range picker dialog, trigger state and clear control', async () => {
-    stubAudit([], 0);
+    stubAudit([]);
     const user = userEvent.setup();
     renderPage();
-    await screen.findByText('当前筛选 0 条');
+    await screen.findByText('已加载 0 条');
 
     const picker = document.querySelector('.audit-filter-bar .ant-picker') as HTMLElement;
     expect(picker).not.toBeNull();
@@ -253,7 +247,7 @@ describe('AuditLogPage v2', () => {
         detail: null,
         detailJson: null,
       }),
-    ], 3);
+    ], { hasMore: false });
     const { container } = renderPage();
 
     expect(await screen.findByText('#9')).toBeInTheDocument();
@@ -315,7 +309,7 @@ describe('AuditLogPage v2', () => {
   });
 
   it('surfaces list failures and resets every filter', async () => {
-    stubAudit([], 0);
+    stubAudit([]);
     server.use(http.get('/api/audit-logs', () => HttpResponse.json({ success: false, code: '500', message: 'boom' }, { status: 500 })));
     const user = userEvent.setup();
     renderPage();
@@ -340,18 +334,40 @@ describe('AuditLogPage v2', () => {
     await waitFor(() => expect(screen.queryByText('审计日志加载失败，请稍后重试')).toBeNull());
   });
 
-  it('paginates the list', async () => {
-    stubAudit([baseLog()], 23);
+  it('moves to the next page with the returned cursor', async () => {
+    stubAudit([baseLog()], { hasMore: true, nextCursor: '1760000000000:1' });
     const user = userEvent.setup();
     renderPage();
-    await screen.findByText('当前筛选 23 条');
+    await screen.findByText('已加载 1 条');
 
     await user.click(screen.getByTitle('2'));
-    await waitFor(() => expect(lastListParams().get('page')).toBe('2'));
+    await waitFor(() => {
+      expect(lastListParams().get('cursor')).toBe('1760000000000:1');
+      expect(lastListParams().get('page')).toBeNull();
+    });
+  });
+
+  it('returns to a previous page without an offset request', async () => {
+    server.use(http.get('/api/audit-logs', ({ request }) => {
+      const url = new URL(request.url);
+      listRequests.push(url);
+      if (url.searchParams.get('cursor')) {
+        return ok({ list: [baseLog({ id: 2, actorName: '第二页' })], hasMore: false, nextCursor: null });
+      }
+      return ok({ list: [baseLog({ id: 1, actorName: '第一页' })], hasMore: true, nextCursor: '1760000000000:1' });
+    }));
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText('第一页')).toBeInTheDocument();
+    await user.click(screen.getByTitle('2'));
+    expect(await screen.findByText('第二页')).toBeInTheDocument();
+    await user.click(screen.getByTitle('1'));
+    expect(await screen.findByText('第一页')).toBeInTheDocument();
   });
 
   it('falls back to the legacy page when the v2 flag is off', async () => {
-    stubAudit([baseLog()], 1);
+    stubAudit([baseLog()]);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={client}>

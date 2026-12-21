@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime, formatNumber } from '@/shared/i18n/format';
-import { Alert, Button, Card, Collapse, Input, Space, Tag, Typography, message } from 'antd';
+import { Alert, Button, Collapse, Input, Space, Tag, Typography, message } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/shared/api/client';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
@@ -10,7 +10,7 @@ import { ElicitationWizard } from '../clarification/cards/ElicitationWizard';
 import { elicitationMessage, parseElicitationSchema } from '../clarification/cards/schemaForm';
 import type { Artifact } from '@/shared/types/workitem';
 import { findArtifactForPath } from '@/shared/lib/artifactLinking';
-import { ArtifactPreviewModal } from './ArtifactPreviewModal';
+import { ApprovalArtifactsFold } from './ApprovalArtifactsFold';
 
 interface Request {
   id: string; dispatchId: string; kind: 'INPUT' | 'APPROVAL'; status: string;
@@ -74,7 +74,8 @@ function RequestSection({ title, requests, artifacts = [], busy, onReply }: {
     const cards = Array.from(viewport.current?.children ?? []).slice(0, 2);
     const measure = () => {
       const heights = cards.map(card => card.getBoundingClientRect().height);
-      if (heights[0] > 0) setHeight(heights.reduce((total, value) => total + value, 0) + (cards.length - 1) * 12 + 4);
+      // 14px matches the separator spacing between .dispatch-request-item siblings.
+      if (heights[0] > 0) setHeight(heights.reduce((total, value) => total + value, 0) + (cards.length - 1) * 14 + 4);
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -83,10 +84,12 @@ function RequestSection({ title, requests, artifacts = [], busy, onReply }: {
     cards.forEach(card => observer.observe(card));
     return () => observer.disconnect();
   }, [firstTwoIds, expanded]);
-  return <Collapse style={{ marginBottom: 12 }} activeKey={expanded ? ['requests'] : []}
+  return <Collapse activeKey={expanded ? ['requests'] : []}
+    // The history viewport is a grid: its implicit auto column grows to the nowrap wizard
+    // heading and pushes the reply buttons off-screen, so the column must not follow content.
     onChange={keys => setExpanded(keys.length > 0)} items={[{ key: 'requests', label: title, forceRender: true, children:
-      <div ref={viewport} role="region" aria-label={title} tabIndex={0}
-        style={{ display: 'grid', gap: 12, maxHeight: height ?? 560, overflowY: 'auto', padding: 2 }}>
+      <div ref={viewport} role="region" aria-label={title} tabIndex={0} className="aw-cl-embedded"
+        style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 0, maxHeight: height ?? 560, overflowY: 'auto', padding: 2 }}>
         {requests.map(request => <RequestCard key={request.id} request={request} artifacts={artifacts} busy={busy}
           onReply={(action, content) => onReply(request.id, action, content)} />)}
       </div>,
@@ -110,7 +113,8 @@ function RequestCard({ request, artifacts, busy, onReply }: { request: Request; 
     : t('dispatchRequests.stepPrefix', { step: requestStepName(request) }) + (request.kind === APPROVAL
       ? t('dispatchRequests.humanApproval') : elicitationMessage(request.body.message, request.body.schema) || t('dispatchRequests.question'));
   const labels = Object.fromEntries(parseElicitationSchema(request.body.schema).fields.map(field => [field.name, field.label]));
-  return <Card size="small" data-testid={`dispatch-request-${request.id}`} title={<span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{heading}</span>}>
+  return <article className={request.kind === APPROVAL ? 'dispatch-request-item approval-card' : 'dispatch-request-item'} data-testid={`dispatch-request-${request.id}`}>
+    <h3 className="dispatch-request-head">{heading}</h3>
     <Space wrap style={{ marginBottom: 8 }}>
       <Tag color={pending ? 'processing' : undefined}>{statusLabels[request.status] || request.status}</Tag>
       {decision && <Tag color={decision === 'approve' ? 'success' : undefined}>{actionLabels[decision] || decision}</Tag>}
@@ -129,9 +133,13 @@ function RequestCard({ request, artifacts, busy, onReply }: { request: Request; 
           <ElicitationWizard requestId={String(request.id)} message={request.body.message} schema={request.body.schema}
             submitting={busy || !request.canReply} onReply={answer => onReply(answer.action, answer.content)} />
         </>
-      : <RequestContent value={request.answer?.content}
-          labels={request.kind === APPROVAL ? { note: t('dispatchRequests.note') } : labels} />}
-  </Card>;
+      : request.kind === APPROVAL
+        ? <>
+            <RequestContent value={request.answer?.content} labels={{ note: t('dispatchRequests.note') }} />
+            <ApprovalArtifactsFold dispatchId={request.dispatchId} context={request.body.context} artifacts={artifacts} />
+          </>
+        : <RequestContent value={request.answer?.content} labels={labels} />}
+  </article>;
 }
 
 function RequestContent({ value, labels = {}, artifacts, onPreview }: {
@@ -160,18 +168,14 @@ function Approval({ request, artifacts, busy, onReply }: { request: Request; art
   const { t } = useTranslation('workitem');
   const [note, setNote] = useState('');
   const [hasNoteError, setHasNoteError] = useState(false);
-  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const disabled = busy || !request.canReply;
   return <>
     <Typography.Paragraph>{t('dispatchRequests.approvalDescription')}</Typography.Paragraph>
     <Typography.Paragraph>{t('dispatchRequests.approvers', { names: request.body.approvers?.map(p => p.nameKind === 'USER_ID'
       ? t('dispatchRequests.userId', { id: p.userId }) : p.name).join(t('dispatchRequests.nameSeparator')) || t('dispatchRequests.creator') })}</Typography.Paragraph>
     {!request.canReply && <Typography.Paragraph type="secondary">{t('dispatchRequests.onlyApprovers')}</Typography.Paragraph>}
-    <details><summary>{t('dispatchRequests.artifacts')}</summary><RequestContent value={request.body.context}
-      artifacts={artifacts.filter(artifact => artifact.dispatchId != null && String(artifact.dispatchId) === String(request.dispatchId))}
-      onPreview={setPreviewArtifact} labels={{ fingerprint: t('dispatchRequests.version'), evidenceRefs: t('dispatchRequests.evidence') }} /></details>
-    {previewArtifact && <ArtifactPreviewModal open artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />}
-    <Input.TextArea aria-label={t('dispatchRequests.note')} placeholder={t('dispatchRequests.notePlaceholder')} value={note} disabled={disabled}
+    <ApprovalArtifactsFold dispatchId={request.dispatchId} context={request.body.context} artifacts={artifacts} />
+    <Input.TextArea className="approval-note" aria-label={t('dispatchRequests.note')} placeholder={t('dispatchRequests.notePlaceholder')} value={note} disabled={disabled}
       status={hasNoteError ? 'error' : undefined} onChange={e => { setNote(e.target.value); setHasNoteError(false); }} />
     {hasNoteError && <Typography.Paragraph type="danger" role="alert">{t('dispatchRequests.noteRequired')}</Typography.Paragraph>}
     <Space style={{ marginTop: 8 }}>

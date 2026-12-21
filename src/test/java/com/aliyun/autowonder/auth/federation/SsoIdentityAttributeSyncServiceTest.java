@@ -5,7 +5,6 @@ import com.aliyun.autowonder.im.UserImIdentityService;
 import com.aliyun.autowonder.user.UserDao;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DuplicateKeyException;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -89,11 +88,12 @@ class SsoIdentityAttributeSyncServiceTest {
     }
 
     @Test
-    void profileSyncUpdatesNicknameAndEmailWhenValuesArePresent() {
+    void profileSyncWritesTheEnterpriseProjectionAndNeverTheLocalRecoveryEmail() {
         service.syncProfile(USER, profile("  测试张三  ", "  zhangsan@corp.example.com "));
 
         verify(userDao).updateNickname(USER, "测试张三");
-        verify(userDao).updateEmail(USER, "zhangsan@corp.example.com");
+        verify(userDao).updateEnterpriseEmail(USER, "zhangsan@corp.example.com");
+        verify(userDao, never()).updateEmail(anyLong(), any());
     }
 
     @Test
@@ -101,17 +101,18 @@ class SsoIdentityAttributeSyncServiceTest {
         service.syncProfile(USER, profile("   ", null));
 
         verify(userDao, never()).updateNickname(anyLong(), any());
-        verify(userDao, never()).updateEmail(anyLong(), any());
+        verify(userDao, never()).updateEnterpriseEmail(anyLong(), any());
     }
 
     @Test
-    void profileSyncSkipsAnEmailOwnedByAnotherAccountWithoutMerging() {
-        doThrow(new DuplicateKeyException("uk_email")).when(userDao).updateEmail(USER, "taken@corp.example.com");
+    void profileSyncSwallowsProjectionFailuresWithoutTouchingTheLocalEmail() {
+        doThrow(new IllegalStateException("db down")).when(userDao).updateEnterpriseEmail(anyLong(), any());
 
         service.syncProfile(USER, profile("测试张三", "taken@corp.example.com"));
 
         verify(userDao).updateNickname(USER, "测试张三");
-        verify(userDao).updateEmail(USER, "taken@corp.example.com");
+        verify(userDao).updateEnterpriseEmail(USER, "taken@corp.example.com");
+        verify(userDao, never()).updateEmail(anyLong(), any());
     }
 
     @Test
@@ -119,13 +120,13 @@ class SsoIdentityAttributeSyncServiceTest {
         service.syncProfile(USER, profile("昵".repeat(70), "mail-" + "x".repeat(130) + "@corp.example.com"));
 
         verify(userDao).updateNickname(USER, "昵".repeat(64));
-        verify(userDao, never()).updateEmail(anyLong(), any());
+        verify(userDao, never()).updateEnterpriseEmail(anyLong(), any());
     }
 
     @Test
     void profileSyncFailuresNeverEscapeIntoTheLoginFlow() {
         doThrow(new IllegalStateException("db down")).when(userDao).updateNickname(anyLong(), any());
-        doThrow(new IllegalStateException("db down")).when(userDao).updateEmail(anyLong(), any());
+        doThrow(new IllegalStateException("db down")).when(userDao).updateEnterpriseEmail(anyLong(), any());
 
         service.syncProfile(USER, profile("测试张三", "zhangsan@corp.example.com"));
     }

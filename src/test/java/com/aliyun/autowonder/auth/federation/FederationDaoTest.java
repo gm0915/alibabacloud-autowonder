@@ -57,19 +57,27 @@ class FederationDaoTest {
         PlatformAuthConfigDO config = new PlatformAuthConfigDO();
         config.setId(PlatformAuthConfigDO.SINGLETON_ID);
         config.setRegistrationEnabled(1);
+        config.setAllowPasswordLogin(1);
+        config.setAutoRedirectEnabled(0);
         config.setDefaultProviderId(null);
         assertEquals(1, authConfigDao.insert(config));
 
         PlatformAuthConfigDO stored = authConfigDao.find();
         assertEquals(1, stored.getRegistrationEnabled());
+        assertEquals(1, stored.getAllowPasswordLogin());
+        assertEquals(0, stored.getAutoRedirectEnabled());
         assertNull(stored.getDefaultProviderId());
 
         stored.setRegistrationEnabled(0);
+        stored.setAllowPasswordLogin(0);
+        stored.setAutoRedirectEnabled(1);
         stored.setDefaultProviderId(7L);
         assertEquals(1, authConfigDao.update(stored));
 
         PlatformAuthConfigDO updated = authConfigDao.find();
         assertEquals(0, updated.getRegistrationEnabled());
+        assertEquals(0, updated.getAllowPasswordLogin());
+        assertEquals(1, updated.getAutoRedirectEnabled());
         assertEquals(7L, updated.getDefaultProviderId());
         assertEquals(7L, authConfigDao.lock().getDefaultProviderId());
     }
@@ -253,7 +261,7 @@ class FederationDaoTest {
         Long providerId = insertConnection(idpId, oidcConnection("Entra 租户 A 登录", 0));
         Long identityId = insertIdentity(providerId, "https://issuer/v2.0", "tenant-1:object-42", USER);
 
-        assertEquals(1, identityDao.updateLastLogin(identityId, "Alice Zhang", "alice.zhang@corp.example.com"));
+        assertEquals(1, identityDao.updateLastLogin(identityId, "Alice Zhang", "alice.zhang@corp.example.com", null));
 
         FederatedIdentityDO updated = identityDao.findById(identityId);
         assertEquals("Alice Zhang", updated.getDisplayName());

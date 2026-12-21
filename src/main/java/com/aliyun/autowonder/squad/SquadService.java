@@ -2,6 +2,7 @@ package com.aliyun.autowonder.squad;
 
 import com.aliyun.autowonder.agent.AgentDO;
 import com.aliyun.autowonder.agent.AgentDao;
+import com.aliyun.autowonder.agent.AgentTagService;
 import com.aliyun.autowonder.agent.AgentVersionDO;
 import com.aliyun.autowonder.agent.AgentVersionDao;
 import com.aliyun.autowonder.common.error.BizException;
@@ -9,6 +10,7 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
+import com.aliyun.autowonder.executor.ManagedExecutorAvailability;
 import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
@@ -34,6 +36,11 @@ import java.util.stream.Collectors;
 
 @Service
 public class SquadService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
+
+    private static final int MAX_MEMBERS_PER_SUBMIT = 50;
 
     private final SquadDao squadDao;
     private final SquadMemberDao memberDao;
@@ -43,11 +50,18 @@ public class SquadService {
     private final SdlcStepDao sdlcStepDao;
     private final ExecutorDao executorDao;
     private final ExecutorRegistry executorRegistry;
+    private final AgentTagService agentTags;
+    private ManagedExecutorAvailability managedAvailability;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setManagedAvailability(ManagedExecutorAvailability managedAvailability) {
+        this.managedAvailability = managedAvailability;
+    }
 
     public SquadService(SquadDao squadDao, SquadMemberDao memberDao,
             AgentDao agentDao, AgentVersionDao agentVersionDao,
             SdlcDao sdlcDao, SdlcStepDao sdlcStepDao,
-            ExecutorDao executorDao, ExecutorRegistry executorRegistry) {
+            ExecutorDao executorDao, ExecutorRegistry executorRegistry, AgentTagService agentTags) {
         this.squadDao = squadDao;
         this.memberDao = memberDao;
         this.agentDao = agentDao;
@@ -56,12 +70,24 @@ public class SquadService {
         this.sdlcStepDao = sdlcStepDao;
         this.executorDao = executorDao;
         this.executorRegistry = executorRegistry;
+        this.agentTags = agentTags;
     }
 
     @Transactional
     public SquadVO create(CreateSquadRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getName() == null || req.getName().isBlank()) {
             throw new BizException(ErrorCode.SQUAD_NAME_REQUIRED);
+        }
+        List<Long> agentIds = normalizeMemberAgentIds(req.getAgentIds());
+        if (req.isInitialPlanning() && !agentIds.isEmpty()) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "squad.plan.invalid", null,
+                    "Initial squad planning cannot reference existing agents");
+        }
+        requireMemberLimit(agentIds);
+        if (!agentIds.isEmpty()) {
+            // Validate before insert: one unresolvable id fails the whole request, leaving no empty squad.
+            requireResolvableAgents(agentIds, tenantId);
         }
         SquadDO squad = new SquadDO();
         squad.setTenantId(tenantId);
@@ -71,7 +97,13 @@ public class SquadService {
         squad.setCreatorId(userId);
         squad.setVersion(0);
         squadDao.insert(squad);
-        return toVO(squad, List.of());
+        if (req.isInitialPlanning() && squadDao.saveInitialPlan(squad.getId(), tenantId, InitialPlanService.OPEN) != 1) {
+            throw new BizException(ErrorCode.CONFLICT);
+        }
+        if (!agentIds.isEmpty()) {
+            insertMembers(squad.getId(), agentIds, tenantId);
+        }
+        return toVO(squad, agentIds);
     }
 
     public SquadVO get(long id) {
@@ -101,6 +133,7 @@ public class SquadService {
 
     @Transactional
     public SquadVO update(long id, UpdateSquadRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         SquadDO squad = squadDao.findById(id);
         if (squad == null) {
             throw new BizException(ErrorCode.SQUAD_NOT_FOUND);
@@ -118,6 +151,7 @@ public class SquadService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         SquadDO squad = squadDao.findById(id);
         if (squad == null) {
             throw new BizException(ErrorCode.SQUAD_NOT_FOUND);
@@ -131,21 +165,56 @@ public class SquadService {
 
     @Transactional
     public void addMembers(long squadId, List<Long> agentIds, long tenantId) {
-        if (agentIds == null || agentIds.isEmpty()) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
+        List<Long> normalized = normalizeMemberAgentIds(agentIds);
+        if (normalized.isEmpty()) {
             return;
         }
-        if (agentIds.size() > 50) {
-            throw new BizException(ErrorCode.PARAM_INVALID);
-        }
+        requireMemberLimit(normalized);
         SquadDO squad = squadDao.findById(squadId);
         if (squad == null) {
             throw new BizException(ErrorCode.SQUAD_NOT_FOUND);
         }
-        requireResolvableAgents(agentIds, tenantId);
-        for (Long agentId : agentIds) {
+        requireResolvableAgents(normalized, tenantId);
+        // A manual addition ends onboarding permanently, even if that member is removed later.
+        squadDao.closeInitialPlan(squadId, tenantId);
+        for (Long agentId : normalized) {
             if (memberDao.findBySquadAndAgent(squadId, agentId) != null) {
                 continue;
             }
+            SquadMemberDO m = new SquadMemberDO();
+            m.setTenantId(tenantId);
+            m.setSquadId(squadId);
+            m.setAgentId(agentId);
+            memberDao.insert(m);
+        }
+    }
+
+    /** Drops null ids and de-duplicates by first occurrence, so both create and addMembers count the same set. */
+    private List<Long> normalizeMemberAgentIds(List<Long> agentIds) {
+        if (agentIds == null || agentIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> distinct = new LinkedHashSet<>();
+        for (Long agentId : agentIds) {
+            if (agentId != null) {
+                distinct.add(agentId);
+            }
+        }
+        return new ArrayList<>(distinct);
+    }
+
+    private void requireMemberLimit(List<Long> agentIds) {
+        if (agentIds.size() > MAX_MEMBERS_PER_SUBMIT) {
+            throw BizException.keyed(ErrorCode.SQUAD_MEMBER_LIMIT_EXCEEDED,
+                    ErrorCode.SQUAD_MEMBER_LIMIT_EXCEEDED.getMessageKey(),
+                    new Object[] { MAX_MEMBERS_PER_SUBMIT },
+                    "单次提交成员数超过上限：" + agentIds.size());
+        }
+    }
+
+    private void insertMembers(long squadId, List<Long> agentIds, long tenantId) {
+        for (Long agentId : agentIds) {
             SquadMemberDO m = new SquadMemberDO();
             m.setTenantId(tenantId);
             m.setSquadId(squadId);
@@ -174,7 +243,9 @@ public class SquadService {
         }
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public void removeMember(long squadId, long agentId, long tenantId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         SquadDO squad = squadDao.findById(squadId);
         if (squad == null) {
             throw new BizException(ErrorCode.SQUAD_NOT_FOUND);
@@ -192,6 +263,7 @@ public class SquadService {
             return List.of();
         }
         List<Long> agentIds = members.stream().map(SquadMemberDO::getAgentId).toList();
+        var tags = agentTags.tagsByAgent(tenantId, agentIds);
         Map<Long, AgentDO> agentMap = new HashMap<>();
         for (AgentDO agent : agentDao.listByIds(tenantId, agentIds)) {
             agentMap.put(agent.getId(), agent);
@@ -230,6 +302,11 @@ public class SquadService {
             SquadMemberVO vo = new SquadMemberVO();
             vo.setAgentId(m.getAgentId());
             vo.setExecutorOnline(onlineAgentIds.contains(m.getAgentId()));
+            var memberTags = tags.get(m.getAgentId());
+            if (memberTags != null) {
+                vo.setSystemTags(memberTags.systemTags());
+                vo.setCustomTags(memberTags.customTags());
+            }
             AgentDO agent = agentMap.get(m.getAgentId());
             if (agent != null) {
                 vo.setAgentName(agent.getName());
@@ -325,19 +402,28 @@ public class SquadService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
 
-        int executorTotal = 0;
         int executorOnline = 0;
+        List<ExecutorDO> executors = new ArrayList<>();
         for (Long agentId : agentIds) {
-            List<ExecutorDO> executors = executorDao.listByAgent(squad.getTenantId(), agentId);
-            if (executors == null) {
+            List<ExecutorDO> agentExecutors = executorDao.listByAgent(squad.getTenantId(), agentId);
+            if (agentExecutors != null) {
+                executors.addAll(agentExecutors);
+            }
+        }
+        int executorTotal = executors.size();
+        Map<Long, ManagedExecutorAvailability.Availability> availabilities = managedAvailability == null
+                ? Map.of() : managedAvailability.evaluate(squad.getTenantId(), executors);
+        for (ExecutorDO executor : executors) {
+            if (executor == null || executor.getId() == null || !executorRegistry.isOnline(executor.getId())) {
                 continue;
             }
-            executorTotal += executors.size();
-            for (ExecutorDO executor : executors) {
-                if (executor.getId() != null && executorRegistry.isOnline(executor.getId())) {
-                    executorOnline++;
+            if ("managed".equals(executor.getManagementMode()) && managedAvailability != null) {
+                ManagedExecutorAvailability.Availability availability = availabilities.get(executor.getId());
+                if (availability == null || !availability.dispatchable()) {
+                    continue;
                 }
             }
+            executorOnline++;
         }
 
         vo.setRoleCount(roles.size());

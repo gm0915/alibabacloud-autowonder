@@ -27,6 +27,11 @@ public interface ObjectStorage {
     /** Fetch bytes by ossRef, or null if absent. */
     byte[] get(String ossRef);
 
+    /** Stream the object by ossRef, or return null if absent; caller owns closing the stream. */
+    default java.io.InputStream openStream(String ossRef) {
+        throw new UnsupportedOperationException("stream read is not supported by this storage backend");
+    }
+
     /** Fetch the whole object, rejecting it if it exceeds maxBytes. Returns null if absent.
      * @throws SizeLimitExceededException when the stored object exceeds maxBytes
      * @throws IllegalArgumentException when maxBytes is negative
@@ -39,8 +44,18 @@ public interface ObjectStorage {
     /** Short-lived, externally reachable presigned upload (PUT) URL for bucket/key. */
     String presignPut(String bucket, String key, java.time.Duration ttl);
 
+    /** Bind the upload Content-Type when supported; existing backends retain their original behavior. */
+    default String presignPut(String bucket, String key, java.time.Duration ttl, String contentType) {
+        return presignPut(bucket, key, ttl);
+    }
+
     /** Return whether the referenced object currently exists. */
     boolean exists(String ossRef);
+
+    record ObjectPage(java.util.List<String> keys,String nextCursor) { public ObjectPage { keys=java.util.List.copyOf(keys); } }
+    default boolean supportsListing() { return false; }
+    /** One bounded page of object keys; callers own fair cursor progression. */
+    default ObjectPage listPage(String bucket,String prefix,String cursor,int limit) { throw new UnsupportedOperationException("object listing unavailable"); }
 
     /** Delete by ossRef; no-op if absent. */
     void delete(String ossRef);

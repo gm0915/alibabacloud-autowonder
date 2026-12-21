@@ -5,6 +5,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class MemoryStoreBootstrapService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final MemoryStoreDao storeDao;
     private final MemoryDocumentDao documentDao;
 
@@ -20,6 +22,7 @@ public class MemoryStoreBootstrapService {
         if (existing != null) {
             return existing;
         }
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         MemoryStoreDO store = new MemoryStoreDO();
         store.setTenantId(tenantId);
         store.setScope(scope);
@@ -41,6 +44,7 @@ public class MemoryStoreBootstrapService {
     public MemoryStoreDO ensureAgentStoreWithIndex(long tenantId, long agentId, long creatorId) {
         MemoryStoreDO store = getOrCreate(tenantId, "AGENT", agentId,
                 "Agent " + agentId + " memory", creatorId);
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         documentDao.insertEmptyIndexIfAbsent(tenantId, store.getId(), creatorId);
         return store;
     }

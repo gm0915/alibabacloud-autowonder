@@ -3,6 +3,17 @@
   "description": "今天需要你处理的事，和数字员工的进展。",
   "newWorkitem": "新建工单",
   "totalRows": "共 {{total}} 条",
+  "mobile": {
+    "assignee": "全部负责人",
+    "openAction": "{{title}} · {{action}}",
+    "create": "新建",
+    "queue": "待处理",
+    "running": "交付中",
+    "activity": "动态",
+    "decision": "决策",
+    "assigned": "指派",
+    "review": "审核"
+  },
   "overview": {
     "decision": "待我决策",
     "assigned": "指派给我",
@@ -64,6 +75,7 @@
       "commented": "我参与的"
     },
     "searchPlaceholder": "搜索标题、外部或平台工单号",
+    "mobileSearch": "搜索标题、工单号或外部 ID",
     "status": {
       "all": "全部状态",
       "unfinished": "未结束",
@@ -78,6 +90,7 @@
       "unassigned": "未指派"
     },
     "columns": {
+      "id": "ID",
       "workitem": "工单",
       "status": "状态",
       "assignee": "当前负责人",
@@ -91,6 +104,7 @@
       "target": "目标",
       "targetPlaceholder": "选择目标状态",
       "recommended": "推荐流转",
+      "recommendedBadge": "推荐",
       "others": "其他状态",
       "transitionEdge": "流转「{{name}}」",
       "outOfTemplateHint": "不在模板推荐范围",
@@ -148,7 +162,16 @@
     "submitStart": "创建并启动",
     "submitSchedule": "创建并定时启动",
     "success": "工单已创建",
-    "successStarted": "工单已创建并启动"
+    "successStarted": "工单已创建，已提交交付启动请求",
+    "submitReview": "创建并保存待审批",
+    "approvalHint": "此空间启用执行审批：先创建工单并保存执行配置，再完成讨论审批。启动或定时须审批后重新确认，本次不会登记定时或启动交付。",
+    "prepared": "工单 #{{id}} 已创建并保存执行配置，请完成讨论审批后再确认启动。 {{reason}}",
+    "preparedReady": "工单 #{{id}} 已创建并保存执行配置，可在详情页确认启动。",
+    "preparedSchedule": "工单 #{{id}} 已创建并保存执行配置；本次未登记定时，请完成审批后重新确认启动时间。 {{reason}}",
+    "attachmentsPartialUploadFailed": "工单 #{{id}} 已创建。已成功上传 {{uploaded}} 个，第 {{batch}}/{{total}} 批上传失败：{{reason}}。请在详情页重新上传剩余附件。",
+    "partialFailure": "工单 #{{id}} 已创建，后续准备未完成：{{reason}}。请在工单详情继续处理。",
+    "preparationFailed": "工单准备失败，请重试。",
+    "successScheduled": "工单已创建并登记定时，执行时将再次核验批准"
   },
   "fields": {
     "externalSource": "{{provider}} {{id}}",

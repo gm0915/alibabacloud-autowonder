@@ -323,7 +323,9 @@ class PresenceManagerTest {
         assertEquals(1, PresenceManager.normalizeCapacity("not-a-number"));
         assertEquals(1, PresenceManager.normalizeCapacity("0"));
         assertEquals(10, PresenceManager.normalizeCapacity("10"));
-        assertEquals(50, PresenceManager.normalizeCapacity("500"));
+        assertEquals(500, PresenceManager.normalizeCapacity("500"));
+        assertEquals(9999, PresenceManager.normalizeCapacity("9999"));
+        assertEquals(9999, PresenceManager.normalizeCapacity("10000"));
     }
 
     @Test
@@ -358,6 +360,36 @@ class PresenceManagerTest {
         presenceManager.recordVersion(1L, overlong);
 
         verify(redisManager).setWithExpire(eq("exec:version:1"), argThat(v -> v.length() == 64), eq(90L));
+    }
+
+    @Test
+    void authenticatedManagedHeartbeatPreservesExactInstanceLocalRelease() {
+        String version = "0.4.10-local.1796567724161393.10002." + "a".repeat(64);
+        when(redisManager.getString("exec:session:1")).thenReturn("current");
+        when(redisManager.set(any(), any(), anyInt())).thenReturn(true);
+        ExecutorDispatchSnapshot current = new ExecutorDispatchSnapshot(
+                "current", 1, true, true, Set.of(), Set.of(), Set.of(), Set.of(), null, 123L)
+                .withAuthenticatedGeneration(2L);
+
+        assertEquals(PresenceManager.SessionMutationResult.APPLIED,
+                presenceManager.publishHeartbeat(1L, 10L, "current", current, List.of(), version, "auto"));
+
+        verify(redisManager).setWithExpire("exec:version:1", version, 90L);
+    }
+
+    @Test
+    void managedVersionRemainsBoundedAndLegacyHeartbeatKeepsItsOriginalLimit() {
+        when(redisManager.getString("exec:session:1")).thenReturn("current");
+        when(redisManager.set(any(), any(), anyInt())).thenReturn(true);
+        ExecutorDispatchSnapshot current = new ExecutorDispatchSnapshot(
+                "current", 1, true, true, Set.of(), Set.of(), Set.of(), Set.of(), null, 123L);
+        presenceManager.publishHeartbeat(1L, 10L, "current", current, List.of(), "v".repeat(200), "auto");
+        verify(redisManager).setWithExpire("exec:version:1", "v".repeat(64), 90L);
+        clearInvocations(redisManager);
+
+        presenceManager.publishHeartbeat(1L, 10L, "current", current.withAuthenticatedGeneration(2L),
+                List.of(), "v".repeat(200), "auto");
+        verify(redisManager).setWithExpire("exec:version:1", "v".repeat(128), 90L);
     }
 
     @Test

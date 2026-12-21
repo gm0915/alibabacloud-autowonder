@@ -29,10 +29,33 @@ test_classes=(
   ExternalWorkitemLinkConcurrencyMySqlTest
   ExternalWorkitemIdentityMigrationMySqlTest
   SharedGroupChannelMySqlTest
+  ImChannelMarkerMigrationMySqlTest
   InsightsDeliveryMySqlTest
+  AgentConversationUsageDaoMySqlTest
+  InitialPlanMySqlTest
+  SystemSettingWorkHoursMySqlTest
   SquadWorkflowConcurrencyMySqlTest
   SdlcStructureMySqlTest
   PlatformSkillTypeMigrationMySqlTest
+  SdlcAddStepConcurrencyMySqlTest
+  ConversationTurnRecoverySnapshotMySqlTest
+  ManagedPendingAdmissionMySqlTest
+  ExecutionFenceCommitTest
+  ExecutionHttpMySqlIntegrationTest
+  ManagedCompletionArchiveMysqlTest
+  ManagedResultReplayTest
+  ManagedStoragePublicationTest
+  ManagedWriteCoverageTest
+  NativeTransportMySqlTest
+  ProviderBindingPolicyMySqlTest
+  FreshReadinessTest
+  ManagedPersistenceRoundTripTest
+  RuntimeCredentialRecoveryMySqlTest
+  RuntimeInstanceControlMySqlTest
+  RuntimeUpgradeSweepMySqlTest
+  RuntimeWorkerLifecycleMysqlTest
+  AssignDispatchLinkServiceMySqlTest
+  PlatformBrandingDefaultThemeMigrationMySqlTest
 )
 report_classes=(
   com.aliyun.autowonder.scheduledtask.DockerReleaseGateIT
@@ -53,10 +76,33 @@ report_classes=(
   com.aliyun.autowonder.integration.ExternalWorkitemLinkConcurrencyMySqlTest
   com.aliyun.autowonder.integration.ExternalWorkitemIdentityMigrationMySqlTest
   com.aliyun.autowonder.integration.SharedGroupChannelMySqlTest
+  com.aliyun.autowonder.im.ImChannelMarkerMigrationMySqlTest
   com.aliyun.autowonder.insights.InsightsDeliveryMySqlTest
+  com.aliyun.autowonder.aiusage.AgentConversationUsageDaoMySqlTest
+  com.aliyun.autowonder.squad.InitialPlanMySqlTest
+  com.aliyun.autowonder.setting.SystemSettingWorkHoursMySqlTest
   com.aliyun.autowonder.squad.workflow.SquadWorkflowConcurrencyMySqlTest
   com.aliyun.autowonder.sdlc.SdlcStructureMySqlTest
   com.aliyun.autowonder.skill.PlatformSkillTypeMigrationMySqlTest
+  com.aliyun.autowonder.sdlc.SdlcAddStepConcurrencyMySqlTest
+  com.aliyun.autowonder.dispatch.ConversationTurnRecoverySnapshotMySqlTest
+  com.aliyun.autowonder.conversation.ManagedPendingAdmissionMySqlTest
+  com.aliyun.autowonder.dispatch.ExecutionFenceCommitTest
+  com.aliyun.autowonder.dispatch.ExecutionHttpMySqlIntegrationTest
+  com.aliyun.autowonder.artifact.ManagedCompletionArchiveMysqlTest
+  com.aliyun.autowonder.dispatch.ManagedResultReplayTest
+  com.aliyun.autowonder.dispatch.ManagedStoragePublicationTest
+  com.aliyun.autowonder.dispatch.ManagedWriteCoverageTest
+  com.aliyun.autowonder.dispatch.NativeTransportMySqlTest
+  com.aliyun.autowonder.dispatch.ProviderBindingPolicyMySqlTest
+  com.aliyun.autowonder.runtimeinstance.FreshReadinessTest
+  com.aliyun.autowonder.runtimeinstance.ManagedPersistenceRoundTripTest
+  com.aliyun.autowonder.runtimeinstance.RuntimeCredentialRecoveryMySqlTest
+  com.aliyun.autowonder.runtimeinstance.RuntimeInstanceControlMySqlTest
+  com.aliyun.autowonder.runtimeinstance.RuntimeUpgradeSweepMySqlTest
+  com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleMysqlTest
+  com.aliyun.autowonder.workitem.AssignDispatchLinkServiceMySqlTest
+  com.aliyun.autowonder.branding.PlatformBrandingDefaultThemeMigrationMySqlTest
 )
 test_selector="$(IFS=,; echo "${test_classes[*]}")"
 

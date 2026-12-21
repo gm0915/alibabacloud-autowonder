@@ -219,3 +219,26 @@ The fixture acknowledges turns but does not invoke a model. `--with-runtime`
 separately exercises the real Qoder executor and artifact download. Only check
 names, IDs and a synthetic value digest are archived in `json-regression.json`;
 raw frames and tokens are never logged.
+
+## Optional independent scenario receipts
+
+For the reviewed supplemental run, the trusted local driver may stage a private
+`scene-proofs/` directory under the active state before the mandatory check.
+This is a separate Community extension. Do not copy upstream test code into
+this tree or backfill response IDs from logs. Ordinary runs need no directory.
+
+For each completed case, write the unmodified safe result and a separate
+ownership proof as `<scene>.result.json` and `<scene>.proof.json` (0600).
+Bind their byte digests, the frozen input, run ID and runtime.json digest in
+`index.json`. Use 0700 for the directory. The producer must verify worker
+results, client controls, database ownership, artifact references and source
+hashes before projection. Keep the independent evidence for review. The local
+producer is trusted, hashes protect against stale or mismatched files and do
+not authenticate the producer.
+
+The scanner cross-checks the client session lifecycle and observed action,
+or a successful empty usage upload, or a deliberately refused upgrade task.
+Unexpected reconnects, missing evidence, reused controls, malformed receipts,
+extra diagnostics and unreviewed profiles must fail. HTTP rejections still
+require actual saved client responses. Never use evidence from a failed
+attempt or use the scenario scanner as proof of suite completeness.

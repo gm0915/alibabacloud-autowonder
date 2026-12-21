@@ -26,11 +26,11 @@ export function SummaryCards({ cards, dateLabel }: SummaryCardsProps) {
               <span aria-hidden="true" style={{ width: 26, height: 26, borderRadius: 6, background: style.bg, color: style.color, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
                 {ICONS[index]}
               </span>
-              <span style={{ fontSize: 12, color: 'var(--aw-muted)', fontWeight: 600 }}>{card.title}</span>
-              <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--aw-muted)' }}>{dateLabel}</span>
+              <span style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)', fontWeight: 600 }}>{card.title}</span>
+              <span style={{ marginLeft: 'auto', fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-muted)' }}>{dateLabel}</span>
             </div>
-            <div style={{ fontSize: 22, lineHeight: '28px', fontWeight: 700, color: 'var(--aw-text)', marginBottom: 5 }}>{card.value}</div>
-            <div style={{ fontSize: 12, color: 'var(--aw-muted)', lineHeight: '18px' }}>{card.body}</div>
+            <div style={{ fontSize: 'calc(22px + var(--aw-font-boost))', lineHeight: 'calc(28px + var(--aw-line-boost))', fontWeight: 700, color: 'var(--aw-text)', marginBottom: 5 }}>{card.value}</div>
+            <div style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)', lineHeight: 'var(--aw-lh-table)' }}>{card.body}</div>
           </div>
         );
       })}

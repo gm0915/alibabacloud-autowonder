@@ -136,6 +136,39 @@ class AgentEnvironmentVariableResolverTest {
         assertThrows(IllegalStateException.class, () -> resolver.resolve(TENANT_ID, VERSION_ID));
     }
 
+    @Test
+    void plainRowsUseStoredPlainValueWithoutDecrypting() {
+        AgentEnvironmentVariableSnapshotRow plain = row(1L, "THEME", "");
+        plain.setValueType("PLAIN");
+        plain.setPlainValue("dark");
+        AgentEnvironmentVariableSnapshotRow secret = row(2L, "TOKEN", "ref-token");
+        secret.setValueType("SECRET");
+        when(refDao.listResolutionSnapshot(TENANT_ID, VERSION_ID))
+                .thenReturn(List.of(plain, secret));
+        when(secretCrypto.decrypt("ref-token")).thenReturn("token-value");
+
+        Map<String, String> snapshot = resolver.resolve(TENANT_ID, VERSION_ID);
+
+        assertEquals(Map.of("THEME", "dark", "TOKEN", "token-value"), snapshot);
+        verify(secretCrypto, times(1)).decrypt("ref-token");
+        verify(secretCrypto, never()).decrypt("");
+    }
+
+    @Test
+    void plainRowWithoutStoredValueFailsClosedWithoutTouchingSecretCrypto() {
+        AgentEnvironmentVariableSnapshotRow plain = row(1L, "THEME", "");
+        plain.setValueType("PLAIN");
+        when(refDao.listResolutionSnapshot(TENANT_ID, VERSION_ID)).thenReturn(List.of(plain));
+
+        EnvironmentSnapshotResolutionException error = assertThrows(
+                EnvironmentSnapshotResolutionException.class,
+                () -> resolver.resolve(TENANT_ID, VERSION_ID));
+
+        assertFalse(error.getMessage().contains("THEME"));
+        assertNull(error.getCause());
+        verifyNoInteractions(secretCrypto);
+    }
+
     private AgentEnvironmentVariableSnapshotRow row(long variableId, String name,
             String credentialRef) {
         AgentEnvironmentVariableSnapshotRow row = new AgentEnvironmentVariableSnapshotRow();

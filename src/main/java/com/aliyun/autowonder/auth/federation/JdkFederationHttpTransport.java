@@ -53,18 +53,32 @@ public class JdkFederationHttpTransport implements FederationHttpTransport {
         return send(builder.build());
     }
 
+    @Override
+    public String postJson(String url, Map<String, ?> body, Map<String, String> headers) throws IOException {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(timeout)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        com.aliyun.autowonder.json.JSON.toJSONString(body), StandardCharsets.UTF_8));
+        if (headers != null) headers.forEach(builder::header);
+        return send(builder.build());
+    }
+
     private String send(HttpRequest request) throws IOException {
-        HttpResponse<String> response;
+        HttpResponse<java.io.InputStream> response;
         try {
-            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("federation http call interrupted", e);
         }
-        if (response.statusCode() / 100 != 2) {
-            throw new IOException("federation endpoint returned status " + response.statusCode());
+        try (java.io.InputStream body = response.body()) {
+            if (response.statusCode() / 100 != 2) {
+                throw new IOException("federation endpoint returned status " + response.statusCode());
+            }
+            byte[] bytes = body.readNBytes(2 * 1024 * 1024 + 1);
+            if (bytes.length > 2 * 1024 * 1024) throw new IOException("federation endpoint response exceeds size limit");
+            return new String(bytes, StandardCharsets.UTF_8);
         }
-        return response.body();
     }
 
     private static String urlEncode(String value) {

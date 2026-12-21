@@ -41,6 +41,7 @@ class FeishuTestSupport {
         jdbc.execute("ALTER TABLE feishu_robot_binding ADD COLUMN platform_config_id BIGINT");
         jdbc.execute("ALTER TABLE feishu_robot_binding ADD COLUMN group_id VARCHAR(256)");
         jdbc.execute("ALTER TABLE feishu_robot_binding ADD COLUMN route_version BIGINT NOT NULL DEFAULT 0");
+        jdbc.execute("ALTER TABLE feishu_robot_binding ADD COLUMN needs_rebind TINYINT NOT NULL DEFAULT 0");
         jdbc.execute("ALTER TABLE feishu_robot_binding ALTER COLUMN credential_ref SET NULL");
         jdbc.execute("ALTER TABLE feishu_robot_binding ADD COLUMN legacy_identity VARCHAR(128) "
                 + "GENERATED ALWAYS AS (CASE WHEN binding_mode='LEGACY' THEN app_id ELSE NULL END)");
