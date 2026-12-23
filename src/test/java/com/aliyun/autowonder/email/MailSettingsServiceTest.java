@@ -1,11 +1,14 @@
 package com.aliyun.autowonder.email;
 
+import com.aliyun.autowonder.branding.PlatformBrandingService;
+import com.aliyun.autowonder.branding.dto.PlatformBrandingVO;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.email.dto.MailTestResultVO;
 import com.aliyun.autowonder.email.dto.TestMailRequest;
 import com.aliyun.autowonder.email.dto.UpdateMailSettingsRequest;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
+import com.aliyun.autowonder.user.UserSettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -13,6 +16,7 @@ import org.springframework.beans.factory.ObjectProvider;
 
 import javax.mail.AuthenticationFailedException;
 import java.util.Date;
+import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,6 +45,7 @@ class MailSettingsServiceTest {
     private ObjectProvider<EmailVerificationPolicyService> policyProvider;
     private EmailVerificationPolicyService policy;
     private MailSettingsService service;
+    private UserSettingService settings;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -50,7 +55,13 @@ class MailSettingsServiceTest {
         secretCrypto = mock(SecretCrypto.class);
         policyProvider = mock(ObjectProvider.class);
         policy = mock(EmailVerificationPolicyService.class);
-        service = new MailSettingsService(dao, sender, secretCrypto, policyProvider);
+        PlatformBrandingService branding = mock(PlatformBrandingService.class);
+        PlatformBrandingVO platform = mock(PlatformBrandingVO.class);
+        when(branding.publicConfig()).thenReturn(platform);
+        when(platform.getPlatformName()).thenReturn("Star & Sky");
+        when(platform.getPrimaryColor()).thenReturn("#7c3aed");
+        settings = mock(UserSettingService.class);
+        service = new MailSettingsService(dao, sender, secretCrypto, policyProvider, new MailTemplate(branding), settings);
     }
 
     private UpdateMailSettingsRequest request(String security, String authMode, String password) {
@@ -260,7 +271,14 @@ class MailSettingsServiceTest {
         when(secretCrypto.decrypt("enc:ok")).thenReturn("plain-secret");
 
         TestMailRequest request = testRequest();
+        when(settings.recipientLocale(OPERATOR)).thenReturn(Locale.US);
         MailTestResultVO result = service.test(OPERATOR, request);
+
+        ArgumentCaptor<MailContent> content = ArgumentCaptor.forClass(MailContent.class);
+        verify(sender).send(any(), eq("plain-secret"), eq(request.getRecipient()), content.capture());
+        assertEquals("Star & Sky Mail settings test", content.getValue().subject());
+        assertTrue(content.getValue().html().contains("Test message received at this address"));
+        assertFalse(content.getValue().text().contains("verification code"));
 
         assertTrue(result.isSuccess());
         assertNull(result.getFailureCode());
@@ -281,7 +299,7 @@ class MailSettingsServiceTest {
         when(dao.recordTest(any(), anyLong())).thenReturn(1);
         when(secretCrypto.decrypt("enc:ok")).thenReturn("plain-secret");
         doThrow(new SmtpMailSender.MailDeliveryException(new AuthenticationFailedException("bad")))
-                .when(sender).send(any(), any(), any(), any(), any());
+                .when(sender).send(any(), any(), any(), any());
 
         MailTestResultVO result = service.test(OPERATOR, testRequest());
 
@@ -347,14 +365,14 @@ class MailSettingsServiceTest {
     }
 
     @Test
-    void sendActiveMailRequiresActiveConfig() {
+    void sendVerificationCodeRequiresActiveConfig() {
         when(dao.find()).thenReturn(null);
         assertEquals("51005", assertThrows(BizException.class,
-                () -> service.sendActiveMail("a@b.com", "s", "b")).getCode());
+                () -> service.sendVerificationCode("a@b.com", "012345", Locale.CHINA)).getCode());
     }
 
     @Test
-    void sendActiveMailUsesActiveConfigAndMasksDecryptFailure() {
+    void sendVerificationCodeUsesActiveConfigAndMasksDecryptFailure() {
         MailConfig config = configOf(request(MailConfig.SECURITY_STARTTLS, MailConfig.AUTH_PASSWORD, null));
         MailSettingsDO row = new MailSettingsDO();
         row.setActiveConfig(JSON.toJSONString(config));
@@ -363,12 +381,16 @@ class MailSettingsServiceTest {
         when(dao.find()).thenReturn(row);
         when(secretCrypto.decrypt("enc:active")).thenReturn("plain");
 
-        service.sendActiveMail("a@b.com", "subject", "body");
-        verify(sender).send(any(), eq("plain"), eq("a@b.com"), eq("subject"), eq("body"));
+        service.sendVerificationCode("a@b.com", "012345", Locale.CHINA);
+        ArgumentCaptor<MailContent> content = ArgumentCaptor.forClass(MailContent.class);
+        verify(sender).send(any(), eq("plain"), eq("a@b.com"), content.capture());
+        assertEquals("您的 Star & Sky 验证码是 012345", content.getValue().subject());
+        assertTrue(content.getValue().text().contains("10 分钟内有效"));
+        assertTrue(content.getValue().html().contains("Star &amp; Sky"));
 
         when(secretCrypto.decrypt("enc:active")).thenThrow(new IllegalStateException("cannot decrypt"));
         assertEquals("51005", assertThrows(BizException.class,
-                () -> service.sendActiveMail("a@b.com", "s", "b")).getCode());
+                () -> service.sendVerificationCode("a@b.com", "012345", Locale.CHINA)).getCode());
     }
 
     @Test
@@ -427,16 +449,16 @@ class MailSettingsServiceTest {
         when(secretCrypto.decrypt("enc:ok")).thenReturn("plain");
 
         doThrow(new SmtpMailSender.MailDeliveryException(new javax.mail.MessagingException("smtp 550")))
-                .when(sender).send(any(), any(), any(), any(), any());
+                .when(sender).send(any(), any(), any(), any());
         assertEquals("SMTP_FAILED:MessagingException", service.test(OPERATOR, testRequest()).getFailureCode());
 
         doThrow(new SmtpMailSender.MailDeliveryException(new RuntimeException("io")))
-                .when(sender).send(any(), any(), any(), any(), any());
+                .when(sender).send(any(), any(), any(), any());
         assertEquals("SEND_FAILED:RuntimeException", service.test(OPERATOR, testRequest()).getFailureCode());
     }
 
     @Test
-    void sendActiveMailMasksSenderFailures() {
+    void sendVerificationCodeMasksSenderFailures() {
         MailConfig config = configOf(request(MailConfig.SECURITY_STARTTLS, MailConfig.AUTH_PASSWORD, null));
         MailSettingsDO row = new MailSettingsDO();
         row.setActiveConfig(JSON.toJSONString(config));
@@ -445,10 +467,10 @@ class MailSettingsServiceTest {
         when(dao.find()).thenReturn(row);
         when(secretCrypto.decrypt("enc:active")).thenReturn("plain");
         doThrow(new IllegalStateException("smtp down"))
-                .when(sender).send(any(), any(), any(), any(), any());
+                .when(sender).send(any(), any(), any(), any());
 
         assertEquals("51005", assertThrows(BizException.class,
-                () -> service.sendActiveMail("a@b.com", "s", "b")).getCode());
+                () -> service.sendVerificationCode("a@b.com", "012345", Locale.CHINA)).getCode());
     }
 
     private TestMailRequest testRequest() {

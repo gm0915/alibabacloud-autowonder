@@ -19,6 +19,7 @@ import org.springframework.jdbc.datasource.*;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.springframework.transaction.*;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 
 import java.nio.file.*;
@@ -191,6 +192,7 @@ class RuntimeInstanceControlMySqlTest {
                         SecurityException.class,
                         () -> service.authenticate(stateRegistration.registrationCredential()));
 
+                verifyLastBindingDeletionWithOlderSnapshot(context, principal);
                 verifyR7StoppedBindings(context,principal);
                 verifyR7BindingRetry(context,principal,normalManifest);
                 verifyR7Failures(context,principal);
@@ -578,6 +580,44 @@ class RuntimeInstanceControlMySqlTest {
                 }
             }
         }
+    }
+
+    private void verifyLastBindingDeletionWithOlderSnapshot(
+            AnnotationConfigApplicationContext context,
+            RuntimeInstanceService.AuthenticatedPrincipal principal) {
+        var registration = context.getBean(RuntimeInstanceService.class).register(
+                new RuntimeInstanceService.RegistrationRequest("removal-race", "removal"), principal);
+        long instanceId = registration.runtimeInstanceId().value();
+        var jdbc = context.getBean(org.springframework.jdbc.core.JdbcTemplate.class);
+        jdbc.update("UPDATE runtime_instance SET lifecycle_state='READY', admission_state='OPEN', "
+                + "desired_revision=2, observed_revision=2, resource_summary=? WHERE id=?",
+                "{\"independentWorkerRemoval\":true}", instanceId);
+        jdbc.update("INSERT INTO executor (tenant_id,agent_id,name,status,runtime_instance_id,management_mode) "
+                + "VALUES (7,9,'first','OFFLINE',?,'managed'),(7,9,'last','OFFLINE',?,'managed')",
+                instanceId, instanceId);
+        var dao = context.getBean(ExecutorDao.class);
+        var instances = context.getBean(RuntimeInstanceDao.class);
+        var executors = new com.aliyun.autowonder.executor.ExecutorService(dao, null, null, null, null, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(executors, "runtimeInstances", instances);
+        var tx = context.getBean(PlatformTransactionManager.class);
+        var outer = new TransactionTemplate(tx);
+        outer.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        var sibling = new TransactionTemplate(tx);
+        sibling.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        outer.executeWithoutResult(status -> {
+            // Establish the same snapshot as delete's initial findById before the other delete commits.
+            var bindings = dao.listManagedByInstance(7L, instanceId, 0, 2);
+            assertEquals(2, bindings.size());
+            sibling.executeWithoutResult(inner -> {
+                executors.delete(bindings.get(0).getId(), 7L, 7L);
+                assertEquals("OPEN", instances.findById(7L, instanceId).getAdmissionState());
+            });
+            executors.delete(bindings.get(1).getId(), 7L, 7L);
+        });
+        assertTrue(dao.listManagedByInstance(7L, instanceId, 0, 1).isEmpty());
+        var instance = instances.findById(7L, instanceId);
+        assertEquals("CLOSED", instance.getAdmissionState());
+        assertEquals(3L, instance.getDesiredRevision());
     }
 
     private void verifyScan(

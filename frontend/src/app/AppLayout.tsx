@@ -7,7 +7,7 @@ import { Dropdown, Typography, Button, message } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckOutlined, LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { matchPath, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { AppearanceSwitch } from '@/shared/theme/AppearanceProvider';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { resolveSelectedSpaceKey, Sidebar, SETTINGS_SPACE, NAV_SPACES } from './Sidebar';
@@ -162,6 +162,10 @@ export function AppLayout({ helpCenter = false }: { helpCenter?: boolean }) {
     setSwitchingWorkspaceId(workspace.id);
     try {
       const resp = await apiClient.post<SwitchWorkspaceResponse>(`/api/workspaces/${workspace.id}/switch`);
+      // Unmount the old instance poller before refreshing queries with the new workspace token.
+      if (matchPath('/runtimes/:id', location.pathname)) {
+        navigate('/runtimes', { replace: true, flushSync: true });
+      }
       setWorkspaceSession(resp.data.accessToken, workspace, resp.data.accessLevel);
       await refreshTenantScopedQueries(queryClient);
       message.success(t('workspace.switched', { name: workspace.name }));
@@ -171,7 +175,7 @@ export function AppLayout({ helpCenter = false }: { helpCenter?: boolean }) {
       switchingRef.current = null;
       setSwitchingWorkspaceId(null);
     }
-  }, [currentWorkspace?.id, setWorkspaceSession, queryClient, t]);
+  }, [currentWorkspace?.id, location.pathname, navigate, setWorkspaceSession, queryClient, t]);
 
   useEffect(() => {
     if (helpCenter) return;

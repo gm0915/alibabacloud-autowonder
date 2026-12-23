@@ -18,14 +18,6 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 
 企业和组织可在自有基础设施上自主完成全私有化部署，接入内部办公网和生产网，也可将 AutoWonder 部署在云上 VPC 中。
 
-## Managed Runtime 与托管 QCA
-
-从 **1.5.0** 起，AutoWonder 支持通过 Managed Runtime（托管运行时）使用 **QCA（Qoder Cloud Agents）** 执行任务。从 **1.5.1** 起，社区版管理员还可以直接在网页上创建 QCA 绑定。打开在线的运行时实例，点击「创建执行智能体」，在「客户端类型」中选择「Qoder Cloud Agent（QCA）」，配置服务、访问令牌、模型和并发上限。
-
-输入 QCA 令牌时，请使用支持 Web Crypto 的浏览器，通过 HTTPS 或本机 localhost 访问平台。
-
-运行时按需为每个任务创建独立的云端智能体、环境和会话，任务结束后回收资源。执行容量随任务量在并发上限内动态扩缩，减少本机部署和维护执行器的工作。详见[运行时配置指南](docs/community/README.md#managed-runtime-and-qca)。
-
 ## 快速开始
 
 ### 本地部署
@@ -106,6 +98,8 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 </p>
 
 接入执行器请参阅[客户端 Runtime 使用指南](docs/runtime-usage.md)。
+
+[托管运行时（Managed Runtime）](docs/community/README.md#managed-runtime-and-qca) 自 1.5.0 起支持 Qoder Cloud Agents（QCA），可在并发上限内按需扩缩容，减少本机部署和维护工作。自 1.5.1 起，工作区管理员可从在线运行时实例直接创建 QCA 绑定。
 
 版本亮点和升级注意事项请参阅[变更日志](CHANGELOG.md)。
 

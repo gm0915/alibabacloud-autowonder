@@ -69,5 +69,7 @@ public interface ExecutorDao {
             @Param("afterId") long afterId,
             @Param("limit") int limit);
 
+    Long lockFirstManagedIdByInstance(@Param("tenantId") Long tenantId, @Param("runtimeInstanceId") Long runtimeInstanceId);
+
     List<ExecutorDO> listManagedByInstance(@Param("tenantId") Long tenantId, @Param("runtimeInstanceId") Long runtimeInstanceId, @Param("afterId") long afterId, @Param("limit") int limit);
 }

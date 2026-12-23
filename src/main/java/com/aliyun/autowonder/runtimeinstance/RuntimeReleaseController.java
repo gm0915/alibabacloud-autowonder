@@ -76,8 +76,8 @@ public class RuntimeReleaseController {
         this.npm = npm;
     }
 
-    @Value("${autowonder.runtime.new-runtime-recommended-version:0.4.15}")
-    private String managedRecommendedVersion = "0.4.15";
+    @Value("${autowonder.runtime.new-runtime-recommended-version:0.4.20}")
+    private String managedRecommendedVersion = "0.4.20";
 
     boolean usesNpmRegistry() {
         return catalogFile.isBlank() && npm != null && npm.enabled();

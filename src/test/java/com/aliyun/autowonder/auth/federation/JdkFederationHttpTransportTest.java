@@ -5,42 +5,223 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
+import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.net.SocketFactory;
+import javax.net.ssl.SSLException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
-/** 回环 HTTP 桩覆盖默认传输实现：请求构造、表单编码、失败语义与中断恢复。 */
+/** 回环 HTTPS 桩覆盖默认传输实现：请求构造、表单编码、失败语义与中断恢复。 */
 class JdkFederationHttpTransportTest {
+    private static FederationTestHttps tls;
     private HttpServer server;
     private String baseUrl;
     private JdkFederationHttpTransport transport;
 
+    @BeforeAll
+    static void createCertificate(@TempDir Path directory) throws Exception {
+        tls = new FederationTestHttps(directory);
+    }
+
     @BeforeEach
     void setUp() throws Exception {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.start();
-        baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        transport = new JdkFederationHttpTransport(new FederationProperties());
+        server = tls.server();
+        baseUrl = "https://127.0.0.1:" + server.getAddress().getPort();
+        transport = tls.transport();
     }
 
     @AfterEach
     void tearDown() {
         server.stop(0);
+    }
+
+    @Test
+    void rejectsCleartextOnEveryMethodEvenForTrustedHosts() throws Exception {
+        var settings = new FederationProperties();
+        settings.setAllowedEndpointHosts(List.of("127.0.0.1"));
+        var client = new JdkFederationHttpTransport(settings);
+        var plain = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var handler = new RecordingHandler(200, "unexpected");
+        plain.createContext("/probe", handler);
+        plain.start();
+        try {
+            String url = "http://127.0.0.1:" + plain.getAddress().getPort() + "/probe";
+            assertThrows(IOException.class, () -> client.get(url, null));
+            assertThrows(IOException.class, () -> client.postForm(url, null, null));
+            assertThrows(IOException.class, () -> client.postJson(url, Map.of(), null));
+            assertNull(handler.method);
+        } finally {
+            plain.stop(0);
+        }
+    }
+
+    @Test
+    void privateIpLiteralsAreRejectedBeforeAnyResolverOrSocket() {
+        var handler = new RecordingHandler(200, "unexpected");
+        server.createContext("/keys", handler);
+        var client = new JdkFederationHttpTransport(new FederationProperties(), tls.client()
+                .dns(host -> { throw new UnknownHostException("unexpected DNS lookup"); }).build());
+        for (String ip : List.of("127.0.0.1", "[::1]", "[0:0:0:0:0:0:0:1]", "[::ffff:127.0.0.1]")) {
+            String url = baseUrl.replace("127.0.0.1", ip) + "/keys";
+            var failure = assertThrows(UnknownHostException.class, () -> client.get(url, null));
+            assertEquals("private identity endpoint is not allowlisted", failure.getMessage());
+        }
+        assertNull(handler.method);
+    }
+
+    @Test
+    void consecutiveBackchannelRequestsDoNotDependOnHttpKeepAlive() throws Exception {
+        // HTTP/1.0 providers may close immediately after a length-delimited token response.
+        // A stale socket must not fail the following userinfo lookup or require a replay.
+        var token = new RecordingHandler(200, "token");
+        var profile = new RecordingHandler(200, "profile");
+        server.createContext("/token", token);
+        server.createContext("/userinfo", profile);
+        assertEquals("token", transport.postForm(baseUrl + "/token", Map.of(), null));
+        assertEquals("profile", transport.get(baseUrl + "/userinfo", null));
+        assertEquals("close", token.headers.getFirst("Connection"));
+        assertEquals("close", profile.headers.getFirst("Connection"));
+    }
+
+    @Test
+    void serviceUnavailableNeverReplaysCredentialsEvenWithImmediateRetryAfter() {
+        var calls = new AtomicInteger();
+        var unavailable = new RecordingHandler(503, "busy", Map.of("Retry-After", "0"));
+        server.createContext("/busy", exchange -> {
+            calls.incrementAndGet();
+            unavailable.handle(exchange);
+        });
+        String url = baseUrl + "/busy";
+        var form = assertThrows(IOException.class, () -> transport.postForm(url, Map.of("code", "once"), null));
+        assertEquals("federation endpoint returned status 503", form.getMessage());
+        assertEquals(1, calls.get());
+        assertThrows(IOException.class, () -> transport.postJson(url, Map.of("code", "once"), null));
+        assertEquals(2, calls.get());
+        assertThrows(IOException.class, () -> transport.get(url, null));
+        assertEquals(3, calls.get());
+    }
+
+    @Test
+    void configuredTimeoutBoundsResponseBodyRead() {
+        var settings = new FederationProperties();
+        settings.setAllowedEndpointHosts(List.of("127.0.0.1"));
+        settings.setHttpTimeoutSeconds(1);
+        var client = new JdkFederationHttpTransport(settings, tls.client().build());
+        var release = new CountDownLatch(1);
+        server.createContext("/slow", exchange -> {
+            try (exchange) {
+                exchange.sendResponseHeaders(200, 1);
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
+        try {
+            assertThrows(InterruptedIOException.class, () -> client.get(baseUrl + "/slow", null));
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test
+    void connectionRejectsPrivateOrMixedAnswersUnlessExactHostIsTrusted() throws Exception {
+        var handler = new RecordingHandler(200, "ok");
+        server.createContext("/keys", handler);
+        var settings = new FederationProperties();
+        settings.setAllowedEndpointHosts(List.of("test", "other.idp.test"));
+        var loopback = InetAddress.getByName("127.0.0.1");
+        var mixed = List.of(loopback, InetAddress.getByName("203.0.113.7"));
+        var client = new JdkFederationHttpTransport(settings, tls.client().dns(host -> mixed).build());
+        String url = baseUrl.replace("127.0.0.1", "idp.test") + "/keys";
+        assertThrows(UnknownHostException.class, () -> client.get(url, null));
+        assertThrows(UnknownHostException.class, () -> client.postForm(url, null, null));
+        assertThrows(UnknownHostException.class, () -> client.postJson(url, Map.of(), null));
+        assertNull(handler.method);
+
+        settings.setAllowedEndpointHosts(List.of("IDP.TEST"));
+        assertEquals("ok", client.get(url, null));
+        assertEquals("idp.test:" + server.getAddress().getPort(), handler.headers.getFirst("Host"));
+    }
+
+    @Test
+    void allowlistCannotBypassHostnameVerificationOrUrlSyntax() {
+        var settings = new FederationProperties();
+        settings.setAllowedEndpointHosts(List.of("wrong.test"));
+        var client = new JdkFederationHttpTransport(settings,
+                tls.client().dns(host -> List.of(InetAddress.getByName("127.0.0.1"))).build());
+        String url = baseUrl.replace("127.0.0.1", "wrong.test");
+        assertThrows(SSLException.class, () -> client.get(url, null));
+        assertThrows(IOException.class, () -> transport.get(baseUrl + "/keys#fragment", null));
+        assertThrows(IOException.class,
+                () -> transport.get(baseUrl.replace("://", "://user@"), null));
+    }
+
+    @Test
+    void proxyCannotResolveAnUntrustedDestinationOrSilentlyFallBackToDirect() {
+        var proxy = ProxySelector.of(new InetSocketAddress("127.0.0.1", server.getAddress().getPort()));
+        var client = new JdkFederationHttpTransport(new FederationProperties(),
+                tls.client().proxySelector(proxy).build());
+        IOException error = assertThrows(IOException.class, () -> client.get("https://idp.test", null));
+        assertTrue(error.getMessage().contains("proxy"));
+    }
+
+    @Test
+    void directConnectionsUseCheckedAddressAndAllowlistedHostsKeepConfiguredProxy() throws Exception {
+        var sockets = mock(SocketFactory.class);
+        var socket = mock(Socket.class);
+        when(sockets.createSocket()).thenReturn(socket);
+        doThrow(new IOException("socket stub")).when(socket).connect(any(), anyInt());
+        var address = InetAddress.getByName("203.0.113.7");
+        var proxy = new InetSocketAddress("127.0.0.1", 8123);
+        var settings = new FederationProperties();
+        settings.setHttpTimeoutSeconds(3);
+        var builder = tls.client().socketFactory(sockets)
+                .dns(host -> List.of(host.equals("idp.test") ? address : InetAddress.getByName("127.0.0.1")));
+        var direct = new JdkFederationHttpTransport(settings, builder.build());
+        assertThrows(IOException.class, () -> direct.get("https://idp.test/keys", null));
+        verify(socket).connect(eq(new InetSocketAddress(address, 443)), eq(3000));
+
+        settings.setAllowedEndpointHosts(List.of("idp.test"));
+        var trusted = new JdkFederationHttpTransport(settings,
+                builder.proxySelector(ProxySelector.of(proxy)).build());
+        assertThrows(IOException.class, () -> trusted.get("https://idp.test/keys", null));
+        verify(socket).connect(eq(proxy), eq(3000));
     }
 
     @Test

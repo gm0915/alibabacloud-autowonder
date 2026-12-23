@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons';
 import { Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { SdlcStep, SdlcTemplate } from '../../api';
@@ -11,8 +12,6 @@ import {
 } from './stepEditorModel';
 import './step-editor.css';
 
-const CLOSE_ICON = '×';
-const EXPAND_ICON = '⛶';
 const SECTION_CHECKLIST = 'checklist';
 const OVERFLOW_HIDDEN = 'hidden';
 const READ_ONLY_ENABLED = 'enabled';
@@ -375,7 +374,8 @@ function StepEditorModalInner(props: StepEditorModalProps) {
     <Modal
       open={props.open}
       footer={null}
-      closable={false}
+      closable={{ 'aria-label': t('stepEditor.close') }}
+      onCancel={requestClose}
       maskClosable={false}
       keyboard={false}
       width={expanded ? 'calc(100vw - 24px)' : 960}
@@ -413,17 +413,9 @@ function StepEditorModalInner(props: StepEditorModalProps) {
               aria-label={t(expanded ? 'stepEditor.expandEditor.exit' : 'stepEditor.expandEditor.enter')}
               onClick={() => toggleExpanded(!expanded)}
             >
-              {EXPAND_ICON}
-            </button>
-            <button
-              type="button"
-              className="se-icon-btn"
-              id="se-close"
-              title={t('stepEditor.close')}
-              aria-label={t('stepEditor.close')}
-              onClick={requestClose}
-            >
-              {CLOSE_ICON}
+              {expanded
+                ? <FullscreenExitOutlined aria-hidden="true" />
+                : <FullscreenOutlined aria-hidden="true" />}
             </button>
           </div>
         </header>

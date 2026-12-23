@@ -8,6 +8,7 @@ import com.aliyun.autowonder.executor.dto.ExecutorVO;
 import com.aliyun.autowonder.executor.dto.IssuedExecutorVO;
 import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.redis.RedisManager;
+import com.aliyun.autowonder.runtimeinstance.RuntimeReadinessVerifier;
 import com.aliyun.autowonder.squad.SquadAttributionService;
 import com.aliyun.autowonder.websocket.ExecutorSession;
 import com.aliyun.autowonder.websocket.PresenceManager;
@@ -356,7 +357,12 @@ public class ExecutorService {
         if (retirement != null && !cloud) throw new BizException(ErrorCode.EXECUTOR_BINDING_PINNED);
         if (retirement != null) e = providerBindings.lockFinalizedQcaRetirement(retirement, tenantId, id);
         int deleted = executorDao.softDelete(id, tenantId, userId);
-        if (instance != null && (deleted == 1 || Integer.valueOf(1).equals(e.getIsDeleted()))) {
+        // The deleted row is itself the durable tombstone. Keep a healthy sibling's
+        // control fence only when the Manager can consume that tombstone in place.
+        // A sibling may have been deleted since findById took its snapshot, before we locked the instance.
+        if (instance != null && (deleted == 1 || Integer.valueOf(1).equals(e.getIsDeleted()))
+                && (!RuntimeReadinessVerifier.independentRemoval(instance)
+                    || executorDao.lockFirstManagedIdByInstance(tenantId, e.getRuntimeInstanceId()) == null)) {
             long revision = instance.getDesiredRevision();
             instance.setDesiredRevision(Math.addExact(revision, 1));
             instance.setAdmissionState("CLOSED");
@@ -395,7 +401,7 @@ public class ExecutorService {
             ExecutorSession es = sessionRegistry.findByExecutorId(id);
             if (es != null && es.getSession() != null) {
                 try {
-                    es.getSession().close();
+                    es.closeDeleted();
                     log.info("closed local WS session for deleted executor {}", id);
                 } catch (Exception closeEx) {
                     log.warn("failed to close local session for deleted executor {}", id, closeEx);

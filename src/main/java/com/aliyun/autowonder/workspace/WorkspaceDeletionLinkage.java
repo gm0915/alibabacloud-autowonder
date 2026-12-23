@@ -3,6 +3,8 @@ package com.aliyun.autowonder.workspace;
 import com.aliyun.autowonder.dispatch.DispatchDO;
 import com.aliyun.autowonder.dispatch.DispatchDao;
 import com.aliyun.autowonder.dispatch.DispatchPauseService;
+import com.aliyun.autowonder.dispatch.DispatchRecoveryService;
+import com.aliyun.autowonder.dispatch.DispatchService;
 import com.aliyun.autowonder.dispatch.DispatchStatus;
 import com.aliyun.autowonder.dispatch.ExecutionSourceType;
 import com.aliyun.autowonder.scheduledtask.ScheduledTaskDao;
@@ -35,8 +37,8 @@ public class WorkspaceDeletionLinkage {
 
     /**
      * Not yet handed to an executor, so there is nothing to ask to pause — cancel outright.
-     * Everything else fetched by {@link #IN_FLIGHT_STATUSES} goes through DispatchPauseService,
-     * which already accepts DISPATCHED/ACKED/RUNNING/PAUSING/PAUSE_FAILED.
+     * Executor-owned workitem interactions cannot pause; they require an acknowledged stop.
+     * Other executor-owned dispatches keep their normal pause semantics.
      */
     private static final Set<String> CANCELABLE_STATUSES =
             Set.of(DispatchStatus.PENDING, DispatchStatus.PACKAGING, DispatchStatus.WAITING_FOR_PAUSE);
@@ -54,15 +56,18 @@ public class WorkspaceDeletionLinkage {
     private final ScheduledTaskDao scheduledTaskDao;
     private final DispatchDao dispatchDao;
     private final DispatchPauseService dispatchPauseService;
+    private final DispatchRecoveryService recovery;
     private final JdbcTemplate jdbc;
 
     public WorkspaceDeletionLinkage(ScheduledTaskDao scheduledTaskDao,
                                     DispatchDao dispatchDao,
                                     DispatchPauseService dispatchPauseService,
+                                    DispatchRecoveryService recovery,
                                     JdbcTemplate jdbc) {
         this.scheduledTaskDao = scheduledTaskDao;
         this.dispatchDao = dispatchDao;
         this.dispatchPauseService = dispatchPauseService;
+        this.recovery = recovery;
         this.jdbc = jdbc;
     }
 
@@ -127,7 +132,7 @@ public class WorkspaceDeletionLinkage {
                 workspaceId, IN_FLIGHT_STATUSES, DISPATCH_LINKAGE_LIMIT);
         int stopped = 0;
         for (DispatchDO dispatch : inFlight) {
-            if (stop(dispatch, operatorId)) {
+            if (Long.valueOf(workspaceId).equals(dispatch.getTenantId()) && stop(dispatch, operatorId)) {
                 stopped++;
             }
         }
@@ -142,6 +147,10 @@ public class WorkspaceDeletionLinkage {
         try {
             if (CANCELABLE_STATUSES.contains(dispatch.getStatus())) {
                 return cancel(dispatch, operatorId);
+            }
+            if (dispatch.executionSourceType() == ExecutionSourceType.WORKITEM
+                    && DispatchService.isInteractionDispatchValue(dispatch)) {
+                return recovery.requestDeletedWorkspaceInteractionStop(dispatch, operatorId);
             }
             requestPause(dispatch, operatorId);
             return true;

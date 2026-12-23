@@ -64,7 +64,7 @@ public class NodeMailboxListener {
         }
         try {
             if (es.getSession().isOpen()) {
-                es.getSession().close();
+                es.closeDeleted();
                 log.info("session closed via broadcast SESSION_CLOSE executorId={}", executorId);
             }
             if (presenceManager != null) {

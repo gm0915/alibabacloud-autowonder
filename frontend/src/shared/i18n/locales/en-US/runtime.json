@@ -206,6 +206,8 @@
     "connectFirst": "Connect the runtime before creating an execution agent.",
     "runtime": "Runtime: {{name}}",
     "createPerson": "No digital agent yet? Create one first",
+    "localCredentialHint": "This agent has neither {{pat}} nor {{saKey}}. Without local credentials, chats and tasks may fail. Attach one variable and publish the agent.",
+    "bindCredential": "Attach an environment variable",
     "agentsError": "Could not load digital agents. Please retry.",
     "automatic": "The runtime starts the execution agent and waits for tasks automatically. No second startup command is required.",
     "manageRuntimes": "Create an execution agent in Runtimes",

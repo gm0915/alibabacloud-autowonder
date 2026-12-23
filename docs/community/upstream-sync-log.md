@@ -6,6 +6,29 @@ This file records the exact verified upstream baseline and sync history for the
 long-lived `community` branch. Follow the constraints and procedure in the
 [upstream sync guide](upstream-sync-guide.md) for every sync.
 
+## 2026-12-21 · 1.5.2 candidate
+
+- Previous upstream `ed86296ffdce0b913c3e4a57560ed50419644569`, pre-sync Community
+  `fe0981a83d761474b42d579beebd283438312161`, frozen upstream
+  `2b81722e1fce8161a4204b697c64d5c5ddf3388e`, merge
+  `e652e64ed561b7ec4cf8c49824c1099a94768a58`.
+- Integrated Managed Runtime binding isolation and credential guidance, SDLC
+  previews, Autopilot counts, email templates and onboarding/MCP fixes.
+  In overlapping runtime forms and tests, retained QCA credential protection
+  and added local client guidance. Adapted mail settings and tests to
+  SecretCrypto. Kept Community translations, configuration, tests, runtime
+  storage and MCP boundaries alongside upstream behavior.
+- Preserved Community E2E tree `9ea423742597bc4bf40daa6c22fe49f330abc67f`
+  without importing upstream scenarios. No new migration or schema change.
+- The Managed recommendation in application.yml moves from 0.4.15 to 0.4.20
+  via AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION. The upgrade planner already
+  reads this placeholder. Legacy keeps its separate source value 0.3.63.
+  No new deployment input is needed for this runtime change. For identity
+  safeguards, the environment inventory adds the optional endpoint allowlist
+  and upgrade scripts run the target login preflight before migration.
+- See the [release notes](../../releases/release_v1.5.2_20261221.md). The
+  candidate requires independent review and acceptance before publication.
+
 ## 2026-12-20 · 1.5.0 candidate
 
 - Previous verified upstream from the 1.4.0 acceptance chain: `40f5879c5c0bebf2762859ff3b287a86a7121603`.

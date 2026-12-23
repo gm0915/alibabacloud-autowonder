@@ -1129,6 +1129,14 @@ class AutopilotServiceTest {
 
         DispatchDO running = new DispatchDO();
         running.setId(900L); running.setTenantId(tenant); running.setWorkitemId(42008L); running.setAgentId(10064L); running.setStatus("RUNNING");
+        DispatchDO mutedRunning = new DispatchDO();
+        mutedRunning.setId(901L); mutedRunning.setTenantId(tenant); mutedRunning.setWorkitemId(42009L); mutedRunning.setAgentId(10064L); mutedRunning.setExecutorId(10032L); mutedRunning.setStatus("RUNNING");
+        DispatchDO outOfScopeRunning = new DispatchDO();
+        outOfScopeRunning.setId(902L); outOfScopeRunning.setTenantId(tenant); outOfScopeRunning.setWorkitemId(49999L); outOfScopeRunning.setAgentId(10064L); outOfScopeRunning.setExecutorId(10032L); outOfScopeRunning.setStatus("ACKED");
+        DispatchDO outOfScopeSecond = new DispatchDO();
+        outOfScopeSecond.setId(903L); outOfScopeSecond.setTenantId(tenant); outOfScopeSecond.setWorkitemId(49999L); outOfScopeSecond.setAgentId(10064L); outOfScopeSecond.setStatus("PENDING");
+        DispatchDO interaction = new DispatchDO();
+        interaction.setId(904L); interaction.setTenantId(tenant); interaction.setWorkitemId(49998L); interaction.setAgentId(10064L); interaction.setExecutorId(10032L); interaction.setStatus("RUNNING"); interaction.setResumeMode("COMMENT_INTERACTION");
 
         store.saveConfig(new Config(tenant, true, AutopilotModels.MODE_LIVE, 20, 3, 180, 3, true, 3,
                 List.of(10032L), List.of(10032L), ScopeConfig.defaultScope(), user, user, null, null));
@@ -1138,7 +1146,8 @@ class AutopilotServiceTest {
         when(agentDao.listByTenant(tenant)).thenReturn(List.of(worker, platformAgent));
         when(executorService.listAll(tenant, null)).thenReturn(List.of(workerExec, platformExec));
         when(executorDao.listAll(tenant, null)).thenReturn(List.of());
-        when(dispatchDao.listInFlightByTenant(eq(tenant), anyCollection(), anyInt())).thenReturn(List.of());
+        when(dispatchDao.listInFlightByTenant(eq(tenant), anyCollection(), anyInt()))
+                .thenReturn(List.of(running, mutedRunning, outOfScopeRunning, outOfScopeSecond, interaction));
         when(presenceManager.capacity(10032L)).thenReturn(5);
         when(presenceManager.capacity(10065L)).thenReturn(2);
         when(workitemDao.listExtended(eq(tenant), isNull(), isNull(), isNull(), anyList(),
@@ -1146,7 +1155,7 @@ class AutopilotServiceTest {
                 isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), eq(false), eq("UPDATED"), eq(0), anyInt()))
                 .thenReturn(items);
         when(statusNodeDao.listByIds(anyCollection())).thenReturn(List.of(inProgress, initNode));
-        when(dispatchDao.listByWorkitemIds(eq(tenant), anyCollection())).thenReturn(List.of(running));
+        when(dispatchDao.listByWorkitemIds(eq(tenant), anyCollection())).thenReturn(List.of(running, mutedRunning));
         when(workitemDao.listPendingHumanRequestWorkitemIds(eq(tenant), anyCollection())).thenReturn(List.of());
         when(externalWorkitemLinkDao.listByWorkitemIds(eq(tenant), anyCollection())).thenReturn(List.of());
         when(quickDecisionService.peekCards(eq(tenant), eq(user), anyList(), anyMap(), anyMap(), anyMap()))
@@ -1179,6 +1188,13 @@ class AutopilotServiceTest {
         assertEquals(1, stats.running());
         assertEquals(1, stats.muted());
         assertEquals(1, stats.circuitBroken());
+        assertEquals(AutopilotModels.CLS_RUNNING, byId.get(42009L).mutedFrom());
+        // Workspace-wide executing workitems split into in-scope running, out-of-scope and long-term follow-up;
+        // duplicate dispatches collapse per workitem and interaction dispatches are excluded.
+        assertEquals(1, stats.runningInScope());
+        assertEquals(1, stats.runningMuted());
+        assertEquals(1, stats.runningOutOfScope());
+        assertEquals(3, stats.workspaceRunning());
     }
 
     @Test

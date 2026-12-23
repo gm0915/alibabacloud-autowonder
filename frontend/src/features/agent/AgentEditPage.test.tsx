@@ -10,11 +10,11 @@ import { AgentEditPage } from './AgentEditPage';
 import { useAuthStore } from '@/shared/auth/store';
 import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 
-function renderPage(id = '1') {
+function renderPage(id = '1', hash = '') {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/agents/${id}/edit`]}>
+      <MemoryRouter initialEntries={[`/agents/${id}/edit${hash}`]}>
         <Routes>
           <Route path="/agents/:id/edit" element={<AgentEditPage />} />
         </Routes>
@@ -651,9 +651,10 @@ describe('AgentEditPage', () => {
       }),
     );
 
-    renderPage();
+    renderPage('1', '#environment');
     const card = (await screen.findByText('环境变量')).closest('.aw-agent-sec') as HTMLElement;
 
+    await waitFor(() => expect(card).toHaveFocus());
     expect(within(card).getByText('API_TOKEN')).toBeInTheDocument();
     expect(within(card).getByText('服务调用凭证')).toBeInTheDocument();
     expect(within(card).getByText('暂无说明')).toBeInTheDocument();

@@ -2630,6 +2630,7 @@ class McpToolServiceTest {
         Map<String, Object> steps = property(sdlc, "steps");
         assertEquals(List.of("array", "null"), steps.get("type"));
         assertTrue(properties(itemSchema(steps)).keySet().containsAll(List.of("id", "stepOrder", "name", "kind")));
+        assertNullableField(properties(itemSchema(steps)), "kind", "string");
     }
 
     @Test

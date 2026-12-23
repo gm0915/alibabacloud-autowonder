@@ -58,6 +58,12 @@ describe('enterprise identity configuration', () => {
     const xml =
       '<EntityDescriptor xmlns="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://id.example"><IDPSSODescriptor><KeyDescriptor use="signing"><KeyInfo xmlns="http://www.w3.org/2000/09/xmldsig#"><X509Data><X509Certificate>YWJj</X509Certificate></X509Data></KeyInfo></KeyDescriptor><SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://id.example/sso"/></IDPSSODescriptor></EntityDescriptor>';
     expect(parseSamlMetadata(xml).issuer).toBe('https://id.example');
+    const before = document.body.innerHTML;
+    const withLabel = xml.replace('https://id.example"', 'urn:id:&lt;label&gt;"');
+    expect(parseSamlMetadata(withLabel).issuer).toBe('urn:id:<label>');
+    expect(document.body.innerHTML).toBe(before);
+    expect(() => parseSamlMetadata('<!DOCTYPE EntityDescriptor>' + xml)).toThrow();
+    expect(() => parseSamlMetadata(xml.replace('https://id.example/sso', 'http://id.example/sso'))).toThrow();
     const slo = xml.replace(
       '</IDPSSODescriptor>',
       '<SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://id.example/post-logout"/><SingleLogoutService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect" Location="https://id.example/redirect-logout" ResponseLocation="https://id.example/logout-response"/></IDPSSODescriptor>',

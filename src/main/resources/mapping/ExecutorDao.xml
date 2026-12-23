@@ -153,6 +153,12 @@ AND (worker_generation IS NULL OR #{row.workerGeneration} &gt;= worker_generatio
 AND #{row.managementMode}='managed' AND #{row.runtimeInstanceId} &gt; 0
 AND EXISTS (SELECT 1 FROM runtime_instance i WHERE i.workspace_id=#{row.tenantId} AND i.id=#{row.runtimeInstanceId})
 </update>
+    <select id="lockFirstManagedIdByInstance" resultType="java.lang.Long">
+        SELECT id FROM executor
+        WHERE tenant_id = #{tenantId} AND runtime_instance_id = #{runtimeInstanceId}
+          AND management_mode = 'managed' AND is_deleted = 0
+        ORDER BY id LIMIT 1 FOR UPDATE
+    </select>
     <select id="listManagedByInstance" resultMap="managedMap">SELECT * FROM executor WHERE tenant_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND management_mode='managed' AND is_deleted=0 AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}</select>
     <select id="listManagedSnapshotByInstance" resultMap="managedMap">SELECT * FROM executor WHERE tenant_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND management_mode='managed' AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}</select>
 </mapper>

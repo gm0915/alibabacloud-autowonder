@@ -651,7 +651,17 @@ describe('StepEditorModal rules and raw JSON', () => {
       }),
     });
     expect(document.getElementById('se-checklist-preview')?.textContent).toContain('"extraRow": 1');
-    expect(screen.getByText('1 个未展示字段保留')).toBeInTheDocument();
+    expect(document.getElementById('se-policy-preview')?.textContent).toContain('"passCriteria": "keep"');
+    expect(screen.queryByText(/未展示字段保留/)).not.toBeInTheDocument();
+    const details = document.getElementById('se-json-details');
+    expect(details?.tagName).toBe('DETAILS');
+    const summary = details?.querySelector(':scope > summary');
+    expect(summary?.textContent?.trim()).toBe('原始 JSON');
+    const chev = summary?.querySelector('.se-json-chev');
+    expect(chev).not.toBeNull();
+    expect(chev).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('与表单实时同步；直接编辑后需先应用。')).toBeInTheDocument();
+    expect(screen.queryByText(/未展示的字段原样保留/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '直接编辑' }));
     expect(screen.getByLabelText('步骤名称')).toBeDisabled();
     fireEvent.click(within(dialog()).getByRole('button', { name: '保存步骤' }));
@@ -756,11 +766,37 @@ describe('StepEditorModal close protection and readonly modes', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('uses the antd native close button and linear fullscreen icons', () => {
+    const { mocks } = renderModal({ step: makeStep() });
+    const closeBtn = screen.getByRole('button', { name: '关闭步骤编辑器' });
+    expect(closeBtn).toHaveClass('ant-modal-close');
+    expect(closeBtn.querySelector('.anticon-close')).not.toBeNull();
+    expect(document.getElementById('se-close')).toBeNull();
+    const fullscreen = screen.getByRole('button', { name: '放大编辑器' });
+    expect(fullscreen.textContent).not.toContain('⛶');
+    expect(fullscreen.querySelector('.anticon-fullscreen')).not.toBeNull();
+    fireEvent.click(closeBtn);
+    expect(mocks.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches between enter and exit fullscreen icons when expanded', () => {
+    renderModal({ step: makeStep() });
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑器' }));
+    const exit = screen.getByRole('button', { name: '还原编辑器' });
+    expect(exit.querySelector('.anticon-fullscreen-exit')).not.toBeNull();
+    fireEvent.click(exit);
+    const enter = screen.getByRole('button', { name: '放大编辑器' });
+    expect(enter.querySelector('.anticon-fullscreen')).not.toBeNull();
+  });
+
   it('asks before discarding unsaved changes and supports keep/discard', () => {
     const { mocks } = renderModal({ step: makeStep() });
     fireEvent.change(screen.getByLabelText('步骤名称'), { target: { value: '改了' } });
     expect(screen.getByText('未保存修改')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '关闭步骤编辑器' }));
+    const closeBtn = screen.getByRole('button', { name: '关闭步骤编辑器' });
+    expect(closeBtn).toHaveClass('ant-modal-close');
+    expect(document.getElementById('se-close')).toBeNull();
+    fireEvent.click(closeBtn);
     expect(screen.getByText('放弃未保存的修改？')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '继续编辑' }));
     expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
@@ -774,8 +810,10 @@ describe('StepEditorModal close protection and readonly modes', () => {
     const { mocks } = renderModal({ step: makeStep() });
     fireEvent.click(screen.getByRole('button', { name: '放大编辑器' }));
     expect(screen.getByRole('button', { name: '还原编辑器' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '还原编辑器' }).querySelector('.anticon-fullscreen-exit')).not.toBeNull();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.getByRole('button', { name: '放大编辑器' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '放大编辑器' }).querySelector('.anticon-fullscreen')).not.toBeNull();
     expect(mocks.onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(mocks.onClose).toHaveBeenCalledTimes(1);
@@ -795,6 +833,7 @@ describe('StepEditorModal close protection and readonly modes', () => {
     renderModal({ step: makeStep({ checklistJson: JSON.stringify([{ id: 'a', text: 'A' }]) }), canWriteSdlc: false });
     expect(screen.getByText('只读')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '禁用流程' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '关闭步骤编辑器' })).toHaveClass('ant-modal-close');
     expect(screen.getByLabelText('步骤名称')).toBeDisabled();
     expect(screen.getByRole('button', { name: '保存步骤' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /添加检查项/ })).toBeDisabled();

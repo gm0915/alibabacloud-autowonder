@@ -281,6 +281,22 @@ describe('DiscussionPage', () => {
     expect(discussionApi.context).not.toHaveBeenCalled();
   });
 
+  it('uses Web Crypto for message ids even when randomUUID is unavailable', async () => {
+    renderPage();
+    const input = await screen.findByPlaceholderText('输入消息，@成员或 @Chief');
+    const getRandomValues = vi.fn((bytes: Uint8Array) => bytes.fill(0xab));
+    vi.stubGlobal('crypto', { getRandomValues });
+    try {
+      fireEvent.change(input, { target: { value: 'hello' } });
+      fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' });
+      await waitFor(() => expect(discussionApi.post).toHaveBeenCalled());
+      expect(getRandomValues).toHaveBeenCalledWith(expect.any(Uint8Array));
+      expect(vi.mocked(discussionApi.post).mock.calls[0][1].clientMsgId).toMatch(/^[a-f0-9]{32}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('sends on Enter without Shift', async () => {
     renderPage();
     const input = await screen.findByPlaceholderText('输入消息，@成员或 @Chief');

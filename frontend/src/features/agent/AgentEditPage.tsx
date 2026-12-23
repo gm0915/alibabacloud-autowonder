@@ -154,6 +154,7 @@ export function AgentEditPage() {
   const back = useDetailBack(`/agents/${agentId}`);
   const [form] = Form.useForm();
   const businessBackgroundRef = useRef<TextAreaRef>(null);
+  const environmentSectionRef = useRef<HTMLDivElement>(null);
   const capabilitySectionRef = useRef<HTMLDivElement | null>(null);
   const deepLinkScrollKeyRef = useRef<string | null>(null);
   const accessCommand = useAccessCommand();
@@ -324,6 +325,12 @@ export function AgentEditPage() {
   const environmentVersionReady = Boolean(versionDetail)
     && !isVersionDetailLoading
     && !isVersionDetailError;
+
+  useEffect(() => {
+    if (location.hash !== '#environment' || !environmentVersionReady) return;
+    environmentSectionRef.current?.focus({ preventScroll: true });
+    environmentSectionRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [location.hash, environmentVersionReady, agentId]);
 
   const isEnvironmentOperationCurrent = (operation: EnvironmentBindingOperation) => {
     const boundary = environmentBoundaryRef.current;
@@ -1384,7 +1391,7 @@ export function AgentEditPage() {
           </div>
 
           {/* Environment variables are metadata-only here; saved values are never returned to the browser. */}
-          <div className="aw-agent-sec" data-sec="env">
+          <div className="aw-agent-sec" data-sec="env" ref={environmentSectionRef} tabIndex={-1}>
             <div className="aw-agent-sec-title">
               {t('environment.title')}
               {canManageEnvironmentVariables && (

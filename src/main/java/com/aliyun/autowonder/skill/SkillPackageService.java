@@ -15,7 +15,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
+import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -1519,10 +1521,7 @@ public class SkillPackageService {
                         if (paxSeen.size() >= current.getSize()) {
                             byte[] payload = paxSeen.toByteArray();
                             if (current.isGNULongNameEntry()) {
-                                // GNU LongName payload 即名字文本（  结尾）
-                                String longName = new String(payload, StandardCharsets.UTF_8)
-                                        .replaceFirst("\0+$", "").replaceFirst("\n+$", "");
-                                validateEntryName(longName);
+                                validateEntryName(decodeGnuLongName(payload));
                             } else {
                                 for (Map.Entry<String, String> rec : parsePaxRecords(payload).entrySet()) {
                                     if ("path".equals(rec.getKey()) || "linkpath".equals(rec.getKey())) {
@@ -1540,6 +1539,19 @@ public class SkillPackageService {
             }
         };
     }
+
+    private static String decodeGnuLongName(byte[] payload) {
+        // 仅从末尾剥离 NUL 填充与换行，保留内部字节供原始路径校验。
+        int end = payload.length;
+        while (end > 0 && payload[end - 1] == 0) {
+            end--;
+        }
+        while (end > 0 && payload[end - 1] == '\n') {
+            end--;
+        }
+        return new String(payload, 0, end, StandardCharsets.UTF_8);
+    }
+
     /** PAX 扩展头内容为 "%d key=value\n" 记录序列；畸形头按参数不合法拒绝。 */
     private static Map<String, String> parsePaxRecords(byte[] content) {
         Map<String, String> records = new HashMap<>();
@@ -1605,13 +1617,18 @@ public class SkillPackageService {
         return name;
     }
 
+    private static Map<?, ?> parseMetadataYaml(String yaml) {
+        // 上传包中的所有字段（包括未使用的扩展字段）都只能使用安全的 YAML 数据类型。
+        Object parsed = new Yaml(new SafeConstructor(new LoaderOptions())).load(yaml);
+        if (!(parsed instanceof Map<?, ?> map)) {
+            throw invalid();
+        }
+        return map;
+    }
+
     private HookMetadata parseHookMetadata(String hookYaml) {
         try {
-            Object parsed = new Yaml().load(hookYaml);
-            if (!(parsed instanceof Map)) {
-                throw invalid();
-            }
-            Map<?, ?> map = (Map<?, ?>) parsed;
+            Map<?, ?> map = parseMetadataYaml(hookYaml);
             String schemaVersion = asString(map.get("schemaVersion"));
             String name = asString(map.get("name"));
             String version = asString(map.get("version"));
@@ -1687,11 +1704,7 @@ public class SkillPackageService {
         }
         try {
             String yamlText = skillMd.substring(yamlStart, end);
-            Object parsed = new Yaml().load(yamlText);
-            if (!(parsed instanceof Map)) {
-                throw invalid();
-            }
-            Map<?, ?> map = (Map<?, ?>) parsed;
+            Map<?, ?> map = parseMetadataYaml(yamlText);
             String name = asString(map.get("name"));
             String description = asString(map.get("description"));
             if (name == null || name.isBlank() || description == null || description.isBlank()) {

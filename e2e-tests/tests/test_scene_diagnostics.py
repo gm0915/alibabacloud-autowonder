@@ -216,3 +216,225 @@ class SceneProofTest(unittest.TestCase):
         diag.controls(proof,claims,[old,LINES[0],old]+LINES[2:])
         with self.assertRaises(ValueError):
             diag.controls(proof,claims,[old]+LINES)
+
+
+class SourceBindingTest(unittest.TestCase):
+    source = '2b81722e1fce8161a4204b697c64d5c5ddf3388e'
+    qca = 'runtime.qca-binding-contract'
+
+    def test_only_reviewed_source_and_scene_pairs(self):
+        self.assertEqual(diag.SOURCE, 'ed86296ffdce0b913c3e4a57560ed50419644569')
+        self.assertEqual(diag.SOURCE_152, self.source)
+        self.assertNotIn(self.qca, diag.PROFILES)
+        self.assertEqual(diag.PROFILES_152, {**diag.PROFILES, self.qca: ([1, 1], [])})
+        for scene, managed in [('conversation.actor-permissions', False), ('managed.bindings', True)]:
+            proof = dict(receipt(), scene=scene)
+            base = dict(scene=scene, runId='run', started=proof['started'], verdict='PASS',
+                        realModel=managed, exitCode=0, runtimeManifest='f'*64)
+            for source in (diag.SOURCE, self.source):
+                if managed:
+                    result = dict(base, upstream=source, platform='a'*40, ready=True, restored=True,
+                                  finished=proof['finished'], digests={'evidence/worker-result.json': 'b'*64})
+                else:
+                    result = dict(base, source=source, candidate='a'*40, seconds=1, sha256='c'*64,
+                                  cleanup={'failures': []})
+                for index in (diag.SOURCE, self.source, 'e'*40):
+                    args = result, proof, 'run', 'a'*40, 'f'*64, index
+                    if source == index:
+                        diag.check_result(*args)
+                    else:
+                        with self.assertRaises(ValueError):
+                            diag.check_result(*args)
+                mixed = dict(result, **({'source': source} if managed else {'upstream': source}))
+                with self.assertRaises(ValueError):
+                    diag.check_result(mixed, proof, 'run', 'a'*40, 'f'*64, source)
+
+
+class QcaSceneTest(unittest.TestCase):
+    def setUp(self):
+        import json
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.state = Path(self.temp.name).resolve()/'aw-e2e-aaaaaaaaaa-1234abcd'
+        self.root = self.state/'scene-proofs'
+        self.root.mkdir(mode=0o700, parents=True)
+        (self.state/'logs').mkdir()
+        self.console, self.file = [self.state/'logs'/name for name in ('out', 'app')]
+        self.head = 'a'*40
+        self.source = SourceBindingTest.source
+        scene = SourceBindingTest.qca
+        rt = self.write(self.state/'runtime.json', dict(
+            git=dict(commit=self.head, dirty=False), runId=self.state.name, mode='image',
+            projectRoot=str(Path.cwd()), logs=dict(springBootConsole=str(self.console), springBootFile=str(self.file))))
+        p = receipt()
+        self.proof = dict(p, scene=scene, executors=p['executors']+[[EX+1,22,34]], controls=[])
+        cid = '1'*64
+        attempt = '20270122T010203-1234567890'
+        self.lines = []
+        for i, session in enumerate([SESSION, RID]):
+            self.proof['controls'].append(dict(scene=scene, executorId=EX+i, sessionId=session,
+                kind='container-stop', containerId=cid, start=p['started']+.4, end=p['started']+.9))
+            for n, line in enumerate(LINES):
+                self.lines.append(line.replace(SESSION, session).replace(str(EX), str(EX+i))
+                                  .replace('agentId=33', 'agentId='+str(33+i)).replace('client', cid[:12])
+                                  .replace(',734', ',200' if n < 2 else ',734'))
+        self.cleanup = dict(scene=scene, verdict='REVIEW_REQUIRED', executorId=str(EX), workspaceId='22',
+            runtimeInstanceId='42', nativeCleanup=True, platformCleanup=True, conversationVaultVerified=True,
+            nativeDiagnostics=[], nativeEvidence=[dict(phase=k, sha256=diag.digest(k.encode()),
+                report=f'/tmp/{self.state.name}/{attempt}/{scene}/0{i}-{k}/result.json')
+                for i,k in enumerate(('prepare','install','cleanup'),1)],
+            cloudCleanup=dict(bindingCount=2, foreignResourcesPreserved=True,
+                              removed=dict(sessions=1, files=2, vaults=1, environments=1, agents=1)))
+        worker = json.dumps(dict(scene=scene, verdict='REVIEW_REQUIRED', exitCode=0))
+        hashes = {k:diag.digest(k.encode()) for k in ['evidence/review-bundle.json','evidence/progress.log',
+                  scene+'/result.json',scene+'/initial.json',scene+'/recovery.json',scene+'/expected-rejections.jsonl']}
+        hashes['evidence/worker-result.json'] = diag.digest(worker.encode())
+        self.raw = dict(scene=scene, attempt=attempt, runId=self.state.name, platform=self.head,
+            upstream=self.source, started=p['started'], finished=p['finished'], ready=True, restored=True,
+            realModel=True, phase='SCENARIO', verdict='REVIEW_REQUIRED', exitCode=0, logGate='PENDING',
+            runtimeManifest=rt, reviewSha256=hashes['evidence/review-bundle.json'], digests=hashes)
+        for key in ('wrapper','script','catalog','adapter','layer','manifestSha256','startupSha256','artifactSha256'):
+            self.raw[key] = diag.digest(key.encode())
+        self.raw['modelPreflight'] = dict(cli='/usr/local/bin/qodercli', authMode='personal-access-token', version='1.0.0')
+        decision = dict(scene=scene, verdict='PASS', reason='two turns verified', evidenceSha256=self.raw['reviewSha256'])
+        self.qca = self.proof['qca'] = dict(worker=worker, containerId=cid, requestedAt=p['started']+.4002,
+            cleanedAt=p['started']+.8991, requestSha256='2'*64, installFactsSha256='3'*64, cleanupFactsSha256='4'*64,
+            decisions=dict(attempt=attempt, reviewer='reviewer', decisions=[decision]),
+            reviewed=dict(attempt=attempt, scope='single', reviewer='reviewer', verdict='PASS'))
+        self.seal()
+
+    @staticmethod
+    def write(path, value):
+        import json
+        data = json.dumps(value).encode()
+        path.write_bytes(data)
+        path.chmod(0o600)
+        return diag.digest(data)
+
+    def seal(self):
+        import json
+        self.qca['cleanup'] = json.dumps(self.cleanup)
+        self.raw['digests'][self.raw['scene']+'/automatic-cleanup.json'] = diag.digest(self.qca['cleanup'].encode())
+        self.qca['reviewed']['results'] = [dict(self.raw, verdict='PASS', reviewReason='two turns verified')]
+        for event in self.proof['controls']:
+            blob = json.dumps(diag.qca_witness(self.qca,event),sort_keys=True,separators=(',',':')).encode()
+            event['witnessSha256'] = diag.digest(blob)
+
+    def scan(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location("io_proof", SPEC.origin.replace(
+            "scene_diagnostics.py", "supplement_cleanup_evidence.py"))
+        io = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(io)
+        scene = self.raw['scene']
+        hashes = dict(proof=self.write(self.root/(scene+'.proof.json'),self.proof),
+                      result=self.write(self.root/(scene+'.result.json'),self.raw))
+        self.write(self.root/'index.json',dict(schema=1,source=self.source,runId=self.state.name,
+            runtimeSha256=diag.digest((self.state/'runtime.json').read_bytes()),scenes={scene:hashes}))
+        for path in (self.console,self.file):
+            path.write_text('\n'.join(self.lines))
+        with patch.object(diag.subprocess,'check_output',side_effect=[self.head,'']):
+            return diag.validate(self.state,self.console,self.file,self.lines,self.lines,io)
+
+    def test_two_independent_sessions_and_exact_copies(self):
+        self.assertEqual(set(self.scan()),{(src,n) for src in ('stdout','file') for n in (3,9)})
+        self.source = diag.SOURCE
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.raw['upstream'] = diag.SOURCE
+        self.seal()
+        with self.assertRaises(ValueError):
+            self.scan()
+
+    def test_raw_pending_and_single_independent_review(self):
+        for k,v in [('verdict','PASS'),('phase','START'),('logGate','PASS'),('realModel',False),
+                    ('restored',False),('ready',False),('runtimeManifest','1'*64),('exitCode',False),
+                    ('modelPreflight',dict(self.raw['modelPreflight'],authMode='mock')),
+                    ('startupSha256','short'),('reviewSha256','f'*64),('upstream',diag.SOURCE),('platform','f'*40)]:
+            with self.subTest(k=k):
+                old = self.raw[k]
+                self.raw[k] = v
+                self.seal()
+                with self.assertRaises(ValueError):
+                    self.scan()
+                self.raw[k] = old
+        self.seal()
+        decisions, reviewed = self.qca['decisions'], self.qca['reviewed']
+        row = decisions['decisions'][0]
+        for obj,k,v in [(decisions,'attempt','other'),(decisions,'reviewer',' '),(decisions,'decisions',[row,row]),
+                        (row,'reason',''),(row,'verdict','FAIL'),(row,'evidenceSha256','c'*64),
+                        (reviewed,'verdict','FAIL'),(reviewed,'reviewer','other'),
+                        (reviewed['results'][0],'ready',1),(reviewed['results'][0],'reviewReason','changed'),
+                        (self.qca,'cleanup',self.qca['cleanup']+' '),(self.qca,'worker',self.qca['worker']+' '),
+                        (self.qca,'installFactsSha256','e'*64),(self.raw['digests'],'evidence/progress.log','short')]:
+            with self.subTest(k=k):
+                old = obj[k]
+                obj[k] = v
+                with self.assertRaises(ValueError):
+                    self.scan()
+                obj[k] = old
+
+    def test_cleanup_cannot_be_self_asserted(self):
+        c = self.cleanup
+        for obj,k,v in [(c,'conversationVaultVerified',False),(c,'nativeCleanup',False),(c,'platformCleanup',False),
+                        (c,'nativeDiagnostics',['error']),(c,'workspaceId','21'),(c,'executorId',str(EX+2)),
+                        (c['cloudCleanup'],'bindingCount',1),(c['cloudCleanup'],'bindingCount',3),
+                        (c['cloudCleanup'],'bindingCount',0),(c['cloudCleanup'],'foreignResourcesPreserved',False),
+                        (c['cloudCleanup']['removed'],'vaults',0),(c['nativeEvidence'][2],'sha256','short'),
+                        (c['nativeEvidence'][2],'phase','install'),(c['nativeEvidence'][2],'report','other')]:
+            with self.subTest(k=k):
+                old = obj[k]
+                obj[k] = v
+                self.seal()
+                with self.assertRaises(ValueError):
+                    self.scan()
+                obj[k] = old
+
+    def test_mixed_proof_source_and_reused_digest(self):
+        self.proof['source'] = diag.SOURCE
+        with self.assertRaises(ValueError):
+            self.scan()
+        self.proof.pop('source')
+        self.raw['digests']['evidence/progress.log'] = self.raw['reviewSha256']
+        self.seal()
+        with self.assertRaises(ValueError):
+            self.scan()
+
+    def test_extra_clean_session_and_failed_worker(self):
+        import json
+        extra = [line.replace(SESSION, 'aaaaaaaa'+SESSION[8:]).replace(',734', ',200')
+                 for line in self.lines[:2]+self.lines[4:6]]
+        self.lines[:0] = extra
+        with self.assertRaises(ValueError):
+            self.scan()
+        del self.lines[:len(extra)]
+        self.qca['worker'] = json.dumps(dict(scene=self.raw['scene'], verdict='REVIEW_REQUIRED', exitCode=1))
+        self.raw['digests']['evidence/worker-result.json'] = diag.digest(self.qca['worker'].encode())
+        self.seal()
+        with self.assertRaises(ValueError):
+            self.scan()
+
+    def test_replayed_or_uncontrolled_shutdown(self):
+        controls = self.proof['controls']
+        a,b = controls
+        for obj,k,v in [(self.proof,'controls',[a]),(self.proof,'controls',[a,a]),(b,'witnessSha256',a['witnessSha256']),
+                        (b,'containerId','1'*12+'0'*52),(b,'kind','process-stop'),(b,'start',a['start']-.1),
+                        (self.qca,'cleanedAt',a['start']+.01),(self.qca,'requestedAt',a['end']-.01)]:
+            with self.subTest(k=k):
+                old = obj[k]
+                obj[k] = v
+                with self.assertRaises(ValueError):
+                    self.scan()
+                obj[k] = old
+        for i,old,new in [(1,'1'*12,'3'*12),(1,',200',',700'),(2,',734',',300'),(4,',734',',730'),
+                          (5,',734',',999'),(8,'WARN','ERROR'),(10,'removed','missing')]:
+            with self.subTest(i=i):
+                line = self.lines[i]
+                self.lines[i] = line.replace(old,new)
+                with self.assertRaises(ValueError):
+                    self.scan()
+                self.lines[i] = line
+        self.lines = self.lines[:6]
+        with self.assertRaises(ValueError):
+            self.scan()

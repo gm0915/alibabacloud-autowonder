@@ -9,6 +9,7 @@ import { Link } from 'react-router-dom';
 import { useAuthStore } from '@/shared/auth/store';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
+import { QODER_PAT_PRESETS } from '@/features/environmentVariables/presets';
 import { listAllAgents } from '@/features/agent/api';
 import { getExecutorModelCatalog, type CreateExecutorRequest } from '@/features/executor/api';
 import { chooseQoderModel, qoderOptionsForModel, qoderProviderForClientKind, resolveQoderModelOptions, resolveQoderLaunchOptions } from '@/features/executor/qoderOptions';
@@ -168,7 +169,17 @@ export function RuntimeExecutionAgentForm({ instance }: { instance: RuntimeSumma
     }
   }
   const provider = qoderProviderForClientKind(kind);
-  const agents = useQuery({ queryKey: ['runtime-agent-options', workspace], queryFn: () => listAllAgents({}), enabled: open });
+  const agentId = Form.useWatch('agentId', form);
+  const agents = useQuery({
+    queryKey: ['runtime-agent-options', workspace], queryFn: () => listAllAgents({}), enabled: open,
+    // Reload masked bindings when returning from the agent editor.
+    refetchOnWindowFocus: provider && agentId ? 'always' : false,
+  });
+  const selectedAgent = agents.data?.find(agent => agent.id === agentId);
+  const pat = QODER_PAT_PRESETS.find(preset => preset.key === provider)?.name;
+  const saKey = provider === 'qodercn' ? 'QODERCN_SERVICE_ACCOUNT_KEY' : 'QODER_SERVICE_ACCOUNT_KEY';
+  const missingCredential = pat && selectedAgent && !agents.isError
+    && !selectedAgent.environmentVariables?.some(({ name }) => name === pat || name === saKey);
   const catalog = useQuery({ queryKey: ['executor-model-catalog', provider], queryFn: () => getExecutorModelCatalog(provider!), enabled: open && !!provider });
   const modelOptions = resolveQoderModelOptions(catalog.data?.models);
   const optionKey = modelOptions.map(o => o.value).join(',');
@@ -335,6 +346,13 @@ export function RuntimeExecutionAgentForm({ instance }: { instance: RuntimeSumma
         {agents.isError && <Alert type="error" message={t('execution.agentsError')} action={<Button onClick={() => void agents.refetch()}>{t('refresh')}</Button>} />}
         <Form.Item name="name" label={t('execution.name')} rules={[{ required: true, whitespace: true, message: t('executor:enterName') }]}><Input maxLength={128} placeholder={t('executor:nameExample')} /></Form.Item>
         <Form.Item name="clientKind" label={t('executor:clientKind')} rules={[{ required: true, message: t('executor:selectType') }]}><Select onChange={changeKind} options={clientOptions} /></Form.Item>
+        {missingCredential && workspace && (
+          <Alert type="warning" showIcon style={{ marginBottom: 16, overflowWrap: 'anywhere' }}
+            message={t('execution.localCredentialHint', { pat, saKey })}
+            description={<Link to={`/agents/${agentId}/edit?workspaceId=${workspace}#environment`} target="_blank" rel="noopener noreferrer">
+              {t('execution.bindCredential')}
+            </Link>} />
+        )}
         {cloud ? <>
           {!secureCloudContext && <Alert type="warning" showIcon message={t('execution.secureContextRequired')} style={{ marginBottom: 16 }} />}
           <Alert type="info" showIcon message={t('execution.cloudMcpHelp')} style={{ marginBottom: 16 }} />

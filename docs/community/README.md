@@ -86,6 +86,60 @@ not migrate internal KeyCenter ciphertext or legacy plaintext credential rows.
 the result of every script in `docs/migration/`, so the first start also records
 those scripts as applied in `autowonder_schema_history`.
 
+### Login compatibility before an upgrade
+
+Keep the old application running. Back up the database, original master key,
+configuration and old image. Freeze login edits. Build or select the intended
+target image first.
+
+**Upgrading the original 1.4.1 deployment** — Its dependency stack uses a
+named MySQL volume and a separate application container. The new Compose
+stack defaults to a different data directory. Do not run `build.sh` or
+`--baseline` against a fresh directory. Keep the original database and
+network. Check the server, schema, expected users and volume before proceeding.
+Use the protected target environment with the original database and master
+key. Include the same JVM options and mounts as the target deployment.
+
+```bash
+docker run --rm --network autowonder-community --env-file /path/to/protected.env \
+  --entrypoint java "${AUTOWONDER_IMAGE:?set the target image}" \
+  -Dloader.main=com.aliyun.autowonder.auth.federation.IdentityUpgradeCheck \
+  -cp /app/auto-wonder.jar org.springframework.boot.loader.PropertiesLauncher
+```
+
+Require exit 0 and an exact `IDENTITY_PREFLIGHT=PASS` line. Stop the separate
+application yourself only after checking and backing up. Apply only pending
+migrations on that same database before starting the new application.
+Compose cannot stop an independently launched container.
+
+**Managed Compose deployments** — With MySQL running, check the same project
+and environment you will upgrade. Use one of these commands.
+
+```bash
+# Standard Compose
+docs/community/upgrade-db.sh --check-login
+# Local S3
+docs/community/local-s3.sh check-login
+```
+
+The normal upgrade repeats this check before baseline writes, shutdown or SQL
+migrations, including when no migrations are pending. It requires a successful
+exit and an explicit PASS marker from the target JVM. An old or missing checker
+cannot authorize an upgrade. Raw Compose starts do not run this script.
+
+Fix any blocked connection on the old release first. The AutoWonder site can
+still use HTTP. The IdP token and JWKS endpoints must use HTTPS. For private
+or JVM-proxied targets, list exact trusted host names in
+`AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS`. Preserve certificate checks.
+With enterprise login enabled, keep an active platform administrator with a
+local password. Confirm access from another session before switching traffic.
+`/login?local=1` suppresses a redirect only. It cannot override disabled password
+login. The read-only check cannot verify knowledge of a password or perform a
+live sign-in. See [login checks and recovery](../enterprise-identity-operations.md)
+for diagnostics, the standalone JAR command and the audited recovery procedure.
+
+### Apply migrations
+
 For an existing installation, follow the deployment Skill upgrade runbook and
 apply only new immutable scripts from `docs/migration/`. Never re-import the full
 schema during an upgrade. The database is backed up before any script runs, and
@@ -117,7 +171,8 @@ A script with `DROP`, `TRUNCATE` or `RENAME` statements is applied only with
 `--allow-destructive`. `V075__unify_status_kanban.sql` has manual steps in its
 header and is never applied by the script. A database created before
 `upgrade-db.sh` existed has no history; name the version whose checkout created
-it, once. The script refuses a baseline whose schema has tables the database
+it, once. For `--baseline`, the existing MySQL service must already be running.
+The script refuses a baseline whose schema has tables the database
 lacks, so a version that is too new cannot skip migrations:
 
 ```bash

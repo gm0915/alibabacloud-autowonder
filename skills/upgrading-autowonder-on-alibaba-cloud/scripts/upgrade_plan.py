@@ -204,6 +204,18 @@ def spring_tokens(text, parents=()):
 IGNORED_ENVIRONMENT_KEYS = frozenset({'ANTHROPIC_AUTH_TOKEN'})
 
 
+# Empty allowlists deny private identity destinations. The runtime can use
+# its built-in registry and signing key source without file overrides.
+OPTIONAL_EMPTY_DEFAULTS = frozenset({
+    'OSS_BACKUP_BUCKET', 'OSS_PUBLIC_ENDPOINT', 'S3_PUBLIC_ENDPOINT', 'SLS_TOPIC', 'SLS_SOURCE',
+    'AUTOWONDER_AONE_WEB_BASE_URL', 'AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS',
+    'AUTOWONDER_FEDERATION_DIRECTORY_ALLOWED_HOSTS', 'AUTOWONDER_RUNTIME_EXECUTION_SIGNING_KEY_FILE',
+    'AUTOWONDER_RUNTIME_RESULT_VERIFICATION_KEY_FILES', 'AUTOWONDER_RUNTIME_MANAGED_ARTIFACT_BASE_URL',
+    'AUTOWONDER_RUNTIME_MANAGED_BOOTSTRAP_CATALOG', 'AUTOWONDER_RUNTIME_MANAGED_RELEASE_CATALOG',
+    'AUTOWONDER_RUNTIME_MANAGED_SIGNING_KEY_FILE', 'AUTOWONDER_RUNTIME_MANAGED_SIGNING_PUBLIC_KEY_FILE',
+})
+
+
 def environment(files):
     contract = {}
     for path, contents in files.items():
@@ -218,7 +230,7 @@ def environment(files):
                 # These empty defaults have application-level fallback/optional semantics.
                 # Unknown legacy consumers may enforce nonempty values outside Spring.
                 entry['springFallbackParents'] = list(parents)
-                entry['springOptionalDefault'] = has_default and (bool(fallback) or key in {'OSS_BACKUP_BUCKET', 'OSS_PUBLIC_ENDPOINT', 'S3_PUBLIC_ENDPOINT', 'SLS_TOPIC', 'SLS_SOURCE', 'AUTOWONDER_AONE_WEB_BASE_URL'})
+                entry['springOptionalDefault'] = has_default and (bool(fallback) or key in OPTIONAL_EMPTY_DEFAULTS)
             if entry not in contract.setdefault(key, []):
                 contract[key].append(entry)
         if path == 'docs/community/application.env.example':
@@ -429,8 +441,17 @@ def analyze(old_environment, old_migrations, target_files, values):
     enabled = lambda key, default: values.get(key, defaults.get(key, default)).lower() == 'true'
     sls_required = {'SLS_ENDPOINT', 'SLS_PROJECT', 'SLS_SYS_LOGSTORE', 'SLS_BIZ_LOGSTORE',
                     'SLS_METRIC_LOGSTORE', 'SLS_ACCESS_KEY_ID', 'SLS_ACCESS_KEY_SECRET'}
+    catalog = values.get('AUTOWONDER_RUNTIME_MANAGED_RELEASE_CATALOG',
+                         defaults.get('AUTOWONDER_RUNTIME_MANAGED_RELEASE_CATALOG', '')).strip()
+    catalog_keys = {'AUTOWONDER_RUNTIME_MANAGED_SIGNING_KEY_FILE',
+                    'AUTOWONDER_RUNTIME_MANAGED_SIGNING_PUBLIC_KEY_FILE'}
     required = []
     for key in sorted(new_keys):
+        if key == 'OSS_PRESIGN_STS_ROLE_ARN' and not enabled('OSS_PRESIGN_STS_ENABLED', 'false'):
+            continue
+        if catalog and key in catalog_keys:
+            required.append(key)
+            continue
         if key in {'S3_ENDPOINT', 'S3_ACCESS_KEY_ID', 'S3_ACCESS_KEY_SECRET'} and not enabled('S3_ENABLED', 'false'):
             continue
         if key in sls_required and not enabled('AUTOWONDER_SLS_ENABLED', 'false'):

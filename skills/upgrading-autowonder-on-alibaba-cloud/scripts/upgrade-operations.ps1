@@ -111,12 +111,12 @@ switch ($Operation) {
         Test-AllMaintenanceNodes $data
     }
     'database-migrate' {
+        Assert-UpgradeStaging $data
         $pending=@($data.upgrade.pendingMigrations | Sort-Object { [long]$_.version })
         if ($pending.Count -eq 0) {
             Update-JsonFileAtomic $Manifest {param($document)$document.upgrade.databaseMigration=@{status='not-required';applied=@();planFingerprint=$planFingerprint};$document.phase='database-migrate';$document.status='ready';$document}
             break
         }
-        Assert-UpgradeStaging $data
         $hasV075=@($pending | Where-Object { $_.file -eq 'docs/migration/V075__unify_status_kanban.sql' }).Count -gt 0
         if ($hasV075 -and $data.upgrade.executionMode -ne 'maintenance') { throw 'V075 requires stopped-writer maintenance' }
         if (-not $ConfirmMigrations -or ($data.upgrade.executionMode -ne 'maintenance' -and -not $ConfirmRollingCompatible)) { throw 'Explicit migration and rolling compatibility confirmation is required' }

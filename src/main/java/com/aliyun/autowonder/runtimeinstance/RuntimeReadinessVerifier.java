@@ -35,9 +35,21 @@ public final class RuntimeReadinessVerifier {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setConcurrencyPolicy(com.aliyun.autowonder.executor.ExecutorConcurrencyPolicy policy) { concurrencyPolicy=policy; }
     static boolean independentStartup(RuntimeInstanceDO row) {
+        return advertises(row, "independentWorkerStartup");
+    }
+
+    // Older Managers reject a changed tombstone list at the same revision.
+    public static boolean independentRemoval(RuntimeInstanceDO row) {
+        return "READY".equals(row.getLifecycleState()) && "OPEN".equals(row.getAdmissionState())
+                && row.getActiveOperationId() == null && row.getDesiredRevision() != null
+                && row.getDesiredRevision().equals(row.getObservedRevision())
+                && advertises(row, "independentWorkerRemoval");
+    }
+
+    private static boolean advertises(RuntimeInstanceDO row, String capability) {
         try {
             var flag = json.readTree(Objects.toString(row.getResourceSummary(), "{}"))
-                    .path("independentWorkerStartup");
+                    .path(capability);
             return flag.isBoolean() && flag.booleanValue();
         } catch (java.io.IOException | RuntimeException invalid) {
             return false;

@@ -21,7 +21,7 @@
   gap: 10px;
   flex: none;
   min-height: 54px;
-  padding: 12px 20px;
+  padding: 11px calc(51px + var(--aw-height-boost, 0px)) 11px 20px;
   border-bottom: 1px solid var(--aw-border);
   box-sizing: border-box;
 }
@@ -29,6 +29,10 @@
 .se-editor-head strong {
   font-size: var(--aw-fs-card, 14px);
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .se-spacer {
@@ -85,6 +89,12 @@
 .se-icon-btn--danger:hover:not(:disabled) {
   background: var(--aw-error-bg);
   color: var(--aw-error-deep);
+}
+
+.se-head-ops .se-icon-btn {
+  width: calc(32px + var(--aw-height-boost, 0px));
+  height: calc(32px + var(--aw-height-boost, 0px));
+  font-size: calc(16px + var(--aw-font-boost, 0px));
 }
 
 .se-btn {
@@ -1051,6 +1061,43 @@ textarea.se-inline-input {
   color: var(--aw-text-2);
   font-size: 12px;
   cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.se-json summary::-webkit-details-marker {
+  display: none;
+}
+
+.se-json summary::marker {
+  content: '';
+}
+
+.se-json-chev {
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 5px solid var(--aw-text-3);
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform .12s;
+}
+
+.se-json[open] > summary .se-json-chev {
+  transform: rotate(90deg);
+}
+
+.se-json summary:hover {
+  color: var(--aw-text);
+}
+
+.se-json summary:hover .se-json-chev {
+  border-left-color: var(--aw-text);
+}
+
+.se-json summary:focus-visible {
+  outline: 2px solid var(--aw-primary);
+  outline-offset: 2px;
 }
 
 .se-json > .se-hint {
@@ -1204,6 +1251,9 @@ textarea.se-inline-input {
   .se-content {
     padding: 16px;
   }
+  .se-json summary {
+    min-height: 44px;
+  }
   .se-row {
     flex-direction: column;
     gap: 0;
@@ -1226,7 +1276,9 @@ textarea.se-inline-input {
   .se-check-grid {
     grid-template-columns: 1fr;
   }
-  .se-editor-head,
+  .se-editor-head {
+    padding: 11px calc(51px + var(--aw-height-boost, 0px)) 11px 16px;
+  }
   .se-editor-footer {
     padding: 12px 16px;
   }
@@ -1246,4 +1298,14 @@ textarea.se-inline-input {
     width: auto;
     flex: 1 1 120px;
   }
+}
+
+html[data-ui-layout='mobile'] .se-editor-head {
+  min-height: 60px;
+  padding: 8px 60px 8px 16px;
+}
+
+html[data-ui-layout='mobile'] .se-head-ops .se-icon-btn {
+  width: 44px;
+  height: 44px;
 }

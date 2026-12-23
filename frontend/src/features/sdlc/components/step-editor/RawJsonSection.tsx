@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import {
-  rawJsonTexts, serializeGatePolicy,
+  rawJsonTexts,
   type RawJsonIssue, type StepEditorState,
 } from './stepEditorModel';
 
@@ -40,11 +40,6 @@ export function RawJsonSection({
 }: RawJsonSectionProps) {
   const { t } = useTranslation('sdlc');
   const preview = rawJsonTexts(state);
-  const serializedPolicy = serializeGatePolicy(state.policy);
-  const extraCount = Object.keys(serializedPolicy).filter(key => ![
-    'checklistRequired', 'requiredArtifacts', 'verificationCommands', 'gitDelivery',
-    'humanApprovalRequired', 'humanApprovers', 'askWhenUnclear',
-  ].includes(key)).length;
 
   return (
     <details
@@ -54,12 +49,8 @@ export function RawJsonSection({
       onToggle={event => setOpen(event.currentTarget.open)}
     >
       <summary>
+        <span className="se-json-chev" aria-hidden="true" />
         {t('stepEditor.advanced.rawJson.summary')}
-        {extraCount > 0 && (
-          <span className="se-muted">
-            {t('stepEditor.advanced.rawJson.extraCount', { count: extraCount })}
-          </span>
-        )}
       </summary>
       <p className="se-hint">
         {editing

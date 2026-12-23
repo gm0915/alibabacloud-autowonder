@@ -19,6 +19,21 @@ class EvolutionDeltaIngestionLiteServiceTest {
     }
 
     @Test
+    void derivedContextKeyCollapsesSeparatorsAndKeepsEmptyParts() {
+        byte[] payload = """
+                {"candidates":[{"assetType":"SKILL","assetId":88,"suggestedPatch":{"mode":"UPDATE"},
+                    "taskType":"--Code___Change---","primaryRepoGroup":"%s","operation":" /PR..42/ "}]}
+                """.formatted("-".repeat(4096)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        service.ingest(10L, 30L, 99L, payload);
+
+        ArgumentCaptor<EvolutionOrchestrateCommand> cap = ArgumentCaptor.forClass(EvolutionOrchestrateCommand.class);
+        verify(orchestrator).orchestrate(cap.capture(), eq(10L), eq(30L));
+        assertEquals("code-change::pr-42", cap.getValue().getContextKey());
+        assertEquals("code-change::pr-42", cap.getValue().getEvidenceEvent().getContextKey());
+    }
+
+    @Test
     void convertsLearningDeltaCandidateIntoOrchestratorCommand() {
         EvolutionOrchestrateResult result = new EvolutionOrchestrateResult();
         result.setAction("PROPOSAL_CREATED");

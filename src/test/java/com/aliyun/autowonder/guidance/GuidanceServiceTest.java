@@ -552,6 +552,38 @@ class GuidanceServiceTest {
     }
 
     @Test
+    void richMentionsTakePrecedenceAndKeepTheInstructionForWorkflowSelection() {
+        String first = "<p>&nbsp;<SPAN class='name' DATA-TYPE = 'Mention'><b>@A&amp;B</b>(WORKER_1)</SpAn>";
+        String content = first + " 请检查 <span data-type='mention'>@第二位！</span> @plain</p>";
+
+        assertEquals(List.of("A&B", "第二位"), ReflectionTestUtils.invokeMethod(service, "mentionNames", content));
+        assertEquals("@A&B", ReflectionTestUtils.invokeMethod(service, "mentionComparableContent", first));
+        assertEquals("@A&B 请检查 @第二位！ @plain",
+                ReflectionTestUtils.invokeMethod(service, "mentionComparableContent", content));
+    }
+
+    @Test
+    void mentionCleanupPreservesIncompleteSuffixesAndInteriorPunctuation() {
+        String incomplete = "Agent" + "(WORKER_".repeat(256);
+        String punctuated = "Name" + "!".repeat(1024) + "2";
+        String content = "@" + incomplete + " @" + punctuated + "，。?! @A(WORKER_) "
+                + "@B(WORKER_1)(WORKER_2) @C(WORKER_x(WORKER_y) @D(WORKER_3)！";
+
+        assertEquals(List.of(incomplete, punctuated, "A(WORKER_)", "B(WORKER_1)", "C", "D(WORKER_3)"),
+                ReflectionTestUtils.invokeMethod(service, "mentionNames", content));
+    }
+
+    @Test
+    void unclosedRichMentionsFallBackToPlainTextAndPreserveTheUnclosedTag() {
+        String trailing = "<span ".repeat(256) + "end";
+        String content = "<span data-type='mention'>".repeat(256) + "@Alice&nbsp;@Bob " + trailing;
+
+        assertEquals(List.of("Alice", "Bob"), ReflectionTestUtils.invokeMethod(service, "mentionNames", content));
+        assertEquals("@Alice @Bob " + trailing,
+                ReflectionTestUtils.invokeMethod(service, "mentionComparableContent", content));
+    }
+
+    @Test
     void aoneRichTextMentionResolvesExactAgentNameWithoutWorkerIdentitySuffix() {
         AgentDO terraformAgent = new AgentDO();
         terraformAgent.setId(40037L);

@@ -1077,6 +1077,7 @@ printf 'contract=%s url_ready=%s\n' "$OSSUTIL_CONTRACT" "${OSSUTIL_PRESIGNED_URL
                 "prepared": True, "recommendedRuntimeVersion": "0.2.152",
                 "envSha256": data["upgrade"]["environmentCandidateSha256"],
             }
+            data["artifacts"]["jar"] = {"sha256": hashlib.sha256((release / "auto-wonder.jar").read_bytes()).hexdigest()}
             data["artifacts"]["systemdUnit"] = {
                 "sha256": hashlib.sha256(unit.read_bytes()).hexdigest(), "source": "target-source",
             }
@@ -1271,7 +1272,7 @@ printf 'contract=%s url_ready=%s\n' "$OSSUTIL_CONTRACT" "${OSSUTIL_PRESIGNED_URL
         data=json.loads(manifest.read_text())
         plan=data["upgrade"]["planFingerprint"]
         data["runtimeConfig"]={"prepared":True,"recommendedRuntimeVersion":"0.2.152","envSha256":"c"*64,"planFingerprint":plan}
-        data.setdefault("deployment",{})["lastRun"]={"mode":"stage-only","planFingerprint":plan,"targetCommit":data["upgrade"]["toCommit"],"jarSha256":"d"*64,"unitSha256":"e"*64,"envSha256":"c"*64,"instanceIds":list(data["resources"]["ecs_instance_ids"].values())}
+        data.setdefault("deployment",{})["lastRun"]={"mode":"stage-only","identityPreflight":"passed","planFingerprint":plan,"targetCommit":data["upgrade"]["toCommit"],"jarSha256":"d"*64,"unitSha256":"e"*64,"envSha256":"c"*64,"instanceIds":list(data["resources"]["ecs_instance_ids"].values())}
         manifest.write_text(json.dumps(data))
 
     def test_database_migration_requires_confirmation_and_verified_backup(self):

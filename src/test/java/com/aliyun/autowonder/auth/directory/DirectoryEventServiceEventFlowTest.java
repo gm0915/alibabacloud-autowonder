@@ -477,6 +477,20 @@ class DirectoryEventServiceEventFlowTest {
     }
 
     @Test
+    void feishuChallengeHonorsSignatureWhenSuppliedAndCannotDowngradeToUnsigned() throws Exception {
+        feishuSetup(1, "app-1");
+        String body = feishuBody(JSON.toJSONString(Map.of(
+                "type", "url_verification", "token", TOKEN, "challenge", "check")));
+        Map<String, String> headers = feishuHeaders(body);
+        assertEquals(Map.of("challenge", "check"), service.receive(1L, body, Map.of(), headers));
+        headers.put("x-lark-signature", "invalid");
+        assertThrows(BizException.class, () -> service.receive(1L, body, Map.of(), headers));
+        headers.put("x-lark-signature", "");
+        assertThrows(BizException.class, () -> service.receive(1L, body, Map.of(), headers));
+        verify(dao, never()).receive(any());
+    }
+
+    @Test
     void feishuEventEnqueuesRereadAndHandlesCaseInsensitiveHeaders() throws Exception {
         feishuSetup(1, "app-1");
         String payload = feishuPayload(TOKEN, "tenant-1", "app-1", "contact.user.updated_v3", "evt-1", "u-9");

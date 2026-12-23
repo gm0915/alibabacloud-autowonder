@@ -108,7 +108,7 @@ autowonder:
       initial-delay-ms: ${AUTOWONDER_WECOM_OUTBOUND_INITIAL_DELAY_MS:10000}
       poll-ms: ${AUTOWONDER_WECOM_OUTBOUND_POLL_MS:50}
       wait-ms: ${AUTOWONDER_WECOM_OUTBOUND_WAIT_MS:10000}
-  version: ${AUTOWONDER_VERSION:1.5.1}
+  version: ${AUTOWONDER_VERSION:1.5.2}
   public-base-url: ${AUTOWONDER_PUBLIC_BASE_URL:http://localhost:7001}
   # 社区版本：为 true 时前端隐藏新建 MCP 令牌入口中的「更多客户端接入」。
   # 支持环境变量 AUTOWONDER_COMMUNITY_EDITION 覆盖。
@@ -169,7 +169,7 @@ autowonder:
     managed-signing-public-key-file: ${AUTOWONDER_RUNTIME_MANAGED_SIGNING_PUBLIC_KEY_FILE:}
     result-verification-key-files: ${AUTOWONDER_RUNTIME_RESULT_VERIFICATION_KEY_FILES:}
     managed-enabled: ${AUTOWONDER_RUNTIME_MANAGED_ENABLED:true}
-    new-runtime-recommended-version: ${AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION:0.4.15}
+    new-runtime-recommended-version: ${AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION:0.4.20}
     new-runtime-auto-update-enabled: ${AUTOWONDER_NEW_RUNTIME_AUTO_UPDATE_ENABLED:true}
     recommended-version: ${AUTOWONDER_RUNTIME_RECOMMENDED_VERSION:0.3.63}
     # 全局自动升级开关：开启后服务端发现执行器版本落后就自动下发升级指令。默认开启；

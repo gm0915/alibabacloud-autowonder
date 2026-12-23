@@ -550,6 +550,44 @@ class ExecutorServiceTest {
         verify(executorDao, never()).softDelete(anyLong(), anyLong(), anyLong());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ready", "old", "upgrade", "pending", "last", "closed", "retry"})
+    void managedDeletionPreservesOnlyAnAlreadyAdmittedSibling(String scenario) {
+        var target = exec(9L, 5L);
+        target.setManagementMode("managed");
+        target.setRuntimeInstanceId(21L);
+        var instances = mock(RuntimeInstanceDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "runtimeInstances", instances);
+        var instance = new RuntimeInstanceDO();
+        instance.setManagerEpoch(3L);
+        instance.setLifecycleState("READY");
+        instance.setAdmissionState(scenario.equals("closed") ? "CLOSED" : "OPEN");
+        instance.setActiveOperationId(scenario.equals("upgrade") ? 4L : null);
+        instance.setDesiredRevision(2L);
+        instance.setObservedRevision(scenario.equals("pending") ? 1L : 2L);
+        instance.setResourceSummary(scenario.equals("old") ? "{\"independentWorkerStartup\":true}"
+                : "{\"independentWorkerRemoval\":true}");
+        when(instances.lockById(100L, 21L)).thenReturn(instance);
+        when(instances.updateState(instance, 3L, 2L)).thenReturn(1);
+        if (scenario.equals("retry")) {
+            target.setIsDeleted(1);
+            when(executorDao.findDeletedManagedById(100L, 9L)).thenReturn(target);
+            when(executorDao.lockDeletedManagedById(100L, 9L)).thenReturn(target);
+        } else {
+            when(executorDao.findById(9L)).thenReturn(target);
+            when(executorDao.lockById(100L, 9L)).thenReturn(target);
+            when(executorDao.softDelete(9L, 100L, 7L)).thenReturn(1);
+        }
+        when(executorDao.lockFirstManagedIdByInstance(100L, 21L))
+                .thenReturn(scenario.equals("last") ? null : 10L);
+        service.delete(9L, 100L, 7L);
+        boolean preserved = scenario.equals("ready") || scenario.equals("retry");
+        assertEquals(preserved ? 2L : 3L, instance.getDesiredRevision());
+        assertEquals(preserved ? "OPEN" : "CLOSED", instance.getAdmissionState());
+        verify(presenceManager).unregister(9L, 5L);
+        verify(presenceManager, never()).unregister(10L, 6L);
+    }
+
     @Test
     void managedDeletionLocksInstanceBeforeItsCurrentChildRow() {
         var row=exec(9L,5L);row.setManagementMode("managed");row.setRuntimeInstanceId(21L);

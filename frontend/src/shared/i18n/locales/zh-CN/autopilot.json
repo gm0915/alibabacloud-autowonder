@@ -25,8 +25,9 @@
     "autoCount": "{{auto}} 自动 + {{newCount}} 新单",
     "humanQueue": "待人类处理（已隔离不空跑）",
     "humanQueueSub": "拍板 {{decision}} · 操作 {{action}}",
-    "runtimeQueue": "运行中 / 待生成 / 静音",
-    "runtimeQueueSub": "运行 {{running}} · 待生成 {{pending}} · 静音 {{muted}}"
+    "runtimeQueue": "范围内运行中 / 待生成 / 长期跟进",
+    "runtimeQueueSub": "运行 {{running}} · 待生成 {{pending}} · 长期跟进 {{muted}}",
+    "workspaceRunning": "全空间执行中 {{total}}（范围外 {{outOfScope}} · 长期跟进 {{muted}}）"
   },
   "executors": {
     "title": "执行器槽位监控",
@@ -50,7 +51,7 @@
     "auto": "可自动推进 ({{count}})",
     "new": "未启动 NEW ({{count}})",
     "pending": "待生成 / 异常 ({{count}})",
-    "muted": "已静音 ({{count}})",
+    "muted": "长期跟进 ({{count}})",
     "all": "全部 ({{count}})"
   },
   "queue": {
@@ -74,8 +75,8 @@
     "openDetail": "打开工单详情",
     "pinTooltip": "置顶到优先调度范围",
     "unpinTooltip": "取消置顶",
-    "muteTooltip": "静音此工单（移出待人类处理队列）",
-    "unmuteTooltip": "取消静音",
+    "muteTooltip": "标为长期跟进（移出待人类处理队列）",
+    "unmuteTooltip": "取消长期跟进",
     "recheckDecisions": "重评待拍板 ({{count}})",
     "recheckDecisionsTooltip": "按最新规则批量重新评估待人拍板卡片，将常规研发修复单自动转入可自动推进"
   },
@@ -88,7 +89,7 @@
     "GENERATING": "卡片生成中",
     "UNAVAILABLE": "卡片异常",
     "RUNNING": "运行中",
-    "MUTED": "已静音",
+    "MUTED": "长期跟进",
     "CIRCUIT_BROKEN": "熔断保护"
   },
   "drawer": {
@@ -114,11 +115,11 @@
     "customSendGeneric": "发送指示",
     "startNew": "立即启动交付",
     "prepareCard": "触发 / 刷新决策卡",
-    "mute": "静音此工单",
-    "unmute": "取消静音",
+    "mute": "标为长期跟进",
+    "unmute": "取消长期跟进",
     "resetGuard": "解除熔断保护",
     "openWorkitem": "打开工单详情",
-    "mutedFromHint": "已静音（原分类：{{from}}）",
+    "mutedFromHint": "长期跟进中（原分类：{{from}}）",
     "noCardYet": "当前工单暂无可用快速决策卡片，可点击下方按钮触发生成，或直接发送自定义指示。"
   },
   "scopeModal": {
@@ -180,8 +181,8 @@
     "startedNew": "已提交启动交付请求",
     "prepareTriggered": "已触发快速决策卡片生成",
     "recheckTriggered": "已触发待拍板卡片按新规则重评",
-    "muted": "已静音工单 #{{id}}",
-    "unmuted": "已取消静音工单 #{{id}}",
+    "muted": "已将工单 #{{id}} 标为长期跟进",
+    "unmuted": "已取消工单 #{{id}} 的长期跟进",
     "guardReset": "已重置工单 #{{id}} 保护状态",
     "pinUpdated": "已更新工单置顶状态",
     "loadFailed": "加载自动调度快照失败",

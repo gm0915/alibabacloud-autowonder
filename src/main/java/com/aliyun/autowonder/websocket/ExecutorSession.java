@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.websocket;
 
 import lombok.Getter;
+import javax.websocket.CloseReason;
 import javax.websocket.Session;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -61,6 +62,14 @@ public class ExecutorSession {
         synchronized (session) {
             if (!currentBinding.getAsBoolean()) throw new IOException("executor deleted");
             session.getBasicRemote().sendText(message);
+        }
+    }
+
+    public void closeDeleted() throws IOException {
+        if (managedPrincipal == null) {
+            session.close();
+        } else {
+            session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "managed binding removed"));
         }
     }
 

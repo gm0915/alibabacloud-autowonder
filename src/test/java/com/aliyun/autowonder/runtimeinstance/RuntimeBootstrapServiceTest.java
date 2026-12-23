@@ -383,7 +383,7 @@ class RuntimeBootstrapServiceTest {
     private RuntimeInstanceDO retainedDirectoryFixture(String os, String directory) throws Exception {
         when(branding.effectivePublicBaseUrl()).thenReturn("https://platform.example.test");
         when(catalog.usesNpmRegistry()).thenReturn(true);
-        when(catalog.recommendedVersion()).thenReturn("0.4.15");
+        when(catalog.recommendedVersion()).thenReturn("0.4.20");
         var actor=new RuntimeInstanceService.AuthenticatedPrincipal(1,1);
         var row=new RuntimeInstanceDO(); row.setId(9L); row.setDisplayName("Retained");
         row.setInstallationId("original-install"); row.setTargetOs(os);
@@ -411,7 +411,7 @@ class RuntimeBootstrapServiceTest {
         builder.environment().put("AUTOWONDER_MANAGED_ROOT","/wrong/other-runtime");
         var process=builder.start();String output=new String(process.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
         assertEquals(0,process.waitFor());var lines=output.lines().toList();assertEquals(directory,lines.getFirst());
-        assertEquals(List.of("-y","@alicloud/autowonder-managed@0.4.15","connect","--server-url","https://platform.example.test","--token"),lines.subList(1,7));
+        assertEquals(List.of("-y","@alicloud/autowonder-managed@0.4.20","connect","--server-url","https://platform.example.test","--token"),lines.subList(1,7));
         assertFalse(java.nio.file.Files.exists(bin.resolve("injected")));assertFalse(java.nio.file.Files.exists(bin.resolve("injected-too")));
         assertFalse(result.toString().contains(directory));
     }
@@ -461,7 +461,7 @@ class RuntimeBootstrapServiceTest {
         assertTrue(npx.toFile().setExecutable(true));
         when(branding.effectivePublicBaseUrl()).thenReturn("https://platform.example.test");
         when(catalog.usesNpmRegistry()).thenReturn(true);
-        when(catalog.recommendedVersion()).thenReturn("0.4.15");
+        when(catalog.recommendedVersion()).thenReturn("0.4.20");
         for(long id:List.of(10205L,10206L,10199L)) {
             var row=new RuntimeInstanceDO();row.setId(id);when(management.require(actor,id)).thenReturn(row);
             var state=credentials.create();String ticket=credentials.issue(state,1,id,1,RuntimeCredentialService.Scope.REGISTRATION);

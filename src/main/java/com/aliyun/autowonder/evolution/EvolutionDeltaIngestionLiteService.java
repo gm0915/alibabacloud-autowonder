@@ -199,8 +199,15 @@ public class EvolutionDeltaIngestionLiteService {
     }
 
     private String normalizeKeyPart(String value) {
-        return value == null ? "" : value.trim().toLowerCase().replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("(^-+|-+$)", "");
+        if (value == null) {
+            return "";
+        }
+        // Each separator run becomes a single dash, including at the two edges.
+        String part = value.trim().toLowerCase().replaceAll("[^a-z0-9]+", "-");
+        if (part.startsWith("-")) {
+            part = part.substring(1);
+        }
+        return part.endsWith("-") ? part.substring(0, part.length() - 1) : part;
     }
 
     private void putIfPresent(Map<String, Object> target, String key, String value) {

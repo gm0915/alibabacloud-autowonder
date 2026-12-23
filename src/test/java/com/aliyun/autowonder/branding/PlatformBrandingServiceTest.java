@@ -175,6 +175,22 @@ class PlatformBrandingServiceTest {
     }
 
     @Test
+    void updatePreservesInteriorSlashesAndRemovesOnlyTheTrailingRun() {
+        PlatformBrandingDao dao = mock(PlatformBrandingDao.class);
+        when(dao.update(any())).thenReturn(1);
+        UpdatePlatformBrandingRequest request = new UpdatePlatformBrandingRequest();
+        request.setPlatformName("WonderHub");
+        request.setThemeKey("ocean-blue");
+        request.setPrimaryColor("#2563EB");
+        String base = "https://wonder.example.com" + "/".repeat(1024) + "workspace";
+        request.setDomain(" " + base + "/// ");
+
+        newService(dao).update(100L, request);
+
+        verify(dao).update(argThat(config -> base.equals(config.getDomain())));
+    }
+
+    @Test
     void updateAppliesTheBrandingDomainToThePublicMcpEndpoint() {
         PlatformBrandingDao dao = mock(PlatformBrandingDao.class);
         when(dao.update(any())).thenReturn(1);

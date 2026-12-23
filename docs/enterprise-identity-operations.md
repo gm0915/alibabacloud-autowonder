@@ -4,6 +4,60 @@
 
 先备份当前数据库和部署配置，保留原有加密主密钥。不要重新初始化数据库，也不要重新生成已配置连接的密钥。
 
+### 先确认旧版可以登录
+
+1. 在独立浏览器窗口访问旧版 `/login?local=1`，实际使用本地密码登录并确认平台管理员权限。保留原管理会话，准备另一名可联系的管理员。该参数只暂停自动跳转，不会绕过密码登录策略。若普通密码入口原本关闭，通过已认证的管理会话确认救援账户，并在隔离副本中验证救援流程。
+2. 备份数据库、主密钥、环境文件和旧镜像，暂停修改登录配置。使用**目标版本**的镜像、数据源、DNS、代理和主密钥做预检。升级脚本在写入基线、停止旧应用和迁移前执行预检。预检失败时请保留旧应用，修正配置后重试。不要用直接启动新镜像或手工写历史表的方法跳过。
+3. 在仍可操作的旧版上为身份服务配置可受信的 HTTPS 地址并完成真实登录验证。AutoWonder 自身的 HTTP 访问地址不需要因此修改。若身份服务暂时无法支持 HTTPS，请保留旧版并安排变更，不要停用最后一条有效的企业登录路径。
+
+**1.4.1 原版独立容器部署** 使用依赖栈的 MySQL 命名卷，新版 Compose 默认数据目录不同。不要直接在新目录执行 `build.sh` 或 `--baseline`。保留旧网络、原数据库和主密钥，核对实例、库名、挂载卷和历史用户。将目标镜像设为 `AUTOWONDER_IMAGE`，使用受保护的目标配置文件，补齐目标 JVM 参数和挂载。原网络示例如下。
+
+```bash
+docker run --rm --network autowonder-community --env-file /path/to/protected.env \
+  --entrypoint java "${AUTOWONDER_IMAGE:?set the target image}" \
+  -Dloader.main=com.aliyun.autowonder.auth.federation.IdentityUpgradeCheck \
+  -cp /app/auto-wonder.jar org.springframework.boot.loader.PropertiesLauncher
+```
+
+确认通过、备份完成后手动停止旧应用容器，在同一库上按顺序执行尚未应用的增量迁移，禁止重新导入完整建表脚本。Compose 不会代停独立启动的应用。
+
+**已由新版 Compose 托管的部署** 在仓库根目录选择对应的命令。`--baseline` 要求已有 MySQL 服务正在运行。单独检查要求旧版 MySQL 正在运行。预先构建或选择目标镜像，检查与升级必须指向同一项目、镜像和环境文件。
+
+```bash
+# 默认 Compose
+docs/community/upgrade-db.sh --check-login
+# 本地 S3 部署单独选择此入口
+docs/community/local-s3.sh check-login
+```
+
+独立 JAR 部署请使用服务账号、相同工作目录、目标 JDK、JVM 参数和受保护的服务环境执行以下只读命令。不要将数据库密码、密钥或管理员凭据写入命令行。集群逐节点检查，确认每个节点都连接待迁移的数据库。
+
+```bash
+java -Dloader.main=com.aliyun.autowonder.auth.federation.IdentityUpgradeCheck \
+  -cp /path/to/auto-wonder.jar org.springframework.boot.loader.PropertiesLauncher
+```
+
+只有退出码为 0 且出现独立的 `IDENTITY_PREFLIGHT=PASS` 行才可继续。预检不启动 Spring 服务，不向身份提供方发送登录请求，不改写登录策略或用户。输出中的 `connection` 是数字连接 ID，`field` 指示需检查的字段。
+
+| 提示 | 处理方式 |
+| --- | --- |
+| `HTTPS_REQUIRED` | 将标记的端点改为有效 HTTPS 地址，去掉用户信息和片段。白名单不能豁免 HTTPS。1.4.1 原有 OIDC 的 Token、JWKS 分别检查。 |
+| `ADDRESS_OR_DNS`、`PROXY_TARGET` | 在目标网络确认解析结果和 JVM 代理。仅将已核实的身份服务主机逐个写入 `AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS`，以英文逗号分隔，不含协议、端口或通配符。默认部署修改 `.env`，本地 S3 修改 `.env.local-s3`。不要填写代理主机。 |
+| `CONNECTION_INVALID`、`DIRECTORY` 字段 | 核对协议必填项、凭据和声明映射。LDAP/AD 使用 LDAPS，私网目录单独配置 `AUTOWONDER_FEDERATION_DIRECTORY_ALLOWED_HOSTS`。 |
+| `CREDENTIAL_UNREADABLE` | 确认沿用原加密主密钥和原有效凭据，禁止把明文直接写进数据库。 |
+| `NO_RECOVERY_ADMIN` | 旧版先通过受控的管理流程准备正常、未删除、未被目录挂起且设置了本地密码的平台管理员。预检保守地只认可状态值为 0 的管理员，历史状态值 1 即使仍可登录也不计作保障。纯 SSO、无密码和待审核账号不满足条件。不要直接修改权限或密码哈希。 |
+| `DEFAULT_UNAVAILABLE`、`NO_ENTERPRISE_LOGIN`、`UNKNOWN_PROTOCOL` | 核实默认连接、所属身份源的启用状态和协议。1.4.1 的默认连接在 V142 迁移时继承为自动跳转。先修正旧登录配置并验证。 |
+| `DATABASE_MISMATCH`、`CHECK_FAILED` 或缺少结果 | 核对目标镜像、数据源、数据库权限、当前表结构及配置来源。预检不支持 JNDI 或另行覆盖数据源的 Hikari 参数，请统一为应用实际使用的标准数据源配置后重试。禁止盲目初始化或覆盖旧库。 |
+| `DEFAULT_REDIRECT`、`PASSWORD_DISABLED`、`CHECK_ADMIN_PASSWORD` | 提醒人工确认默认跳转、登录限制和管理员密码。即使启用其他登录方式，任何启用的连接有已知不兼容项仍阻止升级。 |
+
+### 切换前验证与救援
+
+预检只确认配置、地址策略及管理员凭据的结构条件，不能证明密码持有人能登录、证书链受信、远端允许回调或身份服务在线。在切流前验证管理员权限、真实企业登录及原用户绑定。若普通密码登录已关闭，检查其仍然被拒绝。不要为验证而在生产环境触发救援。
+
+若企业身份服务不可用且普通密码登录已关闭，经授权的管理员可在受保护的 HTTPS 或本机通道向 `POST /api/auth/emergency/login-policy` 提交 JSON 字段 `username` 和 `password`。仅使用已有平台管理员本地凭据。该操作受限流和审计保护，成功会**重新允许普通密码登录并关闭自动跳转**，不返回登录会话。随后另行登录、修复身份服务、验证企业登录，再由管理员恢复原策略。若没有有效的救援凭据，保持流量在旧环境，按已备份的数据库、密钥和镜像进行一致回退。
+
+### 数据库迁移
+
 在发布本版本程序之前，按版本号顺序执行所有待升级的社区迁移。涉及企业身份的迁移包括：
 
 1. [V142：登录策略和目录](migration/V142__enterprise_sso_login_policy_and_directory.sql)。
@@ -44,6 +98,8 @@
 - 密钥空白表示保留；明确撤销使用专门的撤销操作。管理接口不返回保存的秘密。SCIM 令牌只在生成或轮换时交付一次。
 - 保存配置不表示认证或同步成功。登录连接须完成当前认证版本的真实测试，目录须通过当前配置版本检查，才允许启用。修改信任参数会使原证明失效。
 - 外部端点使用 TLS。私网或回环地址默认受端点策略限制；确需接入内部身份服务时，由运维通过 `autowonder.federation.allowed-endpoint-hosts` 配置精确允许的主机。证书必须由运行环境信任，不能通过关闭 TLS 校验绕过。
+- 升级前请核对已有登录连接，特别是兼容模式下的 OIDC。令牌、JWKS、用户信息等后端请求必须使用 HTTPS，服务不会跟随重定向。直连时会检查连接使用的全部解析地址，若同一域名同时解析到公网和受限地址，须先核实目标，再按上条配置精确主机名。使用 JVM 出站代理时，代理可能代为解析目标，因此也须显式允许经代理访问的身份服务主机。请在代理侧同时限制可达范围，逐个测试登录和登出。不要把代理主机当作目标主机填写。
+- 飞书目录事件保持原有加密格式。URL 验证仍可使用带验证令牌的无签名挑战。若请求带有签名头，必须完整保留签名、时间戳、随机数及原始请求体，签名无效会拒绝处理。普通目录事件始终要求签名。
 - LDAP / Active Directory 凭据登录固定使用 `ldaps://`（不支持明文 `ldap://`）；公网 LDAPS 主机默认可用，私网、回环或链路本地地址需通过 `autowonder.federation.directory-allowed-hosts` 配置精确允许的主机名。该列表与 `allowed-endpoint-hosts` 相互独立，仅作用于凭据登录的目录地址；`directory-allowed-hosts` 中的主机跳过 DNS 私网探测。目录同步（拉取与 schema 检查）另支持 `ldap://` 与 StartTLS，按连接配置执行，不经过凭据登录白名单。
 
 确保反向代理允许向导生成的回调、元数据和登出路径，并原样保留协议参数。SCIM 使用向导交付的 `/api/scim/v2/{sourceId}` 地址；不要自行缩写为站点根路径，以免被其他登录中间件截获。

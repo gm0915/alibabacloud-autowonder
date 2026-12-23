@@ -145,10 +145,9 @@ public class WorkspaceOnboardingService {
             return result;
         }
         List<WorkspaceOnboardingDO> onboardings = dao.listOnboardings(workspaceId, workspaceId, userId);
-        if (onboardings.isEmpty()) {
-            throw new BizException(ErrorCode.HARNESS_ONBOARDING_NOT_FOUND);
+        if (!onboardings.isEmpty()) {
+            result.put("onboarding", view(onboardings.get(0)));
         }
-        result.put("onboarding", view(onboardings.get(0)));
         result.put("onboardings", onboardings.stream().map(this::summary).toList());
         return result;
     }

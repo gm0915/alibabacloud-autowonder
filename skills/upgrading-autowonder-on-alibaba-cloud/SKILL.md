@@ -362,6 +362,15 @@ scripts/upgrade-operations.sh runtime-config \
   --terraform-dir "$TERRAFORM_DIR"
 ```
 
+Before staging, verify that a recovery administrator can use the local password
+entry. Keep an authenticated administrator session open. Never collect a password
+in chat. For deployments upgrading from 1.4.1, use the current upgrade Skill even
+when the plan has no SQL migrations. Both adapters run the sealed target's
+read-only login check on **all** nodes before installing any candidate environment
+or unit. A block or missing evidence stops staging, maintenance, migration and
+rolling activation. Follow the runbook's “Login compatibility” section for
+`IDENTITY_WARN` and `IDENTITY_BLOCK` messages and recovery.
+
 Stage without changing `/opt/autowonder/current`:
 
 ```bash

@@ -206,6 +206,8 @@
     "connectFirst": "请先连接运行时，在线后即可创建执行智能体。",
     "runtime": "所属运行时：{{name}}",
     "createPerson": "还没有数字人？先创建数字人",
+    "localCredentialHint": "该数字人未挂载 {{pat}} 或 {{saKey}}。若本机未配置凭据，对话或任务可能失败。请挂载其中一项并发布。",
+    "bindCredential": "去挂载环境变量",
     "agentsError": "数字人列表加载失败，请重试。",
     "automatic": "创建后由运行时自动启动并等待任务，无需再复制启动命令。",
     "manageRuntimes": "前往运行时创建执行智能体",

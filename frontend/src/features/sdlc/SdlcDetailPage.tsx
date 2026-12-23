@@ -32,6 +32,9 @@ import { useAuthStore } from '@/shared/auth/store';
 import { allows } from '@/shared/auth/access';
 import { SdlcVersionTable } from './components/SdlcVersionTable';
 import { StepEditorModal } from './components/step-editor/StepEditorModal';
+import { ChecklistPreview } from './components/step-preview/ChecklistPreview';
+import { GatePolicyPreview } from './components/step-preview/GatePolicyPreview';
+import { buildChecklistPreview, buildPolicyPreview } from './components/step-preview/stepPreviewModel';
 import {
   isChecklistConfigured, isPolicyConfigured, type StepEditorPayload,
 } from './components/step-editor/stepEditorModel';
@@ -249,19 +252,51 @@ export function SdlcDetailPage() {
     },
     {
       title: t('fields.checklist'), align: 'center', dataIndex: 'checklistJson', width: 92,
-      render: (v: string | null) => isChecklistConfigured(v) ? (
-        <Popover title={t('fields.checklist')} trigger={['hover', 'click']} content={<ChecklistPreview raw={v ?? ''} />}>
-          <StatusTag size="sm" label={t('messages.configured')} colorKey="blue" style={{ cursor: 'pointer' }} />
-        </Popover>
-      ) : MISSING,
+      render: (v: string | null, record: SdlcStep) => {
+        if (!isChecklistConfigured(v)) return MISSING;
+        const raw = v as string;
+        const badge = buildChecklistPreview(raw, record.gatePolicyJson).badge;
+        const label = badge.kind === 'count'
+          ? t('list.checklistCount', { count: badge.count })
+          : t('messages.configured');
+        return (
+          <Popover
+            trigger={['hover', 'click']}
+            placement="bottomLeft"
+            arrow={false}
+            styles={{ body: { padding: 0 } }}
+            content={<ChecklistPreview checklistRaw={raw} gatePolicyRaw={record.gatePolicyJson} />}
+          >
+            <button type="button" className="aw-sdlc-count-badge">
+              {label}
+            </button>
+          </Popover>
+        );
+      },
     },
     {
       title: t('fields.policy'), align: 'center', dataIndex: 'gatePolicyJson', width: 92,
-      render: (v: string | null) => isPolicyConfigured(v) ? (
-        <Popover title={t('fields.policy')} trigger={['hover', 'click']} content={<GatePolicyPreview raw={v ?? ''} />}>
-          <StatusTag size="sm" label={t('messages.configured')} colorKey="blue" style={{ cursor: 'pointer' }} />
-        </Popover>
-      ) : MISSING,
+      render: (v: string | null) => {
+        if (!isPolicyConfigured(v)) return MISSING;
+        const raw = v as string;
+        const badge = buildPolicyPreview(raw).badge;
+        const label = badge.kind === 'count'
+          ? t('list.policyCount', { count: badge.count })
+          : t('messages.configured');
+        return (
+          <Popover
+            trigger={['hover', 'click']}
+            placement="bottomLeft"
+            arrow={false}
+            styles={{ body: { padding: 0 } }}
+            content={<GatePolicyPreview policyRaw={raw} />}
+          >
+            <button type="button" className="aw-sdlc-count-badge">
+              {label}
+            </button>
+          </Popover>
+        );
+      },
     },
     {
       title: t('fields.actions'), align: 'center', width: 120,
@@ -701,8 +736,6 @@ function StepOverviewTooltip({ step }: { step: SdlcStep }) {
   );
 }
 
-const previewStyle: CSSProperties = { maxWidth: 360, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0 };
-
 // 说明列十六轮定稿：20 行截断（约 360px = 20×18px），hover Popover 全文滚动查看
 const instructionClampStyle: CSSProperties = {
   display: '-webkit-box',
@@ -726,39 +759,4 @@ const instructionPopoverStyle: CSSProperties = {
   color: 'var(--aw-text-2)',
 };
 
-function ChecklistPreview({ raw }: { raw: string }) {
-  const { t } = useTranslation('sdlc');
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { parsed = null; }
-  if (Array.isArray(parsed) && parsed.length > 0) {
-    return (
-      <div style={{ display: 'grid', gap: 4, maxWidth: 360 }}>
-        {parsed.map((item, idx) => (
-          <div key={idx}>
-            • {typeof item === 'string' ? item : typeof item?.text === 'string' ? item.text : JSON.stringify(item)}
-            {item && typeof item === 'object' && item.allowNotApplicable === true && (
-              <div style={{ color: 'var(--aw-muted)' }}>{t('help.allowedNotApplicable', { condition: typeof item.notApplicableWhen === 'string' ? item.notApplicableWhen : t('help.invalidCondition') })}</div>
-            )}
-          </div>
-        ))}
-      </div>
-    );
-  }
-  return <pre style={previewStyle}>{raw}</pre>;
-}
-
-function GatePolicyPreview({ raw }: { raw: string }) {
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { parsed = null; }
-  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
-    return (
-      <div style={{ display: 'grid', gap: 4, maxWidth: 360 }}>
-        {Object.entries(parsed as Record<string, unknown>).map(([key, value]) => (
-          <div key={key}>{key}: {typeof value === 'string' ? value : JSON.stringify(value)}</div>
-        ))}
-      </div>
-    );
-  }
-  return <pre style={previewStyle}>{raw}</pre>;
-}
 import './sdlcMobile.css';

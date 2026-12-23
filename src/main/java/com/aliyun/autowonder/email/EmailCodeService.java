@@ -2,7 +2,6 @@ package com.aliyun.autowonder.email;
 
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
-import com.aliyun.autowonder.common.i18n.SystemMessages;
 import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.user.UserSettingService;
 import org.slf4j.Logger;
@@ -102,12 +101,7 @@ public class EmailCodeService {
         try {
             Locale locale = userId == null
                     ? Locale.SIMPLIFIED_CHINESE : userSettingService.recipientLocale(userId);
-            String subject = SystemMessages.render("email.code_email.subject", null,
-                    "AutoWonder verification code", locale);
-            String body = SystemMessages.render("email.code_email.body",
-                    new Object[]{code, EmailVerificationPolicyService.CODE_TTL_SECONDS / 60},
-                    "Your verification code is " + code, locale);
-            mailSettingsService.sendActiveMail(normalizedEmail, subject, body);
+            mailSettingsService.sendVerificationCode(normalizedEmail, code, locale);
         } catch (RuntimeException e) {
             // 失败发送不得留下可用验证码，但保留短暂重发冷却。
             redisManager.del(key);

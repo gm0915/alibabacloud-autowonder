@@ -13,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
@@ -47,6 +49,8 @@ public class DispatchRecoveryService {
     private final DispatchDao dispatches;
     private final WorkitemDao workitems;
     private final DispatchControlTransport transport;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedWriteGuard managedWrites;
     private com.aliyun.autowonder.audit.AuditLogService audit;
     @org.springframework.beans.factory.annotation.Autowired
     public void setAudit(com.aliyun.autowonder.audit.AuditLogService value) { audit = value; }
@@ -336,6 +340,43 @@ public class DispatchRecoveryService {
         // A forced cancel may have been the last blocker of a waiting restart round.
         advanceWaitingRestarts(tenantId, workitemId);
         return state(tenantId, workitemId);
+    }
+
+    /**
+     * A deleted workspace cannot resume an interaction. Suspend the AFTER_COMMIT listener's
+     * spent transaction so the stop intent commits before delivery, with no row locks held.
+     */
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public boolean requestDeletedWorkspaceInteractionStop(DispatchDO candidate, long userId) {
+        if (candidate.executionSourceType() != ExecutionSourceType.WORKITEM
+                || !DispatchService.isInteractionDispatchValue(candidate)) return false;
+        long tenantId = candidate.getTenantId();
+        long workitemId = candidate.getWorkitemId();
+        DispatchDO stopped = tx.execute(s -> {
+            // A restore may have won since the deletion event or background sweep.
+            if (jdbc.queryForList("SELECT id FROM `org` WHERE id=? AND is_deleted=1 FOR UPDATE",
+                    Long.class, tenantId).isEmpty()) return null;
+            if (managedWrites != null) {
+                managedWrites.verifyForCommit(tenantId, ExecutionFenceVerifier.Target.workitem(workitemId));
+            }
+            lockSubject(candidate);
+            DispatchDO current = requireWorkitem(tenantId, workitemId, candidate.getId());
+            boolean inFlight = DispatchStatus.isPauseable(current.getStatus())
+                    || DispatchStatus.PAUSING.equals(current.getStatus())
+                    || DispatchStatus.PAUSE_FAILED.equals(current.getStatus());
+            if (!inFlight || !DispatchService.isInteractionDispatchValue(current)
+                    || !Objects.equals(candidate.getExecutorId(), current.getExecutorId())) return null;
+            CancelOutcome outcome = cancelLocked(current, userId, false);
+            if (outcome.changed()) {
+                recordControlRequest(current, "STOP", outcome.stopPending() ? "REQUESTED" : "CONFIRMED",
+                        DispatchFailureReason.WORKSPACE_DELETED, userId, current.getError(),
+                        outcome.stopPending(), false, null);
+            }
+            return current;
+        });
+        if (stopped == null) return false;
+        sendStop(stopped);
+        return true;
     }
 
     /** Scheduled runs use the same durable stop intent and runtime acknowledgement as workitems. */

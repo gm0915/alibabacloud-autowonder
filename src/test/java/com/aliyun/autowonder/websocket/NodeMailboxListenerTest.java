@@ -103,6 +103,22 @@ class NodeMailboxListenerTest {
     }
 
     @Test
+    void managedSessionCloseSignalsPermanentRemoval() throws Exception {
+        Session ws = mock(Session.class);
+        when(ws.isOpen()).thenReturn(true);
+        ExecutorSession session = new ExecutorSession(5L, 10L, 100L, ws);
+        session.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                100L, 5L, 7L, 1L, "fixture"));
+        when(sessionRegistry.findByExecutorId(5L)).thenReturn(session);
+        listener.onMessage("node:dispatch:broadcast", "{\"type\":\"SESSION_CLOSE\",\"executorId\":5}");
+        var reason = ArgumentCaptor.forClass(CloseReason.class);
+        verify(ws).close(reason.capture());
+        assertEquals(1008, reason.getValue().getCloseCode().getCode());
+        assertEquals("managed binding removed", reason.getValue().getReasonPhrase());
+        verify(presenceManager).unregister(5L, 10L);
+    }
+
+    @Test
     void sessionCloseIgnoredWhenNotLocal() {
         when(sessionRegistry.findByExecutorId(5L)).thenReturn(null);
 

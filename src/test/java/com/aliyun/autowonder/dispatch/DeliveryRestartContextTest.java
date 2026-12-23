@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.dispatch;
 
 import com.aliyun.autowonder.audit.AuditLogService;
+import com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate;
 import com.aliyun.autowonder.workitem.DeliveryRestartStore;
 import com.aliyun.autowonder.workitem.WorkitemDao;
 import org.junit.jupiter.api.Test;
@@ -13,8 +14,10 @@ import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
+import java.time.Clock;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -47,6 +50,9 @@ class DeliveryRestartContextTest {
                     beans.registerSingleton("restarts", restarts);
                     beans.registerSingleton("progress", mock(DeliveryRestartProgressStore.class));
                     beans.registerSingleton("executionOwnership", mock(ExecutionOwnershipService.class));
+                    var verifier = new ExecutionFenceVerifier(jdbc, new ManagedExecutionGrant(new byte[32], Clock.systemUTC()),
+                            new ManagedCompatibilityGate(true, () -> true, Set.of("v1")));
+                    beans.registerSingleton("managedWrites", new ManagedWriteGuard(verifier));
                 });
     }
 

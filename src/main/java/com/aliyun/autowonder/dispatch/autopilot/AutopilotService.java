@@ -839,7 +839,8 @@ public class AutopilotService {
         Map<Long, AgentDO> agentById = tenantAgents.stream()
                 .collect(Collectors.toMap(AgentDO::getId, a -> a, (a, b) -> a));
 
-        List<ExecutorSlotVO> executors = loadExecutorSlots(tenantId, config, agentById);
+        Set<Long> workspaceActiveWorkitemIds = new HashSet<>();
+        List<ExecutorSlotVO> executors = loadExecutorSlots(tenantId, config, agentById, workspaceActiveWorkitemIds);
         Set<Long> onlineAgentIds = executors.stream()
                 .filter(e -> "ONLINE".equalsIgnoreCase(e.status()) && e.agentId() != null)
                 .map(ExecutorSlotVO::agentId)
@@ -1005,7 +1006,7 @@ public class AutopilotService {
         }
 
         entries.sort(workitemDisplayComparator());
-        StatsVO stats = computeStats(executors, entries);
+        StatsVO stats = computeStats(executors, entries, workspaceActiveWorkitemIds);
         ScopeStatsVO scopeStats = new ScopeStatsVO(
                 config.scope().mode(),
                 config.scope().isActive(),
@@ -1033,10 +1034,16 @@ public class AutopilotService {
         Map<Long, AgentDO> agentById = safeList(agentDao.listByTenant(tenantId)).stream()
                 .filter(a -> !Integer.valueOf(1).equals(a.getIsDeleted()))
                 .collect(Collectors.toMap(AgentDO::getId, a -> a, (a, b) -> a));
-        return loadExecutorSlots(tenantId, config, agentById);
+        return loadExecutorSlots(tenantId, config, agentById, null);
     }
 
-    private List<ExecutorSlotVO> loadExecutorSlots(long tenantId, Config config, Map<Long, AgentDO> agentById) {
+    /**
+     * Loads executor slot occupancy from workspace-wide in-flight dispatches.
+     * When {@code activeWorkitemSink} is provided, it receives every workitem id with an
+     * in-flight non-interaction dispatch in the workspace, regardless of autopilot scope.
+     */
+    private List<ExecutorSlotVO> loadExecutorSlots(long tenantId, Config config, Map<Long, AgentDO> agentById,
+                                                   Set<Long> activeWorkitemSink) {
         List<ExecutorVO> vos = safeList(executorService.listAll(tenantId, null));
         Map<Long, ExecutorDO> rawById = safeList(executorDao.listAll(tenantId, null)).stream()
                 .collect(Collectors.toMap(ExecutorDO::getId, e -> e, (a, b) -> a));
@@ -1049,6 +1056,9 @@ public class AutopilotService {
         for (DispatchDO d : inFlight) {
             if (DispatchService.isInteractionDispatchValue(d)) {
                 continue;
+            }
+            if (activeWorkitemSink != null && d.getWorkitemId() != null) {
+                activeWorkitemSink.add(d.getWorkitemId());
             }
             if (d.getExecutorId() != null) {
                 byExecutor.computeIfAbsent(d.getExecutorId(), k -> new ArrayList<>()).add(d);
@@ -1340,7 +1350,8 @@ public class AutopilotService {
         return summary;
     }
 
-    private static StatsVO computeStats(List<ExecutorSlotVO> executors, List<WorkitemEntryVO> entries) {
+    private static StatsVO computeStats(List<ExecutorSlotVO> executors, List<WorkitemEntryVO> entries,
+                                        Set<Long> workspaceActiveWorkitemIds) {
         int online = 0;
         int monitored = 0;
         int totalSlots = 0;
@@ -1396,10 +1407,36 @@ public class AutopilotService {
                 default -> { }
             }
         }
+
+        // Workspace-wide executing workitems = in-scope running + long-term follow-up running + everything else.
+        Set<Long> runningInScopeIds = new HashSet<>();
+        Set<Long> runningMutedIds = new HashSet<>();
+        Set<Long> runningOutOfScopeIds = new HashSet<>();
+        for (WorkitemEntryVO w : entries) {
+            if (AutopilotModels.CLS_RUNNING.equals(w.classification())) {
+                (w.inScope() ? runningInScopeIds : runningOutOfScopeIds).add(w.id());
+            } else if (AutopilotModels.CLS_MUTED.equals(w.classification())
+                    && AutopilotModels.CLS_RUNNING.equals(w.mutedFrom())) {
+                runningMutedIds.add(w.id());
+            }
+        }
+        if (workspaceActiveWorkitemIds != null) {
+            for (Long id : workspaceActiveWorkitemIds) {
+                if (id != null && !runningInScopeIds.contains(id) && !runningMutedIds.contains(id)) {
+                    runningOutOfScopeIds.add(id);
+                }
+            }
+        }
+        int runningInScope = runningInScopeIds.size();
+        int runningMuted = runningMutedIds.size();
+        int runningOutOfScope = runningOutOfScopeIds.size();
+        int workspaceRunning = runningInScope + runningMuted + runningOutOfScope;
+
         return new StatsVO(
                 executors.size(), online, monitored, totalSlots, usedSlots, idleSlots,
                 entries.size(), autoReady, newUnstarted, humanDecision, humanAction,
-                idleNeedsGen, generating, unavailable, running, muted, circuitBroken
+                idleNeedsGen, generating, unavailable, running, muted, circuitBroken,
+                runningInScope, workspaceRunning, runningOutOfScope, runningMuted
         );
     }
 

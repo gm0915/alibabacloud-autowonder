@@ -22,7 +22,7 @@ public class PlatformBrandingService {
     public static final String DEFAULT_PLATFORM_NAME = "AutoWonder";
     public static final String DEFAULT_THEME_KEY = "alicloud-blue";
     public static final String DEFAULT_PRIMARY_COLOR = "#0064C8";
-    public static final String DEFAULT_DEPLOYMENT_VERSION = "1.5.1";
+    public static final String DEFAULT_DEPLOYMENT_VERSION = "1.5.2";
 
     private static final Set<String> THEME_KEYS = Set.of(
             "alicloud-blue", "aliyun-orange", "ocean-blue", "jade-green", "indigo", "rose",
@@ -295,7 +295,7 @@ public class PlatformBrandingService {
                     || uri.getQuery() != null || uri.getFragment() != null) {
                 throw new IllegalArgumentException();
             }
-            return trimmed.replaceAll("/+$", "");
+            return stripTrailingSlashes(trimmed);
         } catch (Exception e) {
             throw new IllegalStateException("autowonder.public-base-url must be an absolute http(s) URL", e);
         }
@@ -312,10 +312,18 @@ public class PlatformBrandingService {
             if (scheme == null || uri.getHost() == null || !"https".equalsIgnoreCase(scheme)) {
                 throw new IllegalArgumentException();
             }
-            return trimmed.replaceAll("/+$", "");
+            return stripTrailingSlashes(trimmed);
         } catch (Exception e) {
             throw BizException.keyed(ErrorCode.PARAM_INVALID, messageKey, null, message);
         }
+    }
+
+    private static String stripTrailingSlashes(String url) {
+        int end = url.length();
+        while (end > 0 && url.charAt(end - 1) == '/') {
+            end--;
+        }
+        return url.substring(0, end);
     }
 
     private static String normalizeContentType(String value) {

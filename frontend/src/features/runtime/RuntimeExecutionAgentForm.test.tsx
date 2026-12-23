@@ -109,6 +109,31 @@ describe('RuntimeExecutionAgentForm', () => {
     expect(screen.getByRole('button', { name: '创建并启动' })).toBeEnabled();
   });
 
+  it.each(['PERSONAL_ACCESS_TOKEN', 'SERVICE_ACCOUNT_KEY'])('matches local credential %s by agent and region only', async suffix => {
+    server.use(http.get('/api/agents', () => ok([
+      { id: 2, name: 'Developer', environmentVariables: [{ name: 'QODER_' + suffix, value: '**' }] },
+      { id: 3, name: 'Reviewer', environmentVariables: [{ name: 'QODERCN_' + suffix, value: '**' }] },
+      { id: 4, name: 'Writer', environmentVariables: [] },
+    ])), http.get('/api/executor-model-catalogs/qodercn', () => ok({ provider: 'qodercn', models: [] })));
+    show();
+    const user = setupUser();
+    const link = () => screen.queryByRole('link', { name: '去挂载环境变量' });
+    await openDraft(user);
+    expect(link()).toBeNull();
+    await select(user, '客户端类型', 'Qoder CN（本地）');
+    expect(link()).toHaveAttribute('href', '/agents/2/edit?workspaceId=1#environment');
+    expect(screen.getByText(/QODERCN_PERSONAL_ACCESS_TOKEN/)).toHaveTextContent('QODERCN_SERVICE_ACCOUNT_KEY');
+    await select(user, '数字人', 'Reviewer');
+    expect(link()).toBeNull();
+    await select(user, '客户端类型', 'Qoder（本地）');
+    expect(link()).toHaveAttribute('href', '/agents/3/edit?workspaceId=1#environment');
+    await select(user, '数字人', 'Writer');
+    expect(link()).toHaveAttribute('href', '/agents/4/edit?workspaceId=1#environment');
+    expect(screen.getByRole('button', { name: '创建并启动' })).toBeEnabled();
+    await select(user, '客户端类型', cloudLabel);
+    expect(link()).toBeNull();
+  });
+
   it('defaults concurrency to 10 with the widened upper bound', async () => {
     show();
     const user = setupUser();

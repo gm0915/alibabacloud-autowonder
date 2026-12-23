@@ -488,7 +488,7 @@ public class FederationRegistryService {
     }
 
     // 连接级校验：按协议要求必填项，缺一不可，避免把半配置连接暴露到登录页。
-    private void requireCompleteConfig(FederationConnectionDO connection, FederationProtocol protocol) {
+    static void requireCompleteConfig(FederationConnectionDO connection, FederationProtocol protocol) {
         if (connection.getIssuer() == null || connection.getIssuer().isBlank()) {
             throw paramInvalid("federation.issuer_required", "issuer 不能为空");
         }
@@ -663,7 +663,7 @@ public class FederationRegistryService {
         return value != null && value == 1 ? 1 : 0;
     }
 
-    private BizException paramInvalid(String messageKey, String diagnostic) {
+    private static BizException paramInvalid(String messageKey, String diagnostic) {
         return BizException.keyed(ErrorCode.PARAM_INVALID, messageKey, null, diagnostic);
     }
 

@@ -56,6 +56,7 @@ test_classes=(
   RuntimeWorkerLifecycleMysqlTest
   AssignDispatchLinkServiceMySqlTest
   PlatformBrandingDefaultThemeMigrationMySqlTest
+  IdentityUpgradeCheckMySqlTest
 )
 report_classes=(
   com.aliyun.autowonder.scheduledtask.DockerReleaseGateIT
@@ -103,6 +104,7 @@ report_classes=(
   com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleMysqlTest
   com.aliyun.autowonder.workitem.AssignDispatchLinkServiceMySqlTest
   com.aliyun.autowonder.branding.PlatformBrandingDefaultThemeMigrationMySqlTest
+  com.aliyun.autowonder.auth.federation.IdentityUpgradeCheckMySqlTest
 )
 test_selector="$(IFS=,; echo "${test_classes[*]}")"
 

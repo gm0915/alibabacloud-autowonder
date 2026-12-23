@@ -48,10 +48,10 @@ class RuntimeVersionTest {
         assertFalse(RuntimeVersion.isBehind("0.3.63", "0.3.63"));
         assertFalse(RuntimeVersion.isBehind("0.3.64", "0.3.63"));
 
-        assertTrue(RuntimeVersion.isBehind("0.4.13", "0.4.15"));
-        assertTrue(RuntimeVersion.isBehind("0.4.14", "0.4.15"));
-        assertFalse(RuntimeVersion.isBehind("0.4.15", "0.4.15"));
-        assertFalse(RuntimeVersion.isBehind("0.4.16", "0.4.15"));
+        assertTrue(RuntimeVersion.isBehind("0.4.17", "0.4.20"));
+        assertTrue(RuntimeVersion.isBehind("0.4.19", "0.4.20"));
+        assertFalse(RuntimeVersion.isBehind("0.4.20", "0.4.20"));
+        assertFalse(RuntimeVersion.isBehind("0.4.21", "0.4.20"));
     }
 
     @Test

@@ -15,6 +15,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -296,6 +298,37 @@ class FederationLogoutControllerBranchTest {
                         7L, Map.of("SAMLResponse", "resp-2", "RelayState", "relay-2"));
         assertEquals(303, ok.getStatusCodeValue());
         assertEquals("/login?local=1", ok.getHeaders().getLocation().toString());
+    }
+
+    @Test
+    void bothSamlBindingsKeepRelayStateInsideOneDoubleQuotedInput() {
+        Fixture f = new Fixture();
+        var connection = connection("SAML2", 1, "{\"samlSloUrl\":\"https://idp.test/slo\"}");
+        when(f.registry.requireConnection(7L)).thenReturn(connection);
+        var message = new SamlLogoutProtocol.Message("msg", null, "alice", List.of(), false, 111L);
+        String relay = "a\"'&<tag> +中&quot;";
+        String query = "SAMLRequest=abc&RelayState=" + URLEncoder.encode(relay, StandardCharsets.UTF_8)
+                + "&SigAlg=sigalg&Signature=sig";
+        var request = new MockHttpServletRequest();
+        request.setQueryString(query);
+        when(f.saml.verify(eq(connection), eq("abc"), anyString())).thenReturn(message);
+        when(f.saml.verifyRedirect(eq(connection), eq(query), anyString())).thenReturn(message);
+        when(f.saml.response(eq(connection), eq("msg"), anyString(), eq("https://idp.test/slo")))
+                .thenReturn("payload");
+
+        for (var response : List.of(
+                f.controller.samlLogout(7L, Map.of("SAMLRequest", "abc", "RelayState", relay)),
+                f.controller.samlRedirectLogout(7L, request))) {
+            String page = response.getBody();
+            assertTrue(page.contains("name=\"RelayState\" value=\"a&quot;'&amp;&lt;tag&gt; +中&amp;quot;\">"));
+            assertFalse(page.contains(relay));
+            assertEquals(page.indexOf("<script"), page.lastIndexOf("<script"));
+            String csp = response.getHeaders().getFirst("Content-Security-Policy");
+            String nonce = csp.split("script-src 'nonce-")[1].split("'")[0];
+            assertTrue(page.contains("<script nonce=\"" + nonce + "\">document.forms[0].submit()</script>"));
+            assertTrue(csp.contains("form-action https:; base-uri 'none'; frame-ancestors 'none'"));
+            assertEquals("no-store", response.getHeaders().getCacheControl());
+        }
     }
 
     @Test

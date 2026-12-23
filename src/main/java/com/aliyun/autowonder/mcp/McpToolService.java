@@ -2320,7 +2320,7 @@ public class McpToolService {
                                                 + "Always include workspaceId on this and subsequent preview calls."))),
                 tool(GET_WORKSPACE_ONBOARDING, "Read an onboarding draft with stage, config version, step list, "
                         + "completed/remaining counts, current step and outstanding gaps. Call without onboardingId to "
-                        + "list the caller's resumable drafts in this workspace and continue without re-initializing.",
+                        + "list the caller's resumable drafts in this workspace. An empty onboardings list means no draft.",
                         schema(prop("onboardingId", "integer", "Optional. Draft id; omit to list resumable drafts."))),
                 tool(PREVIEW_WORKSPACE_INITIALIZATION, "Preflight and freeze ALL workspace initialization in one snapshot: "
                         + "template values, default executors, repositories, dependency relations, per-role permissions "
@@ -6851,7 +6851,7 @@ public class McpToolService {
                 prop("sdlcId", "integer", "SDLC flow id."),
                 prop("stepOrder", "integer", "Step order."),
                 prop("name", "string", "Step name."),
-                prop("kind", "string", "Step kind."),
+                nullableProp("kind", "string", "Step kind, or null when unspecified."),
                 nullableProp("instructionMd", "string", "Step instruction."),
                 nullableProp("checklistJson", "string",
                         "Checklist definitions. Conditional items may set allowNotApplicable=true and a non-empty notApplicableWhen; requires upgraded runtime. Do not preset execution status/reason. JSON array, e.g. [\"编译通过\"] or [{\"id\":\"cl_0\",\"text\":\"编译通过\",\"checked\":false}]."),

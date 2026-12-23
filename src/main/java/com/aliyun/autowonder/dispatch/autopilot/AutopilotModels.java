@@ -256,7 +256,15 @@ public final class AutopilotModels {
             int unavailable,
             int running,
             int muted,
-            int circuitBroken
+            int circuitBroken,
+            /** RUNNING workitems inside the autopilot scope. */
+            int runningInScope,
+            /** Distinct workitems executing anywhere in the workspace (= inScope + outOfScope + muted). */
+            int workspaceRunning,
+            /** Executing workitems outside the autopilot scope or queue. */
+            int runningOutOfScope,
+            /** Executing workitems marked for long-term follow-up. */
+            int runningMuted
     ) {}
 
     public record SnapshotVO(

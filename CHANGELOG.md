@@ -5,6 +5,34 @@ versions released in the standalone GitHub repository link to their GitHub
 releases. Earlier entries link to historical version-note snapshots and use
 their recorded dates.
 
+## [1.5.2](releases/release_v1.5.2_20261221.md) (December 21, 2026)
+
+### Enhancements
+
+- Preview SDLC checklists and gate policies and receive localized emails.
+  The Autopilot menu entry is hidden in 1.5.2. Existing routes remain available.
+- Managed Runtime recommends 0.4.20. Open local credential settings directly
+  from agent creation and remove individual bindings independently.
+
+### Bug fixes
+
+- Return an empty list when no onboarding drafts exist.
+- Restrict YAML imports to data and harden outbound identity requests.
+  Reject unexpected destinations, redirects and automatic retries of
+  credential-bearing requests.
+- Bound processing of long inputs in discussion, guidance and configuration
+  flows. Preserve existing sign-in and administrator authorization policies.
+
+### Upgrade notes
+
+- [Check login compatibility](docs/community/README.md#login-compatibility-before-an-upgrade)
+  on the old database with the target image. The site may still use HTTP.
+  OIDC token and JWKS endpoints must use HTTPS. Verify private or proxied
+  identity hosts and test a local administrator password before switching.
+- Use the updated upgrade scripts. No database migrations are added after 1.5.0.
+  Retain the original encryption key. Repackage YAML containing Java object tags
+  as plain data before uploading it again.
+
 ## [1.5.1](releases/release_v1.5.1_20261221.md) (December 21, 2026)
 
 ### Features

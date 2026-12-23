@@ -63,17 +63,17 @@ class RuntimeReleaseControllerTest {
 
     @SuppressWarnings("unchecked")
     @Test
-    void defaultsToManaged0415WhileExplicitConfigurationStillOverridesRecommendation() throws Exception {
+    void defaultsToManaged0420WhileExplicitConfigurationStillOverridesRecommendation() throws Exception {
         var releases = new RuntimeReleaseController("", "", new NpmRuntimeReleaseReader("", "", "",
                 uri -> { throw new AssertionError("default version check must not access npm"); }));
-        assertEquals("0.4.15", releases.recommendedVersion());
-        assertEquals("${autowonder.runtime.new-runtime-recommended-version:0.4.15}",
+        assertEquals("0.4.20", releases.recommendedVersion());
+        assertEquals("${autowonder.runtime.new-runtime-recommended-version:0.4.20}",
                 RuntimeReleaseController.class.getDeclaredField("managedRecommendedVersion")
                         .getAnnotation(org.springframework.beans.factory.annotation.Value.class).value());
         Map<String, Object> root = new org.yaml.snakeyaml.Yaml()
                 .load(Files.readString(Path.of("src/main/resources/application.yml")));
         Map<String, Object> runtime = (Map<String, Object>) ((Map<String, Object>) root.get("autowonder")).get("runtime");
-        assertEquals("${AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION:0.4.15}",
+        assertEquals("${AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION:0.4.20}",
                 runtime.get("new-runtime-recommended-version"));
         org.springframework.test.util.ReflectionTestUtils.setField(releases, "managedRecommendedVersion", "0.4.11");
         assertEquals("0.4.11", releases.recommendedVersion());
@@ -117,7 +117,7 @@ class RuntimeReleaseControllerTest {
             var recommended =
                     new RuntimeReleaseController.UnsignedManifest(
                             1,
-                            "0.4.15",
+                            "0.4.20",
                             "linux",
                             "arm64",
                             "http://127.0.0.1/c",
@@ -134,8 +134,8 @@ class RuntimeReleaseControllerTest {
                             file.toString(), root.resolve("key.pk8").toString(),
                             new NpmRuntimeReleaseReader("","","",uri->{throw new AssertionError("explicit local catalog must not access npm");}));
             assertFalse(releases.usesNpmRegistry());
-            assertEquals("0.4.15", releases.recommendedVersion());
-            assertEquals("0.4.15", releases.recommended("linux", "arm64").releaseKey());
+            assertEquals("0.4.20", releases.recommendedVersion());
+            assertEquals("0.4.20", releases.recommended("linux", "arm64").releaseKey());
             assertEquals(
                     "0.4.1",
                     releases.byRelease("0.4.1", "linux", "arm64").releaseKey());

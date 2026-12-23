@@ -10,27 +10,34 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 class JdkFederationHttpTransportBranchTest {
+    private static FederationTestHttps tls;
     private HttpServer server;
     private String baseUrl;
     private JdkFederationHttpTransport transport;
 
+    @BeforeAll
+    static void createCertificate(@TempDir Path directory) throws Exception {
+        tls = new FederationTestHttps(directory);
+    }
+
     @BeforeEach
     void setUp() throws Exception {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.start();
-        baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        transport = new JdkFederationHttpTransport(new FederationProperties());
+        server = tls.server();
+        baseUrl = "https://127.0.0.1:" + server.getAddress().getPort();
+        transport = tls.transport();
     }
 
     @AfterEach

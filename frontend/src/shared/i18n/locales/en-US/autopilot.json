@@ -25,8 +25,9 @@
     "autoCount": "{{auto}} ready + {{newCount}} NEW",
     "humanQueue": "Human queue (isolated)",
     "humanQueueSub": "Decisions {{decision}} · Actions {{action}}",
-    "runtimeQueue": "Running / Pending / Muted",
-    "runtimeQueueSub": "Running {{running}} · Pending {{pending}} · Muted {{muted}}"
+    "runtimeQueue": "Running in scope / Pending / Long-term follow-up",
+    "runtimeQueueSub": "Running {{running}} · Pending {{pending}} · Long-term follow-up {{muted}}",
+    "workspaceRunning": "Executing workspace-wide {{total}} (out of scope {{outOfScope}} · long-term follow-up {{muted}})"
   },
   "executors": {
     "title": "Executor slot monitor",
@@ -50,7 +51,7 @@
     "auto": "Auto-ready ({{count}})",
     "new": "Unstarted NEW ({{count}})",
     "pending": "Pending / Error ({{count}})",
-    "muted": "Muted ({{count}})",
+    "muted": "Long-term follow-up ({{count}})",
     "all": "All ({{count}})"
   },
   "queue": {
@@ -74,8 +75,8 @@
     "openDetail": "Open work item detail",
     "pinTooltip": "Pin to priority scope",
     "unpinTooltip": "Unpin from scope",
-    "muteTooltip": "Mute work item (hide from human queue)",
-    "unmuteTooltip": "Unmute work item",
+    "muteTooltip": "Mark for long-term follow-up (move out of human queue)",
+    "unmuteTooltip": "Remove long-term follow-up",
     "recheckDecisions": "Re-evaluate decisions ({{count}})",
     "recheckDecisionsTooltip": "Re-evaluate pending human-decision cards under the latest rules so routine engineering fixes flow to auto-ready"
   },
@@ -88,7 +89,7 @@
     "GENERATING": "Generating",
     "UNAVAILABLE": "Unavailable",
     "RUNNING": "Running",
-    "MUTED": "Muted",
+    "MUTED": "Long-term follow-up",
     "CIRCUIT_BROKEN": "Circuit broken"
   },
   "drawer": {
@@ -114,11 +115,11 @@
     "customSendGeneric": "Send instruction",
     "startNew": "Start delivery now",
     "prepareCard": "Prepare / refresh card",
-    "mute": "Mute work item",
-    "unmute": "Unmute",
+    "mute": "Mark for long-term follow-up",
+    "unmute": "Remove long-term follow-up",
     "resetGuard": "Reset circuit breaker",
     "openWorkitem": "Open detail",
-    "mutedFromHint": "Muted (original queue: {{from}})",
+    "mutedFromHint": "Long-term follow-up (original queue: {{from}})",
     "noCardYet": "No quick-decision card is ready yet. Trigger preparation below or send a custom instruction directly."
   },
   "scopeModal": {
@@ -180,8 +181,8 @@
     "startedNew": "Delivery start requested",
     "prepareTriggered": "Quick-decision card preparation triggered",
     "recheckTriggered": "Triggered re-evaluation for pending human-decision cards",
-    "muted": "Muted work item #{{id}}",
-    "unmuted": "Unmuted work item #{{id}}",
+    "muted": "Marked work item #{{id}} for long-term follow-up",
+    "unmuted": "Removed long-term follow-up from work item #{{id}}",
     "guardReset": "Reset guard state for work item #{{id}}",
     "pinUpdated": "Updated pinned scope",
     "loadFailed": "Failed to load autopilot snapshot",

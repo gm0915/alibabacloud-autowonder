@@ -45,6 +45,15 @@ afterEach(async () => { cleanup(); await act(async () => { await i18n.changeLang
 const deliverySpace = NAV_SPACES.find((space) => space.key === 'delivery')!;
 
 describe('Sidebar', () => {
+  it('keeps autopilot out of Community navigation in both languages', async () => {
+    const { container } = render(<TestWrapper><Sidebar /></TestWrapper>);
+    for (const locale of ['en-US', 'zh-CN']) {
+      await act(async () => { await i18n.changeLanguage(locale); });
+      expect(container.querySelector('a[href="/workitems"]')).toBeInTheDocument();
+      expect(container.querySelector('a[href="/autopilot"]')).toBeNull();
+    }
+  });
+
   it('uses translated group titles and page names without decorative glyph names', async () => {
     const { container } = render(<TestWrapper><Sidebar /></TestWrapper>);
     expect(screen.getByText('交付')).toBeInTheDocument();
@@ -67,7 +76,7 @@ describe('Sidebar', () => {
     expect(Array.from(rail.querySelectorAll('.aw-rail-group-title')).map((node) => node.textContent))
       .toEqual(['交付', '洞察']);
     expect(Array.from(rail.querySelectorAll('.aw-rail-row')).map((node) => node.textContent))
-      .toEqual(['工作台', '工单', '讨论', '自动调度', '定时任务', '执行记录', '回收站', '数据洞察', '黑灯工厂']);
+      .toEqual(['工作台', '工单', '讨论', '定时任务', '执行记录', '回收站', '数据洞察', '黑灯工厂']);
 
     expect(container.querySelector('.aw-panel')).toBeNull();
     expect(await screen.findByRole('link', { name: '定时任务' })).toBeInTheDocument();
@@ -324,7 +333,7 @@ describe('Sidebar helpers', () => {
   it('keeps only delivery and insights in the rail and folds employees/knowledge into settings', () => {
     expect(NAV_SPACES.map((space) => space.key)).toEqual(['delivery', 'insights']);
     expect(NAV_SPACES.map((space) => keysOf(space.items))).toEqual([
-      ['/workbench', '/workitems', '/discussions', '/autopilot', '/scheduled-tasks', '/executions', '/workitems/recycled'],
+      ['/workbench', '/workitems', '/discussions', '/scheduled-tasks', '/executions', '/workitems/recycled'],
       ['/insights', '/office'],
     ]);
     expect(SETTINGS_SPACE.key).toBe('settings');
@@ -355,9 +364,9 @@ describe('Sidebar helpers', () => {
 
   it('gates the 定时任务 rail entry behind the scheduled task capability', () => {
     expect(keysOf(visibleSpaceItems(deliverySpace, false)))
-      .toEqual(['/workbench', '/workitems', '/discussions', '/autopilot', '/executions', '/workitems/recycled']);
+      .toEqual(['/workbench', '/workitems', '/discussions', '/executions', '/workitems/recycled']);
     expect(keysOf(visibleSpaceItems(deliverySpace, true)))
-      .toEqual(['/workbench', '/workitems', '/discussions', '/autopilot', '/scheduled-tasks', '/executions', '/workitems/recycled']);
+      .toEqual(['/workbench', '/workitems', '/discussions', '/scheduled-tasks', '/executions', '/workitems/recycled']);
   });
 
   it('treats settings-center prefixes as settings and leaves spaces to the rail', () => {

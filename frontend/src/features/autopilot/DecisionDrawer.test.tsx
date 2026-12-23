@@ -154,7 +154,7 @@ describe('DecisionDrawer', () => {
     fireEvent.click(screen.getByRole('button', { name: '触发 / 刷新决策卡' }));
     expect(handlers.onPrepareCard).toHaveBeenCalledWith(40520, true);
 
-    fireEvent.click(screen.getByRole('button', { name: '静音此工单' }));
+    fireEvent.click(screen.getByRole('button', { name: '标为长期跟进' }));
     expect(handlers.onMute).toHaveBeenCalledWith(40520, true);
 
     const textarea = screen.getByPlaceholderText('输入自由指令，提交后将自动 @ 所选数字员工处理...');
@@ -220,7 +220,7 @@ describe('DecisionDrawer', () => {
     expect(screen.queryByRole('button', { name: '触发 / 刷新决策卡' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '立即启动交付' }));
     expect(handlers.onStartNew).toHaveBeenCalledWith(40522);
-    fireEvent.click(screen.getByRole('button', { name: '取消静音' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消长期跟进' }));
     expect(handlers.onMute).toHaveBeenCalledWith(40522, false);
     fireEvent.click(screen.getByRole('button', { name: '解除熔断保护' }));
     expect(handlers.onResetGuard).toHaveBeenCalledWith(40522);
@@ -238,7 +238,7 @@ describe('DecisionDrawer', () => {
       assigneeName: 'Bob',
       recommendedOptionIndex: null,
     }));
-    expect(screen.getByText(/已静音（原分类：/)).toBeInTheDocument();
+    expect(screen.getByText(/长期跟进中（原分类：/)).toBeInTheDocument();
     expect(screen.getByText('当前工单暂无可用快速决策卡片，可点击下方按钮触发生成，或直接发送自定义指示。')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '发送并 @Bob' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '触发 / 刷新决策卡' }));
@@ -288,7 +288,7 @@ describe('DecisionDrawer', () => {
     );
     expect(screen.getAllByRole('button', { name: '执行此方案' })[0]).toBeDisabled();
     expect(screen.getByRole('button', { name: '人类已解决' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '静音此工单' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '标为长期跟进' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '触发 / 刷新决策卡' })).toBeDisabled();
     expect(onApplyOption).not.toHaveBeenCalled();
     expect(onHumanResolved).not.toHaveBeenCalled();

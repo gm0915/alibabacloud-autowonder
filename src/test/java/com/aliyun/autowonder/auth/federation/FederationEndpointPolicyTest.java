@@ -23,6 +23,19 @@ class FederationEndpointPolicyTest {
     }
 
     @Test
+    void restrictedHttpAddressRangesDoNotChangeDirectoryPolicy() {
+        var settings = new FederationProperties();
+        var policy = new FederationEndpointPolicy(settings);
+        for (String ip : List.of("0.1.2.3", "100.64.0.1", "100.127.255.255", "240.1.2.3")) {
+            assertThrows(BizException.class, () -> policy.requireHttps("https://" + ip));
+            assertDoesNotThrow(() -> policy.requireDirectory("ldaps://" + ip));
+        }
+        for (String ip : List.of("100.63.255.255", "100.128.0.1", "8.8.8.8")) {
+            assertDoesNotThrow(() -> policy.requireHttps("https://" + ip));
+        }
+    }
+
+    @Test
     void directoryCredentialEndpointsRequireLdapsAndPrivateHostsNeedExplicitTrust() {
         var properties = new FederationProperties();
         var policy = new FederationEndpointPolicy(properties);

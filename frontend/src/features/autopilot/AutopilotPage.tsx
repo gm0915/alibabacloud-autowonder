@@ -304,12 +304,19 @@ export function AutopilotPage() {
 
         <div className="aw-autopilot-kpi-card">
           <span className="aw-autopilot-kpi-label">{t('kpi.runtimeQueue')}</span>
-          <span className="aw-autopilot-kpi-value">{stats.running}</span>
+          <span className="aw-autopilot-kpi-value">{stats.runningInScope}</span>
           <span className="aw-autopilot-kpi-sub">
             {t('kpi.runtimeQueueSub', {
-              running: stats.running,
+              running: stats.runningInScope,
               pending: stats.idleNeedsGen + stats.generating + stats.unavailable,
               muted: stats.muted,
+            })}
+          </span>
+          <span className="aw-autopilot-kpi-sub">
+            {t('kpi.workspaceRunning', {
+              total: stats.workspaceRunning,
+              outOfScope: stats.runningOutOfScope,
+              muted: stats.runningMuted,
             })}
           </span>
         </div>

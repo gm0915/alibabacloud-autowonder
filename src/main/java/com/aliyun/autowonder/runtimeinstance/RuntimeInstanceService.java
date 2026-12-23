@@ -1215,7 +1215,8 @@ public class RuntimeInstanceService {
             var summary=json.readTree(Objects.toString(value,"{}"));
             return json.createArrayNode().add(summary.path("admissionState").asText(""))
                     .add(summary.path("reasonCode").asText(summary.path("blocked").path("code").asText("")))
-                    .add(summary.path("machine")).add(summary.path("independentWorkerStartup"));
+                    .add(summary.path("machine")).add(summary.path("independentWorkerStartup"))
+                    .add(summary.path("independentWorkerRemoval"));
         } catch(java.io.IOException invalid) { return json.createArrayNode(); }
     }
 

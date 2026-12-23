@@ -4,15 +4,26 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.executor.ExecutorDispatchSnapshot;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
 import com.aliyun.autowonder.redis.RedisManager;
+import com.aliyun.autowonder.scheduledtask.ScheduledTaskDao;
 import com.aliyun.autowonder.websocket.PresenceManager;
 import com.aliyun.autowonder.workitem.WorkitemClassificationEvaluator;
+import com.aliyun.autowonder.workitem.WorkitemControlEventWriter;
 import com.aliyun.autowonder.workitem.WorkitemDO;
 import com.aliyun.autowonder.workitem.WorkitemDao;
+import com.aliyun.autowonder.workspace.WorkspaceDeletionLinkage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
@@ -67,6 +78,93 @@ class DispatchRecoveryServiceTest {
     String guidanceStatus() { return jdbc.queryForObject("SELECT status FROM workitem_comment_delivery WHERE id=1",String.class); }
     boolean stopPending() { return !jdbc.queryForList(
             "SELECT 1 FROM dispatch_recovery WHERE dispatch_id=100 AND stop_pending=1").isEmpty(); }
+
+    private DispatchDO deletedWorkspaceInteraction(String mode) {
+        dispatch("RUNNING", 50L);
+        jdbc.update("UPDATE dispatch SET resume_mode=? WHERE id=100", mode);
+        jdbc.execute("CREATE TABLE org (id BIGINT PRIMARY KEY, is_deleted INT)");
+        jdbc.update("INSERT INTO org VALUES (1, 1)");
+        return dao.findById(100L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COMMENT_INTERACTION", "SIDE_INTERACTION", "CANONICAL_INTERACTION"})
+    void deletedWorkspaceStopsInteractionWithoutPermittingUserPause(String mode) {
+        DispatchDO candidate = deletedWorkspaceInteraction(mode);
+        var events = mock(WorkitemControlEventWriter.class);
+        service.setControlEvents(events);
+        doReturn(List.of(candidate)).when(dao).listInFlightByTenant(eq(1L), anyCollection(), anyInt());
+        DispatchPauseService pause = new DispatchPauseService(dao, mock(DispatchCheckpointService.class), transport);
+        pause.setRecovery(service);
+        var linkage = new WorkspaceDeletionLinkage(mock(ScheduledTaskDao.class), dao, pause, service, jdbc);
+
+        BizException denied = assertThrows(BizException.class, () -> pause.requestPause(1L, 10L, 100L, 7L));
+        assertEquals("dispatch.pause.interaction", denied.getMessageKey());
+        assertFalse(service.cancelRequested(1L, 100L));
+        assertEquals(1, linkage.stopInFlightDispatches(1L, 7L));
+
+        assertTrue(service.cancelRequested(1L, 100L));
+        assertTrue(stopPending());
+        assertEquals("PAUSING", dao.findById(100L).getStatus());
+        assertEquals(1, linkage.stopInFlightDispatches(1L, 0L));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_recovery WHERE tenant_id=1 "
+                + "AND dispatch_id=100 AND forced=0 AND modifier_id=7", Integer.class));
+        verify(events).recordExecution(eq(1L), eq(10L), argThat(event ->
+                "STOP".equals(event.getAction()) && "WORKSPACE_DELETED".equals(event.getOrigin())
+                        && "REQUESTED".equals(event.getPhase()) && event.getRequestedById() == 7L));
+        verify(transport).stop(argThat(d -> d.getId() == 100L && d.getExecutorId() == 50L));
+        verify(transport, never()).pause(any());
+        assertFalse(service.onStopped(1L, 51L, 100L));
+        assertTrue(stopPending());
+        assertTrue(service.onStopped(1L, 50L, 100L));
+        assertFalse(stopPending());
+        assertEquals("CANCELED", dao.findById(100L).getStatus());
+    }
+
+    @Test
+    void interactionVersionConflictLeavesNoStopIntentOrDelivery() {
+        DispatchDO candidate = deletedWorkspaceInteraction("COMMENT_INTERACTION");
+        doReturn(0).when(dao).updateStatus(eq(100L), eq(1L), eq("PAUSING"),
+                isNull(), isNull(), isNull(), isNull(), anyString(), eq(0), eq(7L));
+        assertThrows(BizException.class, () -> service.requestDeletedWorkspaceInteractionStop(candidate, 7L));
+        assertFalse(service.cancelRequested(1L, 100L));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void deletionCommitsStopIntentBeforeSendingFromAfterCommit() {
+        DispatchDO candidate = deletedWorkspaceInteraction("COMMENT_INTERACTION");
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        var proxy = new ProxyFactory(service);
+        proxy.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
+        var recovery = (DispatchRecoveryService) proxy.getProxy();
+        doAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertTrue(stopPending());
+            return null;
+        }).when(transport).stop(any());
+
+        new TransactionTemplate(manager).executeWithoutResult(status ->
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        assertTrue(recovery.requestDeletedWorkspaceInteractionStop(candidate, 7L));
+                    }
+                }));
+        verify(transport).stop(any());
+        assertTrue(stopPending());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE org SET is_deleted=0", "UPDATE dispatch SET resume_mode=NULL",
+            "UPDATE dispatch SET status='SUCCEEDED'", "UPDATE dispatch SET status='PAUSED'",
+            "UPDATE dispatch SET executor_id=99, version=version+1"})
+    void staleDeletionCandidateDoesNotCancelAnotherExecution(String change) {
+        DispatchDO candidate = deletedWorkspaceInteraction("SIDE_INTERACTION");
+        jdbc.update(change);
+        assertFalse(service.requestDeletedWorkspaceInteractionStop(candidate, 0L));
+        assertFalse(service.cancelRequested(1L, 100L));
+        verifyNoInteractions(transport);
+    }
 
     @Test
     void stateExposesOptionalDeliveryDiagnosticWithoutRewritingStatusSemantics() {

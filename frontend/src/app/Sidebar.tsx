@@ -17,7 +17,6 @@ export type NavLabelKey =
   | 'nav.workbench'
   | 'nav.workitems'
   | 'nav.discussions'
-  | 'nav.autopilot'
   | 'nav.scheduledTasks'
   | 'nav.executions'
   | 'nav.recycled'
@@ -77,7 +76,7 @@ export const NAV_SPACES: NavSpace[] = [
       { key: '/workbench', labelKey: 'nav.workbench', icon: 'dash' },
       { key: '/workitems', labelKey: 'nav.workitems', icon: 'file' },
       { key: '/discussions', labelKey: 'nav.discussions', icon: 'comment', aliases: [] },
-      { key: '/autopilot', labelKey: 'nav.autopilot', icon: 'zap' },
+      // Community 1.5.2 keeps the Autopilot route available without a menu entry.
       { key: '/scheduled-tasks', labelKey: 'nav.scheduledTasks', icon: 'clock', aliases: ['/scheduled-task-runs'], requiresScheduledTasks: true },
       { key: '/executions', labelKey: 'nav.executions', icon: 'history' },
       { key: '/workitems/recycled', labelKey: 'nav.recycled', icon: 'trash' },

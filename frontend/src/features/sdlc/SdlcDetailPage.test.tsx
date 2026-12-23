@@ -414,6 +414,24 @@ describe('SdlcDetailPage', () => {
   });
 
   it('lets users view checklist and gate policy content via popovers on an ENABLED SDLC', async () => {
+    const checklistJson = JSON.stringify([
+      { id: 'all-increments', text: '全部计划 ADD/MODIFY 均实现', allowNotApplicable: true, notApplicableWhen: '只澄清未实施' },
+      { id: 'quality', text: '质量核对' },
+    ]);
+    const gatePolicyJson = JSON.stringify({
+      checklistRequired: true,
+      requiredArtifacts: ['evidence/', 'docs/report.md'],
+      verificationCommands: [
+        { argv: ['npm', 'run', 'test:run'], timeoutSeconds: 600, whenChecklistItem: 'all-increments', cwd: '/repo' },
+        { argv: ['node', 'scripts/check.cjs'], timeoutSeconds: 60 },
+      ],
+      gitDelivery: { repositories: ['auto-wonder', 'auto-wonder-client-runtime'], branch: 'SOURCE_DELIVERY', requireRemoteHead: true },
+      humanApprovalRequired: true,
+      humanApprovers: { includeCreator: true, userIds: [10231], identityTags: ['后端'] },
+      askWhenUnclear: true,
+      passCriteria: 'checklist 全部通过且 evidence 目录非空',
+      reviewRequired: false,
+    });
     server.use(
       http.get('/api/sdlcs/1', () => {
         return HttpResponse.json({
@@ -425,8 +443,7 @@ describe('SdlcDetailPage', () => {
             steps: [
               {
                 id: '10', sdlcId: '1', stepOrder: 1, name: '自测交付', kind: 'test', instructionMd: '运行测试并交付',
-                checklistJson: '["运行相关测试全部通过","测试日志已保存到 artifacts/output/evidence/",{"id":"optional","text":"实施分支检查","allowNotApplicable":true,"notApplicableWhen":"只澄清未实施"}]',
-                gatePolicyJson: '{"evidenceRequired":true,"requiredArtifacts":"evidence/"}',
+                checklistJson, gatePolicyJson,
                 required: true, timeoutSeconds: null, retryBudget: null,
               },
             ],
@@ -437,17 +454,40 @@ describe('SdlcDetailPage', () => {
     renderPage();
     expect(await screen.findByText('可查看配置流程')).toBeInTheDocument();
 
-    const tags = screen.getAllByText('已配置');
-    expect(tags).toHaveLength(2);
+    const checklistBadge = screen.getByRole('button', { name: '2 项' });
+    const policyBadge = screen.getByRole('button', { name: '7 条' });
 
-    fireEvent.click(tags[0]);
-    expect(await screen.findByText('• 运行相关测试全部通过')).toBeInTheDocument();
-    expect(screen.getByText('• 测试日志已保存到 artifacts/output/evidence/')).toBeInTheDocument();
-    expect(screen.getByText('允许不适用：只澄清未实施')).toBeInTheDocument();
+    fireEvent.click(checklistBadge);
+    expect(await screen.findByText('全部计划 ADD/MODIFY 均实现')).toBeInTheDocument();
+    expect(screen.getByText('all-increments')).toBeInTheDocument();
+    expect(screen.getByText('质量核对')).toBeInTheDocument();
+    expect(screen.getByText('quality')).toBeInTheDocument();
+    expect(screen.getAllByText('例外条件')).toHaveLength(1);
+    expect(screen.getByText('只澄清未实施')).toBeInTheDocument();
+    expect(screen.getByText('完成检查项后才可通过')).toBeInTheDocument();
+    expect(screen.getByText('已开启')).toBeInTheDocument();
 
-    fireEvent.click(tags[1]);
-    expect(await screen.findByText('evidenceRequired: true')).toBeInTheDocument();
-    expect(screen.getByText('requiredArtifacts: evidence/')).toBeInTheDocument();
+    fireEvent.click(policyBadge);
+    expect(await screen.findByText('必须产出指定文件或目录')).toBeInTheDocument();
+    expect(screen.getByText('evidence/')).toBeInTheDocument();
+    expect(screen.getByText('docs/report.md')).toBeInTheDocument();
+    expect(screen.getByText('完成前自动跑检查命令')).toBeInTheDocument();
+    expect(screen.getByText('npm run test:run')).toBeInTheDocument();
+    expect(screen.getByText('超时 600s · all-increments 不适用时跳过')).toBeInTheDocument();
+    expect(screen.getByText('node scripts/check.cjs')).toBeInTheDocument();
+    expect(screen.getByText('超时 60s')).toBeInTheDocument();
+    expect(screen.queryByText('/repo')).not.toBeInTheDocument();
+    expect(screen.getByText('代码要提交到正确分支')).toBeInTheDocument();
+    expect(screen.getByText('指定仓库 2 个 · 必须沿用源交付分支 · 已要求推送到远端')).toBeInTheDocument();
+    expect(screen.getByText('完成后等人工批准')).toBeInTheDocument();
+    expect(screen.getByText('审批人：标签:后端 · 用户 10231 · 创建人')).toBeInTheDocument();
+    expect(screen.getByText('允许数字人提问')).toBeInTheDocument();
+    expect(screen.getByText('passCriteria:')).toBeInTheDocument();
+    expect(screen.getByText('checklist 全部通过且 evidence 目录非空')).toBeInTheDocument();
+    expect(screen.getByText('reviewRequired:')).toBeInTheDocument();
+    expect(screen.getByText('false')).toBeInTheDocument();
+    expect(screen.queryByText('askWhenUnclearGuidance')).not.toBeInTheDocument();
+    expect(document.querySelector('.aw-sp-keep-lines--sep')).not.toBeNull();
   });
 
   it('falls back to raw text in popovers when checklist or policy JSON is invalid', async () => {
@@ -475,11 +515,16 @@ describe('SdlcDetailPage', () => {
     expect(await screen.findByText('非法配置流程')).toBeInTheDocument();
 
     const tags = screen.getAllByText('已配置');
+    expect(tags).toHaveLength(2);
     fireEvent.click(tags[0]);
     expect(await screen.findByText('不是合法JSON')).toBeInTheDocument();
+    expect(screen.getAllByText('无法解析').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('JSON 解析失败，显示原文；可在编辑弹窗中修正。').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(tags[1]);
     expect(await screen.findByText('{bad json')).toBeInTheDocument();
+    expect(screen.getAllByText('无法解析').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('JSON 解析失败，显示原文；可在编辑弹窗中修正。').length).toBeGreaterThanOrEqual(2);
   });
 
   it('shows advanced timeout and retry inputs in the step editor', async () => {
@@ -586,7 +631,7 @@ describe('SdlcDetailPage', () => {
     expect(within(dialog).getByRole('button', { name: '保存步骤' })).toBeDisabled();
   });
 
-  it('shows configured tags only for semantically non-empty checklist and policy JSON', async () => {
+  it('shows count badges or configured fallback only for semantically non-empty checklist and policy JSON', async () => {
     server.use(http.get('/api/sdlcs/1', () => HttpResponse.json({
       success: true, data: {
         id: '1', name: '配置语义流程', status: 'DRAFT', steps: [
@@ -597,12 +642,15 @@ describe('SdlcDetailPage', () => {
     })));
     renderPage();
     await screen.findByText('配置语义流程');
-    expect(screen.getAllByText('已配置')).toHaveLength(2);
+    expect(screen.getAllByText('已配置')).toHaveLength(1);
+    expect(screen.getAllByText('1 项')).toHaveLength(1);
     const rows = Array.from(document.querySelectorAll('.ant-table-row')) as HTMLElement[];
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).queryByText('已配置')).not.toBeInTheDocument();
+    expect(within(rows[0]).queryByText('1 项')).not.toBeInTheDocument();
     expect(within(rows[0]).getAllByText('-').length).toBeGreaterThanOrEqual(2);
-    expect(within(rows[1]).getAllByText('已配置')).toHaveLength(2);
+    expect(within(rows[1]).getByText('1 项')).toBeInTheDocument();
+    expect(within(rows[1]).getByText('已配置')).toBeInTheDocument();
   });
 
   it('creates a step through the editor modal with stepOrder and []/{} JSON', async () => {
@@ -1322,5 +1370,201 @@ describe('SdlcDetailPage mobile editor', () => {
 
     await waitFor(() => expect(screen.queryByRole('button', { name: /保\s*存/ })).not.toBeInTheDocument());
     expect(await screen.findByRole('button', { name: /编辑信息/ })).toBeInTheDocument();
+  });
+});
+
+describe('SdlcDetailPage step previews', () => {
+  beforeEach(() => {
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+  });
+
+  function renderSteps(steps: Record<string, unknown>[], name = '预览流程') {
+    server.use(http.get('/api/sdlcs/1', () => HttpResponse.json({
+      success: true, data: { id: '1', name, status: 'DRAFT', steps },
+    })));
+    const view = renderPage();
+    return { ...view, rows: () => Array.from(document.querySelectorAll('.ant-table-row')) as HTMLElement[] };
+  }
+
+  function step(order: number, extra: Record<string, unknown>) {
+    return {
+      id: String(9 + order), sdlcId: '1', stepOrder: order, name: `步骤${order}`, kind: 'analysis',
+      instructionMd: '说明', checklistJson: null, gatePolicyJson: null,
+      required: true, timeoutSeconds: null, retryBudget: null,
+      ...extra,
+    };
+  }
+
+  it('renders legacy plain-text checklist items with auto ids and gate off', async () => {
+    renderSteps([step(1, { checklistJson: JSON.stringify(['编译通过', '静态检查无新增告警']) })]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(screen.getByRole('button', { name: '2 项' }));
+    expect(await screen.findByText('编译通过')).toBeInTheDocument();
+    expect(screen.getByText('cl_0')).toBeInTheDocument();
+    expect(screen.getByText('静态检查无新增告警')).toBeInTheDocument();
+    expect(screen.getByText('cl_1')).toBeInTheDocument();
+    expect(screen.getByText('旧格式纯文本项：ID 为载入时自动分配，编辑保存后统一转为对象格式。')).toBeInTheDocument();
+    expect(screen.getByText('完成检查项后才可通过')).toBeInTheDocument();
+    expect(screen.getByText('未开启')).toBeInTheDocument();
+  });
+
+  it('shows gate on from gatePolicyJson, gate off for invalid gate policy, and empty policy state', async () => {
+    const { rows } = renderSteps([
+      step(1, {
+        checklistJson: JSON.stringify([{ id: 'q', text: '质量核对' }]),
+        gatePolicyJson: JSON.stringify({ checklistRequired: true }),
+      }),
+      step(2, {
+        checklistJson: JSON.stringify([{ id: 'r', text: '回归检查' }]),
+        gatePolicyJson: '{bad',
+      }),
+    ]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: '1 项' }));
+    expect(await screen.findByText('已开启')).toBeInTheDocument();
+    expect(screen.getByText('完成检查项后才可通过')).toBeInTheDocument();
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: '已配置' }));
+    expect(await screen.findByText('未开启任何规则。')).toBeInTheDocument();
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '1 项' }));
+    expect(await screen.findByText('回归检查')).toBeInTheDocument();
+    expect(screen.getByText('未开启')).toBeInTheDocument();
+  });
+
+  it('falls back to raw text for strict invalid checklist and policy structures', async () => {
+    const badChecklist = JSON.stringify([{ id: 'a', text: 't', allowNotApplicable: true }]);
+    const badPolicy = JSON.stringify({ gitDelivery: {} });
+    const { rows } = renderSteps([
+      step(1, { checklistJson: badChecklist }),
+      step(2, { gatePolicyJson: badPolicy }),
+    ]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: '已配置' }));
+    expect(await screen.findByText(badChecklist)).toBeInTheDocument();
+    expect(screen.getAllByText('无法解析').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('JSON 解析失败，显示原文；可在编辑弹窗中修正。').length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '已配置' }));
+    expect(await screen.findByText(badPolicy)).toBeInTheDocument();
+    expect(screen.getAllByText('无法解析').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('renders rule value shapes for empty artifacts, command variants, git scopes and approval defaults', async () => {
+    const { rows } = renderSteps([
+      step(1, {
+        gatePolicyJson: JSON.stringify({
+          requiredArtifacts: [],
+          verificationCommands: [
+            { argv: ['npm', 'run', 'build'], timeoutSeconds: 30, whenChecklistItem: 'x' },
+            { argv: ['echo', 'hi'] },
+          ],
+          gitDelivery: { scope: 'CHANGED', branch: 'SOURCE_DELIVERY_OR_CURRENT' },
+          humanApprovalRequired: false,
+          askWhenUnclear: false,
+        }),
+      }),
+      step(2, {
+        gatePolicyJson: JSON.stringify({
+          gitDelivery: { repositories: ['auto-wonder'], branch: 'CURRENT', branchPattern: 'release/*' },
+          humanApprovalRequired: true,
+          passCriteria: '只有额外键',
+        }),
+      }),
+    ]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: '3 条' }));
+    expect(await screen.findByText('必须产出指定文件或目录')).toBeInTheDocument();
+    expect(document.querySelector('.aw-sp-path')).toBeNull();
+    expect(screen.getByText('完成前自动跑检查命令')).toBeInTheDocument();
+    expect(screen.getByText('npm run build')).toBeInTheDocument();
+    expect(screen.getByText('超时 30s · x 不适用时跳过')).toBeInTheDocument();
+    expect(screen.getByText('echo hi')).toBeInTheDocument();
+    expect(screen.getByText('代码要提交到正确分支')).toBeInTheDocument();
+    expect(screen.getByText('仅改动仓库 · 有源交付分支则沿用')).toBeInTheDocument();
+    expect(screen.queryByText('完成后等人工批准')).not.toBeInTheDocument();
+    expect(screen.queryByText('允许数字人提问')).not.toBeInTheDocument();
+    expect(screen.queryByText('已要求推送到远端')).not.toBeInTheDocument();
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '3 条' }));
+    expect(await screen.findByText('指定仓库 1 个 · 当前分支（不作要求） · 匹配 release/*')).toBeInTheDocument();
+    expect(screen.getByText('审批人：工单创建人')).toBeInTheDocument();
+    expect(screen.getByText('passCriteria:')).toBeInTheDocument();
+    expect(screen.getByText('只有额外键')).toBeInTheDocument();
+    expect(document.querySelector('.aw-sp-keep-lines--sep')).not.toBeNull();
+  });
+
+  it('renders policy-only extra keys without rule titles or divider', async () => {
+    renderSteps([step(1, { gatePolicyJson: JSON.stringify({ passCriteria: '仅 AI 写入的键', reviewRequired: false }) })]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(screen.getByRole('button', { name: '2 条' }));
+    expect(await screen.findByText('passCriteria:')).toBeInTheDocument();
+    expect(screen.getByText('仅 AI 写入的键')).toBeInTheDocument();
+    expect(screen.getByText('reviewRequired:')).toBeInTheDocument();
+    expect(screen.getByText('false', { selector: '.aw-sp-keep-v' })).toBeInTheDocument();
+    expect(screen.queryByText('必须产出指定文件或目录')).not.toBeInTheDocument();
+    expect(document.querySelector('.aw-sp-keep-lines')).not.toBeNull();
+    expect(document.querySelector('.aw-sp-keep-lines--sep')).toBeNull();
+  });
+
+  it('resolves approver member display names, falls back to user ids, and defaults to the creator', async () => {
+    server.use(http.get('/api/workspaces/current/members', () => HttpResponse.json({
+      success: true, data: [
+        { userId: 10231, nickname: '张三', username: 'zhangsan', accessLevel: 'READ_WRITE', identityTags: [] },
+        { userId: 10233, nickname: '', username: 'onlyname', accessLevel: 'READ_WRITE', identityTags: [] },
+      ],
+    })));
+    const { rows } = renderSteps([
+      step(1, {
+        gatePolicyJson: JSON.stringify({
+          humanApprovalRequired: true,
+          humanApprovers: { includeCreator: true, userIds: [10231, 10402], identityTags: ['后端'] },
+        }),
+      }),
+      step(2, { gatePolicyJson: JSON.stringify({ humanApprovalRequired: true }) }),
+    ]);
+    await screen.findByText('预览流程');
+
+    fireEvent.click(within(rows()[0]).getByRole('button', { name: '1 条' }));
+    expect(await screen.findByText('审批人：标签:后端 · 张三 · 用户 10402 · 创建人')).toBeInTheDocument();
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '1 条' }));
+    expect(await screen.findByText('审批人：工单创建人')).toBeInTheDocument();
+  });
+
+  it('renders English plural badges and rule titles', async () => {
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    const { rows } = renderSteps([
+      step(1, {
+        checklistJson: JSON.stringify([{ id: 'a', text: 'Check A' }]),
+        gatePolicyJson: JSON.stringify({ passCriteria: 'ok' }),
+      }),
+      step(2, {
+        checklistJson: JSON.stringify([{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }, { id: 'c', text: 'C' }]),
+        gatePolicyJson: JSON.stringify({ askWhenUnclear: true, passCriteria: 'x', reviewRequired: false }),
+      }),
+    ]);
+    await screen.findByText('预览流程');
+
+    expect(within(rows()[0]).getByRole('button', { name: '1 item' })).toBeInTheDocument();
+    expect(within(rows()[0]).getByRole('button', { name: '1 rule' })).toBeInTheDocument();
+    expect(within(rows()[1]).getByRole('button', { name: '3 items' })).toBeInTheDocument();
+    expect(within(rows()[1]).getByRole('button', { name: '3 rules' })).toBeInTheDocument();
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '3 items' }));
+    expect(await screen.findByText('Require all checklist items to pass')).toBeInTheDocument();
+    expect(screen.getByText('Off')).toBeInTheDocument();
+
+    fireEvent.click(within(rows()[1]).getByRole('button', { name: '3 rules' }));
+    expect(await screen.findByText('Allow the digital employee to ask questions')).toBeInTheDocument();
+    expect(screen.getByText('passCriteria:')).toBeInTheDocument();
+    expect(screen.getByText('reviewRequired:')).toBeInTheDocument();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
   });
 });

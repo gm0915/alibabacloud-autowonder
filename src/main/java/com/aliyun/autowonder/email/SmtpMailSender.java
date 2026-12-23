@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.email;
 
+import org.springframework.core.io.ByteArrayResource;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,7 @@ public class SmtpMailSender {
 
     private static final int TIMEOUT_MILLIS = 10_000;
 
-    public void send(MailConfig config, String secret, String recipient, String subject, String body) {
+    public void send(MailConfig config, String secret, String recipient, MailContent content) {
         JavaMailSenderImpl sender = new JavaMailSenderImpl();
         sender.setHost(config.getHost());
         sender.setPort(config.getPort());
@@ -44,15 +45,18 @@ public class SmtpMailSender {
 
         try {
             MimeMessage message = sender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+            MimeMessageHelper helper = new MimeMessageHelper(message, MimeMessageHelper.MULTIPART_MODE_RELATED, "UTF-8");
             if (config.getFromName() == null || config.getFromName().isBlank()) {
                 helper.setFrom(config.getFromAddress());
             } else {
                 helper.setFrom(config.getFromAddress(), config.getFromName());
             }
             helper.setTo(recipient);
-            helper.setSubject(subject);
-            helper.setText(body, false);
+            helper.setSubject(content.subject());
+            helper.setText(content.text(), content.html());
+            for (var image : content.images().entrySet()) {
+                helper.addInline(image.getKey(), new ByteArrayResource(image.getValue()), "image/png");
+            }
             sender.send(message);
         } catch (Exception e) {
             throw new MailDeliveryException(e);

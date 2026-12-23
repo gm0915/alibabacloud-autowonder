@@ -51,7 +51,9 @@ function newClientMessageId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID().replace(/-/g, '');
   }
-  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  // getRandomValues is also available on HTTP deployments without randomUUID.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
 }
 
 const MEMBER_ROLE = 'MEMBER';
@@ -220,6 +222,7 @@ export function DiscussionPage() {
   const [openMentions, setOpenMentions] = useState<{ key: string; value: string; label: string }[] | null>(null);
   const [activeAgents, setActiveAgents] = useState<AgentMention[]>([]);
   const [memberMentions, setMemberMentions] = useState<MemberMention[]>([]);
+  const nextPasteId = useRef(0);
   const [attachmentFiles, setAttachmentFiles] = useState<UploadFile[]>([]);
   const [keyword, setKeyword] = useState('');
   const [senderFilter, setSenderFilter] = useState('');
@@ -589,7 +592,7 @@ export function DiscussionPage() {
     event.preventDefault();
     const uploads: UploadFile[] = images.map((image) => {
       // Chromium exposes File.lastModifiedDate as a read-only getter. Only add rc-upload's uid.
-      const file = Object.assign(pastedFileForUpload(image), { uid: newClientMessageId() }) as NonNullable<UploadFile['originFileObj']>;
+      const file = Object.assign(pastedFileForUpload(image), { uid: `paste-${++nextPasteId.current}` }) as NonNullable<UploadFile['originFileObj']>;
       return { uid: file.uid, name: file.name, size: file.size, type: file.type, originFileObj: file };
     });
     setAttachmentFiles((current) => [...current, ...uploads]);

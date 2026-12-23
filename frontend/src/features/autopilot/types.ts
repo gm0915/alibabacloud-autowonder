@@ -185,6 +185,14 @@ export interface StatsVO {
   running: number;
   muted: number;
   circuitBroken: number;
+  /** RUNNING workitems inside the autopilot scope. */
+  runningInScope: number;
+  /** Distinct workitems executing anywhere in the workspace. */
+  workspaceRunning: number;
+  /** Executing workitems outside the autopilot scope or queue. */
+  runningOutOfScope: number;
+  /** Executing workitems marked for long-term follow-up. */
+  runningMuted: number;
 }
 
 export interface AutopilotSnapshotVO {

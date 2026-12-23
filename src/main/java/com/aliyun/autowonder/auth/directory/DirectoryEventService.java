@@ -191,6 +191,17 @@ public class DirectoryEventService {
             String key,
             String body,
             Map<String, String> headers) {
+        // Feishu URL verification can omit signing headers. Authenticate signed bodies
+        // before decoding, and never let a failed signature fall back to that exception.
+        boolean signed = headers.containsKey("x-lark-signature");
+        if (signed) {
+            DirectoryEventCrypto.feishuSignature(
+                    required(headers, "x-lark-request-timestamp"),
+                    required(headers, "x-lark-request-nonce"),
+                    key,
+                    body,
+                    required(headers, "x-lark-signature"));
+        }
         var envelope = map(JSON.parseObject(body));
         String encrypted = required(envelope, "encrypt");
         var payload = map(JSON.parseObject(DirectoryEventCrypto.decryptFeishu(encrypted, key)));
@@ -198,12 +209,7 @@ public class DirectoryEventService {
             constantToken(token, text(payload.get("token")));
             return Map.of("challenge", required(payload, "challenge"));
         }
-        DirectoryEventCrypto.feishuSignature(
-                required(headers, "x-lark-request-timestamp"),
-                required(headers, "x-lark-request-nonce"),
-                key,
-                body,
-                headers.get("x-lark-signature"));
+        if (!signed) throw DirectoryMappingService.invalid();
         var header = map(payload.get("header"));
         constantToken(token, text(header.get("token")));
         if (!source.getTenantScope().equals(required(header, "tenant_key")))

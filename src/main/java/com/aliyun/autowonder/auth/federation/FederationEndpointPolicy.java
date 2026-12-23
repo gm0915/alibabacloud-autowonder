@@ -43,19 +43,36 @@ public class FederationEndpointPolicy {
         if (contains(allowedHosts, host)) return;
         try {
             for (InetAddress address : InetAddress.getAllByName(host)) {
-                if (address.isAnyLocalAddress()
-                        || address.isLoopbackAddress()
-                        || address.isLinkLocalAddress()
-                        || address.isSiteLocalAddress()
-                        || address.isMulticastAddress()
-                        || (address.getAddress().length == 16
-                                && (address.getAddress()[0] & 0xfe) == 0xfc)) {
+                if ("https".equalsIgnoreCase(uri.getScheme()) ? restrictedHttpAddress(address) : isLocal(address)) {
                     throw FederationProtocolSettings.invalid(rejection);
                 }
             }
         } catch (java.net.UnknownHostException e) {
             throw FederationProtocolSettings.invalid("identity endpoint DNS resolution failed");
         }
+    }
+
+    boolean trustedHttpHost(String host) {
+        return contains(properties.getAllowedEndpointHosts(), host);
+    }
+
+    // The JDK site-local check does not cover 0/8, shared address space (100.64/10) or 240/4.
+    static boolean restrictedHttpAddress(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        return isLocal(address) || (bytes.length == 4
+                && (bytes[0] == 0
+                        || (bytes[0] == 100 && (bytes[1] & 0xc0) == 0x40)
+                        || (bytes[0] & 0xff) >= 240));
+    }
+
+    private static boolean isLocal(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        return address.isAnyLocalAddress()
+                || address.isLoopbackAddress()
+                || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress()
+                || address.isMulticastAddress()
+                || (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc);
     }
 
     private static boolean contains(List<String> hosts, String host) {

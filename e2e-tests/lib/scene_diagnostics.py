@@ -8,12 +8,16 @@ in the rolling appender. Nothing here creates an HTTP request ID.
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import hashlib
+import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 
 SOURCE = 'ed86296ffdce0b913c3e4a57560ed50419644569'
+SOURCE_152 = '2b81722e1fce8161a4204b697c64d5c5ddf3388e'
+QCA = 'runtime.qca-binding-contract'
 EMPTY = hashlib.sha256(b'{\n  "usage": []\n}\n').hexdigest()
 UUID = r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
 DIGEST = re.compile('[a-f0-9]{64}')
@@ -62,6 +66,11 @@ PROFILES = {
     'runtime.trace-usage-fallback': ([2], [2]),
 }
 
+# The two reviewed inputs share the original counts. The additional QCA
+# contract belongs only to 1.5.2. No source inference from individual rows.
+PROFILES_152 = {**PROFILES, QCA: ([1, 1], [])}
+BY_SOURCE = {SOURCE: PROFILES, SOURCE_152: PROFILES_152}
+
 
 def require(condition, why='invalid scene evidence'):
     if not condition:
@@ -80,20 +89,241 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def check_result(result, proof, run_id, head, runtime_hash):
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+
+
+def qca_witness(qca, event):
+    """One executor/session and its termination, joined to the same native cleanup."""
+    return dict(schema=1, control={key: event[key] for key in (
+        'scene', 'sessionId', 'executorId', 'kind', 'containerId', 'start', 'end')},
+        evidenceSha256=digest(canonical(qca)))
+
+
+def qca_window(qca):
+    begin, end = qca['requestedAt'], qca['cleanedAt']
+    require(all(type(x) in (int, float) and 0 < x < 2**64 for x in (begin, end)))
+    require(0 < end-begin <= 30)
+    return math.floor(begin*1000)/1000, math.ceil(end*1000)/1000
+
+
+def receipt_document(text, expected):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs))
+        return result
+    require(digest(text.encode()) == expected)
+    return json.loads(text, object_pairs_hook=unique)
+
+
+def check_qca(result, proof):
+    # The external runner verifies the private business reports, original
+    # native facts and review bundle before projecting these safe receipts.
+    qca = proof['qca']
+    attempt = result['attempt']
+    require(re.fullmatch(r'[0-9]{8}T[0-9]{6}-[0-9a-f]{10}', attempt))
+    require(result['phase'] == 'SCENARIO' and result['logGate'] == 'PENDING')
+    require(result['verdict'] == 'REVIEW_REQUIRED' and 'reviewReason' not in result)
+    preflight = result['modelPreflight']
+    require(preflight['cli'] == '/usr/local/bin/qodercli' and preflight['authMode'] == 'personal-access-token')
+    require(re.fullmatch(r'[0-9]+(?:\.[0-9]+){2}', preflight['version']))
+    require(all(DIGEST.fullmatch(result[key]) for key in (
+        'wrapper', 'script', 'catalog', 'adapter', 'layer', 'manifestSha256', 'startupSha256', 'artifactSha256')))
+    hashes = result['digests']
+    require(set(hashes) == {'evidence/review-bundle.json', 'evidence/worker-result.json',
+            'evidence/progress.log', QCA+'/initial.json', QCA+'/recovery.json',
+            QCA+'/result.json', QCA+'/automatic-cleanup.json', QCA+'/expected-rejections.jsonl'})
+    require(len(set(hashes.values())) == len(hashes) and all(DIGEST.fullmatch(h) for h in hashes.values()))
+    require(hashes['evidence/review-bundle.json'] == result['reviewSha256'])
+    worker = receipt_document(qca['worker'], hashes['evidence/worker-result.json'])
+    require(canonical(worker) == canonical(dict(scene=QCA, verdict='REVIEW_REQUIRED', exitCode=0)))
+
+    review, outcome = qca['decisions'], qca['reviewed']
+    require(review['attempt'] == outcome['attempt'] == attempt)
+    require(type(review['reviewer']) is str and review['reviewer'].strip()
+            and review['reviewer'] == outcome['reviewer'])
+    require(outcome['scope'] == 'single' and outcome['verdict'] == 'PASS')
+    decision, = review['decisions']
+    reason = decision['reason']
+    require(type(reason) is str and reason.strip() and decision['scene'] == QCA)
+    require(decision['verdict'] == 'PASS' and decision['evidenceSha256'] == result['reviewSha256'])
+    require(canonical(outcome['results']) == canonical([dict(result, verdict='PASS', reviewReason=reason)]))
+
+    cleanup = receipt_document(qca['cleanup'], hashes[QCA+'/automatic-cleanup.json'])
+    require(cleanup['scene'] == QCA and cleanup['verdict'] == 'REVIEW_REQUIRED')
+    require(all(cleanup[k] is True for k in ('nativeCleanup', 'platformCleanup', 'conversationVaultVerified')))
+    require(cleanup['nativeDiagnostics'] == [] and re.fullmatch(NUMBER, cleanup['runtimeInstanceId']))
+    clients = proof['executors']
+    require(len(clients) == 2 and len({x[2] for x in clients}) == 2)
+    require({str(x[1]) for x in clients} == {cleanup['workspaceId']})
+    require(cleanup['executorId'] in {str(x[0]) for x in clients})
+    cloud = cleanup['cloudCleanup']
+    require(type(cloud['bindingCount']) is int and cloud['bindingCount'] == 2)
+    require(cloud['foreignResourcesPreserved'] is True)
+    require(all(number(cloud['removed'][k]) for k in ('sessions', 'files', 'vaults', 'environments', 'agents')))
+    reports = cleanup['nativeEvidence']
+    require([r['phase'] for r in reports] == ['prepare', 'install', 'cleanup'])
+    for i, row in enumerate(reports, 1):
+        suffix = f"/{result['runId']}/{attempt}/{QCA}/0{i}-{row['phase']}/result.json"
+        require(row['report'].endswith(suffix))
+    refs = [r['sha256'] for r in reports] + [qca[k] for k in (
+        'requestSha256', 'installFactsSha256', 'cleanupFactsSha256')]
+    require(len(set(refs)) == len(refs) and all(DIGEST.fullmatch(h) for h in refs))
+    require(DIGEST.fullmatch(qca['containerId']))
+    start, end = qca_window(qca)
+    require(proof['started'] <= start < end <= proof['finished'])
+
+
+TRACE = 'runtime.trace-backpressure-final-answer'
+MANAGED_TRACE = 'managed.trace-backpressure-final-answer'
+IDLE = 'legacy.executor-upgrade-capability'
+TRACE_REPORT = 'trace-backpressure-result.json'
+DECLARATION = 'diagnostic-expectations.json'
+BUSY_REPORT = 'upgrade-capability/busy-reconnect/busy-reconnect-result.json'
+SUMMARY = 'upgrade-capability/upgrade-summary.json'
+FAULT_FILES = {
+    TRACE: (TRACE_REPORT, DECLARATION),
+    MANAGED_TRACE: (TRACE_REPORT, 'normal-result.json'),
+    IDLE: (BUSY_REPORT, SUMMARY, 'upgrade-capability/'+DECLARATION),
+}
+
+
+def trace_replay(report, declaration):
+    """A 1013 close precedes the deliberate loss of an accepted result ACK."""
+    pressure = report['checks']['pressure']
+    final = report['checks']['criticalQuestion']
+    transport = report['transport']
+    receipt, = declaration
+    ex, did, closed = receipt['executorId'], receipt['dispatchId'], receipt['closedAt']
+    require(number(ex) and number(did) and type(closed) in (int, float))
+    close = dict(generation=1, closeCode=1013, closedAt=closed)
+    expected = dict(close, executorId=ex, dispatchId=did, replayAccepted=True, sameResultId=True,
+                    replayGeneration=3, pendingResults=0, outcomeCount=1, durableArchiveVerified=True)
+    for evidence in (declaration, report['verifiedInboundOverloads'], pressure['verifiedInboundOverloads']):
+        require(canonical(evidence) == canonical([expected]))
+    require(report['status'] == 'PASS' and pressure['dispatchId'] == did and number(pressure['workitemId']))
+    require(pressure['platformStatus'] == 'SUCCEEDED' and pressure['providerCompleted'] is True)
+    require(number(pressure['toolEffects']) and pressure['toolEffects'] == 1)
+    cleanup = report['cleanup']
+    require(cleanup['ownedAPISoftDeletes'] is True and cleanup['errors'] == [])
+    emitted, = report['pressureInput']['emitted']
+    require(emitted['completedBeforeRelease'] is True and
+            emitted['chunks'] == emitted['consumedChunks'] == report['pressureInput']['consumedChunks'] == 1536)
+    for stage in (pressure, final):
+        wire = stage['transport']
+        require(wire['holdSeconds'] >= 11.5 and wire['bytesReadDuringHold'] == 0)
+        require(wire['wsErrors'] == wire['wsErrorDetails'] == [])
+    require(transport['handshakes'] == 3 and canonical(transport['closedGenerations']) == b'[1,2,3]')
+    # The proxy joins both pumps after final delivery. Only an idle read on
+    # the already closed descriptor is admissible in that last snapshot.
+    if transport['wsErrors'] or transport['wsErrorDetails']:
+        detail, = transport['wsErrorDetails']
+        late = dict(generation=3, direction='server', reason='WS_IO_ERROR')
+        require(transport['wsErrors'] == [late] and detail['relativeSeconds'] > final['transport']['holdFinishedSeconds'])
+        require(detail == dict(late, operation='read_frame', errorType='OSError', errno=9,
+                               relativeSeconds=detail['relativeSeconds'], partialMessage=False)
+                and detail['partialMessage'] is False)
+    pre, replay = report['reconnectExpectation'], pressure['reconnect']
+    require(pre['dispatchId'] == did and pre['oldGeneration'] == replay['oldGeneration'] == 2)
+    require(pre['outboxPending'] is False and replay['generation'] == 3 and replay['resultFrames'] == 2)
+    require(replay['acceptedACK'] is replay['sameResultId'] is replay['oldGenerationClosed'] is True)
+    require(canonical(replay['pendingResults']) == b'0' and re.fullmatch(UUID, pre['resultId']))
+    for wire in (pressure['transport'], final['transport'], transport):
+        require(canonical(wire['overloadCloses']) == canonical([close]) and canonical(wire['droppedTaskAcks']) == b'1')
+        for key in ('results', 'acks'):
+            frames = [v for v in wire[key] if v['dispatchId'] == did or v['resultId'] == pre['resultId']]
+            require(all(v['dispatchId'] == did for v in frames))
+            require([v['generation'] for v in frames] == [2, 3])
+            for v in frames:
+                require(v['resultId'] == pre['resultId'] and v['dispatchIdType'] == 'int' and v['resultIdType'] == 'str')
+                if key == 'acks':
+                    require(v['accepted'] is True and v['disposition'] == 'ACCEPTED')
+                    require(v['forwarded'] is (v['generation'] == 3))
+                else:
+                    require(v['success'] is v['forwarded'] is True)
+    archive, ledger = pressure['losslessArchive'], pressure['archivedCanonical']
+    require(canonical(archive['durableReceipts']) == b'1' and archive['originalBytes'] == pressure['rawEventsArtifact']['bytes'])
+    require(ledger['eventCount'] == ledger['lastSeq'] and number(ledger['lastSeq']))
+    require(number(ledger['completedSessions']) and number(ledger['completedTurns']))
+    for artifact in (pressure['rawEventsArtifact'], pressure['traceArtifact'], final['persistedFinalReply']):
+        require(number(artifact['bytes']) and DIGEST.fullmatch(artifact['sha256']))
+    require(final['providerCompleted'] is final['actualDeliveryACK'] is final['duplicateAnswerIdempotent'] is True)
+    require(final['deliveryStatus'] == 'WRITTEN' and canonical(final['providerAnswerCount']) == b'1'
+            and canonical(final['pendingConversationFrames']) == b'0')
+    return ex, did, closed
+
+
+def check_fault(result, proof, source):
+    """Only reports hashed by this exact runner result can extend attribution."""
+    scene = proof['scene']
+    require(source == SOURCE_152 and scene in FAULT_FILES)
+    files = proof['transportFault']
+    require(set(files) == {'worker-result.json', *FAULT_FILES[scene]})
+    managed = scene == MANAGED_TRACE
+    reports = {}
+    for name, text in files.items():
+        expected = result['digests']['evidence/'+name] if managed else result['receipts'][name]['sha256']
+        reports[name] = receipt_document(text, expected)
+    require(canonical(reports['worker-result.json']) == canonical(dict(scene=scene, verdict='PASS', exitCode=0)))
+    start, end = proof['started'], proof['finished']
+    if not managed:
+        require(result['execution'] == 'linux/arm64')
+    if scene == IDLE:
+        idle = reports['upgrade-capability/'+DECLARATION]['idleRestartNotifySendFailures']
+        busy, summary = reports[BUSY_REPORT], reports[SUMMARY]
+        ex, did = idle['executorId'], busy['dispatchId']
+        require(number(ex) and number(did) and idle['dispatchIds'] == [did])
+        require(start <= idle['startedAt'] < idle['finishedAt'] <= end)
+        require(busy['dispatchStatus'] == 'SUCCEEDED' and busy['restartStatus'] == 'COMPLETED')
+        require(re.fullmatch(UUID, busy['requestId']) and busy['oldVersion'] == '0.3.7')
+        require(busy['newVersion'] == summary['targetVersion'] != busy['oldVersion']
+                and re.fullmatch(r'\d+\.\d+\.\d+', busy['newVersion']))
+        for a, b in [('progressBeforeDisconnect', 'progressAfterReconnect'), ('oldStartedAt', 'newStartedAt')]:
+            require(DIGEST.fullmatch(busy[a]) and DIGEST.fullmatch(busy[b]) and busy[a] != busy[b])
+        diag = summary['runtimeDiagnostics']
+        require(summary['verdict'] == diag['verdict'] == 'PASS' and 'busy' in diag['phases'])
+        require(summary['cleanup']['confirmed'] is diag['confirmed'] is True and
+                summary['cleanup']['errors'] == diag['errors'] == [])
+    else:
+        report = reports[TRACE_REPORT]
+        ex, did, closed = trace_replay(report, reports.get(DECLARATION, report)['verifiedInboundOverloads'])
+        require(start < closed < end)
+        if managed:
+            normal = reports['normal-result.json']
+            require(result['appRestarted'] is False and normal['verdict'] == 'PASS')
+            require(normal['cleanup'] is normal['platformCleanup'] is True)
+            require(normal['business']['traceStatus'] == 'PASS' and str(normal['business']['executorId']) == str(ex))
+        else:
+            require(report['scenario'] == TRACE and report['cleanup']['daemonStopped'] is report['cleanup']['proxyStopped'] is True)
+    owned, = [row for row in proof['artifacts'] if row[3:] == [did, ex]]
+    if scene != IDLE:
+        require(owned[2] == report['checks']['pressure']['workitemId'])
+
+
+def check_result(result, proof, run_id, head, runtime_hash, source=SOURCE):
+    require(source in BY_SOURCE and proof['scene'] in BY_SOURCE[source])
+    require(proof.get('source', source) == proof.get('upstream', source) == source)
+    require(('qca' in proof) == (proof['scene'] == QCA))
     require(result['scene'] == proof['scene'] and result['runId'] == run_id)
-    require(result['verdict'] == 'PASS' and type(result['exitCode']) is int and result['exitCode'] == 0)
+    require(type(result['exitCode']) is int and result['exitCode'] == 0)
     require(result['started'] == proof['started'])
     scene = proof['scene']
+    if 'transportFault' in proof:
+        check_fault(result, proof, source)
+    if scene == QCA:
+        check_qca(result, proof)
+    else:
+        require(result['verdict'] == 'PASS')
     linux = scene in ('runtime.trace-backpressure-final-answer', 'legacy.executor-compatibility-upgrade',
                       'legacy.executor-upgrade-capability')
-    managed = scene.startswith('managed.') or scene in ('runtime.gc-retention', 'executor.compatibility-upgrade',
-                                                       'executor.upgrade-capability')
+    managed = scene.startswith('managed.') or scene in (
+        QCA, 'runtime.gc-retention', 'executor.compatibility-upgrade', 'executor.upgrade-capability')
     require(('platform' in result) == managed and ('cleanupConfirmed' in result) == linux)
     require(('cleanup' in result) == (not managed and not linux))
     require(result.get('ready', True) is True and result.get('restored', True) is True)
     require(result.get('runtimeManifest', runtime_hash) == runtime_hash)
     needs_model = scene in {
+        QCA,
         'chief.official-capabilities', 'conversation.usage-persistence', 'runtime.real-qoder-delivery',
         'managed.chief-official-capabilities', 'managed.conversation-usage-persistence',
         'managed.busy-upgrade', 'managed.bindings', 'managed.compatibility-upgrade',
@@ -102,12 +332,14 @@ def check_result(result, proof, run_id, head, runtime_hash):
     }
     require(result['realModel'] is needs_model)
     if managed:
-        require(result['platform'] == head and result['upstream'] == SOURCE)
+        require('source' not in result and result['platform'] == head and result['upstream'] == source)
+        if scene == QCA:
+            require(result['runtimeManifest'] == runtime_hash)
         require(result['ready'] is True and result['restored'] is True)
         require(DIGEST.fullmatch(result['digests']['evidence/worker-result.json']))
         require(result['finished'] == proof['finished'])
     else:
-        require(result['candidate'] == head and result['source'] == SOURCE)
+        require('upstream' not in result and result['candidate'] == head and result['source'] == source)
         require(result['runtimeManifest'] == runtime_hash)
         require(result['started'] + result['seconds'] == proof['finished'])
         if linux:
@@ -185,9 +417,116 @@ def upload(request, rows, artifacts):
     return pos, artifact
 
 
+# Reviewed Tomcat/JDK stack from sendCommittedFrame through the socket write.
+# A different exception path needs independent review, including continuations.
+IDLE_STACK = 'd015fb304be474ee81a07b4a4b3dd85ab34407e9fe2f779f706a88ceb0c3f014'
+
+
+def fault_stack(lines, pos):
+    end = pos
+    while end < len(lines) and not re.match(r'^\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d', lines[end]):
+        end += 1
+    return lines[pos:end]
+
+
+def fault_claim(proof, records, stdout):
+    """Join the controlled fault to its own sessions and exactly one commit."""
+    scene = proof['scene']
+    candidates = [(i, row) for i, row in records if row[1] in ('WARN', 'ERROR') and
+                  ((row[4] == 'InboundFrameScheduler' and row[6].startswith('inbound frame queue full ')) or
+                   (row[4] == 'InboundFrameRouter' and row[6].startswith('result ack send failed ')))]
+    if not candidates and 'transportFault' not in proof:
+        return None
+    require(scene in FAULT_FILES and 'transportFault' in proof)
+    (pos, warn), = candidates
+    require(warn[1:4] == ['WARN', '', ''] and warn[5])
+    files = proof['transportFault']
+    idle = scene == IDLE
+    if idle:
+        entry = json.loads(files['upgrade-capability/'+DECLARATION])['idleRestartNotifySendFailures']
+        did, = entry['dispatchIds']
+    else:
+        entry, = json.loads(files[TRACE_REPORT])['verifiedInboundOverloads']
+        did = entry['dispatchId']
+    ex = entry['executorId']
+    stamp = epoch(warn[0])
+
+    def rows(logger, pattern, level='INFO'):
+        return [(i, epoch(r[0]), r[5], match) for i, r in records if r[1] == level and not r[2] and not r[3]
+                and r[4] == logger and (match := re.fullmatch(pattern, r[6].strip()))]
+
+    def one(logger, pattern):
+        row, = rows(logger, pattern)
+        return row
+
+    def ordered(*events):
+        require(all(a[0] < b[0] and a[1] <= b[1] for a, b in zip(events, events[1:])), 'fault order')
+
+    # Managed restarts the original worker once to insert its proxy. Only
+    # the three subsequent sessions belong to the injected transport.
+    registered = rows('SessionRegistry', rf'session register executorId={ex} sessionId=({UUID})')
+    removed = rows('SessionRegistry', rf'session removed executorId={ex} sessionId=({UUID})')
+    connected = rows('ExecutorWsEndpoint', rf'executor connected executorId={ex} .+')
+    disconnected = rows('ExecutorWsEndpoint', rf'executor disconnected executorId={ex}')
+    count = 4 if scene == MANAGED_TRACE else 3
+    require(len(registered) == len(removed) == len(connected) == len(disconnected) == count)
+    sessions = [r[3][1] for r in registered]
+    require(len(set(sessions)) == count and sessions == [r[3][1] for r in removed])
+    ordered(*(r for group in zip(registered, connected, removed, disconnected) for r in group))
+    controls_for_ex = [(e['sessionId'], e['kind']) for e in proof['controls'] if e['executorId'] == ex]
+    planned = ['upgrade', 'upgrade', 'process-stop'] if idle else ['recovery', 'process-stop']
+    if scene == MANAGED_TRACE:
+        planned.insert(0, 'restart')
+    controlled = sessions if idle else sessions[:-3] + sessions[-2:]
+    require(sorted(controls_for_ex) == sorted(zip(controlled, planned)))
+
+    ack = one('InboundFrameRouter', rf'inbound TASK_ACK dispatchId={did} executorId={ex}')
+    running = one('DispatchService', rf'dispatch transition dispatchId={did} status=RUNNING version=\d+')
+    success = one('DispatchService', rf'dispatch transition dispatchId={did} status=(SUCCEEDED|FAILED|CANCELED|CANCELLED|TIMED_OUT) version=\d+')
+    require(success[3][1] == 'SUCCEEDED')
+    commit = one('DispatchResultCoordinator', rf'dispatch result committed dispatchId={did} transactionMs=\d+ afterCommitMs=\d+')
+    frames = rows('InboundFrameScheduler', rf'inbound frame finished executorId={ex} dispatchId={did} type=TASK_RESULT queueMs=\d+ processingMs=\d+')
+    initial, *replays = frames
+    require(success[2] == commit[2] == initial[2])
+    ordered(connected[-3], ack, running, removed[-3], connected[-2], success, commit, initial,
+            connected[-1], *replays, removed[-1])
+    event = (pos, stamp)
+    if not idle:
+        require(warn[4] == 'InboundFrameScheduler' and warn[6].strip() ==
+                f'inbound frame queue full executorId={ex} dispatchId={did} type=TASK_PROGRESS; closing session for replay')
+        require(not fault_stack(stdout, pos) and len(replays) == 1)
+        require(warn[5] == removed[-3][2] == disconnected[-3][2])
+        require(stamp <= entry['closedAt'] <= min(stamp+2, disconnected[-3][1]))
+        ordered(running, event, removed[-3])
+        ordered(initial, removed[-2])
+        recovery, = [e for e in proof['controls'] if e['sessionId'] == sessions[-2]]
+        require(recovery['start'] == commit[1] and recovery['end'] == connected[-1][1])
+        return pos, f'inbound_overload/{ex}/{did}'
+
+    require(warn[4] == 'InboundFrameRouter' and warn[6].strip() ==
+            f'result ack send failed dispatchId={did} executorId={ex} java.io.IOException: java.io.IOException: Broken pipe')
+    require(digest('\n'.join(fault_stack(stdout, pos)).encode()) == IDLE_STACK)
+    require(warn[5] == commit[2] and len(replays) == 2)
+    path = f'/api/executors/{ex}/launch-command/apply'
+    apply, = [(i, epoch(r[0])) for i, r in records if r[1] == 'INFO' and re.fullmatch(UUID, r[2])
+              and r[3:5] == ['POST '+path, 'BizLoggerFilter']
+              and re.fullmatch(rf'Response finished requestPath={path} status=200 elapsedMs=\d+', r[6].strip())]
+    ordered(ack, apply, removed[-3])
+    eof, = [r for r in rows('ExecutorWsEndpoint', rf'WS error executorId={ex} java\.io\.EOFException', 'WARN')
+            if connected[-2][0] < r[0] < removed[-2][0]]
+    ordered(commit, eof, event, disconnected[-2], initial)
+    # Different threads can append the removal before the earlier write error.
+    require(stamp <= removed[-2][1] and connected[-2][1] <= entry['startedAt'] <= success[1])
+    require(replays[-1][1] <= entry['finishedAt']-1 <= disconnected[-1][1])
+    return pos, f'idle_restart_ack/{ex}/{did}'
+
+
 def scene_claims(proof, records, stdout):
     scene = proof['scene']
-    require(scene in PROFILES)
+    require(scene in PROFILES_152)
+    if scene == QCA:
+        cleanup_start, cleanup_end = qca_window(proof['qca'])
+        timeline = {}
     clients, artifacts = {}, {}
     for ex, tenant, agent in proof['executors']:
         require(all(map(number, (ex, tenant, agent))) and ex not in clients)
@@ -222,10 +561,16 @@ def scene_claims(proof, records, stdout):
             continue
         ex = int(found[1])
         tenant, agent = clients[ex]
+        if scene == QCA:
+            stamp = epoch(fields[0])
+            require(timeline.get(ex, proof['started']) <= stamp <= cleanup_end)
+            timeline[ex] = stamp
         if logger == 'SessionRegistry' and level == 'INFO':
             event = re.fullmatch(rf'session (register|removed) executorId={ex} sessionId=({UUID})', msg)
             if event and event[1] == 'register':
                 require(ex not in sessions and event[2] not in opened, 'overlapping or replayed session')
+                if scene == QCA:
+                    require(len(opened) < 2)
                 sessions[ex] = [event[2], 'registered']
                 opened.add(event[2])
             elif event:
@@ -240,6 +585,8 @@ def scene_claims(proof, records, stdout):
         if level == 'INFO' and msg.startswith('executor connected '):
             require(msg.startswith(f'executor connected executorId={ex} agentId={agent} tenantId={tenant} '))
             require(ex in sessions and sessions[ex][1] == 'registered')
+            if scene == QCA:
+                require(stamp <= cleanup_start)
             sessions[ex][1] = 'connected'
         elif level == 'WARN' and msg == f'WS error executorId={ex} java.io.EOFException':
             require(ex in sessions and sessions[ex][1] == 'connected' and ex not in pending)
@@ -260,8 +607,12 @@ def scene_claims(proof, records, stdout):
         usages[artifact] += 1
         claims[pos] = f'optional_empty_usage/{artifact}'
     require(set(usages) == set(artifacts))
-    require((sorted(closed.values()), sorted(usages.values())) == PROFILES[scene],
+    require((sorted(closed.values()), sorted(usages.values())) == PROFILES_152[scene],
             'unreviewed lifecycle or upload count for '+scene)
+    fault = fault_claim(proof, records, stdout)
+    if fault:
+        pos, reason = fault
+        claims[pos] = reason
     return claims
 
 
@@ -292,12 +643,17 @@ def match(proofs, stdout, rolling):
             raw = stdout[pos-1]
             require(raw not in mirrors)
             claims['stdout', pos] = mirrors[raw] = scene+'/'+reason
+    faults = {stdout[i-1]: fault_stack(stdout, i) for (_, i), reason in claims.items()
+              if reason.split('/')[1] in ('inbound_overload', 'idle_restart_ack')}
     copied = set()
     for pos, line in enumerate(rolling, 1):
         if line in mirrors:
             require(line not in copied, 'duplicate rolling log record')
+            if line in faults:
+                require(fault_stack(rolling, pos) == faults[line], 'changed fault continuation')
             copied.add(line)
             claims['file', pos] = mirrors[line]
+    require(copied.issuperset(faults), 'missing fault mirror')
     return claims
 
 
@@ -323,6 +679,12 @@ def controls(proof, claims, stdout):
         witnesses.add(witness)
         require(start <= event['start'] <= timestamp <= event['end'] <= end)
         kind = event['kind']
+        if scene == QCA:
+            qca = proof['qca']
+            require(event['scene'] == scene and kind == 'container-stop')
+            require(event['containerId'] == qca['containerId'])
+            require((event['start'], event['end']) == qca_window(qca))
+            require(digest(canonical(qca_witness(qca, event))) == witness)
         connected = f'|executor connected executorId={ex} '
         current = next((i for i in range(pos-2, -1, -1) if connected in stdout[i]
                         and '|INFO|||ExecutorWsEndpoint|' in stdout[i]), None)
@@ -399,13 +761,15 @@ def validate(state, app_log, file_log, stdout, rolling, safe_io):
     require(not os.path.samefile(app_log, file_log))
     index = safe_io.parse(safe_io.raw(root/'index.json'))
     require(type(index['schema']) is int and index['schema'] == 1 and index['runtimeSha256'] == digest(ctx_bytes))
-    require(index['source'] == SOURCE and index['runId'] == state.name)
-    require(0 < len(index['scenes']) <= len(PROFILES))
+    source = index['source']
+    require(source in BY_SOURCE and index['runId'] == state.name)
+    profiles = BY_SOURCE[source]
+    require(0 < len(index['scenes']) <= len(profiles))
     proofs = []
     owned = set()
     expected_files = {'index.json'}
     for scene, hashes in index['scenes'].items():
-        require(scene in PROFILES)
+        require(scene in profiles)
         contents = []
         for kind in ('proof', 'result'):
             name = scene+'.'+kind+'.json'
@@ -415,8 +779,8 @@ def validate(state, app_log, file_log, stdout, rolling, safe_io):
             contents.append(safe_io.parse(data))
         proof, result = contents
         require(proof['scene'] == scene)
-        check_result(result, proof, state.name, head, digest(ctx_bytes))
-        require(not PROFILES[scene][1] or result.get('realModel') is False)
+        check_result(result, proof, state.name, head, digest(ctx_bytes), source)
+        require(not profiles[scene][1] or result.get('realModel') is False)
         executors = {x[0] for x in proof['executors']}
         require(executors and owned.isdisjoint(executors))
         owned.update(executors)

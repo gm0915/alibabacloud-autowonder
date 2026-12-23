@@ -122,6 +122,42 @@ class SkillPackageServiceTest {
     }
 
     @Test
+    void inspectRejectsJavaTagsInSkillFrontmatter() throws Exception {
+        MockMultipartFile file = zip("tagged.zip", "SKILL.md",
+                "---\nname: sample\ndescription: Example\nextra: !!java.lang.String value\n---\nBody");
+
+        BizException ex = assertThrows(BizException.class, () -> service.inspect(file));
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), ex.getCode());
+    }
+
+    @Test
+    void uploadRejectsJavaTagsInHookDescriptorBeforeStorage() throws Exception {
+        MockMultipartFile file = zip("tagged.zip", "hook.yaml",
+                "schemaVersion: autowonder.hook.v1\nname: sample\nversion: 1\n"
+                        + "trigger: beforeStep\ncommand: scripts/run.sh\nextra: !!java.lang.String value\n");
+        when(storage.put(anyString(), anyString(), any())).thenReturn(
+                new StoredObject("artifact-bucket/tagged.zip", "md5", file.getSize()));
+
+        BizException ex = assertThrows(BizException.class, () -> service.uploadMcpPackage(
+                file.getOriginalFilename(), file.getBytes(), "HOOK", null, null, null, null, 1L));
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), ex.getCode());
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void inspectAcceptsStandardYamlTagsAndNestedSkillMetadata() throws Exception {
+        MockMultipartFile file = zip("metadata.zip", "SKILL.md",
+                "---\nname: !!str 001\ndescription: |-\n  Line one\n  Line two\nmetadata: {tags: [a, b]}\n---\nBody");
+
+        SkillPackageInspectVO inspected = service.inspect(file);
+
+        assertEquals("001", inspected.getName());
+        assertEquals("Line one\nLine two", inspected.getDescription());
+    }
+
+    @Test
     void inspectAcceptsTarGzSkillPackageWithDotPrefixedFiles() throws Exception {
         MockMultipartFile file = tarGz("custom-skill.tar.gz", Map.of(
                 "SKILL.md", skillMd("custom-skill", "Custom skill for AutoWonder"),
@@ -939,6 +975,22 @@ class SkillPackageServiceTest {
                 List.of("claude"), null, 1L), label);
         assertEquals(ErrorCode.PARAM_INVALID.getCode(), plugin.getCode(), label);
         verify(storage, never()).put(anyString(), anyString(), any());
+    }
+
+    @Test
+    void gnuLongNameRejectsEmbeddedNulsWithoutRescanningLongRuns() throws Exception {
+        String name = "files/" + "\0".repeat(50_000) + "\n".repeat(50_000) + "note.txt\0";
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gos = new GZIPOutputStream(bytes)) {
+            writeTarEntry(gos, "SKILL.md", skillMd("sample", "Example").getBytes(StandardCharsets.UTF_8), '0', null);
+            writeTarEntry(gos, "././@LongLink", name.getBytes(StandardCharsets.UTF_8), 'L', null);
+            writeTarEntry(gos, "placeholder.txt", new byte[0], '0', null);
+            gos.write(new byte[1024]);
+        }
+        assertTimeout(java.time.Duration.ofSeconds(3), () -> {
+            BizException ex = assertThrows(BizException.class, () -> service.inspect("sample.tar.gz", bytes.toByteArray()));
+            assertEquals(ErrorCode.PARAM_INVALID.getCode(), ex.getCode());
+        });
     }
 
     @Test

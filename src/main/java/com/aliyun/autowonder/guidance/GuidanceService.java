@@ -58,13 +58,13 @@ public class GuidanceService {
     private static final String FORMAL_WORKFLOW_ACKNOWLEDGEMENT = "收到，已转入正式工作流程。";
     private static final Set<String> ACTIVE_TURN_STATUSES = Set.of(
             "PENDING", "PACKAGING", "DISPATCHED", "ACKED", "RUNNING", "PAUSING", "PAUSE_FAILED");
-    private static final Pattern HTML_TAG_PATTERN = Pattern.compile("(?s)<[^>]*>");
-    private static final Pattern HTML_MENTION_PATTERN = Pattern.compile(
-            "(?is)<span\\b(?=[^>]*\\bdata-type\\s*=\\s*['\"]mention['\"])[^>]*>(.*?)</span>");
-    private static final Pattern AONE_WORKER_SUFFIX_PATTERN = Pattern.compile("\\(WORKER_[^)]+\\)$");
+    private static final Pattern SPAN_START = Pattern.compile("(?i)<span\\b");
+    private static final Pattern MENTION_ATTRIBUTE =
+            Pattern.compile("(?i)\\bdata-type\\s*=\\s*['\"]mention['\"]");
+    private static final Pattern SPAN_END = Pattern.compile("(?i)</span>");
+    private static final String WORKER_PREFIX = "(WORKER_";
     private static final Pattern TEXT_MENTION_PATTERN = Pattern.compile("@([^\\s\\u00a0@]+)");
-    private static final Pattern TRAILING_MENTION_PUNCTUATION_PATTERN =
-            Pattern.compile("[,，。.!！?？;；:：]+$");
+    private static final String MENTION_PUNCTUATION = ",，。.!！?？;；:：";
 
     private final GuidanceDao guidanceDao;
     private final WorkitemDao workitemDao;
@@ -339,11 +339,35 @@ public class GuidanceService {
                 || !Character.isLetterOrDigit(ch);
     }
 
+    private record RichMention(int start, String body, int end) {}
+
+    private RichMention nextRichMention(String content, int from) {
+        // Scan disjoint opening tags. If a delimiter is missing, no later span can complete either.
+        Matcher opening = SPAN_START.matcher(content);
+        Matcher attribute = MENTION_ATTRIBUTE.matcher(content);
+        while (opening.find(from)) {
+            int tagEnd = content.indexOf('>', opening.end());
+            if (tagEnd < 0) {
+                return null;
+            }
+            from = tagEnd + 1;
+            if (!attribute.region(opening.end(), tagEnd).find()) {
+                continue;
+            }
+            Matcher closing = SPAN_END.matcher(content);
+            if (!closing.find(from)) {
+                return null;
+            }
+            return new RichMention(opening.start(), content.substring(from, closing.start()), closing.end());
+        }
+        return null;
+    }
+
     private List<String> mentionNames(String contentMd) {
         List<String> names = new ArrayList<>();
-        Matcher richTextMention = HTML_MENTION_PATTERN.matcher(contentMd);
-        while (richTextMention.find()) {
-            String mentionName = normalizeMentionName(htmlText(richTextMention.group(1)));
+        for (RichMention mention = nextRichMention(contentMd, 0); mention != null;
+                mention = nextRichMention(contentMd, mention.end())) {
+            String mentionName = normalizeMentionName(htmlText(mention.body()));
             if (mentionName != null) {
                 names.add(mentionName);
             }
@@ -369,9 +393,34 @@ public class GuidanceService {
         if (!name.startsWith("@")) {
             return null;
         }
-        name = AONE_WORKER_SUFFIX_PATTERN.matcher(name.substring(1).strip()).replaceFirst("").strip();
-        name = TRAILING_MENTION_PUNCTUATION_PATTERN.matcher(name).replaceFirst("").strip();
+        name = stripWorkerSuffix(name.substring(1).strip());
+        int end = suffixEnd(name);
+        int start = end;
+        while (start > 0 && MENTION_PUNCTUATION.indexOf(name.charAt(start - 1)) >= 0) {
+            start--;
+        }
+        if (start < end) {
+            name = (name.substring(0, start) + name.substring(end)).strip();
+        }
         return name.isBlank() ? null : name;
+    }
+
+    private static int suffixEnd(String name) {
+        // Of the final line terminators recognized by Java's regex $, only NEL survives strip().
+        return name.endsWith("\u0085") ? name.length() - 1 : name.length();
+    }
+
+    private static String stripWorkerSuffix(String name) {
+        int end = suffixEnd(name);
+        if (end == 0 || name.charAt(end - 1) != ')') {
+            return name;
+        }
+        // The first prefix after the previous ')' wins, and the worker ID must be nonempty.
+        int start = name.indexOf(WORKER_PREFIX, name.lastIndexOf(')', end - 2) + 1);
+        if (start < 0 || start + WORKER_PREFIX.length() >= end - 1) {
+            return name;
+        }
+        return (name.substring(0, start) + name.substring(end)).strip();
     }
 
     private String mentionComparableContent(String contentMd) {
@@ -382,13 +431,11 @@ public class GuidanceService {
         if (!content.startsWith("<")) {
             return content;
         }
-        Matcher mention = HTML_MENTION_PATTERN.matcher(content);
-        if (mention.find() && htmlText(content.substring(0, mention.start())).isBlank()) {
-            String displayName = htmlText(mention.group(1)).strip();
+        RichMention mention = nextRichMention(content, 0);
+        if (mention != null && htmlText(content.substring(0, mention.start())).isBlank()) {
+            String displayName = htmlText(mention.body()).strip();
             if (displayName.startsWith("@")) {
-                String agentName = AONE_WORKER_SUFFIX_PATTERN.matcher(displayName.substring(1).strip())
-                        .replaceFirst("")
-                        .strip();
+                String agentName = stripWorkerSuffix(displayName.substring(1).strip());
                 if (!agentName.isBlank()) {
                     String trailingText = htmlText(content.substring(mention.end())).strip();
                     return "@" + agentName + (trailingText.isBlank() ? "" : " " + trailingText);
@@ -399,8 +446,21 @@ public class GuidanceService {
     }
 
     private String htmlText(String content) {
-        String withoutTags = HTML_TAG_PATTERN.matcher(content == null ? "" : content).replaceAll("");
-        return HtmlUtils.htmlUnescape(withoutTags).replace('\u00a0', ' ');
+        if (content == null) {
+            return "";
+        }
+        StringBuilder text = new StringBuilder();
+        int from = 0;
+        for (int open = content.indexOf('<'); open >= 0; open = content.indexOf('<', from)) {
+            int close = content.indexOf('>', open + 1);
+            if (close < 0) {
+                break;
+            }
+            text.append(content, from, open);
+            from = close + 1;
+        }
+        text.append(content, from, content.length());
+        return HtmlUtils.htmlUnescape(text.toString()).replace('\u00a0', ' ');
     }
 
     private <T> List<T> safeList(List<T> rows) {

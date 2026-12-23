@@ -466,7 +466,10 @@ describe('AppLayout', () => {
     expect(await screen.findByText('管理工作空间...')).toBeInTheDocument();
   });
 
-  it('switches workspace from the sidebar dropdown without navigating away', async () => {
+  it.each([
+    ['/workitems', '/workitems'],
+    ['/runtimes/10241?workspaceId=7', '/runtimes'],
+  ])('switches workspace from the sidebar on %s and lands on %s', async (from, to) => {
     useAuthStore.getState().setUser({
       id: 1,
       username: 'alice',
@@ -496,10 +499,12 @@ describe('AppLayout', () => {
     );
 
     const { queryClient } = renderWithQueryClient(
-      <MemoryRouter initialEntries={['/workitems']}>
+      <MemoryRouter initialEntries={[from]}>
         <Routes>
           <Route element={<AppLayout />}>
             <Route path="/workitems" element={<><LocationProbe /><div>工单页</div></>} />
+            <Route path="/runtimes/:id" element={<LocationProbe />} />
+            <Route path="/runtimes" element={<LocationProbe />} />
             <Route path="/workspaces" element={<div>工作空间选择页</div>} />
           </Route>
         </Routes>
@@ -517,7 +522,7 @@ describe('AppLayout', () => {
       expect(useAuthStore.getState().currentWorkspace?.id).toBe(8);
     });
     expect(useAuthStore.getState().accessToken).toBe('workspace-8-token');
-    expect(await screen.findByTestId('location-probe')).toHaveTextContent('/workitems');
+    await waitFor(() => expect(screen.getByTestId('location-probe').textContent).toBe(to));
     expect(screen.queryByText('工作空间选择页')).not.toBeInTheDocument();
     expect(queryClient.getQueryData(['workitems', { page: 1 }])).toBeUndefined();
     expect(queryClient.getQueryData(['agents', 1, 10])).toBeUndefined();

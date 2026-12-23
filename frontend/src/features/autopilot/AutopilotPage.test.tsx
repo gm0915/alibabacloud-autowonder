@@ -57,6 +57,10 @@ function makeSnapshot(overrides?: Partial<AutopilotSnapshotVO>): AutopilotSnapsh
       running: 0,
       muted: 1,
       circuitBroken: 0,
+      runningInScope: 0,
+      workspaceRunning: 3,
+      runningOutOfScope: 2,
+      runningMuted: 1,
     },
     scopeStats: {
       mode: 'ALL',
@@ -286,6 +290,8 @@ describe('AutopilotPage', () => {
     expect(await screen.findByText('mac-mini-ajin')).toBeInTheDocument();
     expect(screen.getByText('平台决策专用')).toBeInTheDocument();
     expect(screen.getByText('ACK Serverless pricing mapping')).toBeInTheDocument();
+    expect(screen.getByText('范围内运行中 / 待生成 / 长期跟进')).toBeInTheDocument();
+    expect(screen.getByText('全空间执行中 3（范围外 2 · 长期跟进 1）')).toBeInTheDocument();
     // Muted item must not appear in human queue tab
     expect(screen.queryByText('Upstream ECS price catalog gap')).not.toBeInTheDocument();
 
@@ -321,6 +327,7 @@ describe('AutopilotPage', () => {
     expect(await screen.findByRole('heading', { name: 'Autopilot' })).toBeInTheDocument();
     expect(screen.getByText('Executor slot monitor')).toBeInTheDocument();
     expect(screen.getByText('Platform decisions only')).toBeInTheDocument();
+    expect(screen.getByText('Executing workspace-wide 3 (out of scope 2 · long-term follow-up 1)')).toBeInTheDocument();
   });
 
   it('covers config, executor, queue, modal and drawer interactions', async () => {
@@ -404,7 +411,7 @@ describe('AutopilotPage', () => {
     await waitFor(() => expect(requests.some((r) => r.url.includes('/workitems/40520/apply'))).toBe(true));
     fireEvent.click(within(drawer).getByRole('button', { name: '触发 / 刷新决策卡' }));
     await waitFor(() => expect(requests.some((r) => r.url.includes('/workitems/40520/prepare?refresh=true'))).toBe(true));
-    fireEvent.click(within(drawer).getByRole('button', { name: '静音此工单' }));
+    fireEvent.click(within(drawer).getByRole('button', { name: '标为长期跟进' }));
     await waitFor(() => expect(requests.some((r) => r.method === 'PUT' && r.url.includes('/workitems/40520/mute'))).toBe(true));
 
     const searchInput = screen.getByPlaceholderText('搜索工单 ID、标题、负责人或推荐方案...');
@@ -415,7 +422,7 @@ describe('AutopilotPage', () => {
     fireEvent.change(searchInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: '置顶' }));
     await waitFor(() => expect(requests.some((r) => r.url.includes('/workitems/40520/pin'))).toBe(true));
-    fireEvent.click(screen.getAllByRole('button', { name: '静音此工单' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '标为长期跟进' })[0]);
     await waitFor(() => expect(requests.filter((r) => r.method === 'PUT' && r.url.includes('/mute')).length).toBeGreaterThanOrEqual(2));
 
     fireEvent.click(screen.getByRole('tab', { name: /全部 \(2\)/ }));
