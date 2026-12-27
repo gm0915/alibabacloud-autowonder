@@ -1,3 +1,4 @@
+import { TraceWindowControls } from './TraceWindowControls';
 import { DispatchDiagnostics } from './DispatchDiagnostics';
 import { graphAgentName } from '../runtimeLabels';
 import { CloseOutlined, CloseCircleFilled } from '@ant-design/icons';
@@ -16,6 +17,7 @@ import type {
 } from '@/shared/types/workitem';
 import { getRuntimeTrace, getRuntimeTraceContext, getRuntimeTraceObservation, getRuntimeTraceTurn } from '../api';
 import { failureHistoryOf } from './failureHistory';
+import { hasOmittedRuntimePayload } from './runtimeLogMessages';
 import { FailureHistoryPanel } from './FailureHistoryPanel';
 import './RuntimeTraceDrawer.css';
 
@@ -518,9 +520,14 @@ function DetailPanel({ dispatchId, selection, loading, onContext }: { dispatchId
   </div>;
 }
 
-export function RuntimeTracePanel({ dispatchId, status, node, processGraph, visible = true }: RuntimeTracePanelProps) {
+export function RuntimeTracePanel(props: RuntimeTracePanelProps) {
+  return <TracePanelPage key={JSON.stringify([props.dispatchId, props.node?.key])} {...props} />;
+}
+
+function TracePanelPage({ dispatchId, status, node, processGraph, visible = true }: RuntimeTracePanelProps) {
   const { t } = useTranslation('workitem');
   const [trace, setTrace] = useState<RuntimeTrace | null>(null);
+  const [beforeId, setBeforeId] = useState<number>();
   const [selection, setSelection] = useState<Selection | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -537,13 +544,11 @@ export function RuntimeTracePanel({ dispatchId, status, node, processGraph, visi
   const selectionGeneration = useRef(0);
   const contextGeneration = useRef(0);
   const active = ACTIVE_STATUSES.has(status?.toUpperCase() || '');
-  const nodeKey = node?.key;
-  const lifecycle = useRef({ dispatchId, nodeKey, active, visible, valid: true });
+  const lifecycle = useRef({ dispatchId, active, visible, beforeId, valid: true });
   // Invalidate synchronously so a late response cannot update or download after a switch.
-  if (lifecycle.current.dispatchId !== dispatchId || lifecycle.current.nodeKey !== nodeKey
-    || lifecycle.current.active !== active || lifecycle.current.visible !== visible) {
+  if (lifecycle.current.beforeId !== beforeId || lifecycle.current.active !== active || lifecycle.current.visible !== visible) {
     lifecycle.current.valid = false;
-    lifecycle.current = { dispatchId, nodeKey, active, visible, valid: true };
+    lifecycle.current = { dispatchId, active, visible, beforeId, valid: true };
     selectionGeneration.current += 1;
     contextGeneration.current += 1;
     lastSeq.current = null;
@@ -567,13 +572,14 @@ export function RuntimeTracePanel({ dispatchId, status, node, processGraph, visi
   useEffect(() => {
     if (!visible || dispatchId == null) return undefined;
     let cancelled = false;
+    const controller = new AbortController();
     let timer: number | undefined;
     const current = () => !cancelled && scope.valid && lifecycle.current === scope;
     setLoading(true);
     const load = async () => {
       if (!current()) return;
       try {
-        const next = await getRuntimeTrace(dispatchId, lastSeq.current);
+        const next = await getRuntimeTrace(dispatchId, lastSeq.current, controller.signal, scope.beforeId);
         if (!current()) return;
         if (next.changed || lastSeq.current == null) {
           setTrace(next);
@@ -586,12 +592,16 @@ export function RuntimeTracePanel({ dispatchId, status, node, processGraph, visi
         if (current()) {
           setLoading(false);
           // Schedule only after completion, so slow requests never overlap.
-          if (active) timer = window.setTimeout(() => void load(), 2000);
+          if (active && scope.beforeId === undefined) timer = window.setTimeout(() => void load(), 2000);
         }
       }
     };
     void load();
-    return () => { cancelled = true; if (timer != null) window.clearTimeout(timer); };
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer != null) window.clearTimeout(timer);
+    };
   }, [active, dispatchId, visible, scope]);
 
   const continuity = useMemo(() => {
@@ -669,14 +679,29 @@ export function RuntimeTracePanel({ dispatchId, status, node, processGraph, visi
   };
 
   if (!visible) return null;
+  const nextBeforeId = trace?.nextBeforeId ?? undefined;
+  const hasOmittedPayload = trace?.events?.some(hasOmittedRuntimePayload);
+  const partialWindow = beforeId !== undefined || nextBeforeId !== undefined || hasOmittedPayload;
+  const showFailureWindowHint = partialWindow && (status?.toUpperCase() === 'FAILED' || Boolean(failureHistory));
+  const dispatchUsage = usage(trace?.dispatchTokenUsage, '');
   return <div data-testid="runtime-trace-drawer" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {dispatchId != null && <div data-testid="runtime-trace-dispatch-summary" className="runtime-trace-summary" style={{ flexShrink: 0 }}>
         <Text strong>Dispatch #{dispatchId}</Text>{status && <Tag color={statusColor(status)}>{runtimeStatusLabel(status)}</Tag>}
         {continuity.previous != null && <Text type="secondary">{t('trace.previous', { id: continuity.previous })}</Text>}
         {continuity.next != null && <Text type="secondary">{t('trace.next', { id: continuity.next })}</Text>}
-        {trace && <span className="runtime-trace-summary-meta">{trace.source || 'LIVE'}{SEP}{trace.provider || t('trace.provider')} · {t('trace.turnCount', { count: trace.sessions.reduce((sum, item) => sum + item.turns.length, 0) })}{usage(trace.tokenUsage)}</span>}
+        {trace && <span className="runtime-trace-summary-meta">
+          {trace.source || 'LIVE'}{SEP}{trace.provider || t('trace.provider')}{SEP}
+          {partialWindow && <>{t('trace.currentWindow')}{SEP}</>}
+          {t('trace.turnCount', { count: trace.sessions.reduce((sum, item) => sum + item.turns.length, 0) })}
+          {usage(trace.tokenUsage)}
+          {dispatchUsage && <>{SEP}{t('trace.dispatchUsage')}{SEP}{dispatchUsage}</>}
+        </span>}
       </div>}
       {dispatchId != null && <DispatchDiagnostics key={dispatchId} dispatchId={dispatchId} />}
+      <TraceWindowControls beforeId={beforeId} nextBeforeId={nextBeforeId} loading={loading}
+        hasOmittedPayload={Boolean(hasOmittedPayload)} onPage={setBeforeId} />
+      {showFailureWindowHint &&
+        <Text type="secondary" style={{ flexShrink: 0 }}>{t('trace.windowFailures')}</Text>}
       {failureReason && <Alert data-testid="dispatch-failure-reason" style={{ marginTop: 12, flexShrink: 0 }} type="error" showIcon icon={<CloseCircleFilled aria-hidden="true" />} message={t('trace.failure')} description={failureReason} />}
       {failureHistory && <div style={{ marginTop: 12, flexShrink: 0, maxHeight: '40%', overflow: 'auto' }}>
         <FailureHistoryPanel history={failureHistory} testId="dispatch-failure-history" />

@@ -30,6 +30,25 @@ import {
 import { GuideStepper } from './GuideStepper';
 import './workspaceGuide.css';
 
+interface GuideIdentity {
+  workspaceId: number | null;
+  userId: number | null;
+}
+
+function currentIdentity(): GuideIdentity {
+  const state = useAuthStore.getState();
+  return { workspaceId: state.currentWorkspace?.id ?? null, userId: state.user?.id ?? null };
+}
+
+function isSameIdentity(origin: GuideIdentity, current: GuideIdentity): boolean {
+  return origin.workspaceId != null && origin.userId != null
+    && origin.workspaceId === current.workspaceId && origin.userId === current.userId;
+}
+
+function isActiveIdentity(origin: GuideIdentity): boolean {
+  return isSameIdentity(origin, currentIdentity());
+}
+
 function visibleGuide(guide: WorkspaceGuide | undefined): guide is WorkspaceGuide {
   // 阶段 4 只是完成后端收尾点：历史数据若停在 IN_PROGRESS/4，由自动补全 effect 收敛成 COMPLETED，
   // 期间不再渲染任何引导 UI。
@@ -86,10 +105,6 @@ export function WorkspaceGuideHost() {
   const stage3EnteringRef = useRef(false);
   const pendingSendRef = useRef<{ conversationId: number; clientMessageId: string } | null>(null);
   const failedAdvanceRef = useRef<UpdateWorkspaceGuideBody | null>(null);
-  const workspaceRef = useRef(workspaceId);
-  workspaceRef.current = workspaceId;
-  const userRef = useRef(userId);
-  userRef.current = userId;
 
   useEffect(() => {
     autoOpenedRef.current = null;
@@ -166,17 +181,12 @@ export function WorkspaceGuideHost() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dialogOpen]);
 
-  function activeIdentity(): boolean {
-    const state = useAuthStore.getState();
-    return state.currentWorkspace?.id === workspaceRef.current && state.user?.id === userRef.current;
-  }
-
-  function applyGuide(data: WorkspaceGuide): boolean {
-    if (!activeIdentity()) {
+  function applyGuide(data: WorkspaceGuide, origin: GuideIdentity): boolean {
+    if (!isActiveIdentity(origin)) {
       return false;
     }
     guideRef.current = data;
-    queryClient.setQueryData(workspaceGuideQueryKey(workspaceRef.current, userRef.current), data);
+    queryClient.setQueryData(workspaceGuideQueryKey(origin.workspaceId, origin.userId), data);
     return true;
   }
 
@@ -184,13 +194,17 @@ export function WorkspaceGuideHost() {
   // 避免两次 PUT 拿同一个旧版本互相顶成 40002。
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
   function persist(body: UpdateWorkspaceGuideBody): Promise<WorkspaceGuide | null> {
+    const origin = currentIdentity();
     const run = async (): Promise<WorkspaceGuide | null> => {
+      if (!isActiveIdentity(origin)) {
+        return null;
+      }
       const version = guideRef.current?.version ?? body.version;
       try {
         const data = await advanceWorkspaceGuide({ ...body, version });
-        return applyGuide(data) ? data : null;
+        return applyGuide(data, origin) ? data : null;
       } catch (error) {
-        if (!activeIdentity()) {
+        if (!isActiveIdentity(origin)) {
           return null;
         }
         if (error instanceof ApiError && error.code === '40002') {
@@ -216,6 +230,7 @@ export function WorkspaceGuideHost() {
     conversationId?: number | null,
     clientMessageId?: string | null,
   ): Promise<boolean> {
+    const origin = currentIdentity();
     const current = guideRef.current;
     if (!current) {
       return false;
@@ -229,8 +244,10 @@ export function WorkspaceGuideHost() {
       clientMessageId,
     });
     if (saved) {
-      const completedToast = tRef.current('completedToast');
-      message.success(completedToast);
+      if (isActiveIdentity(origin)) {
+        const completedToast = tRef.current('completedToast');
+        message.success(completedToast);
+      }
     }
     return saved !== null;
   }
@@ -240,14 +257,18 @@ export function WorkspaceGuideHost() {
       return;
     }
     stage3EnteringRef.current = true;
+    const origin = currentIdentity();
     // 先落标记再写库：阶段 3 数据回来会立刻触发恢复 effect，必须在它之前对同一空间去重，
     // 否则正常入口会二次预填并被判成“已有草稿”。
-    stage3OpenedRef.current = workspaceRef.current ?? null;
+    stage3OpenedRef.current = origin.workspaceId;
     try {
       setBlockedPrefill(false);
       const prepared = current.conversationId !== null && current.clientMessageId !== null
         ? { conversationId: current.conversationId, clientMessageId: current.clientMessageId }
         : await prepareGuideSend(current.conversationId ?? null);
+      if (!isActiveIdentity(origin)) {
+        return;
+      }
       // 后端只允许阶段逐级推进（最多 +1）。单面板把旧的阶段 2 合并掉了，
       // 这里先补落阶段 2 再写阶段 3，否则 1→3 会被判成「引导进度不合法」(40003)。
       let latest = current;
@@ -284,10 +305,10 @@ export function WorkspaceGuideHost() {
         conversationId: prepared.conversationId,
         clientMessageId: prepared.clientMessageId,
         prefill: tRef.current('prompt.initial'),
-        onPrefillResult: accepted => setBlockedPrefill(!accepted),
+        onPrefillResult: accepted => { if (isActiveIdentity(origin)) setBlockedPrefill(!accepted); },
       });
     } catch {
-      if (activeIdentity()) {
+      if (isActiveIdentity(origin)) {
         setNotice('reserve');
       }
     } finally {
@@ -379,12 +400,13 @@ export function WorkspaceGuideHost() {
   }, [guide, workspaceId]);
 
   async function startGuide(): Promise<void> {
+    const origin = currentIdentity();
     const current = guideRef.current;
     if (!current) {
       return;
     }
     const saved = await persist({ status: 'IN_PROGRESS', stage: 1, substep: 0, version: current.version ?? 0 });
-    if (saved) {
+    if (saved && isActiveIdentity(origin)) {
       openChiefPanel({ source: 'guide', conversationId: saved.conversationId });
     }
   }
@@ -402,33 +424,40 @@ export function WorkspaceGuideHost() {
   }
 
   async function skipNow(): Promise<void> {
+    const origin = currentIdentity();
     const current = guideRef.current;
     if (!current || current.version === null) {
       return;
     }
     try {
       const data = await skipWorkspaceGuide(current.version);
-      applyGuide(data);
-      setNotice(null);
+      if (applyGuide(data, origin)) {
+        setNotice(null);
+      }
     } catch {
-      if (activeIdentity()) {
+      if (isActiveIdentity(origin)) {
         setNotice('skip');
       }
     }
   }
 
   async function confirmDisable(): Promise<void> {
+    const origin = currentIdentity();
     setDisableSaving(true);
     setDialogError(null);
     try {
       await putMySetting(GUIDE_DISABLED_SETTING_KEY, 'true');
       const current = guideRef.current;
-      if (current && activeIdentity()) {
-        queryClient.setQueryData(workspaceGuideQueryKey(workspaceRef.current, userRef.current), { ...current, globallyDisabled: true });
+      if (current && isActiveIdentity(origin)) {
+        queryClient.setQueryData(workspaceGuideQueryKey(origin.workspaceId, origin.userId), { ...current, globallyDisabled: true });
       }
-      setDialogOpen(false);
+      if (isActiveIdentity(origin)) {
+        setDialogOpen(false);
+      }
     } catch {
-      setDialogError(tRef.current('disableFailed'));
+      if (isActiveIdentity(origin)) {
+        setDialogError(tRef.current('disableFailed'));
+      }
     } finally {
       setDisableSaving(false);
     }
@@ -483,6 +512,10 @@ export function WorkspaceGuideHost() {
     // 只有账号偏好读取失败才说成偏好问题；引导表、鉴权、网络等失败用中性文案，避免误导排查。
     const preferenceUnavailable = guideQuery.error instanceof ApiError
       && guideQuery.error.code === GUIDE_PREFERENCE_UNAVAILABLE_CODE;
+    // 历史空间或资格未确认时静默：通用失败不能证明有资格，偏好专用码才表示后端已确认存在记录。
+    if (guide?.eligible === false || (guide?.eligible !== true && !preferenceUnavailable)) {
+      return null;
+    }
     return <div className="aw-guide-notice" role="status">
       <AwStrokeIcon name="alert-c" />
       <span>{t(preferenceUnavailable ? 'prefReadFailed' : 'loadFailed')}</span>

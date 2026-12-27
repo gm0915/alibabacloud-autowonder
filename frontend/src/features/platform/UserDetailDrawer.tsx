@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { useEffect, useState } from 'react';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Button,
   Descriptions,
@@ -10,13 +11,12 @@ import {
   Input,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Tag,
   Tooltip,
   Typography,
   message,
-} from 'antd';
+ } from 'antd';
 import { ExclamationCircleFilled } from '@ant-design/icons';
 import type { TFunction } from 'i18next';
 import type { ColumnsType } from 'antd/es/table';
@@ -51,6 +51,7 @@ import {
   type WorkspaceAccessLevel,
 } from './userAdminApi';
 import { WorkspaceCreationPermissionSwitch } from './WorkspaceCreationPermissionSwitch';
+import { userDisplayEmail, userDisplayUsername } from './userIdentityDisplay';
 
 const { Paragraph, Text } = Typography;
 
@@ -310,6 +311,7 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
   const removeActionColumn: ColumnsType<UserAdminWorkspace>[number] | null = editable
     ? {
         title: t('colActions'),
+        align: 'center',
         key: 'actions',
         width: 100,
         render: (_, record) => {
@@ -350,6 +352,7 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
     },
     {
       title: t('levelSelect'),
+      align: 'center',
       key: 'level',
       width: 140,
       render: (_, record) =>
@@ -369,6 +372,7 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
     },
     {
       title: t('joinedAt'),
+      align: 'center',
       dataIndex: 'joinedAt',
       width: 180,
       render: (value: string | null) => dateTimeText(value),
@@ -378,9 +382,9 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
 
   const basicItems = detail
     ? [
-        { key: 'username', label: t('colUsername'), children: detail.username || EMPTY_TEXT },
+        { key: 'username', label: t('colUsername'), children: userDisplayUsername(detail) || EMPTY_TEXT },
         { key: 'nickname', label: t('colNickname'), children: detail.nickname || EMPTY_TEXT },
-        { key: 'email', label: t('colEmail'), children: detail.email || EMPTY_TEXT },
+        { key: 'email', label: t('colEmail'), children: userDisplayEmail(detail) || EMPTY_TEXT },
         { key: 'phone', label: t('colPhone'), children: detail.phone || EMPTY_TEXT },
         { key: 'status', label: t('colStatus'), children: renderStatusTag(detail.status) },
         {
@@ -486,7 +490,7 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
             ) : (
               <Space direction="vertical" size="middle" style={{ width: '100%' }}>
                 {status === 'DEACTIVATED' ? <NoticeTip kind="warning" title={t('imDeactivatedHint')} /> : null}
-                <Text type="secondary" style={{ fontSize: 12 }}>{t('imHint')}</Text>
+                <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('imHint')}</Text>
                 <Space.Compact style={{ width: '100%' }}>
                   <Input
                     aria-label={t('imLabel')}
@@ -546,8 +550,13 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
           >
             <Input placeholder={t('nicknameRequired')} maxLength={64} autoComplete="off" />
           </Form.Item>
+          {detail?.enterpriseIdentity === true && (
+            <Form.Item label={t('enterpriseEmail')} extra={t('enterpriseEmailHint')}>
+              <Input aria-label={t('enterpriseEmail')} readOnly value={userDisplayEmail(detail) ?? ''} />
+            </Form.Item>
+          )}
           <Form.Item
-            label={t('email')}
+            label={t(detail?.enterpriseIdentity === true ? 'localAccountEmail' : 'email')}
             name="email"
             rules={[
               { type: 'email', message: t('emailInvalid') },
@@ -627,10 +636,10 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
           <NoticeTip kind="warning" title={t('deleteWarning')} />
           <Paragraph style={{ marginBottom: 0 }}>{t('deleteRule1')}</Paragraph>
           <Paragraph style={{ marginBottom: 0 }}>{t('deleteRule2')}</Paragraph>
-          <Text>{t('deleteConfirmPrompt', { username: detail?.username ?? EMPTY_TEXT })}</Text>
+          <Text>{t(detail?.enterpriseIdentity === true ? 'deletePlatformAccountPrompt' : 'deleteConfirmPrompt', { username: detail?.username ?? EMPTY_TEXT })}</Text>
           <Input
-            aria-label={t('usernamePlaceholder')}
-            placeholder={t('usernamePlaceholder')}
+            aria-label={t(detail?.enterpriseIdentity === true ? 'platformAccountUsername' : 'usernamePlaceholder')}
+            placeholder={t(detail?.enterpriseIdentity === true ? 'platformAccountUsername' : 'usernamePlaceholder')}
             value={deleteInput}
             onChange={(event) => setDeleteInput(event.target.value)}
           />
@@ -647,7 +656,7 @@ export function UserDetailDrawer({ userId, open, initialAction, onClose, onChang
         onCancel={() => { setRestoreOpen(false); setRestoreError(null); }}
       >
         <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-          <Paragraph style={{ marginBottom: 0 }}>{t('restoreConfirm', { username: detail?.username ?? EMPTY_TEXT })}</Paragraph>
+          <Paragraph style={{ marginBottom: 0 }}>{t('restoreConfirm', { username: detail ? userDisplayUsername(detail) : EMPTY_TEXT })}</Paragraph>
           <Paragraph type="secondary" style={{ marginBottom: 0 }}>{t('restoreHint')}</Paragraph>
           {restoreError ? <NoticeTip kind="error" title={restoreError} /> : null}
         </Space>

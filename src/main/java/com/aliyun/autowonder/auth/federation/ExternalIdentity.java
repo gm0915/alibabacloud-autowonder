@@ -8,7 +8,20 @@ package com.aliyun.autowonder.auth.federation;
  */
 public record ExternalIdentity(Long providerId, String issuer, String subject,
                                String displayName, String email, String feishuUserId,
-                               String username) {
+                               String username, java.util.Map<String, String> sessionAttributes) {
+
+    public ExternalIdentity {
+        sessionAttributes = sessionAttributes == null ? java.util.Map.of() : java.util.Map.copyOf(sessionAttributes);
+    }
+
+    public ExternalIdentity(Long providerId, String issuer, String subject,
+                            String displayName, String email, String feishuUserId, String username) {
+        this(providerId, issuer, subject, displayName, email, feishuUserId, username, java.util.Map.of());
+    }
+
+    @Override public String toString() {
+        return "ExternalIdentity[providerId=" + providerId + "]";
+    }
 
     public ExternalIdentity(Long providerId, String issuer, String subject,
                             String displayName, String email, String feishuUserId) {

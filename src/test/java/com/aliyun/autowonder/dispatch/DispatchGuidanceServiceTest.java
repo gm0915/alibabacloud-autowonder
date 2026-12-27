@@ -71,6 +71,33 @@ class DispatchGuidanceServiceTest {
         String zh=SystemMessages.render("dispatch.guidance.unavailable",new Object[0],diagnostic,Locale.SIMPLIFIED_CHINESE);
         assertTrue(en.startsWith("Steering requires"));assertTrue(zh.contains("在线"));assertEquals(diagnostic,error.getMessage());
     }
+    @Test void approvalDenialFailsQueuedGuidanceWithoutSending() {
+        service.create(1, 11, 7, "redirect", "request-1");
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        when(guard.authorizeGuidance(1L, 22L)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(false, "APPROVAL_MISSING"));
+        service.setApprovalGuard(guard);
+
+        service.deliverPending();
+
+        var row = service.list(1, 11).getFirst();
+        assertEquals("FAILED", row.get("status"));
+        assertTrue(String.valueOf(row.get("error")).contains("APPROVAL_MISSING"));
+        verify(guard).authorizeGuidance(1L, 22L);
+    }
+
+    @Test void approvalAllowKeepsGuidanceQueuedForDelivery() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        when(guard.authorizeGuidance(1L, 22L)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(true, null));
+        service.setApprovalGuard(guard);
+
+        service.create(1, 11, 7, "redirect", "request-1");
+
+        assertEquals("QUEUED", service.list(1, 11).getFirst().get("status"));
+        verify(guard, times(2)).authorizeGuidance(1L, 22L);
+    }
+
     @Test void endedDispatchFailsPendingButKeepsAudit() {
         service.create(1,11,7,"redirect","request-1");
         dispatch.setStatus(DispatchStatus.FAILED);service.deliverPending();

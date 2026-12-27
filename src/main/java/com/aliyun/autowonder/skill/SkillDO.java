@@ -13,6 +13,9 @@ public class SkillDO {
     private String name;
     private String installSpec;
     private String description;
+    private String displayName;
+    private String displayDescription;
+    private Integer displayVersion;
     private String sourceType;
     private String packageOssRef;
     private String packageFileName;

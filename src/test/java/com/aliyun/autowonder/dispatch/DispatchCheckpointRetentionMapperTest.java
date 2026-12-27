@@ -14,10 +14,38 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DispatchCheckpointRetentionMapperTest {
+    @Test void unrelatedQcaPauseCannotRetireTheOriginalNativeCheckpoint() throws Exception {
+        var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
+        var jdbc=new JdbcTemplate(ds);
+        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT,agent_id BIGINT,source_type VARCHAR(32),resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT,resume_mode VARCHAR(32))");
+        jdbc.execute("CREATE TABLE dispatch_recovery(tenant_id BIGINT,dispatch_id BIGINT,cancel_requested INT)");
+        jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),executor_id BIGINT,checkpoint_seq BIGINT,reason_code VARCHAR(64))");
+        jdbc.execute("CREATE TABLE dispatch_recovery_checkpoint(id BIGINT PRIMARY KEY,tenant_id BIGINT,workitem_id BIGINT,dispatch_id BIGINT,agent_id BIGINT,checkpoint_seq BIGINT,provider VARCHAR(32),provider_session_id VARCHAR(256),runtime_id VARCHAR(128),executor_id BIGINT,active_step_id VARCHAR(128),oss_ref VARCHAR(512),sha256 VARCHAR(80),size_bytes BIGINT,completion_result_id VARCHAR(36),gc_pending INT DEFAULT 0,gmt_create TIMESTAMP)");
+        jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(1,100,'PAUSED',7,200,400,'WORKITEM',NULL,NULL),(2,100,'PAUSED',7,200,400,'WORKITEM',NULL,NULL)");
+        jdbc.update("INSERT INTO dispatch_recovery_checkpoint(id,tenant_id,workitem_id,dispatch_id,agent_id,checkpoint_seq,provider,provider_session_id,executor_id,oss_ref,completion_result_id) VALUES(11,100,200,1,400,10,'qca','original',7,'bucket/original','r1'),(22,100,200,2,400,20,'qca','unrelated-fresh',7,'bucket/new','r2')");
+        jdbc.update("INSERT INTO dispatch_result_decision VALUES(100,1,'r1',7,10,'PAUSE_CONFIRMED'),(100,2,'r2',7,20,'PAUSE_CONFIRMED')");
+        var config=new Configuration(new Environment("qca-pause",new JdbcTransactionFactory(),ds));
+        try(var input=getClass().getResourceAsStream("/mapping/DispatchCheckpointDao.xml")) {
+            var xml=new String(input.readAllBytes(),StandardCharsets.UTF_8).replace("&lt;=>","IS NOT DISTINCT FROM");
+            new XMLMapperBuilder(new StringReader(xml),config,"qca-pause.xml",config.getSqlFragments()).parse();
+        }
+        try(var session=new SqlSessionFactoryBuilder().build(config).openSession(true)) {
+            var dao=session.getMapper(DispatchCheckpointDao.class);
+            assertTrue(dao.listObsolete(100L,1L,2).isEmpty());
+            jdbc.update("UPDATE dispatch_recovery_checkpoint SET gc_pending=1 WHERE id=11");
+            assertEquals(1,dao.restoreReferencedGarbage(100,1,11));
+            assertNotNull(dao.findLatestByDispatch(100L,1L));
+            jdbc.update("UPDATE dispatch SET status='SUCCEEDED',resume_mode='SIDE_INTERACTION' WHERE id=2");session.clearCache();
+            assertTrue(dao.listObsolete(100L,1L,2).isEmpty(),"a successful bypass interaction is not formal delivery");
+            jdbc.update("UPDATE dispatch SET resume_mode=NULL WHERE id=2");session.clearCache();
+            assertEquals(1,dao.listObsolete(100L,1L,2).size(),"a successful formal delivery can retire its predecessor");
+        }
+    }
+
     @Test void manyPauseCyclesPlateauAndLiveForksRemainProtected() throws Exception {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
         var jdbc=new JdbcTemplate(ds);
-        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT,agent_id BIGINT,source_type VARCHAR(32),resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT)");
+        jdbc.execute("CREATE TABLE dispatch(id BIGINT PRIMARY KEY,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT,agent_id BIGINT,source_type VARCHAR(32),resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT,resume_mode VARCHAR(32))");
         jdbc.execute("CREATE TABLE dispatch_recovery(tenant_id BIGINT,dispatch_id BIGINT,cancel_requested INT)");
         jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),executor_id BIGINT,checkpoint_seq BIGINT,reason_code VARCHAR(64))");
         jdbc.execute("CREATE TABLE dispatch_recovery_checkpoint(id BIGINT PRIMARY KEY,tenant_id BIGINT,workitem_id BIGINT,dispatch_id BIGINT,agent_id BIGINT,checkpoint_seq BIGINT,provider VARCHAR(32),provider_session_id VARCHAR(256),runtime_id VARCHAR(128),executor_id BIGINT,active_step_id VARCHAR(128),oss_ref VARCHAR(512),sha256 VARCHAR(80),size_bytes BIGINT,completion_result_id VARCHAR(36),gc_pending INT DEFAULT 0,gmt_create TIMESTAMP)");
@@ -44,7 +72,7 @@ class DispatchCheckpointRetentionMapperTest {
             for(long round=1;round<=24;round++) {
                 long id=round;
                 if(previous>0 && round%2==0) jdbc.update("UPDATE dispatch SET status='CANCELED' WHERE id=?",previous);
-                jdbc.update("INSERT INTO dispatch VALUES(?,100,'PAUSING',1,200,300,'WORKITEM',?,NULL)",id,previous==0?null:previous);
+                jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(?,100,'PAUSING',1,200,300,'WORKITEM',?,NULL)",id,previous==0?null:previous);
                 var d=new DispatchDO();d.setId(id);d.setTenantId(100L);d.setWorkitemId(200L);d.setAgentId(300L);
                 org.mockito.Mockito.when(dispatchDao.findById(id)).thenAnswer(call->jdbc.queryForObject("SELECT * FROM dispatch WHERE id=?",(rs,n)->{
                     var row=new DispatchDO();row.setId(id);row.setTenantId(100L);row.setWorkitemId(200L);row.setAgentId(300L);row.setExecutorId(1L);row.setStatus(rs.getString("status"));return row;
@@ -58,7 +86,7 @@ class DispatchCheckpointRetentionMapperTest {
                 assertEquals(1,jdbc.update("INSERT INTO dispatch_result_decision(tenant_id,dispatch_id,result_id,executor_id,checkpoint_seq,reason_code) VALUES(100,?,?,1,1,'PAUSE_CONFIRMED')",id,"pause-"+id));
                 jdbc.update("UPDATE dispatch SET status='PAUSED' WHERE id=?",id);
                 if(round==8) {
-                    jdbc.update("INSERT INTO dispatch VALUES(999,100,'PENDING',1,200,300,'WORKITEM',?,NULL)",previous);
+                    jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(999,100,'PENDING',1,200,300,'WORKITEM',?,NULL)",previous);
                     session.clearCache();service.reconcileRetention();session.clearCache();
                     assertNotNull(dao.findByDispatchAndSeq(100L,previous,1L),"a live fork must retain issued checkpoints");
                     assertTrue(objects.contains("bucket/"+(previous*10+1)));
@@ -73,14 +101,14 @@ class DispatchCheckpointRetentionMapperTest {
             // A reference arriving after tombstoning must resurrect the row before physical deletion.
             jdbc.update("UPDATE dispatch SET status='CANCELED' WHERE id=24");
             jdbc.update("UPDATE dispatch_recovery_checkpoint SET gc_pending=1 WHERE dispatch_id=24 AND checkpoint_seq=1");
-            jdbc.update("INSERT INTO dispatch VALUES(1000,100,'RUNNING',1,200,300,'WORKITEM',24,NULL)");
+            jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(1000,100,'RUNNING',1,200,300,'WORKITEM',24,NULL)");
             session.clearCache();service.reconcileRetention();session.clearCache();
             assertNotNull(dao.findByDispatchAndSeq(100L,24L,1L));
             assertTrue(objects.contains("bucket/241"));
             // An active descendant through a failed checkpoint-less parent still depends on 24.
             jdbc.update("UPDATE dispatch SET status='FAILED' WHERE id=1000");
-            jdbc.update("INSERT INTO dispatch VALUES(1001,100,'RUNNING',1,200,300,'WORKITEM',1000,NULL)");
-            jdbc.update("INSERT INTO dispatch VALUES(25,100,'PAUSED',1,200,300,'WORKITEM',24,NULL)");
+            jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(1001,100,'RUNNING',1,200,300,'WORKITEM',1000,NULL)");
+            jdbc.update("INSERT INTO dispatch(id,tenant_id,status,executor_id,workitem_id,agent_id,source_type,resume_from_dispatch_id,delivery_source_dispatch_id) VALUES(25,100,'PAUSED',1,200,300,'WORKITEM',24,NULL)");
             jdbc.update("INSERT INTO dispatch_recovery_checkpoint(id,tenant_id,workitem_id,dispatch_id,agent_id,checkpoint_seq,executor_id,oss_ref,size_bytes) VALUES(251,100,200,25,300,1,1,'bucket/251',1048576)");
             objects.add("bucket/251");
             jdbc.update("INSERT INTO dispatch_result_decision VALUES(100,25,'pause-25',1,1,'PAUSE_CONFIRMED')");
@@ -100,7 +128,7 @@ class DispatchCheckpointRetentionMapperTest {
     @Test void legacyPauseReceiptsSurviveNewerCheckpointsUntilThePauseIsFenced() throws Exception {
         var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
         var jdbc=new JdbcTemplate(ds);
-        jdbc.execute("CREATE TABLE dispatch(id BIGINT,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT DEFAULT 1,agent_id BIGINT DEFAULT 1,source_type VARCHAR(32) DEFAULT 'WORKITEM',resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT)");
+        jdbc.execute("CREATE TABLE dispatch(id BIGINT,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT DEFAULT 1,agent_id BIGINT DEFAULT 1,source_type VARCHAR(32) DEFAULT 'WORKITEM',resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT,resume_mode VARCHAR(32))");
         jdbc.execute("CREATE TABLE dispatch_recovery(tenant_id BIGINT,dispatch_id BIGINT,cancel_requested INT)");
         jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),executor_id BIGINT,checkpoint_seq BIGINT,reason_code VARCHAR(64))");
         jdbc.execute("CREATE TABLE dispatch_recovery_checkpoint(id BIGINT PRIMARY KEY,tenant_id BIGINT,workitem_id BIGINT,"
@@ -143,7 +171,7 @@ class DispatchCheckpointRetentionMapperTest {
         for (String resolution : new String[]{"SUCCEEDED","FAILED","TIMEOUT","CANCELED","OLD_OWNER","CANCEL_REQUESTED","DECIDED"}) {
             var ds=new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=MySQL;DB_CLOSE_DELAY=-1","sa","");
             var jdbc=new JdbcTemplate(ds);
-            jdbc.execute("CREATE TABLE dispatch(id BIGINT,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT DEFAULT 1,agent_id BIGINT DEFAULT 1,source_type VARCHAR(32) DEFAULT 'WORKITEM',resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT)");
+            jdbc.execute("CREATE TABLE dispatch(id BIGINT,tenant_id BIGINT,status VARCHAR(32),executor_id BIGINT,workitem_id BIGINT DEFAULT 1,agent_id BIGINT DEFAULT 1,source_type VARCHAR(32) DEFAULT 'WORKITEM',resume_from_dispatch_id BIGINT,delivery_source_dispatch_id BIGINT,resume_mode VARCHAR(32))");
             jdbc.execute("CREATE TABLE dispatch_recovery(tenant_id BIGINT,dispatch_id BIGINT,cancel_requested INT)");
             jdbc.execute("CREATE TABLE dispatch_result_decision(tenant_id BIGINT,dispatch_id BIGINT,result_id VARCHAR(36),executor_id BIGINT,checkpoint_seq BIGINT,reason_code VARCHAR(64))");
             jdbc.execute("CREATE TABLE dispatch_recovery_checkpoint(id BIGINT PRIMARY KEY,tenant_id BIGINT,workitem_id BIGINT,"

@@ -122,6 +122,13 @@ export interface TrendEntry {
   averageAgentSeconds: number;
 }
 
+export interface WorkHoursSummary {
+  workStart: string;
+  workEnd: string;
+  timezone: string;
+  calendarScope: 'CALENDAR_2026' | 'WEEKEND_ONLY' | string;
+}
+
 export interface HumanAgentParticipation {
   medianTotalSeconds?: number;
   agentWorkitemCount?: number;
@@ -138,6 +145,7 @@ export interface HumanAgentParticipation {
   average: DurationSummary | null;
   p90: P90Workitem | null;
   trend: TrendEntry[];
+  workHours?: WorkHoursSummary | null;
 }
 
 export interface HumanAgentSlowTail {
@@ -171,6 +179,9 @@ export interface StageTimingOperation {
 export interface StageTimingBreakdown {
   externalWaitMs: number | null;
   otherWaitMs: number;
+  humanApprovalWaitMs?: number | null;
+  humanApprovalWaitPartial?: boolean;
+  pauseResumeWaitMs?: number | null;
   unknownMs: number | null;
   processingMs: number | null;
   unobservedTailMs: number;
@@ -207,6 +218,9 @@ export interface StageDurationStage {
   p90DurationMs: number | null;
   externalWaitMs?: number | null;
   otherWaitMs?: number;
+  humanApprovalWaitMs?: number | null;
+  humanApprovalWaitPartial?: boolean;
+  pauseResumeWaitMs?: number | null;
   unknownMs?: number;
   processingMs?: number;
   unobservedTailMs?: number;
@@ -332,4 +346,17 @@ export interface MemberDeliveryReport {
   timezone: string;
   summary: MemberDeliveryCounts;
   members: MemberDeliveryMember[];
+}
+
+export interface SquadDeliverySquad extends MemberDeliveryCounts {
+  squadId: number | null;
+  squadName: string;
+  squadNameKind?: string | null;
+}
+
+export interface SquadDeliveryReport {
+  startDate: string;
+  endDate: string;
+  timezone: string;
+  squads: SquadDeliverySquad[];
 }

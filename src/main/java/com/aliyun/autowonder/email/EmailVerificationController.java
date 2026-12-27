@@ -30,6 +30,8 @@ import java.util.Locale;
 @RequestMapping("/api/auth/email-verification")
 public class EmailVerificationController {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.auth.directory.DirectoryLifecycleService directoryLifecycleService;
     private final EmailVerificationPolicyService policyService;
     private final EmailVerificationService verificationService;
     private final EmailVerificationTokenService tokenService;
@@ -81,7 +83,7 @@ public class EmailVerificationController {
         VerifyEmailCodeResponse response = new VerifyEmailCodeResponse();
         if (purpose == EmailVerificationPurpose.RESTRICTED) {
             response.setSession(verificationService.completeRestricted(caller.userId(), request.getEmail(),
-                    request.getChallengeId(), request.getCode()));
+                    request.getChallengeId(), request.getCode(), tokenService.restrictedIssuedAt(caller.restrictedToken())));
             tokenService.revokeRestricted(caller.restrictedToken());
         } else {
             response.setProof(verificationService.verifyForProof(purpose, request.getEmail(),
@@ -101,6 +103,10 @@ public class EmailVerificationController {
     }
 
     private Caller resolveCaller(HttpServletRequest request, EmailVerificationPurpose purpose) {
+        // 找回密码走独立的匿名入口，避免与注册/个人中心/受限用途共用验证码通道。
+        if (purpose == EmailVerificationPurpose.PASSWORD_RESET) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
         String token = bearerToken(request);
         if (token != null && token.startsWith(EmailVerificationTokenService.RESTRICTED_PREFIX)) {
             Long userId = tokenService.resolveRestricted(token);
@@ -124,7 +130,11 @@ public class EmailVerificationController {
         } catch (Exception e) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
-        if (payload.getJti() != null && sessionService.isBlacklisted(payload.getJti())) {
+        if ((payload.getJti() != null && sessionService.isBlacklisted(payload.getJti()))
+                || sessionService.isFederatedSessionRevoked(payload.getSessionId())
+                || (directoryLifecycleService != null
+                    && (directoryLifecycleService.isSuspended(payload.getUserId())
+                        || directoryLifecycleService.revoked(payload.getUserId(), payload.getSessionIssuedAt())))) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
         UserDO user = userDao.findById(payload.getUserId());
@@ -133,6 +143,10 @@ public class EmailVerificationController {
         }
         if (purpose == EmailVerificationPurpose.RESTRICTED) {
             throw new BizException(ErrorCode.EMAIL_RESTRICTED_CREDENTIAL_REQUIRED);
+        }
+        // 企业 SSO/目录会话的邮箱由 IdP 维护：不接受平台发码或验证请求。
+        if (payload.getAuthMethod().isEnterprise()) {
+            throw new BizException(ErrorCode.FEDERATION_EMAIL_MANAGED_BY_IDP);
         }
         return new Caller(user.getId(), null);
     }

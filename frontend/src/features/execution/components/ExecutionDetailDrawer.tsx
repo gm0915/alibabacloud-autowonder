@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { formatNumber } from '@/shared/i18n/format';
-import { Drawer, Alert, Button, Empty, Space, Spin } from 'antd';
+import { Drawer, Alert, Button, Empty, Space, Spin, Typography } from 'antd';
 import { CloseCircleOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useDispatch } from '../hooks';
@@ -87,7 +87,17 @@ export function ExecutionDetailDrawer({ dispatchId, open, onClose }: Props) {
 
           {data.error ? (
             <div className="exec-drawer-sec">
-              <Alert type="error" message={t('detail.error')} description={data.error} showIcon icon={<CloseCircleOutlined aria-hidden="true" />} />
+              <Alert
+                type="error"
+                message={t('detail.error')}
+                description={
+                  <Typography.Text style={{ wordBreak: 'break-all' }} copyable={{ text: data.error }} data-testid="execution-error-detail">
+                    {data.error}
+                  </Typography.Text>
+                }
+                showIcon
+                icon={<CloseCircleOutlined aria-hidden="true" />}
+              />
             </div>
           ) : null}
 

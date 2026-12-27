@@ -7,6 +7,8 @@ import java.util.List;
 
 @Mapper
 public interface DispatchAiUsageDao {
+    DispatchAiUsageDO sumForDispatch(@Param("tenantId") long tenantId, @Param("dispatchId") long dispatchId);
+
     void upsert(DispatchAiUsageDO usage);
 
     int attachArtifactIfAbsent(@Param("tenantId") long tenantId,

@@ -1,0 +1,5 @@
+CREATE TABLE IF NOT EXISTS prd_review_comment_publication (
+  comment_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  publication_id BIGINT UNSIGNED NOT NULL,
+  artifact_id BIGINT UNSIGNED NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

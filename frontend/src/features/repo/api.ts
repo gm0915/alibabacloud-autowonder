@@ -1,5 +1,6 @@
 import { i18n } from '@/shared/i18n';
 import { apiClient } from '@/shared/api/client';
+import type { PageResult } from '@/shared/types/common';
 
 export interface Repo {
   id: number;
@@ -10,6 +11,8 @@ export interface Repo {
   scanStatus: string | null;
   version: number;
   gmtCreate: string;
+  hasAccessToken?: boolean;
+  accessTokenUpdatedAt?: string | null;
 }
 
 export interface RepoConclusion {
@@ -38,6 +41,7 @@ export interface CreateRepoRequest {
   url: string;
   defaultBranch?: string;
   description?: string;
+  accessToken?: string;
 }
 
 export interface UpdateRepoRequest {
@@ -45,6 +49,7 @@ export interface UpdateRepoRequest {
   url?: string;
   defaultBranch?: string | null;
   description?: string | null;
+  accessToken?: string | null;
 }
 
 export interface RepoRelation {
@@ -125,8 +130,8 @@ export const RELATION_TAG_COLORS: Record<string, { fg: string; bg: string }> = {
   OTHER: { fg: '#595959', bg: 'rgba(140, 140, 140, 0.14)' },
 };
 
-export async function listRepos(params: { page: number; size: number }): Promise<Repo[]> {
-  const resp = await apiClient.get<Repo[]>('/api/repos', { params });
+export async function listRepos(params: { page: number; size: number }): Promise<PageResult<Repo>> {
+  const resp = await apiClient.get<PageResult<Repo>>('/api/repos', { params });
   return resp.data;
 }
 

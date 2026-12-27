@@ -30,22 +30,35 @@ describe('appendCreateAttachments', () => {
     expect(result.files).toBe(current);
   });
 
-  it('rejects a selection that would exceed the attachment count limit', () => {
+  it('accepts more than ten files instead of enforcing a count limit', () => {
     const current = Array.from({ length: 10 }, (_, index) => file(`file-${index}.txt`));
     const result = appendCreateAttachments(current, [file('extra.txt')]);
 
-    expect(result.error).toBe('最多上传 10 个需求/设计上下文附件');
+    expect(result.error).toBeUndefined();
+    expect(result.files).toHaveLength(11);
+    expect(result.files.at(-1)?.name).toBe('extra.txt');
+  });
+
+  it('rejects a file above the 100 MB platform limit', () => {
+    const current = [file('a.txt')];
+    const huge = new File(['x'], 'huge.bin', { type: 'application/octet-stream' });
+    Object.defineProperty(huge, 'size', { value: 100 * 1024 * 1024 + 1 });
+    const result = appendCreateAttachments(current, [huge]);
+
+    expect(result.error).toBe('单个附件不能超过平台限制 100 MB');
     expect(result.files).toBe(current);
   });
 });
 
 describe('WorkitemCreateAttachments', () => {
+  const hintCopy = '支持粘贴截图或选择文件；数量不限，单文件受平台限制 100 MB，超出请分批上传。';
+
   it('renders the picker hint and forwards the picked files', () => {
     const onAdd = vi.fn();
     const onRemove = vi.fn();
     render(<WorkitemCreateAttachments files={[]} onAdd={onAdd} onRemove={onRemove} />);
 
-    expect(screen.getByText('支持粘贴截图或选择文件；单个最大 5 MB，最多 10 个、总计 20 MB。')).toBeInTheDocument();
+    expect(screen.getByText(hintCopy)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '移除附件 note.txt' })).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByTestId('workitem-create-file-input'), {
@@ -98,13 +111,22 @@ describe('WorkitemCreateAttachments', () => {
       />,
     );
 
-    expect(screen.getByText('已选 2 / 10')).toBeInTheDocument();
+    expect(screen.getByText('已选 2 个')).toBeInTheDocument();
+    expect(screen.queryByText('已选 2 / 10')).not.toBeInTheDocument();
     const chips = container.querySelectorAll('.aw-file-chip');
     expect(chips).toHaveLength(2);
     const name = screen.getByText('note.txt');
     expect(name).toHaveAttribute('title', 'note.txt');
     expect(screen.getByText('2.0 KB')).toBeInTheDocument();
     expect(screen.getByText('4 B')).toBeInTheDocument();
+  });
+
+  it('shows an unlimited count for more than ten selected files', () => {
+    const files = Array.from({ length: 12 }, (_, index) => file(`file-${index}.txt`));
+    render(<WorkitemCreateAttachments files={files} onAdd={vi.fn()} onRemove={vi.fn()} />);
+
+    expect(screen.getByText('已选 12 个')).toBeInTheDocument();
+    expect(screen.queryByText(/\/\s*10/)).not.toBeInTheDocument();
   });
 
   it('hides the count when nothing is selected', () => {
@@ -123,7 +145,7 @@ describe('WorkitemCreateAttachments', () => {
     );
 
     expect(screen.getByRole('alert')).toHaveTextContent('附件已存在：A.TXT');
-    expect(screen.queryByText('支持粘贴截图或选择文件；单个最大 5 MB，最多 10 个、总计 20 MB。')).not.toBeInTheDocument();
+    expect(screen.queryByText(hintCopy)).not.toBeInTheDocument();
     expect(screen.getByText('a.txt')).toBeInTheDocument();
   });
 });

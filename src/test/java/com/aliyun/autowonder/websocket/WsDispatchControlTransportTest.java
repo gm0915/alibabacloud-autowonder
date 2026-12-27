@@ -13,6 +13,16 @@ import static org.mockito.Mockito.*;
 
 class WsDispatchControlTransportTest {
 
+    @Test void managedStopCarriesExactStoredFenceWithoutRequiringUnexpiredLease() {
+        var redis=mock(RedisManager.class); var ownership=mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        var sender=new WsDispatchControlTransport(mock(SessionRegistry.class),redis); sender.setExecutionOwnership(ownership);
+        var row=new DispatchDO(); row.setTenantId(1L); row.setExecutorId(7L); row.setId(55L);
+        when(ownership.isManagedBinding(1,7)).thenReturn(true);
+        var fence=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(7),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(3),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(4),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(55),null,com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1));
+        when(ownership.currentFence(1,55L,null)).thenReturn(fence); sender.stop(row);
+        verify(redis).publish(anyString(),argThat(frame->frame.contains("\"executionEpoch\":\"4\"") && frame.contains("\"cancel\":true")));
+    }
+
     @Test
     void sendsPauseToTheOwningExecutor() throws Exception {
         SessionRegistry registry = mock(SessionRegistry.class);

@@ -24,17 +24,19 @@ class DispatchServiceRecoveryTest {
     private DispatchRuntimeEventDao runtimeEvents;
     private RedisManager redisManager;
     private DispatchService service;
+    private DispatchCheckpointService checkpoints;
 
     @BeforeEach
     void setUp() {
         dispatchDao = mock(DispatchDao.class);
         redisManager = mock(RedisManager.class);
         runtimeEvents = mock(DispatchRuntimeEventDao.class);
+        checkpoints = mock(DispatchCheckpointService.class);
         DispatchService real = new DispatchService(dispatchDao, runtimeEvents,
                 mock(WorkitemDao.class), mock(AgentDao.class), mock(AgentVersionDao.class),
                 mock(ExecutorSelector.class), mock(PackageContextAssembler.class),
                 mock(TaskPackager.class), mock(DispatchTransport.class), mock(SdlcDriver.class),
-                redisManager, mock(DispatchCheckpointService.class));
+                redisManager, checkpoints);
         service = spy(real);
         when(redisManager.tryAcquireLock(anyString(), anyString(), anyLong())).thenReturn(true);
         doReturn(false).when(service).runPending(anyLong());
@@ -51,6 +53,69 @@ class DispatchServiceRecoveryTest {
         assertEquals("dispatch.snapshot.superseded", failure.getMessageKey());
         verify(dispatchDao, never()).insert(any());
         verify(service, never()).runPending(anyLong());
+    }
+
+    @Test
+    void approvalRejectsContinueAndBothRestorePathsBeforeChangingPausedSourceOrCheckpoint() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        var rejection = BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked", new Object[0], "missing approval");
+        doThrow(rejection).when(guard).requireExecutionStart(100L, 200L);
+        DispatchDO paused = dispatch(55L, DispatchStatus.PAUSED, 2);
+        assertSame(rejection, assertThrows(BizException.class, () -> service.continueDispatch(100, 200, 55, 9)));
+        assertSame(rejection, assertThrows(BizException.class, () -> service.restoreFromDispatch(100, 200, 55, 54, 9)));
+        assertSame(rejection, assertThrows(BizException.class, () -> service.restoreFromReconstructedCheckpoint(
+                100, 200, 55, 54, 9, new byte[]{1, 2}, "a".repeat(64))));
+        assertEquals(DispatchStatus.PAUSED, paused.getStatus());
+        verifyNoInteractions(dispatchDao, checkpoints, runtimeEvents);
+        verify(service, never()).runPending(anyLong());
+    }
+
+    @Test
+    void aNewGrantForAnotherTargetCannotCancelOrResumeTheHistoricalPausedWorker() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        DispatchDO paused = dispatch(55L, DispatchStatus.PAUSED, 2);
+        when(dispatchDao.findById(55L)).thenReturn(paused);
+        when(dispatchDao.listByWorkitem(100L, 200L)).thenReturn(List.of(paused));
+        var snapshots = mock(DispatchWorkflowSnapshotStore.class);
+        when(snapshots.require(paused)).thenReturn(new DispatchWorkflowSnapshotStore.Snapshot(
+                1L, null, 77L, 300L, 401L, "{}", "sha", null));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "workflowSnapshots", snapshots);
+        var rejection = BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked.configuration_changed", new Object[0], "EXECUTION_CONFIG_CHANGED");
+        doThrow(rejection).when(guard).requireExecutionStart(100L, 200L, 400L, 77L);
+
+        assertSame(rejection, assertThrows(BizException.class, () -> service.continueDispatch(100, 200, 55, 9)));
+
+        verify(guard).requireExecutionStart(100, 200);
+        assertEquals(DispatchStatus.PAUSED, paused.getStatus());
+        verify(dispatchDao, never()).updateStatus(anyLong(), anyLong(), anyString(), any(), any(), any(), any(), any(), any(), anyLong());
+        verify(dispatchDao, never()).insert(any());
+        verifyNoInteractions(checkpoints, runtimeEvents);
+        verify(service, never()).runPending(anyLong());
+    }
+
+    @Test
+    void automaticHandoffKeepsCommittedResultAndStillFacesFinalAdmission() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        service.setExecutionApprovalGuard(guard);
+        doThrow(BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked", new Object[0], "missing approval"))
+                .when(guard).requireExecutionStart(anyLong(), anyLong());
+        DispatchDO source = dispatch(55L, DispatchStatus.SUCCEEDED, 2);
+        when(dispatchDao.findById(55L)).thenReturn(source);
+        doAnswer(call -> { call.<DispatchDO>getArgument(0).setId(56L); return null; }).when(dispatchDao).insert(any());
+
+        DispatchDO child = service.enqueueHandoff(100, 200, 300, 9, 55, 7);
+
+        assertEquals(56L, child.getId());
+        assertEquals(DispatchStatus.SUCCEEDED, source.getStatus());
+        verify(guard, never()).requireExecutionStart(anyLong(), anyLong());
+        when(guard.authorizePackagedDispatch(100L, 200L, 56L, null)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(false, "APPROVAL_MISSING"));
+        var admission = new DispatchAdmissionService(dispatchDao, mock(AgentDao.class), mock(com.aliyun.autowonder.sdlc.SdlcDao.class));
+        admission.setApprovalGuard(guard);
+        assertEquals(DispatchAdmissionService.Outcome.REJECTED, admission.admit(child, 88L, 1L, "package").outcome());
+        assertEquals(DispatchStatus.SUCCEEDED, source.getStatus());
     }
 
     @Test
@@ -95,6 +160,66 @@ class DispatchServiceRecoveryTest {
         assertEquals("RECOVERY", recovery.getResumeMode());
         assertEquals("continue:55", recovery.getIdempotencyKey());
         verify(service).runPending(56L);
+    }
+
+    @Test
+    void retriesPreserveDeliveryArtifactsSeparatelyFromCheckpointLineage() {
+        for (boolean legacyRetry : List.of(false, true)) {
+            setUp();
+            DispatchDO rework = dispatch(54L, DispatchStatus.TIMEOUT, 1);
+            rework.setResumeMode("COMMENT_REWORK");
+            rework.setDeliverySourceDispatchId(40L);
+            DispatchDO target = legacyRetry ? dispatch(55L, DispatchStatus.FAILED, 2) : rework;
+            if (legacyRetry) {
+                target.setResumeMode("RECOVERY");
+                target.setResumeFromDispatchId(54L);
+                when(dispatchDao.findById(54L)).thenReturn(rework);
+            }
+            when(dispatchDao.findById(target.getId())).thenReturn(target);
+            when(dispatchDao.listByWorkitem(100L, 200L)).thenReturn(List.of(target));
+            doAnswer(invocation -> {
+                invocation.<DispatchDO>getArgument(0).setId(56L);
+                return null;
+            }).when(dispatchDao).insert(any(DispatchDO.class));
+
+            DispatchDO recovery = service.continueDispatch(100L, 200L, target.getId(), 9L);
+
+            assertEquals(40L, recovery.getDeliverySourceDispatchId());
+            assertEquals(target.getId(), recovery.getResumeFromDispatchId());
+            assertEquals("RECOVERY", recovery.getResumeMode(), "checkpoint round fencing must stay enabled");
+            assertEquals(target.getSdlcStepId(), recovery.getSdlcStepId());
+            assertEquals("continue:" + target.getId(), recovery.getIdempotencyKey());
+        }
+    }
+
+    @Test
+    void legacyRecoveryCannotBorrowDeliveryLineageFromADifferentSubjectOrFutureRow() {
+        for (String mismatch : List.of("tenant", "workitem", "agent", "step", "future", "missing")) {
+            setUp();
+            DispatchDO target = dispatch(55L, DispatchStatus.FAILED, 2);
+            target.setResumeMode("RECOVERY"); target.setResumeFromDispatchId(54L);
+            DispatchDO parent = dispatch(54L, DispatchStatus.TIMEOUT, 1);
+            parent.setDeliverySourceDispatchId(40L);
+            switch (mismatch) {
+                case "tenant" -> parent.setTenantId(999L);
+                case "workitem" -> parent.setWorkitemId(999L);
+                case "agent" -> parent.setAgentId(999L);
+                case "step" -> parent.setSdlcStepId(999L);
+                case "future" -> parent.setId(56L);
+            }
+            when(dispatchDao.findById(54L)).thenReturn("missing".equals(mismatch) ? null : parent);
+            when(dispatchDao.findById(55L)).thenReturn(target);
+            when(dispatchDao.listByWorkitem(100L, 200L)).thenReturn(List.of(target));
+            doAnswer(invocation -> {
+                invocation.<DispatchDO>getArgument(0).setId(57L);
+                return null;
+            }).when(dispatchDao).insert(any(DispatchDO.class));
+
+            DispatchDO recovery = service.continueDispatch(100L, 200L, 55L, 9L);
+
+            assertNull(recovery.getDeliverySourceDispatchId(), mismatch);
+            assertEquals(55L, recovery.getResumeFromDispatchId());
+        }
     }
 
     @Test

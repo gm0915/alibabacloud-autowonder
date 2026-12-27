@@ -39,7 +39,7 @@ export function PrdDesignRenderer({ value: rawValue }: AiResultRendererProps<Prd
     {
       title: t('renderer.requirement'),
       dataIndex: 'key',
-      align: 'left',
+      align: 'center',
       render: (_key: string, record) => (
         <Space direction="vertical" size={2}>
           <Space size={6} wrap>
@@ -57,7 +57,7 @@ export function PrdDesignRenderer({ value: rawValue }: AiResultRendererProps<Prd
   ];
 
   const interfaceColumns: ColumnsType<PrdInterfaceDependency> = [
-    { title: t('renderer.interface'), dataIndex: 'name', align: 'left' },
+    { title: t('renderer.interface'), dataIndex: 'name', align: 'center' },
     {
       title: t('renderer.methodPath'),
       dataIndex: 'path',
@@ -69,6 +69,7 @@ export function PrdDesignRenderer({ value: rawValue }: AiResultRendererProps<Prd
     {
       title: t('renderer.status'),
       dataIndex: 'status',
+      align: 'center',
       render: (status: string | undefined) => <InterfaceStatusTag status={status} />,
     },
   ];

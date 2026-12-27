@@ -64,6 +64,13 @@
             version = version + 1, modifier_id = #{modifierId}
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
     </update>
+    <update id="updateContentAndEntry">
+        UPDATE sdlc SET name = #{name}, description = #{description}, work_type = #{workType},
+            stage_timing_enabled = #{stageTimingEnabled},
+            entry_step_id = #{entryStepId},
+            version = version + 1, modifier_id = #{modifierId}
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
+    </update>
     <update id="softDelete">
         UPDATE sdlc SET is_deleted = 1, version = version + 1, modifier_id = #{modifierId}
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0

@@ -26,10 +26,28 @@ public interface SkillDao {
                       @Param("packageFileName") String packageFileName, @Param("packageSize") Long packageSize,
                       @Param("packageMd5") String packageMd5,
                       @Param("version") Integer version, @Param("modifierId") Long modifierId);
+    int updateDisplay(@Param("id") long id, @Param("tenantId") long tenantId,
+                      @Param("displayName") String displayName,
+                      @Param("displayDescription") String displayDescription,
+                      @Param("expectedVersion") int expectedVersion,
+                      @Param("expectedDisplayVersion") int expectedDisplayVersion);
+    int updatePackageWithDisplay(@Param("id") Long id, @Param("tenantId") Long tenantId,
+                                 @Param("type") String type, @Param("installSpec") String installSpec,
+                                 @Param("name") String name, @Param("description") String description,
+                                 @Param("sourceType") String sourceType, @Param("packageOssRef") String packageOssRef,
+                                 @Param("packageFileName") String packageFileName, @Param("packageSize") Long packageSize,
+                                 @Param("packageMd5") String packageMd5,
+                                 @Param("displayName") String displayName,
+                                 @Param("displayDescription") String displayDescription,
+                                 @Param("displayVersionDelta") int displayVersionDelta,
+                                 @Param("expectedDisplayVersion") int expectedDisplayVersion,
+                                 @Param("version") Integer version, @Param("modifierId") Long modifierId);
     int softDelete(@Param("id") Long id, @Param("tenantId") Long tenantId,
                    @Param("version") Integer version, @Param("modifierId") Long modifierId);
     SkillDO findByTypeAndName(@Param("tenantId") Long tenantId,
                               @Param("type") String type, @Param("name") String name);
+    int countSoftDeletedName(@Param("tenantId") Long tenantId,
+                             @Param("type") String type, @Param("name") String name);
     int releaseSoftDeletedName(@Param("tenantId") Long tenantId,
                                @Param("type") String type, @Param("name") String name);
 }

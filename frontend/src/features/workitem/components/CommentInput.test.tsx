@@ -24,9 +24,10 @@ vi.mock('@/shared/auth/useAccessCommand', () => ({
 
 import { CommentInput } from './CommentInput';
 import { commentAttachmentMarkdown } from './CommentAttachment';
+import { PartialDocumentUploadError } from '@/shared/lib/documentUpload';
 import { MarkdownView } from '@/shared/ui/MarkdownView';
 import { ApiError } from '@/shared/types/common';
-import type { Artifact, Participant } from '@/shared/types/workitem';
+import type { Artifact, Comment, Participant } from '@/shared/types/workitem';
 
 function buildCandidates(count: number): Participant[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -61,10 +62,10 @@ function clickSend() {
   fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
 }
 
-function latestMutationOptions(): { onSuccess: () => void; onError: (error: unknown) => void } {
+function latestMutationOptions(): { onSuccess: (comment?: Pick<Comment, 'interactionWarnings'>) => void; onError: (error: unknown) => void } {
   const call = mutateMock.mock.calls.at(-1);
   if (!call) throw new Error('mutate was not called');
-  return call[1] as { onSuccess: () => void; onError: (error: unknown) => void };
+  return call[1] as { onSuccess: (comment?: Pick<Comment, 'interactionWarnings'>) => void; onError: (error: unknown) => void };
 }
 
 describe('CommentInput mention menu', () => {
@@ -218,6 +219,54 @@ describe('CommentInput mention candidate loading', () => {
     expect(screen.getAllByRole('menuitem')).toHaveLength(3);
   });
 
+  it('keeps server-filtered username matches after debounce even when label does not contain the query', () => {
+    vi.useFakeTimers();
+    mentionCandidatesMock.mockImplementation((query: string | null | undefined) => {
+      if (query === 'hzonqquan') {
+        return [{
+          userId: 10471,
+          targetType: 'HUMAN',
+          name: '奇阳',
+          displayId: '10471',
+          role: 'HUMAN',
+          roleName: '真人',
+          isAgent: false,
+          online: false,
+        }];
+      }
+      return buildCandidates(3);
+    });
+    render(<CommentInput workitemId="1" />);
+    const textarea = composer();
+
+    fireEvent.change(textarea, { target: { value: '@hzonqquan', selectionStart: 10 } });
+    act(() => { vi.advanceTimersByTime(200); });
+
+    expect(mentionQueries.filter((query) => query !== null)).toContain('hzonqquan');
+    expect(within(screen.getByRole('menu')).getByText(/奇阳/)).toBeInTheDocument();
+  });
+
+  it('clamps the active mention index when server results shrink', () => {
+    vi.useFakeTimers();
+    mentionCandidatesMock.mockImplementation((query: string | null | undefined) => (
+      query === '成员1' ? buildCandidates(1) : buildCandidates(3)
+    ));
+    render(<CommentInput workitemId="1" />);
+    const textarea = composer();
+
+    fireEvent.change(textarea, { target: { value: '@', selectionStart: 1 } });
+    expect(screen.getAllByRole('menuitem')[0]).toHaveAttribute('aria-current', 'true');
+    fireEvent.keyDown(textarea, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('menuitem')[1]).toHaveAttribute('aria-current', 'true');
+
+    fireEvent.change(textarea, { target: { value: '@成员1', selectionStart: 4 } });
+    act(() => { vi.advanceTimersByTime(200); });
+
+    const items = screen.getAllByRole('menuitem');
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveAttribute('aria-current', 'true');
+  });
+
   it('falls back to loaded participants before the first remote candidate result arrives', () => {
     mentionCandidatesMock.mockReturnValue(undefined);
     render(<CommentInput workitemId="1" participants={buildCandidates(2)} />);
@@ -236,6 +285,23 @@ describe('CommentInput delivery-closed feedback', () => {
       message.destroy();
     });
     vi.restoreAllMocks();
+  });
+
+  it('keeps saved-comment execution refusals visible without claiming the agent was triggered', () => {
+    const success = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+    vi.spyOn(message, 'warning').mockImplementation(() => undefined as never);
+    render(<CommentInput workitemId="1" participants={buildCandidates(2)} />);
+    insertAgentMention();
+    clickSend();
+    act(() => latestMutationOptions().onSuccess({ interactionWarnings: [{
+      code: '10409', reason: 'APPROVAL_MISSING', discussionKey: 'approval-key',
+      message: '当前执行范围尚未批准，请先完成讨论审批。',
+    }] }));
+    const alert = screen.getByRole('alert');
+    expect(within(alert).getByText('当前执行范围尚未批准，请先完成讨论审批。')).toBeInTheDocument();
+    expect(within(alert).getByRole('button', { name: '前往讨论审批' })).toBeInTheDocument();
+    expect(composer()).toHaveValue('');
+    expect(success).not.toHaveBeenCalled();
   });
 
   it('explains a closed delivery inline and keeps the draft instead of a generic toast', () => {
@@ -460,15 +526,29 @@ describe('CommentInput attachments', () => {
     unmount(); expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
   });
 
-  it('rejects oversized, duplicate and over-count selections including existing documents', () => {
-    const { rerender } = render(<CommentInput workitemId="1" documents={[artifact()]} />);
+  it('rejects oversized and duplicate selections but allows adding when ten or more documents exist', () => {
+    const errorSpy = vi.mocked(message.error);
+    const { rerender } = render(<CommentInput workitemId="1" documents={[artifact('taken.md', 99)]} />);
+    select(file('taken.md'));
+    expect(errorSpy).toHaveBeenLastCalledWith('附件已存在：taken.md');
+    expect(errorSpy).toHaveBeenCalledTimes(1);
     select(file());
-    const large = file('large.txt'); Object.defineProperty(large, 'size', { value: 5 * 1024 * 1024 + 1 }); select(large);
-    expect(message.error).toHaveBeenCalledTimes(2);
-    rerender(<CommentInput workitemId="1" documents={Array.from({ length: 10 }, (_, index) => artifact(`${index}.md`, index))} />);
-    select(file()); expect(message.error).toHaveBeenCalledTimes(3);
-    expect(screen.queryByRole('button', { name: '移除附件 spec.md' })).not.toBeInTheDocument();
+    const large = file('large.txt'); Object.defineProperty(large, 'size', { value: 100 * 1024 * 1024 + 1 }); select(large);
+    expect(errorSpy).toHaveBeenLastCalledWith('单个附件不能超过平台限制 100 MB');
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    rerender(<CommentInput workitemId="1" documents={Array.from({ length: 12 }, (_, index) => artifact(`${index}.md`, index))} />);
+    select(file('extra.md'));
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: '移除附件 extra.md' })).toBeInTheDocument();
     expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts attachments whose pool already exceeded the old total size limit', () => {
+    const errorSpy = vi.mocked(message.error);
+    render(<CommentInput workitemId="1" documents={[{ ...artifact(), size: 20 * 1024 * 1024 }]} />);
+    select(file('new.md'));
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '移除附件 new.md' })).toBeInTheDocument();
   });
 
   it.each(['sheet.xlsx', 'legacy.xls', 'data.csv', 'custom.backup', 'README'])('stages and sends %s as a comment attachment', async (name) => {
@@ -480,14 +560,122 @@ describe('CommentInput attachments', () => {
     expect(uploadMock.mock.calls[0][0].files[0].name).toBe(name);
   });
 
-  it('rejects directories and the cumulative total size before uploading', () => {
+  it('rejects directories and still accepts a selection when the pool already totals over 20 MB', () => {
     render(<CommentInput workitemId="1" documents={[{ ...artifact(), size: 20 * 1024 * 1024 }]} />);
     select(file('new.md'));
     fireEvent.drop(screen.getByTestId('comment-attachment-dropzone'), { dataTransfer: {
       types: ['Files'], items: [{ kind: 'file', webkitGetAsEntry: () => ({ isDirectory: true }) }],
     } });
-    expect(message.error).toHaveBeenCalledTimes(2);
+    expect(message.error).toHaveBeenCalledTimes(1);
+    expect(message.error).toHaveBeenCalledWith('不支持上传文件夹，请拖入文件');
+    expect(screen.getByRole('button', { name: '移除附件 new.md' })).toBeInTheDocument();
     expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('shows batch progress while pending attachments upload', async () => {
+    let finish!: (value: Artifact[]) => void;
+    uploadMock.mockImplementationOnce(({ onProgress }: {
+      files: File[];
+      onProgress?: (progress: { uploadedCount: number; totalCount: number; batchIndex: number; totalBatches: number }) => void;
+    }) => {
+      onProgress?.({ uploadedCount: 12, totalCount: 25, batchIndex: 2, totalBatches: 3 });
+      return new Promise<Artifact[]>((resolve) => { finish = resolve; });
+    });
+    render(<CommentInput workitemId="1" />);
+    select(file('spec.md'));
+    fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
+
+    expect(await screen.findByText('正在上传附件 第 2/3 批 · 已上传 12/25')).toBeInTheDocument();
+    await act(async () => finish([artifact()]));
+    await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/正在上传附件 第 2\/3 批/)).not.toBeInTheDocument();
+  });
+
+  it('keeps uploaded artifact mappings on partial failure and retries only the remaining files in order', async () => {
+    const errorSpy = vi.mocked(message.error);
+    uploadMock.mockReset();
+    uploadMock.mockImplementationOnce(async ({ files }: { files: File[] }) => {
+      throw new PartialDocumentUploadError<Artifact>({
+        uploaded: [artifact(files[0].name, 10)],
+        totalCount: files.length,
+        failedBatchIndex: 2,
+        totalBatches: 2,
+        cause: new Error('storage down'),
+      });
+    });
+    uploadMock.mockImplementationOnce(async ({ files }: { files: File[] }) => files.map((f, index) => artifact(f.name, 20 + index)));
+    const { container } = render(<CommentInput workitemId="1" />);
+    fireEvent.change(composer(), { target: { value: 'please review' } });
+    select(file('a.md'), file('b.md'));
+    expect(container.querySelector('.aw-attachment-scroll')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+    expect(uploadMock.mock.calls[0][0].files.map((f: File) => f.name)).toEqual(['a.md', 'b.md']);
+    await waitFor(() => expect(screen.getByRole('button', { name: '移除附件 b.md' })).toBeEnabled());
+    // The first batch's artifact is kept, the comment is not sent and the draft survives.
+    expect(mutateMock).not.toHaveBeenCalled();
+    expect(composer().value).toBe('please review');
+    expect(errorSpy).not.toHaveBeenCalled(); // the upload hook owns the error toast
+
+    fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(2));
+    // Only the still-pending file is re-uploaded, preventing duplicates.
+    expect(uploadMock.mock.calls[1][0].files.map((f: File) => f.name)).toEqual(['b.md']);
+    await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
+    expect(mutateMock.mock.calls[0][0].contentMd).toBe(
+      'please review\n\n` requirements/a.md `\n\n` requirements/b.md `',
+    );
+    act(() => latestMutationOptions().onSuccess());
+    expect(screen.queryByRole('button', { name: '移除附件 a.md' })).not.toBeInTheDocument();
+  });
+
+  it('backfills artifacts after each successful batch so retry skips already-uploaded files', async () => {
+    uploadMock.mockReset();
+    uploadMock.mockImplementationOnce(async ({ files, onBatchUploaded }: {
+      files: File[];
+      onBatchUploaded?: (uploaded: Artifact[]) => void;
+    }) => {
+      onBatchUploaded?.([artifact(files[0].name, 10)]);
+      throw new PartialDocumentUploadError<Artifact>({
+        uploaded: [],
+        totalCount: files.length,
+        failedBatchIndex: 2,
+        totalBatches: 2,
+        cause: new Error('timeout'),
+      });
+    });
+    uploadMock.mockImplementationOnce(async ({ files }: { files: File[] }) =>
+      files.map((item, index) => artifact(item.name, 22 + index)));
+    render(<CommentInput workitemId="1" />);
+    select(file('a.md'), file('b.md'));
+
+    fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: '移除附件 b.md' })).toBeEnabled());
+
+    fireEvent.click(screen.getByRole('button', { name: /发\s*送/ }));
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(2));
+    expect(uploadMock.mock.calls[1][0].files.map((f: File) => f.name)).toEqual(['b.md']);
+    await waitFor(() => expect(mutateMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('renders comment attachments in the shared scroll container instead of an inline style', () => {
+    const { container } = render(<CommentInput workitemId="1" />);
+    select(file());
+    const panel = container.querySelector('.aw-attachment-scroll') as HTMLElement;
+    expect(panel).not.toBeNull();
+    expect(panel.style.maxHeight).toBe('');
+    expect(panel.style.overflowY).toBe('');
+  });
+});
+
+describe('CommentInput composer spacing', () => {
+  it('leaves vertical spacing to the sticky composer instead of adding a top margin', () => {
+    render(<CommentInput workitemId="1" />);
+    const root = screen.getByTestId('workitem-comment-input');
+    expect(root.style.marginTop).toBe('');
+    expect(root).toHaveStyle({ width: '100%', alignItems: 'stretch' });
   });
 });
 
@@ -504,3 +692,18 @@ it.each(['需求 [v2].pdf', 'image.png', 'a`b``c.md', '<img src=x onerror=alert(
     fireEvent.click(link); expect(open).toHaveBeenCalledWith(artifact);
   },
 );
+
+describe('CommentInput attach-files trigger', () => {
+  it('opens the hidden file input when the attach-files button is clicked', () => {
+    render(<CommentInput workitemId="1" />);
+    const input = screen.getByTestId('comment-file-input') as HTMLInputElement;
+    const click = vi.spyOn(input, 'click').mockImplementation(() => {});
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /添加文件或图片/ }));
+
+      expect(click).toHaveBeenCalledTimes(1);
+    } finally {
+      click.mockRestore();
+    }
+  });
+});

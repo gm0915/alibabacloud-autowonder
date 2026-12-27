@@ -30,6 +30,12 @@ public class LatestWorkflowRestartService {
     private final DispatchWorkflowSnapshotStore snapshots;
     private final AgentDao agents;
     private final SdlcDao flows;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        executionApprovalGuard = value;
+    }
 
     public LatestWorkflowRestartService(WorkitemDao workitems, DispatchDao dispatches,
             DispatchRecoveryService recovery, AgentSdlcResolver resolver, ExecutionAvailabilityService availability,
@@ -53,6 +59,7 @@ public class LatestWorkflowRestartService {
         // The same workitem -> control lock order is used by comment rework activation.
         var workitem = workitems.findByIdForUpdate(workitemId, tenantId);
         if (workitem == null) throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
+        if (executionApprovalGuard != null) executionApprovalGuard.requireExecutionStart(tenantId, workitemId);
         DispatchDO source = dispatches.findById(sourceId);
         if (source == null || !Objects.equals(source.getTenantId(), tenantId)
                 || !Objects.equals(source.getWorkitemId(), workitemId)

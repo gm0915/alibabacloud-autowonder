@@ -14,7 +14,10 @@ import com.aliyun.autowonder.skill.dto.SkillConnectionTestVO;
 import com.aliyun.autowonder.skill.dto.SkillPackageFileContentVO;
 import com.aliyun.autowonder.skill.dto.SkillPackageFilesVO;
 import com.aliyun.autowonder.skill.dto.SkillPackageInspectVO;
+import com.aliyun.autowonder.skill.dto.SkillReferencesVO;
 import com.aliyun.autowonder.skill.dto.SkillVO;
+import com.aliyun.autowonder.skill.dto.SkillWebVO;
+import com.aliyun.autowonder.skill.dto.UpdateSkillDisplayRequest;
 import com.aliyun.autowonder.skill.dto.UpdateSkillRequest;
 import com.aliyun.autowonder.json.JSON;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -59,8 +62,9 @@ public class SkillController {
 
     @PostMapping
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "创建技能", actionKey = "access.action.create_a_skill")
-    public Result<SkillVO> create(@RequestBody CreateSkillRequest req) {
-        return Result.ok(skillService.create(req, currentWorkspaceId(), currentUserId()));
+    public Result<SkillWebVO> create(@RequestBody CreateSkillRequest req) {
+        SkillVO created = skillService.create(req, currentWorkspaceId(), currentUserId());
+        return Result.ok(skillService.getWeb(created.getId()));
     }
 
     @PostMapping("/package/inspect")
@@ -70,17 +74,21 @@ public class SkillController {
 
     @PostMapping("/package")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "从技能包创建技能", actionKey = "access.action.create_a_skill_from_a_package")
-    public Result<SkillVO> createFromPackage(@RequestParam("file") MultipartFile file,
+    public Result<SkillWebVO> createFromPackage(@RequestParam("file") MultipartFile file,
 			@RequestParam(value = "type", defaultValue = "SKILL") String type,
 			@RequestParam(value = "name", required = false) String name,
 			@RequestParam(value = "description", required = false) String description,
-			@RequestParam(value = "providers", required = false) List<String> providers) {
-        return Result.ok(skillPackageService.createFromPackage(file, type, name, description, providers, currentWorkspaceId(), currentUserId()));
+			@RequestParam(value = "providers", required = false) List<String> providers,
+			@RequestParam(value = "displayName", required = false) String displayName,
+			@RequestParam(value = "displayDescription", required = false) String displayDescription) {
+        SkillVO created = skillPackageService.createFromPackage(file, type, name, description, providers,
+                displayName, displayDescription, currentWorkspaceId(), currentUserId());
+        return Result.ok(skillService.getWeb(created.getId()));
     }
 
     @GetMapping("/{id}")
-    public Result<SkillVO> get(@PathVariable("id") Long id) {
-        return Result.ok(skillService.get(id));
+    public Result<SkillWebVO> get(@PathVariable("id") Long id) {
+        return Result.ok(skillService.getWeb(id));
     }
 
     // 以下三个包内容端点不加方法级 @RequireWorkspaceAccess：
@@ -144,14 +152,14 @@ public class SkillController {
     }
 
     @GetMapping
-    public Result<PageResult<SkillVO>> list(
+    public Result<PageResult<SkillWebVO>> list(
             @RequestParam(value = "type", required = false) String type,
             @RequestParam(value = "categoryId", required = false) Long categoryId,
             @RequestParam(value = "includeDescendants", defaultValue = "true") boolean includeDescendants,
             @RequestParam(value = "uncategorized", defaultValue = "false") boolean uncategorized,
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "20") int size) {
-        return Result.ok(skillService.listPage(currentWorkspaceId(), type, categoryId,
+        return Result.ok(skillService.listPageWeb(currentWorkspaceId(), type, categoryId,
                 includeDescendants, uncategorized, page, size));
     }
 
@@ -197,19 +205,38 @@ public class SkillController {
         return node.asLong();
     }
 
+    @PutMapping("/{id}/display")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "更新能力展示信息", actionKey = "access.action.update_skill_display")
+    public Result<SkillWebVO> updateDisplay(@PathVariable("id") Long id, @RequestBody UpdateSkillDisplayRequest req) {
+        return Result.ok(skillService.updateDisplay(id, req, currentWorkspaceId(), currentUserId()));
+    }
+
     @PutMapping("/{id}")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "更新技能", actionKey = "access.action.update_a_skill")
-    public Result<SkillVO> update(@PathVariable("id") Long id, @RequestBody UpdateSkillRequest req) {
-        return Result.ok(skillService.update(id, req, currentWorkspaceId(), currentUserId()));
+    public Result<SkillWebVO> update(@PathVariable("id") Long id, @RequestBody UpdateSkillRequest req) {
+        SkillVO updated = skillService.update(id, req, currentWorkspaceId(), currentUserId());
+        return Result.ok(skillService.getWeb(updated.getId()));
     }
 
     @PutMapping("/{id}/package")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "更新技能包", actionKey = "access.action.update_a_skill_package")
-    public Result<SkillVO> updatePackage(@PathVariable("id") Long id, @RequestParam("file") MultipartFile file,
+    public Result<SkillWebVO> updatePackage(@PathVariable("id") Long id, @RequestParam("file") MultipartFile file,
 			@RequestParam(value = "name", required = false) String name,
 			@RequestParam(value = "description", required = false) String description,
-			@RequestParam(value = "providers", required = false) List<String> providers) {
-        return Result.ok(skillPackageService.updatePackage(id, file, name, description, providers, currentWorkspaceId(), currentUserId()));
+			@RequestParam(value = "providers", required = false) List<String> providers,
+			@RequestParam(value = "displayName", required = false) String displayName,
+			@RequestParam(value = "displayDescription", required = false) String displayDescription,
+			@RequestParam(value = "version", required = false) Integer version,
+			@RequestParam(value = "displayVersion", required = false) Integer displayVersion) {
+        SkillVO updated = skillPackageService.updatePackage(id, file, name, description, providers,
+                displayName, displayDescription, version, displayVersion, currentWorkspaceId(), currentUserId());
+        return Result.ok(skillService.getWeb(updated.getId()));
+    }
+
+    @GetMapping("/{id}/references")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "查看技能引用", actionKey = "access.action.view_skill_references")
+    public Result<SkillReferencesVO> listReferences(@PathVariable("id") Long id) {
+        return Result.ok(skillService.listReferences(id, currentWorkspaceId()));
     }
 
     @DeleteMapping("/{id}")

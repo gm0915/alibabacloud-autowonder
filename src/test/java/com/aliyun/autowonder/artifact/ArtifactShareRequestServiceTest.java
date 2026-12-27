@@ -49,6 +49,18 @@ class ArtifactShareRequestServiceTest {
     }
 
     @Test
+    void privateDiscussionAttachmentCannotReservePublicRequestOrMetadata() {
+        ArtifactDO attachment = new ArtifactDO();
+        attachment.setId(301L);attachment.setTenantId(100L);attachment.setWorkitemId(99L);
+        attachment.setDispatchId(6L);attachment.setName("private.txt");attachment.setType("DISCUSSION_ATTACHMENT");
+        when(artifacts.findWorkitemByTenantAndId(100L,301L)).thenReturn(attachment);
+        assertEquals("17010",assertThrows(BizException.class,
+                ()->service.request(100L,99L,6L,301L,null,digest)).getCode());
+        verify(requests,never()).insert(any());
+        verifyNoInteractions(shares);
+    }
+
+    @Test
     void preUploadRequestReturnsTheSameUrlBeforeAndAfterPublication() {
         Map<String, Object> result = service.request(100L, 99L, 6L, null, "artifacts/output/report.md", digest.toUpperCase());
         assertEquals("PENDING", result.get("status"));

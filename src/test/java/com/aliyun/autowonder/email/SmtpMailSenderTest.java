@@ -2,6 +2,8 @@ package com.aliyun.autowonder.email;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Map;
+
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -10,6 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class SmtpMailSenderTest {
 
+    private static final MailContent CONTENT = new MailContent("subject", "body", "<p>body</p>", Map.of());
     private final SmtpMailSender sender = new SmtpMailSender();
 
     private MailConfig config(String security, String authMode) {
@@ -30,20 +33,20 @@ class SmtpMailSenderTest {
     void startTlsDeliveryFailureIsWrapped() {
         assertThrows(SmtpMailSender.MailDeliveryException.class,
                 () -> sender.send(config(MailConfig.SECURITY_STARTTLS, MailConfig.AUTH_PASSWORD),
-                        "secret", "tester@example.com", "subject", "body"));
+                        "secret", "tester@example.com", CONTENT));
     }
 
     @Test
     void sslDeliveryFailureIsWrapped() {
         assertThrows(SmtpMailSender.MailDeliveryException.class,
                 () -> sender.send(config(MailConfig.SECURITY_SSL, MailConfig.AUTH_PASSWORD),
-                        "secret", "tester@example.com", "subject", "body"));
+                        "secret", "tester@example.com", CONTENT));
     }
 
     @Test
     void unauthenticatedRelayFailureIsWrapped() {
         assertThrows(SmtpMailSender.MailDeliveryException.class,
                 () -> sender.send(config(MailConfig.SECURITY_NONE, MailConfig.AUTH_NONE),
-                        null, "tester@example.com", "subject", "body"));
+                        null, "tester@example.com", CONTENT));
     }
 }

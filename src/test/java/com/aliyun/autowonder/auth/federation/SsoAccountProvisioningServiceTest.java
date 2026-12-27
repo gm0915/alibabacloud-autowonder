@@ -3,6 +3,8 @@ package com.aliyun.autowonder.auth.federation;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDO;
+import com.aliyun.autowonder.user.origin.UserCreationEvidenceDao;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -61,6 +63,7 @@ class SsoAccountProvisioningServiceTest {
         assertNull(created.getValue().getPasswordHash());
         assertEquals("林晓", created.getValue().getNickname());
         assertEquals("lin@corp.example.com", created.getValue().getEmail());
+        assertEquals("lin@corp.example.com", created.getValue().getEnterpriseEmail());
 
         ArgumentCaptor<FederatedIdentityDO> saved = ArgumentCaptor.forClass(FederatedIdentityDO.class);
         verify(identityDao).insert(saved.capture());
@@ -69,6 +72,27 @@ class SsoAccountProvisioningServiceTest {
         assertNotNull(saved.getValue().getLastLoginAt());
         assertEquals(555L, outcome.binding().getUserId());
         assertTrue(outcome.created());
+    }
+
+    @Test
+    void jitCreationRecordsSsoCreationEvidenceWithTheConnection() throws Exception {
+        when(identityDao.findBinding(PROVIDER_ID, ISSUER, SUBJECT)).thenReturn(null);
+        UserCreationEvidenceDao evidenceDao = mock(UserCreationEvidenceDao.class);
+        java.lang.reflect.Field field = SsoAccountProvisioningService.class
+                .getDeclaredField("userCreationEvidenceDao");
+        field.setAccessible(true);
+        field.set(service, evidenceDao);
+        FederationConnectionDO connection = new FederationConnectionDO();
+        connection.setId(PROVIDER_ID);
+        connection.setAutoProvision(1);
+
+        service.provision(identity("林晓", "lin@corp.example.com", null), connection);
+
+        ArgumentCaptor<UserCreationEvidenceDO> evidence = ArgumentCaptor.forClass(UserCreationEvidenceDO.class);
+        verify(evidenceDao).insert(evidence.capture());
+        assertEquals(555L, evidence.getValue().getUserId());
+        assertEquals("SSO_JIT", evidence.getValue().getCreationOrigin());
+        assertEquals(PROVIDER_ID, evidence.getValue().getConnectionId());
     }
 
     @Test
@@ -94,6 +118,7 @@ class SsoAccountProvisioningServiceTest {
         verify(userDao).insert(created.capture());
         assertEquals(created.getValue().getUsername(), created.getValue().getNickname());
         assertNull(created.getValue().getEmail());
+        assertNull(created.getValue().getEnterpriseEmail());
     }
 
     @Test
@@ -175,6 +200,7 @@ class SsoAccountProvisioningServiceTest {
         ArgumentCaptor<FederatedIdentityDO> saved = ArgumentCaptor.forClass(FederatedIdentityDO.class);
         verify(identityDao).insert(saved.capture());
         assertEquals(SUBJECT, saved.getValue().getSubject());
+        assertEquals("f_test_001", saved.getValue().getExternalUsername());
         assertTrue(outcome.created());
     }
 

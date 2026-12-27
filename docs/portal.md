@@ -12,17 +12,30 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory website
 
 访问 <http://127.0.0.1:8080/>。也可以直接在浏览器打开 `website/index.html`。
 
+## GitHub Stars
+
+发布时，工作流将 AutoWonder 官方仓库的 Stars 数量和获取时间写入首页。有人给官方仓库加 Star 时，GitHub Actions 通过 `watch: started` 触发查询并重新发布门户。
+
+取消 Star 不会触发该事件。工作流保留每小时第 55 分钟的定时检查，以补上取消 Star 或遗漏的更新。定时检查仅在数字变化或页面缺少数字时重新发布。点星或定时检查时查询失败会保留线上版本，等待下次检查。整个过程不提交代码，也无需发布 AutoWonder 应用。
+
+页面优先展示首页和浏览器缓存中较新的数字，超过 10 分钟后会在打开页面或网络恢复时刷新。刷新失败会保留已有数字。如果没有任何可用数据，按钮只显示星标和 Stars，仍可点击前往仓库。
+
+GitHub 可能延迟调度。公开仓库连续 60 天无活动时，[GitHub 会停用定时工作流](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。可在 Actions → Publish AutoWonder portal 中重新启用并手动运行。
+
 ## 视频
 
-视频卡片位于 `id="video-library"` 的区域，显示“点击观看”。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
+六张视频卡片位于 `id="video-library"` 区域。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
 
 | 入口 | 播放地址 |
 | --- | --- |
 | 首屏“观看演示”及“产品介绍” | https://cloud.video.taobao.com/vod/fFRE0a0FdIN3AuaujCwPrxqRwYi9r5o5h8QA07CVG24.mp4 |
-| 研发解读 | https://cloud.video.taobao.com/vod/Kw42GBfUJJV-4CmgSBZCfZAh8yLEMlXeft0K7B0zThU.mp4 |
-| 客户对谈 | https://cloud.video.taobao.com/vod/_jj3vaiWRmleU8s8wq9-xkITpP8ci_LSgs7zQOcy-o0.mp4 |
+| 研发解读 | https://cloud.video.taobao.com/vod/qgydaqVwIdfJmUYDDAfsi3bp8BE1VLZgYqiOWW6MKN8.mp4 |
+| 客户对谈 | https://cloud.video.taobao.com/vod/j1CM_zv4-YuDY4rZQjNDdlNbEdbXUx9j_ZdIlC2aTbg.mp4 |
+| 云栖大会 · 工程实践 | https://cloud.video.taobao.com/vod/4_NbhReuVL29xYT2knbX4QBSlhn94QKHSQvCT65zneQ.mp4 |
+| 云栖大会 · 构建与测评 | https://cloud.video.taobao.com/vod/9q5-YF8rcjPldw8A5zxg2hOSaMa-0vNBNKDo9u8s1Xg.mp4 |
+| 云栖大会 · 流程重构 | https://cloud.video.taobao.com/vod/UWIe3oTLr2ya4NZ_XCBmhW3Ayl_cvpFBvOc9xd_yCKU.mp4 |
 
-更换视频时，更新对应 `<a class="media-card">` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要直接在 HTML 中维护。
+更换视频时，更新对应视频卡片 `a.media-card` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要直接在 HTML 中维护。
 
 播放器使用浏览器原生视频控件，支持暂停、音量、进度和全屏；点击关闭、遮罩或按 Esc 会停止播放并释放视频资源，焦点返回原入口。视频在点击后才加载。弹窗提供“在新窗口打开”链接；保留入口的 `target="_blank" rel="noopener noreferrer"`，以支持修饰键打开和不支持弹窗的浏览器。
 

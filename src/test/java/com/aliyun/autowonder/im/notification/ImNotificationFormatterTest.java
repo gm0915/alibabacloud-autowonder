@@ -490,6 +490,48 @@ class ImNotificationFormatterTest {
         assertEquals("", new ImNotificationFormatter().formatSystemNotification(task));
     }
 
+    @Test
+    void workitemExecutionAbnormalUsesViewWorkitemAsTheMainAction() {
+        ImNotificationTask task = ImNotificationTask.systemNotification(
+                "system-notification:88:DINGTALK:9", 88L, 7L, 42L, 9L,
+                ImNotificationTask.TYPE_WORKITEM_EXECUTION_ABNORMAL, null,
+                "工单执行异常 · 更新执行器配置（#42）", "异常步骤：上传执行结果\n异常原因：上传回执解析失败",
+                "/workitems/42?workspaceId=7", null);
+
+        String chinese = new ImNotificationFormatter().formatSystemNotification(task);
+        assertTrue(chinese.contains("### 工单执行异常 · 更新执行器配置（\\#42）"));
+        assertTrue(chinese.contains("[查看工单](/workitems/42?workspaceId=7)"));
+
+        String english = new ImNotificationFormatter().formatSystemNotification(task.withRecipientLocale("en-US"));
+        assertTrue(english.contains("[Open Work item](/workitems/42?workspaceId=7)"));
+    }
+
+
+    @Test
+    void systemNotificationEscapesInjectedMarkdownAndMentionsInBothLanguages() {
+        ImNotificationTask task = ImNotificationTask.systemNotification(
+                "system-notification:90:DINGTALK:9", 90L, 7L, 42L, 9L,
+                ImNotificationTask.TYPE_WORKITEM_EXECUTION_ABNORMAL, null,
+                "工单 #42 @所有人 [点我](https://evil.example/x)",
+                "异常原因：*伪装* [点我](https://evil.example/x) @所有人", null, null);
+
+        String chinese = new ImNotificationFormatter().formatSystemNotification(task);
+        assertTrue(chinese.contains("工单 \\#42 @\u200B所有人 \\[点我\\]\\(https://evil.example/x\\)"));
+        assertTrue(chinese.contains("\\*伪装\\*"));
+        assertFalse(chinese.contains("[点我](https://evil.example/x)"));
+
+        String english = new ImNotificationFormatter().formatSystemNotification(task.withRecipientLocale("en-US"));
+        assertTrue(english.contains("工单 \\#42 @\u200B所有人 \\[点我\\]\\(https://evil.example/x\\)"));
+        assertFalse(english.contains("[点我](https://evil.example/x)"));
+    }
+
+
+    @Test
+    void escapeSystemTextHandlesNullAndEmptyValues() {
+        assertEquals("", ImNotificationFormatter.escapeSystemText(null, false));
+        assertEquals("", ImNotificationFormatter.escapeSystemText("", true));
+    }
+
     private static ImNotificationTask systemTask() {
         return ImNotificationTask.systemNotification("system-notification:88:DINGTALK:9", 88L, 0L, 9L,
                 "USER_REGISTRATION_REVIEW", null, "有新用户注册，请审核", "用户 A 提交了注册申请",

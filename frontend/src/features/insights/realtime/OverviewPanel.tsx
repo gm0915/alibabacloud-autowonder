@@ -1,3 +1,5 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileNote } from '../MobileInsightControls';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Empty, Spin, Tooltip } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -134,10 +136,21 @@ function StatusStack({ inventory }: { inventory: Inventory }) {
 
 export default function OverviewPanel({ onKpiClick }: Props) {
   const { t } = useTranslation('insights');
+  const { isMobile } = useDisplayMode();
   const { data, isLoading, isError, error, isFetching, refetch } = useOverviewDashboard();
 
   return (
     <section className="insight-panel insight-panel--ov" aria-label={t('overview.title')}>
+      {isMobile ? <div className="mi-live-heading">
+        <h2>{t('overview.title')}</h2>
+        <small>{t('overview.autoRefreshLabel')} {t('overview.autoRefreshValue')}</small>
+        <Button type="text" aria-label={t('overview.refresh')} loading={isFetching} onClick={()=>void refetch()} icon={<AwStrokeIcon name="refresh"/>}/>
+        <MobileNote title={t('mobile.about')}>
+          <p>{t('overview.updatedAtLabel')} {formatUpdatedAt(data?.generatedAt)}</p>
+          <p>{t('overview.noteScope')}</p><p>{t('overview.noteRefresh')}</p><p>{t('overview.noteRange')}</p>
+          {data && <div className="insight-ov-grid"><CategoryBars inventory={data.inventory}/><StatusStack inventory={data.inventory}/></div>}
+        </MobileNote>
+      </div> : <>
       <div className="insight-panel-head">
         <div className="insight-panel-id">
           <h2>{t('overview.title')}</h2>
@@ -165,7 +178,7 @@ export default function OverviewPanel({ onKpiClick }: Props) {
         <span>{t('overview.noteRefresh')}</span>
         <span className="insight-dot-sep" aria-hidden="true" />
         <span>{t('overview.noteRange')}</span>
-      </p>
+      </p></>}
 
       {isError && (
         <Alert
@@ -186,10 +199,10 @@ export default function OverviewPanel({ onKpiClick }: Props) {
         ) : data ? (
           <>
             <KpiRow kpi={data.kpi} onKpiClick={onKpiClick} />
-            <div className="insight-ov-grid">
+            {!isMobile&&<div className="insight-ov-grid">
               <CategoryBars inventory={data.inventory} />
               <StatusStack inventory={data.inventory} />
-            </div>
+            </div>}
           </>
         ) : !isError ? <Empty description={t('overview.empty')} /> : null}
       </div>

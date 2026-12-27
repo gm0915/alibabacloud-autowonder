@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.im.notification;
 
+import com.aliyun.autowonder.configuration.RedisConfig.PollingRedis;
 import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.util.MessageDigestUtil;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -26,6 +27,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
     private static final String DELIVERED_PREFIX = "autowonder:im-notification:delivered:";
 
     private final RedisManager redisManager;
+    private final RedisManager polling;
     private final ImNotificationProperties properties;
     private volatile boolean consumerGroupEnsured;
     private final UserSettingService userSettingService;
@@ -34,9 +36,15 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
         this(redisManager, properties, null);
     }
 
-    @Autowired
     public RedisImNotificationQueue(RedisManager redisManager, ImNotificationProperties properties,
             UserSettingService userSettingService) {
+        this(redisManager, properties, userSettingService, new PollingRedis(redisManager));
+    }
+
+    @Autowired
+    public RedisImNotificationQueue(RedisManager redisManager, ImNotificationProperties properties,
+            UserSettingService userSettingService, PollingRedis pollingRedis) {
+        this.polling = pollingRedis.manager();
         this.userSettingService = userSettingService;
         this.redisManager = redisManager;
         this.properties = properties;
@@ -44,7 +52,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
 
     @Override
     public void enqueue(ImNotificationTask task) {
-        ensureConsumerGroupOnce();
+        ensureConsumerGroupOnce(redisManager);
         if (task.recipientLocale() == null) {
             task = task.withRecipientLocale(userSettingService == null ? "zh-CN"
                     : userSettingService.recipientLocale(task.recipientUserId()).toLanguageTag());
@@ -67,7 +75,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
      */
     @Override
     public List<ImNotificationEnvelope> readNew(String consumer, int count) {
-        return toEnvelopes(entriesRecoveringMissingGroup(() -> redisManager.xreadGroup(
+        return toEnvelopes(entriesRecoveringMissingGroup(() -> polling.xreadGroup(
                 properties.getStreamKey(),
                 properties.getGroup(),
                 consumer,
@@ -86,7 +94,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
      */
     @Override
     public List<ImNotificationEnvelope> claimStale(String consumer, int count) {
-        return toEnvelopes(entriesRecoveringMissingGroup(() -> redisManager.xautoClaim(
+        return toEnvelopes(entriesRecoveringMissingGroup(() -> polling.xautoClaim(
                 properties.getStreamKey(),
                 properties.getGroup(),
                 consumer,
@@ -132,7 +140,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
      * @throws JedisDataException 不是消费组丢失，或重建后仍然读失败
      */
     private List<StreamEntry> entriesRecoveringMissingGroup(Supplier<List<StreamEntry>> read) {
-        ensureConsumerGroupOnce();
+        ensureConsumerGroupOnce(polling);
         try {
             return read.get();
         } catch (JedisDataException e) {
@@ -141,16 +149,22 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
                 throw e;
             }
             consumerGroupEnsured = false;
-            ensureConsumerGroupOnce();
+            ensureConsumerGroupOnce(polling);
             return read.get();
         }
     }
 
-    private void ensureConsumerGroupOnce() {
+    /**
+     * 用指定连接确保消费组只创建一次.
+     * 组已确认存在后跳过创建，避免每次轮询都打 Redis.
+     *
+     * @param connection 执行建组的 Redis 连接
+     */
+    private void ensureConsumerGroupOnce(RedisManager connection) {
         // Skip xgroupCreate once the group is known to exist: creating on every poll hammered Redis
         // during outages and wasted one connection round-trip per read.
         if (!consumerGroupEnsured) {
-            redisManager.ensureConsumerGroup(properties.getStreamKey(), properties.getGroup());
+            connection.ensureConsumerGroup(properties.getStreamKey(), properties.getGroup());
             consumerGroupEnsured = true;
         }
     }
@@ -163,7 +177,7 @@ public class RedisImNotificationQueue implements ImNotificationQueue {
         for (StreamEntry entry : entries) {
             String messageId = entry.getID().toString();
             long deliveryCount = loadPendingCount
-                    ? redisManager.xpendingDeliveryCount(properties.getStreamKey(), properties.getGroup(), messageId)
+                    ? polling.xpendingDeliveryCount(properties.getStreamKey(), properties.getGroup(), messageId)
                     : 1L;
             String payload = entry.getFields().get(PAYLOAD_FIELD);
             ParsedPayload parsed = parsePayload(payload);

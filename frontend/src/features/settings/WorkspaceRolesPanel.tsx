@@ -1,6 +1,7 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Form, Input, Modal, Popconfirm, Segmented, Tooltip } from 'antd';
+import { Button, Drawer, Form, Input, Modal, Popconfirm, Segmented, Spin, Tooltip } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { formatNumber } from '@/shared/i18n/format';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
@@ -8,6 +9,7 @@ import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { workspaceDomainLabel } from '@/shared/auth/access';
 import type { WorkspaceDomain } from '@/shared/types/common';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import { Toolbar } from '@/shared/ui/Toolbar';
@@ -15,7 +17,10 @@ import type { WorkspaceRoleRequest, WorkspaceRoleVO } from './api';
 import { useDeleteWorkspaceRole, useSaveWorkspaceRole, useWorkspaceRoles } from './hooks';
 import { CONFIGURABLE_DOMAINS, ReadOnlyFeatures, type ConfigurableDomain } from './ReadOnlyFeatures';
 import { workspaceRoleLabel } from './roles';
+import { MobileRoleList } from './MobileRoleList';
+import { MobileSettingsBack } from '@/shared/ui/MobileSettingsMenu';
 import './WorkspaceRolesPanel.css';
+import './MobileRoleList.css';
 
 type RoleMode = 'ALL_WRITE' | 'ALL_READ' | 'CUSTOM';
 
@@ -31,9 +36,11 @@ function roleModeOf(domains: WorkspaceDomain[]): RoleMode {
   return 'CUSTOM';
 }
 
-export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
-  const { t } = useTranslation('settings');
-  const { data: roles = [], isLoading } = useWorkspaceRoles();
+export function WorkspaceRolesPanel({ isAdmin, onBack }: { isAdmin: boolean; onBack?: () => void }) {
+  const { isMobile } = useDisplayMode();
+  const { t } = useTranslation(['settings','mobile']);
+  const [sheet, setSheet] = useState<'info' | 'save' | 'discard' | 'delete'>();
+  const { data: roles = [], isLoading, isError, refetch } = useWorkspaceRoles();
   const save = useSaveWorkspaceRole();
   const remove = useDeleteWorkspaceRole();
   const accessCommand = useAccessCommand();
@@ -51,6 +58,9 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
     const domains = configurableDomains(role?.readOnlyDomains ?? []);
     setReadOnlyDomains(domains);
     setMode(roleModeOf(domains));
+    // The modal reuses this form across editors. Prefill without marking the name as edited.
+    const name = role && !role.builtIn ? workspaceRoleLabel(role) : '';
+    form.setFields([{ name: 'name', value: name, touched: false, errors: [] }]);
     setEditing(role);
   };
   const handleModeChange = (next: RoleMode) => {
@@ -63,8 +73,14 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
     setMode(roleModeOf(next));
   };
   const handleSave = async () => {
+    if (viewOnly || save.isPending || remove.isPending) return;
     let request: WorkspaceRoleRequest;
     try { request = await form.validateFields(); } catch { return; }
+    if (isMobile && editing?.memberCount && sheet !== 'save') {
+      setSheet('save');
+      return;
+    }
+    setSheet(undefined);
     await accessCommand('ADMIN', t('saveRole'), async () => {
       try {
         await save.mutateAsync({
@@ -82,11 +98,11 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const modeLabel = (role: WorkspaceRoleVO) => {
-    if (role.administrator) return t('allPermissions');
+    if (role.administrator) return isMobile ? t('mobileRole.admin') : t('allPermissions');
     const readOnly = configurableDomains(role.readOnlyDomains);
     if (readOnly.length === 0) return t('roleModeAllWrite');
     if (readOnly.length === CONFIGURABLE_DOMAINS.length) return t('roleModeAllRead');
-    return t('roleModeCustom');
+    return isMobile ? t('mobileRole.write', { count: CONFIGURABLE_DOMAINS.length - readOnly.length }) : t('roleModeCustom');
   };
   const totalMembers = roles.reduce((sum, role) => sum + role.memberCount, 0);
   const modeOptions = [
@@ -97,31 +113,73 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
   const footerSummary = `${t('roleCount', { count: roles.length })} · ${t('roleFooterMembers', { count: totalMembers, formatted: formatNumber(totalMembers) })}；${t('rolesFooterHint')}`;
   const roleModalTitle = editing ? `${viewOnly ? t('viewRole') : t('editRole')} · ${workspaceRoleLabel(editing)}` : t('createRole');
 
+  const busy = save.isPending || remove.isPending;
+  const selectRole = (role: WorkspaceRoleVO | null) => {
+    if (canEdit(role)) void accessCommand('ADMIN', role ? t('editRole') : t('createRole'), () => openEditor(role));
+    else if (role) openEditor(role);
+  };
+  const closeEditor = () => {
+    if (busy || sheet) return;
+    const initial = configurableDomains(editing?.readOnlyDomains ?? []);
+    const changed = initial.length !== readOnlyDomains.length || initial.some(domain => !readOnlyDomains.includes(domain));
+    if (isMobile && !viewOnly && (changed || form.isFieldsTouched())) setSheet('discard');
+    else setEditing(undefined);
+  };
+  const confirm = () => {
+    if (busy) return;
+    if (sheet === 'save') return void handleSave();
+    if (sheet === 'discard') setEditing(undefined);
+    if (sheet === 'delete' && editing && !editing.builtIn && !editing.memberCount && isAdmin) {
+      void accessCommand('ADMIN', t('deleteRole'), async () => {
+        try {
+          await remove.mutateAsync({ id: editing.id, version: editing.version });
+          setEditing(undefined);
+        } catch { /* The mutation displays the error. */ }
+      });
+    }
+    setSheet(undefined);
+  };
+  const isInfo = sheet === 'info';
+  const isSave = sheet === 'save';
+  const isDelete = sheet === 'delete';
+  const mobileTitle = editing ? (viewOnly ? t('viewPermissions') : t('editPermissions')) : t('createRole');
+  const summary = !editing?.administrator && <div className="aw-role-summary">
+    {t('roleSummary', { readOnly: readOnlyDomains.length, readWrite: CONFIGURABLE_DOMAINS.length - readOnlyDomains.length })}
+  </div>;
+
   return <>
+    {isMobile ? <>
+      <MobileRoleList roles={roles} isAdmin={isAdmin && !isLoading && !isError} onBack={onBack}
+        onInfo={() => setSheet('info')} onOpen={selectRole} summary={modeLabel} />
+      {isLoading && <Spin />}
+      {isError && <div role="alert">{t('mobileRole.fail')} <Button onClick={() => void refetch()}>{t('retry')}</Button></div>}
+    </> : <>
     <Toolbar
       left={<span className="aw-roles-hint">{t('rolesHint')}</span>}
       right={<Button type="primary" icon={<AwStrokeIcon name="plus" />} disabled={!isAdmin}
         onClick={() => accessCommand('ADMIN', t('createRole'), () => openEditor(null))}>{t('createRole')}</Button>}
     />
     <Table<WorkspaceRoleVO>
-      rowKey="id" dataSource={roles} loading={isLoading} pagination={false} scroll={{ x: 880 }}
+      rowKey="id" dataSource={roles} loading={isLoading} pagination={false} scroll={{ x: 880 }} tableLayout="fixed"
       columns={[
         {
           title: t('role'),
+          align: 'left',
           key: 'name',
-          width: 220,
+          width: '29%',
           render: (_, role) => <div className="aw-role-cell">
             <span className={role.administrator ? 'aw-role-mark is-admin' : role.builtIn ? 'aw-role-mark' : 'aw-role-mark is-custom'}>
               <AwStrokeIcon name={role.administrator ? 'crown' : role.builtIn ? 'shield' : 'team'} size={14} />
             </span>
             <span className="aw-role-text">
-              <span className="aw-role-name">{workspaceRoleLabel(role)}</span>
+              <span className="aw-role-name"><EllipsisText tooltip={workspaceRoleLabel(role)}>{workspaceRoleLabel(role)}</EllipsisText></span>
               <span className="aw-role-source">{role.builtIn ? t('roleSourceBuiltIn') : t('roleSourceCustom')}</span>
             </span>
           </div>,
         },
         {
           title: t('readOnlyDomains'),
+          width: '43%',
           key: 'permissions',
           render: (_, role) => {
             const readOnly = configurableDomains(role.readOnlyDomains);
@@ -144,14 +202,16 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
         },
         {
           title: t('assignedMembers'),
-          dataIndex: 'memberCount',
-          width: 110,
+          align: 'center',
+          dataIndex: 'memberCount', className: 'aw-mobile-meta',
+          width: '12%',
           render: (count: number) => <span className="aw-role-members">{t('roleMemberCount', { count, formatted: formatNumber(count) })}</span>,
         },
         {
           title: t('actions'),
+          align: 'center',
           key: 'actions',
-          width: 150,
+          width: '16%',
           render: (_, role) => <div className="aw-role-ops">
             <Button type="link" size="small"
               onClick={() => canEdit(role)
@@ -172,34 +232,64 @@ export function WorkspaceRolesPanel({ isAdmin }: { isAdmin: boolean }) {
       ]}
     />
     <div className="aw-roles-footer">{footerSummary}</div>
-    <Modal open={open} title={roleModalTitle}
-      className="aw-role-modal" width={720} destroyOnHidden
-      closable={{ 'aria-label': t('close') }} onCancel={() => setEditing(undefined)}
+    </>}
+    <Modal open={open} title={isMobile ? <div className="aw-mobile-role-head">
+      <MobileSettingsBack title={mobileTitle} onBack={closeEditor}/>
+      {!viewOnly && <button type="button" className="aw-mobile-role-primary" disabled={busy} onClick={handleSave}>{t('save')}</button>}
+    </div> : roleModalTitle}
+      className="aw-role-modal" rootClassName={isMobile ? 'aw-mobile-role-editor' : undefined} width={720} destroyOnHidden
+      closable={isMobile ? false : { 'aria-label': t('close') }} onCancel={closeEditor}
       onOk={handleSave} okText={t('saveRole')} cancelText={t('cancel')} confirmLoading={save.isPending}
-      footer={viewOnly ? [<Button key="close" onClick={() => setEditing(undefined)}>{t('close')}</Button>] : undefined}>
-      <Form key={editing?.id ?? 'new'} form={form} layout="vertical" preserve={false} disabled={viewOnly}
-        initialValues={{ name: editing?.builtIn ? undefined : editing ? workspaceRoleLabel(editing) : '' }}>
+      footer={isMobile ? null : viewOnly ? [<Button key="close" onClick={() => setEditing(undefined)}>{t('close')}</Button>] : undefined}>
+      <Form form={form} layout="vertical" disabled={viewOnly}>
         <div className="aw-role-form-row">
-          <Form.Item label={t('roleName')} extra={t('roleNameHelp')}
-            rules={editing?.builtIn ? undefined : [{ required: true, whitespace: true, message: t('roleNameRequired') }, { max: 80, message: t('roleNameLength') }]}
+          {isMobile && editing && (editing.builtIn || viewOnly) ? <strong>{workspaceRoleLabel(editing)}</strong> :
+          <Form.Item label={t('roleName')} extra={isMobile ? undefined : t('roleNameHelp')}
+            rules={editing?.builtIn ? undefined : [
+              { required: true, whitespace: true, message: t('roleNameRequired') },
+              { max: 80, message: t('roleNameLength') },
+              { validator: async (_, name?: string) => {
+                if (isMobile && name && roles.some(role => role.id !== editing?.id && workspaceRoleLabel(role) === name.trim())) {
+                  throw new Error(t('mobileRole.duplicate'));
+                }
+              } },
+            ]}
             name={editing?.builtIn ? undefined : 'name'}>
             {editing?.builtIn
               ? <Input value={workspaceRoleLabel(editing)} disabled aria-label={t('roleName')} />
               : <Input maxLength={80} aria-label={t('roleName')} />}
-          </Form.Item>
-          {!editing?.administrator && <Form.Item className="aw-role-mode-item" label={t('roleMode')} extra={t('roleModeHelp')}>
-            <Segmented aria-label={t('roleMode')} options={modeOptions} value={mode} disabled={viewOnly}
+          </Form.Item>}
+          {isMobile && <small>{editing ? t('roleFooterMembers', { count: editing.memberCount, formatted: formatNumber(editing.memberCount) }) : t('mobileRole.initial')}</small>}
+          {!editing?.administrator && !(isMobile && viewOnly) && <Form.Item className="aw-role-mode-item" label={isMobile ? undefined : t('roleMode')} extra={isMobile ? undefined : t('roleModeHelp')}>
+            <Segmented aria-label={t('roleMode')} block={isMobile} options={isMobile ? [modeOptions[1], modeOptions[0], modeOptions[2]] : modeOptions} value={mode} disabled={viewOnly}
               onChange={(value) => handleModeChange(value as RoleMode)} />
           </Form.Item>}
+          {isMobile && summary}
         </div>
-        {builtInViewOnly && <NoticeTip kind="info" className="aw-role-notice" title={t('readOnlyRoleNotice')} />}
+        {!isMobile && builtInViewOnly && <NoticeTip kind="info" className="aw-role-notice" title={t('readOnlyRoleNotice')} />}
         {editing?.administrator
           ? <NoticeTip kind="info" title={t('allPermissions')} detail={t('adminPermissionHint')} />
           : <ReadOnlyFeatures value={readOnlyDomains} onChange={handleDomainsChange} disabled={viewOnly} />}
       </Form>
-      {!editing?.administrator && <div className="aw-role-summary">
-        {t('roleSummary', { readOnly: readOnlyDomains.length, readWrite: CONFIGURABLE_DOMAINS.length - readOnlyDomains.length })}
+      {!isMobile && summary}
+      {isMobile && editing && !editing.builtIn && !viewOnly && <div className="aw-mobile-role-delete">
+        <Button danger type="text" block disabled={busy || editing.memberCount > 0} onClick={() => setSheet('delete')}>{t('deleteRole')}</Button>
+        {editing.memberCount > 0 && <small>{t('deleteRoleBlocked', { count: editing.memberCount })}</small>}
       </div>}
     </Modal>
+    {sheet && <Drawer placement="bottom" rootClassName="aw-mobile-role-sheet" height="auto" open
+      title={isInfo ? t('mobileRole.info') : isSave ? t('saveRole') : isDelete ? t('deleteRole') : t('mobile:details.discardTitle')}
+      closable={{ 'aria-label': t('close') }} onClose={() => setSheet(undefined)}>
+      {isInfo ? <><p>{t('rolesHint')}</p><p>{t('rolePermissionHint')}</p></> : <>
+        <p>{isSave ? t('mobileRole.confirm', { count: editing?.memberCount ?? 0 }) :
+          isDelete && editing ? t('deleteRoleConfirm', { name: workspaceRoleLabel(editing) }) : t('mobile:details.discardHint')}</p>
+        <div className="aw-mobile-role-confirm">
+          <Button onClick={() => setSheet(undefined)}>{t('cancel')}</Button>
+          <Button type="primary" danger={!isSave} disabled={busy} onClick={confirm}>
+            {isSave ? t('save') : isDelete ? t('deleteRole') : t('mobile:details.discard')}
+          </Button>
+        </div>
+      </>}
+    </Drawer>}
   </>;
 }

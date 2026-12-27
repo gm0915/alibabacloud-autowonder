@@ -30,6 +30,7 @@ import type { ClarifyContext, ClarifyPanelMode } from '../clarifyView';
 const CLARIFY_MIN_HEIGHT = 280;
 
 interface RightPanelProps {
+  mobile?: boolean;
   workitemId: string;
   timeline?: TimelineItem[];
   participants: Participant[];
@@ -61,6 +62,7 @@ interface RightPanelProps {
 }
 
 export function RightPanel({
+  mobile = false,
   workitemId,
   timeline = [],
   participants,
@@ -246,7 +248,7 @@ export function RightPanel({
         <Collapse
           className="aw-rail-collapse"
           size="small"
-          defaultActiveKey={[]}
+          defaultActiveKey={mobile ? ['task-info'] : []}
           expandIconPosition="end"
           expandIcon={({ isActive }) => (
             <span

@@ -106,7 +106,7 @@ class InAppWorkitemWatcherListenerTest {
         NotifyEvent sent = captureNotify();
         assertEquals("WATCHED_COMMENT", sent.getType());
         assertEquals("你关注的工单有新评论", sent.getTitle());
-        assertEquals("/workitems/42", sent.getLink());
+        assertEquals("/workitems/42?workspaceId=1", sent.getLink());
         assertEquals("WORKITEM", sent.getRefType());
         assertEquals(WORKITEM, sent.getRefId());
         assertEquals(Collections.singletonList(30L), sent.getRecipientIds());

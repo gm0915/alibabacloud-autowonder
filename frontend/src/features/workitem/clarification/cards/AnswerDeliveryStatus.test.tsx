@@ -28,4 +28,10 @@ describe('AnswerDeliveryStatus', () => {
     expect(screen.getAllByTestId(/^answer-delivery-/)).toHaveLength(1);
     expect(screen.queryByTestId('answer-delivery-q')).not.toBeInTheDocument();
   });
+  it('exposes a stable delivery class for panel layout', () => {
+    render(<AnswerDeliveryStatus cards={[card]} currentTurnId={1} />);
+    const bar = screen.getByTestId('answer-delivery-q');
+    expect(bar).toHaveClass('aw-cl-delivery');
+    expect(bar).not.toHaveAttribute('style');
+  });
 });

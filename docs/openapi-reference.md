@@ -155,8 +155,8 @@ dispatch / conversation Token 仍锁定在自身工作空间：省略 `workspace
 
 ```json
 // PUT /api/platform/branding
-{ "platformName": "AutoWonder", "themeKey": "aliyun-orange",
-  "primaryColor": "#f97316", "domain": "https://auto-wonder.example.com" }
+{ "platformName": "AutoWonder", "themeKey": "alicloud-blue",
+  "primaryColor": "#0064C8", "domain": "https://auto-wonder.example.com" }
 ```
 
 `mcpBaseUrl` 由品牌配置的 `domain` 与部署属性 `autowonder.public-base-url` 动态派生（配置了域名则用域名，未配置时回退部署地址），不是品牌更新请求的字段，不能通过品牌更新接口直接改写；保存或清空 `domain` 后该值即时变化。
@@ -317,6 +317,7 @@ dispatch / conversation Token 仍锁定在自身工作空间：省略 `workspace
 | GET | `/api/workitems/{id}/timeline` | READ_ONLY | 事件时间线 |
 | GET | `/api/workitems/{id}/unified-timeline` | READ_ONLY | 统一时间线 (评论+事件) |
 | GET | `/api/workitems/{id}/delivery-progress` | READ_ONLY | 交付进度 |
+| GET | `/api/workitems/{id}/delivery-progress/summary` | READ_ONLY | 交付进度轮询摘要 (revision/active/closed) |
 | GET | `/api/workitems/{id}/participants` | READ_ONLY | 参与者列表 |
 | POST | `/api/workitems/{id}/external-sync` | READ_WRITE | 同步到外部系统 |
 
@@ -466,12 +467,32 @@ dispatch / conversation Token 仍锁定在自身工作空间：省略 `workspace
 | GET | `/api/skills` | READ_ONLY | 列出技能 |
 | PUT | `/api/skills/{id}` | READ_WRITE | 更新技能 |
 | DELETE | `/api/skills/{id}` | READ_WRITE | 删除技能 |
+| GET | `/api/skills/{id}/references` | READ_WRITE | 查询引用该能力的数字员工及版本（只读） |
 
 ### POST /api/skills
 ```json
 { "type": "MCP_SERVER|TOOL|PROMPT", "name": "string",
   "installSpec": "npm:@org/pkg | url:https://...", "description": "string" }
 ```
+
+### GET /api/skills/{id}/references
+只读查询当前工作空间内引用该能力的数字员工与版本来源，空间取自当前登录上下文；被能力引用（22004）后按需读取，不触发任何写操作。
+
+```json
+{"skillId":"1","agentCount":1,"agents":[{"agentId":"1024","agentName":"需求分析师","editingStatus":"DRAFT","references":[{"source":"ONLINE","versionNo":3},{"source":"DRAFT","versionNo":4}]}]}
+```
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| skillId | string | 能力 ID（十进制字符串） |
+| agentCount | int | 引用该能力的数字员工数（按员工去重） |
+| agents[].agentId | string | 数字员工 ID（十进制字符串） |
+| agents[].agentName | string \| null | 员工名称原值，缺失时前端回退为「数字员工 #ID」 |
+| agents[].editingStatus | string \| null | 当前编辑版本状态（DRAFT / PENDING_REVIEW 等），无编辑版本时为 null |
+| agents[].references[].source | string | ONLINE / DRAFT / PENDING_REVIEW |
+| agents[].references[].versionNo | int | 数字员工版本号 |
+
+返回固定按员工 ID 升序、同一员工在线引用在前；仅展示当前在线指针或编辑指针实际绑定的版本，不包含历史、驳回或已失效版本。查询异常或存在无法归属的阻断引用时返回业务失败，不返回空集合。
 
 ### GET /api/skills?type=&page=1&size=20
 
@@ -731,14 +752,19 @@ debug-log-upload 请求体: `{ "sizeBytes": 123, "sha256": "<64hex>", "truncated
 |------|------|------|------|
 | module | string | 否 | 模块 |
 | action | string | 否 | 动作 |
+| riskLevel | string | 否 | 风险等级：high / medium / low |
+| actorType | string | 否 | 操作人类型：HUMAN / AGENT / SYSTEM |
 | actorId | long | 否 | 操作者 |
 | targetType | string | 否 | 目标类型 |
 | targetId | long | 否 | 目标 ID |
 | startTime | string | 否 | 开始时间 |
 | endTime | string | 否 | 结束时间 |
 | keyword | string | 否 | 关键词 |
-| page | int | 否 | 默认 1 |
-| size | int | 否 | 默认 20 |
+| page | int | 否 | 默认 1；无 cursor 时按 offset 分页 |
+| size | int | 否 | 默认 20，最大 100 |
+| cursor | string | 否 | 键集游标，取上一页 `nextCursor`；提供时优先于 page |
+
+响应 `data`：`{ "list": [AuditLogVO], "hasMore": boolean, "nextCursor": string|null }`。`nextCursor` 仅在 `hasMore=true` 时返回，用于获取更早的历史记录；`list` 字段承载原数组内容。
 
 ---
 

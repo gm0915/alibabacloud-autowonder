@@ -8,7 +8,7 @@ import { TableCard } from '@/shared/ui/TableCard';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { useQueryClient } from '@tanstack/react-query';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   PENDING_REVIEW_COUNT_QUERY_KEY,
   PENDING_REVIEWS_QUERY_KEY,
@@ -90,15 +90,15 @@ export function AgentReviewPage() {
   };
 
   const columns: ColumnsType<Agent> = [
-    { title: 'ID', dataIndex: 'id', width: 70 },
+    { title: 'ID', align: 'center', dataIndex: 'id', width: 70 },
     {
-      title: t('fields.name'), dataIndex: 'name', align: 'left',
-      render: (name: string, record: Agent) => <a onClick={() => navigate(`/agents/${record.id}`)}>{name}</a>,
+      title: t('fields.name'), dataIndex: 'name', align: 'center',
+      render: (name: string, record: Agent) => <Link to={`/agents/${record.id}`}>{name}</Link>,
     },
-    { title: t('display.latestVersion'), dataIndex: 'latestVersionNo', width: 90, render: (v: number | null) => v ? `v${v}` : '-' },
-    { title: t('display.submittedAt'), key: 'submittedAt', width: 160, render: (_: unknown, record: Agent) => <ReviewSubmittedAt agent={record} /> },
+    { title: t('display.latestVersion'), align: 'center', key: 'mobileStatus', dataIndex: 'latestVersionNo', width: 90, render: (v: number | null) => v ? `v${v}` : '-' },
+    { title: t('display.submittedAt'), align: 'center', key: 'submittedAt', className: 'aw-mobile-meta', width: 160, render: (_: unknown, record: Agent) => <ReviewSubmittedAt agent={record} /> },
     {
-      title: t('fields.actions'), width: 170,
+      title: t('fields.actions'), key: 'actions', align: 'center', width: 170,
       render: (_: unknown, record: Agent) => (
         <Space size={2} className="agent-review-ops">
           <Button type="link" size="small" onClick={() => setPreviewAgent(record)}>
@@ -152,7 +152,8 @@ export function AgentReviewPage() {
         ) : pendingAgents.length === 0 ? (
           <Empty description={t('display.emptyReviews')} />
         ) : (
-          <Table rowKey="id" columns={columns} dataSource={pendingAgents} pagination={false} />
+          <Table rowKey="id" columns={columns} dataSource={pendingAgents} pagination={false}
+            mobileOpen={agent => navigate(`/agents/${agent.id}`)} />
         )}
       </TableCard>
 
@@ -191,8 +192,8 @@ export function AgentReviewPage() {
 // 待审核版本的创建时间即提交时间（与变更弹窗头部一致），agent.gmtCreate 是员工创建时间。
 function ReviewSubmittedAt({ agent }: { agent: Agent }) {
   useTranslation('agent');
-  const { data: versions } = useAgentVersions(agent.id);
-  const pending = versions?.find((version) => version.versionNo === agent.latestVersionNo);
+  const { data: versionsPage } = useAgentVersions(agent.id, 1, 10);
+  const pending = versionsPage?.list.find((version) => version.versionNo === agent.latestVersionNo);
   return <>{pending ? formatDateTime(pending.gmtCreate) : '-'}</>;
 }
 
@@ -210,16 +211,12 @@ function ReviewDiffModal({
   onReject: () => void;
 }) {
   const { t } = useTranslation('agent');
-  const { data: versions, isLoading: versionsLoading } = useAgentVersions(agent.id);
   const { options: sdlcOptions } = useAgentSdlcOptions();
   const sdlcNameOf = (sdlcId: number) => sdlcOptions.find((option) => option.value === sdlcId)?.name;
-  const onlineVersionNo = agent.onlineVersionId == null
-    ? null
-    : versions?.find((version) => version.id === agent.onlineVersionId)?.versionNo ?? null;
+  const onlineVersionNo = agent.onlineVersionNo ?? null;
   const targetQuery = useAgentVersion(agent.id, agent.latestVersionNo ?? 0);
   const baselineQuery = useAgentVersion(agent.id, onlineVersionNo ?? 0);
   const baselineUnavailable = agent.onlineVersionId != null
-    && !versionsLoading
     && (onlineVersionNo == null || baselineQuery.isError);
 
   if (targetQuery.isError) {
@@ -231,7 +228,7 @@ function ReviewDiffModal({
       />
     );
   }
-  if (targetQuery.isLoading || versionsLoading || baselineQuery.isLoading) {
+  if (targetQuery.isLoading || baselineQuery.isLoading) {
     return <Spin style={{ display: 'block', margin: '48px auto' }} />;
   }
   const target = targetQuery.data;

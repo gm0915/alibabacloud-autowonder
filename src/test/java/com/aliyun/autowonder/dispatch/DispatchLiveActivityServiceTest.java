@@ -67,7 +67,7 @@ class DispatchLiveActivityServiceTest {
     void getReturnsActionsForValidDispatch() {
         DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
         when(dispatchDao.findById(1L)).thenReturn(dispatch);
-        when(eventDao.listByDispatchInArrivalOrder(100L, 1L)).thenReturn(List.of(
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
                 buildEvent("step.started", 1L, "开始编码"),
                 buildEvent("bash.completed", 2L, "npm test passed")
         ));
@@ -79,24 +79,28 @@ class DispatchLiveActivityServiceTest {
         assertFalse(result.getActions().isEmpty());
         assertTrue(result.isChanged());
         assertFalse(result.isAwaitingRuntime());
+        // No rows were dropped and none sit outside the window, so the bounded-window meter stays put.
+        verify(metrics, never()).windowBounded();
+        verify(eventDao, never()).listByDispatchInArrivalOrder(anyLong(), anyLong());
     }
 
     @Test
     void getReturnsAwaitingRuntimeWhenNoEvents() {
         DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
         when(dispatchDao.findById(1L)).thenReturn(dispatch);
-        when(eventDao.listByDispatchInArrivalOrder(100L, 1L)).thenReturn(List.of());
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of());
 
         DispatchLiveActivityVO result = service.get(100L, 1L);
         assertTrue(result.isAwaitingRuntime());
         assertTrue(result.getActions().isEmpty());
+        assertFalse(result.isTruncated());
     }
 
     @Test
     void getFiltersDeniedEventTypes() {
         DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
         when(dispatchDao.findById(1L)).thenReturn(dispatch);
-        when(eventDao.listByDispatchInArrivalOrder(100L, 1L)).thenReturn(List.of(
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
                 buildEvent("agent.message", 1L, "secret model output"),
                 buildEvent("llm.completion", 2L, "raw tokens"),
                 buildEvent("step.started", 3L, "visible action")
@@ -142,12 +146,67 @@ class DispatchLiveActivityServiceTest {
         for (int i = 1; i <= 10; i++) {
             events.add(buildEvent("step.progress", (long) i, "event " + i));
         }
-        when(eventDao.listByDispatchInArrivalOrder(100L, 1L)).thenReturn(events);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(events);
 
         DispatchLiveActivityVO result = service.get(100L, 1L, null, 3);
         assertTrue(result.isTruncated());
         assertEquals(3, result.getActions().size());
         assertEquals(10, result.getTotalActions());
+    }
+
+    @Test
+    void firstPageReadsOnlyTheBoundedWindowWithLookaheadProtection() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of());
+
+        service.get(100L, 1L, null, 100);
+        // A page of 100 actions scans four raw rows per action, below the hard cap.
+        verify(eventDao).listLiveActivityWindow(100L, 1L, 400, DispatchLiveActivityService.WINDOW_MAX_BYTES);
+
+        service.get(100L, 1L, null, 200);
+        // The hard cap stops a maximum-size page from scanning four full pages.
+        verify(eventDao).listLiveActivityWindow(100L, 1L, DispatchLiveActivityService.MAX_SCAN_ROWS,
+                DispatchLiveActivityService.WINDOW_MAX_BYTES);
+        verify(eventDao, never()).listByDispatchInArrivalOrder(anyLong(), anyLong());
+    }
+
+    @Test
+    void firstPageMarksTruncatedWhenOlderEventsExistOutsideTheWindow() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO oldest = buildEvent("step.started", 1L, "first visible");
+        oldest.setOlderId(7L);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
+                oldest, buildEvent("step.completed", 2L, "second visible")));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+        assertTrue(result.isTruncated());
+        assertFalse(result.isAwaitingRuntime());
+        assertEquals(2, result.getTotalActions());
+        assertEquals(2L, result.getLastSeq());
+        // Older rows sit outside the window even though nothing was dropped from the projection,
+        // so the window-bounded read is still counted.
+        verify(metrics).windowBounded();
+    }
+
+    @Test
+    void firstPageWithOnlyDeniedEventsAndOlderHistoryIsNotAwaiting() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO denied = buildEvent("agent.message", 4L, "raw model output");
+        denied.setOlderId(3L);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(denied));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+        assertEquals(0, result.getTotalActions());
+        assertTrue(result.getActions().isEmpty());
+        assertTrue(result.isTruncated());
+        // Older rows exist but are outside the window, so a bounded first page cannot prove the
+        // runtime never reported a displayable action.
+        assertFalse(result.isAwaitingRuntime());
+        verify(metrics).filteredRead("agent.message");
     }
 
     @Test
@@ -293,6 +352,333 @@ class DispatchLiveActivityServiceTest {
         }
     }
 
+    @Test
+    void exhaustedArtifactDeliveryFailureProjectsDeliveryAndFencesOlderUploadAction() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO uploadStarted = buildEvent("upload.started", 1L, null);
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 2L, null);
+        failure.setDetailJson("{\"attempt\":1,\"code\":\"ARTIFACT_RECEIPT_RETRY_EXHAUSTED\",\"reason\":\"NON_JSON\","
+                + "\"httpStatus\":200,\"contentType\":\"text/html\",\"attempts\":6,\"maxAttempts\":6,"
+                + "\"autoRetryStopped\":true}");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(uploadStarted, failure));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNull(result.getCurrentAction());
+        assertNotNull(result.getDelivery());
+        assertEquals("FAILED", result.getDelivery().getState());
+        assertEquals("ARTIFACT_RECEIPT_RETRY_EXHAUSTED", result.getDelivery().getCode());
+        assertEquals(6, result.getDelivery().getAttempts());
+        assertEquals(6, result.getDelivery().getMaxAttempts());
+        assertTrue(result.getDelivery().isAutoRetryStopped());
+        assertNotNull(result.getDelivery().getLastFailureAt());
+        assertTrue(result.getDelivery().getMessage().contains("产物交付失败"));
+        DispatchLiveActivityVO.Action newest = result.getActions().get(0);
+        assertEquals("upload.delivery_failed", newest.getEventType());
+        assertEquals("ARTIFACT", newest.getActionType());
+        assertEquals("FAILED", newest.getStatus());
+        assertEquals("产物交付失败，自动重试已停止 · NON_JSON", newest.getSummary());
+    }
+
+    @Test
+    void deliveryFenceOnlyHidesOlderArtifactActionsAndKeepsNewerRunningWork() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO uploadStarted = buildEvent("upload.started", 1L, null);
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 2L, null);
+        failure.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        DispatchRuntimeEventDO laterWork = buildEvent("bash.started", 3L, "继续其他动作");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(uploadStarted, failure, laterWork));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNotNull(result.getDelivery());
+        assertNotNull(result.getCurrentAction());
+        assertEquals("bash.started", result.getCurrentAction().getEventType());
+    }
+
+    @Test
+    void deliveryDiagnosticIgnoresOtherAttemptsAndTerminalDispatches() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO previousAttempt = buildEvent("upload.delivery_failed", 1L, null);
+        previousAttempt.setDetailJson("{\"attempt\":2,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(previousAttempt));
+        assertNull(service.get(100L, 1L).getDelivery());
+
+        DispatchRuntimeEventDO currentAttempt = buildEvent("upload.delivery_failed", 2L, null);
+        currentAttempt.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        dispatch.setStatus("SUCCEEDED");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(currentAttempt));
+        assertNull(service.get(100L, 1L).getDelivery());
+    }
+
+    @Test
+    void laterSuccessfulUploadClearsDeliveryProjection() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 1L, null);
+        failure.setDetailJson("{\"attempt\":1,\"code\":\"ARTIFACT_RECEIPT_RETRY_EXHAUSTED\",\"reason\":\"NON_JSON\"}");
+        DispatchRuntimeEventDO delivered = buildEvent("upload.completed", 2L, null);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(failure, delivered));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNull(result.getDelivery());
+        assertNull(result.getCurrentAction());
+    }
+
+    @Test
+    void deliveryFailureWithoutOptionalDetailUsesControlledDefaults() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 1L, null);
+        failure.setDetailJson("{}");
+        failure.setEventTime(null);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(failure));
+
+        DispatchLiveActivityVO.Delivery delivery = service.get(100L, 1L).getDelivery();
+
+        assertNotNull(delivery);
+        assertEquals("ARTIFACT_RECEIPT_RETRY_EXHAUSTED", delivery.getCode());
+        assertEquals(0, delivery.getAttempts());
+        assertEquals(0, delivery.getMaxAttempts());
+        assertNull(delivery.getLastFailureAt());
+        assertTrue(delivery.getMessage().contains("UNKNOWN"));
+    }
+
+    @Test
+    void newerArtifactUploadAfterFailureRemainsCurrent() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 1L, null);
+        failure.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        DispatchRuntimeEventDO nextUpload = buildEvent("upload.started", 2L, null);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(failure, nextUpload));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNotNull(result.getDelivery());
+        assertNotNull(result.getCurrentAction());
+        assertEquals("upload.started", result.getCurrentAction().getEventType());
+    }
+
+    @Test
+    void deliveryFailureTypeRecognitionIsCaseInsensitiveAndNullSafe() {
+        assertTrue(DispatchLiveActivityService.isDeliveryFailure("UPLOAD.DELIVERY_FAILED"));
+        assertFalse(DispatchLiveActivityService.isDeliveryFailure("upload.failed"));
+        assertFalse(DispatchLiveActivityService.isDeliveryFailure(null));
+    }
+
+    @Test
+    void failedSetModelWithEmptyCatalogReportsModelCredentialStageAndFullSuffix() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.FAILED);
+        dispatch.setError("qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models, so the Qoder model "
+                + "catalog was unavailable when the session was created (provider=qoder "
+                + "requested_model=dfmodel executor_version=v0.2.163)");
+        dispatch.setGmtModified(new Date());
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        // A repo.* action left RUNNING is exactly what used to mask the real failure stage.
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
+                buildEvent("repo.clone_started", 1L, "cloning repository")));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNull(result.getCurrentAction());
+        DispatchLiveActivityVO.Failure failure = result.getFailure();
+        assertNotNull(failure);
+        assertEquals("FAILED", failure.getState());
+        assertEquals("agent_error.provider_auth_or_access", failure.getCategory());
+        assertEquals("MODEL_CATALOG_EMPTY", failure.getStage());
+        assertTrue(failure.isCatalogEmpty());
+        assertFalse(failure.isRetryable());
+        assertTrue(failure.isManualActionRequired());
+        assertTrue(failure.getMessage().contains("this session exposed no models"));
+        assertTrue(failure.getMessage().contains("executor_version=v0.2.163"));
+        assertNotNull(failure.getOccurredAt());
+    }
+
+    @Test
+    void failedSetModelWithPopulatedCatalogReportsModelUnavailable() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.FAILED);
+        dispatch.setError("qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; models available to this session: qmodel_a, qmodel_b");
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of());
+
+        DispatchLiveActivityVO.Failure failure = service.get(100L, 1L).getFailure();
+
+        assertNotNull(failure);
+        assertEquals("agent_error.model_not_found_or_unavailable", failure.getCategory());
+        assertEquals("MODEL_UNAVAILABLE", failure.getStage());
+        assertFalse(failure.isCatalogEmpty());
+        assertTrue(failure.getMessage().contains("models available to this session: qmodel_a, qmodel_b"));
+    }
+
+    @Test
+    void deltaReadCarriesModelFailureWithoutNewActions() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.FAILED);
+        dispatch.setError("qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models");
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listByDispatchAfterId(100L, 1L, 9L)).thenReturn(List.of());
+
+        DispatchLiveActivityVO result = service.get(100L, 1L, 9L, null);
+
+        assertFalse(result.isChanged());
+        assertNotNull(result.getFailure());
+        assertEquals("MODEL_CATALOG_EMPTY", result.getFailure().getStage());
+    }
+
+    @Test
+    void pendingModelCredentialFailoverProjectsDiagnosisBeforeTheRetry() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.PENDING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO failover = buildEvent("dispatch.executor_failover", 2L,
+                "Runtime 44 执行失败，正在切换其他在线 Runtime");
+        failover.setDetailJson("{\"executorId\":44,\"failureCategory\":\"agent_error.provider_auth_or_access\","
+                + "\"failureScope\":\"EXECUTOR\",\"retrying\":true,\"error\":\"qoder could not switch to model "
+                + "\\\"dfmodel\\\": session/set_model: Invalid or unavailable model; this session exposed no models, "
+                + "so the Qoder model catalog was unavailable when the session was created\"}");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
+                buildEvent("repo.clone_started", 1L, "cloning repository")));
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "dispatch.executor_failover")).thenReturn(failover);
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        DispatchLiveActivityVO.Failure failure = result.getFailure();
+        assertNotNull(failure);
+        assertEquals("MODEL_CATALOG_EMPTY", failure.getStage());
+        assertEquals("agent_error.provider_auth_or_access", failure.getCategory());
+        assertTrue(failure.isCatalogEmpty());
+        assertTrue(failure.isManualActionRequired());
+        assertTrue(failure.getMessage().contains("this session exposed no models"));
+        assertNull(result.getCurrentAction());
+        verify(eventDao, never()).listByDispatchInArrivalOrder(anyLong(), anyLong());
+    }
+
+    @Test
+    void pendingModelCredentialFailoverOutsideBoundedWindowKeepsDiagnosisAndSuppressesStaleAction() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.PENDING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO staleRepo = buildEvent("repo.clone_started", 1L, "cloning repository");
+        staleRepo.setOlderId(700L);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(staleRepo));
+        DispatchRuntimeEventDO failover = buildEvent("dispatch.executor_failover", 2L,
+                "Runtime 44 执行失败，正在切换其他在线 Runtime");
+        failover.setDetailJson("{\"executorId\":44,\"failureCategory\":\"agent_error.provider_auth_or_access\","
+                + "\"failureScope\":\"EXECUTOR\",\"retrying\":true,\"error\":\"qoder could not switch to model "
+                + "\\\"dfmodel\\\": session/set_model: Invalid or unavailable model; this session exposed no models, "
+                + "so the Qoder model catalog was unavailable when the session was created\"}");
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "dispatch.executor_failover")).thenReturn(failover);
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.delivery_failed")).thenReturn(null);
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        DispatchLiveActivityVO.Failure failure = result.getFailure();
+        assertNotNull(failure);
+        assertEquals("MODEL_CATALOG_EMPTY", failure.getStage());
+        assertEquals("agent_error.provider_auth_or_access", failure.getCategory());
+        assertTrue(failure.getMessage().contains("this session exposed no models"));
+        // The stale repo.* action stays visible in the feed but never becomes the current stage.
+        assertNull(result.getCurrentAction());
+        assertTrue(result.isTruncated());
+        assertFalse(result.isAwaitingRuntime());
+        verify(eventDao).findLatestByDispatchAndType(100L, 1L, "dispatch.executor_failover");
+        verify(eventDao, never()).listByDispatchInArrivalOrder(anyLong(), anyLong());
+    }
+
+    @Test
+    void deltaReadCarriesPendingModelFailoverOutsideWindow() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.PENDING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listByDispatchAfterId(100L, 1L, 9L)).thenReturn(List.of());
+        DispatchRuntimeEventDO failover = buildEvent("dispatch.executor_failover", 2L, "switch runtime");
+        failover.setDetailJson("{\"failureCategory\":\"agent_error.model_not_found_or_unavailable\",\"error\":\"qoder could "
+                + "not switch to model \\\"dfmodel\\\": session/set_model: Invalid or unavailable model; "
+                + "models available to this session: qmodel_a\"}");
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "dispatch.executor_failover")).thenReturn(failover);
+
+        DispatchLiveActivityVO result = service.get(100L, 1L, 9L, null);
+
+        assertFalse(result.isChanged());
+        assertNotNull(result.getFailure());
+        assertEquals("MODEL_UNAVAILABLE", result.getFailure().getStage());
+        assertTrue(result.getFailure().getMessage().contains("models available to this session: qmodel_a"));
+        assertNull(result.getCurrentAction());
+        assertFalse(result.isTruncated());
+        assertFalse(result.isAwaitingRuntime());
+    }
+
+    @Test
+    void pendingDispatchWithoutFailoverHasNoModelDiagnosis() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.PENDING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of());
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNull(result.getFailure());
+        assertNull(result.getCurrentAction());
+        assertTrue(result.isAwaitingRuntime());
+        assertFalse(result.isTruncated());
+    }
+
+    @Test
+    void pendingFailoverWithUnrelatedCategoryHasNoModelDiagnosis() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.PENDING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO olderModelFailover = buildEvent("dispatch.executor_failover", 1L, "switch runtime");
+        olderModelFailover.setDetailJson("{\"failureCategory\":\"agent_error.provider_auth_or_access\",\"error\":\"qoder could "
+                + "not switch to model \\\"dfmodel\\\": session/set_model: Invalid or unavailable model; this session exposed no models\"}");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(olderModelFailover));
+        DispatchRuntimeEventDO failover = buildEvent("dispatch.executor_failover", 2L, "switch runtime");
+        failover.setDetailJson("{\"failureCategory\":\"agent_error.provider_server_error\",\"error\":\"got HTTP 503\"}");
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "dispatch.executor_failover")).thenReturn(failover);
+
+        assertNull(service.get(100L, 1L).getFailure());
+    }
+
+    @Test
+    void runningDispatchAfterFailoverDoesNotShowTheOldDiagnosis() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.RUNNING);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO failover = buildEvent("dispatch.executor_failover", 1L, "switch runtime");
+        failover.setDetailJson("{\"failureCategory\":\"agent_error.provider_auth_or_access\",\"error\":\"qoder could not "
+                + "switch to model \\\"dfmodel\\\": session/set_model: Invalid or unavailable model; this session exposed no models\"}");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(failover));
+
+        assertNull(service.get(100L, 1L).getFailure());
+    }
+
+    @Test
+    void unrelatedTerminalFailureKeepsNoModelDiagnosis() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus(DispatchStatus.FAILED);
+        dispatch.setError("SDLC_STEP_GATE_FAILED: evidence missing");
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(List.of(
+                buildEvent("repo.clone_started", 1L, "cloning repository")));
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNull(result.getFailure());
+        assertNull(result.getCurrentAction());
+    }
+
     private DispatchDO buildDispatch(long id, long tenantId, long workitemId) {
         DispatchDO dispatch = new DispatchDO();
         dispatch.setId(id);
@@ -330,7 +716,7 @@ class DispatchLiveActivityServiceTest {
                 buildEventWithIds(14L, 1L, "step.started", "run2"),
                 buildEventWithIds(15L, 2L, "bash.completed", "run2")
         );
-        when(eventDao.listByDispatchInArrivalOrder(100L, 1L)).thenReturn(events);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong())).thenReturn(events);
 
         DispatchLiveActivityVO full = service.get(100L, 1L, null, 3);
         assertEquals(15L, full.getLastSeq());
@@ -379,6 +765,70 @@ class DispatchLiveActivityServiceTest {
         assertNull(service.toAction(dispatch,raw).getSummaryOrigin()); assertNull(service.toAction(dispatch,raw).getSummaryTarget());
         assertEquals("执行命令 <b>raw</b>",raw.getMessage());
         var unknown = buildEvent("unknown.raw",3L,"raw"); assertNull(service.toAction(dispatch,unknown));
+    }
+
+    @Test
+    void windowExternalDeliveryFailureStillProjectsDeliveryDiagnostic() {
+        // Bounded window only carries newer rows; the older stopped-delivery event is looked up by
+        // type so the diagnostic banner stays visible even outside the window.
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        DispatchRuntimeEventDO recentWork = buildEvent("bash.started", 500L, "later work");
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(recentWork));
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 12L, null);
+        failure.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.delivery_failed")).thenReturn(failure);
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.completed")).thenReturn(null);
+
+        DispatchLiveActivityVO result = service.get(100L, 1L);
+
+        assertNotNull(result.getDelivery());
+        assertEquals("FAILED", result.getDelivery().getState());
+        assertEquals(6, result.getDelivery().getAttempts());
+        // The external failure carries no in-window fence, so newer running work stays current.
+        assertEquals("bash.started", result.getCurrentAction().getEventType());
+    }
+
+    @Test
+    void windowExternalDeliveryFailureSupersededByLaterUploadIsNotProjected() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(buildEvent("bash.started", 500L, "later work")));
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 12L, null);
+        failure.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        DispatchRuntimeEventDO completed = buildEvent("upload.completed", 20L, null);
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.delivery_failed")).thenReturn(failure);
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.completed")).thenReturn(completed);
+
+        assertNull(service.get(100L, 1L).getDelivery());
+    }
+
+    @Test
+    void windowExternalDeliveryFailureIgnoresOtherAttempt() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(buildEvent("bash.started", 500L, "later work")));
+        DispatchRuntimeEventDO failure = buildEvent("upload.delivery_failed", 12L, null);
+        failure.setDetailJson("{\"attempt\":2,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.delivery_failed")).thenReturn(failure);
+        when(eventDao.findLatestByDispatchAndType(100L, 1L, "upload.completed")).thenReturn(null);
+
+        assertNull(service.get(100L, 1L).getDelivery());
+    }
+
+    @Test
+    void terminalDispatchSkipsWindowExternalDeliveryLookup() {
+        DispatchDO dispatch = buildDispatch(1L, 100L, 1001L);
+        dispatch.setStatus("SUCCEEDED");
+        when(dispatchDao.findById(1L)).thenReturn(dispatch);
+        when(eventDao.listLiveActivityWindow(eq(100L), eq(1L), anyInt(), anyLong()))
+                .thenReturn(List.of(buildEvent("bash.started", 500L, "later work")));
+
+        assertNull(service.get(100L, 1L).getDelivery());
+        verify(eventDao, never()).findLatestByDispatchAndType(anyLong(), anyLong(), anyString());
     }
 
 }

@@ -28,6 +28,56 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 class DispatchAiUsageDaoUpsertTest {
 
     @Test
+    void equalTokenSnapshotsRetainExistingMetadataRefreshBehavior() throws Exception {
+        var ds = newDataSource();
+        try (var session = openSession(ds)) {
+            var dao = session.getMapper(DispatchAiUsageDao.class);
+            dao.upsert(entry(1, 1, BigDecimal.ONE, 2, "{}", "2026-01-01 00:00:00"));
+            dao.upsert(entry(1, 1, BigDecimal.ONE, 2, "{}", "2026-01-02 00:00:00"));
+            session.commit();
+        }
+        assertEquals(Timestamp.valueOf("2026-01-02 00:00:00"),
+                new JdbcTemplate(ds).queryForObject("SELECT usage_at FROM dispatch_ai_usage", Timestamp.class));
+    }
+
+    @Test
+    void replayOfCreditsOnlyUsageKeepsOriginalBillingDayAtColumnPrecision() throws Exception {
+        var ds = newDataSource();
+        try (var session = openSession(ds)) {
+            var dao = session.getMapper(DispatchAiUsageDao.class);
+            for (String provider : java.util.List.of("qoder", "qodercn")) {
+                for (int day = 1; day <= 3; day++) {
+                    var usage = entry(0, 0, new BigDecimal(day == 1 ? "0.5" : "0.50001"), 0,
+                            "{}", "2026-01-0" + day + " 00:00:00");
+                    usage.setProvider(provider);
+                    dao.upsert(usage);
+                }
+            }
+            session.commit();
+        }
+        assertEquals(2, new JdbcTemplate(ds).queryForObject(
+                "SELECT COUNT(*) FROM dispatch_ai_usage WHERE usage_at = '2026-01-01 00:00:00'", Integer.class));
+    }
+
+    @Test
+    void creditsOnlyRecoveryPreservesNewerMetadataAndHistoricalTokens() throws Exception {
+        var ds = newDataSource();
+        try (var session = openSession(ds)) {
+            var dao = session.getMapper(DispatchAiUsageDao.class);
+            dao.upsert(entry(10, 10, new BigDecimal("0.4"), 20, "{\"source\":\"old\"}", "2026-01-01 00:00:00"));
+            dao.upsert(entry(0, 0, BigDecimal.ONE, 0, "{\"source\":\"native\"}", "2026-01-03 00:00:00"));
+            dao.upsert(entry(0, 0, new BigDecimal("0.6"), 0, "{\"source\":\"stale\"}", "2026-01-02 00:00:00"));
+            dao.upsert(entry(20, 20, null, 40, "{\"source\":\"token-only\"}", "2026-01-04 00:00:00"));
+            session.commit();
+        }
+        var row = new JdbcTemplate(ds).queryForMap("SELECT credits,total_tokens,raw_json,usage_at FROM dispatch_ai_usage");
+        assertEquals(0, BigDecimal.ONE.compareTo((BigDecimal)row.get("credits")));
+        assertEquals(40L, row.get("total_tokens"));
+        assertEquals("{\"source\":\"native\"}", row.get("raw_json"));
+        assertEquals(Timestamp.valueOf("2026-01-03 00:00:00"), row.get("usage_at"));
+    }
+
+    @Test
     void staleSnapshotDoesNotOverwriteFullerUsage() throws Exception {
         DriverManagerDataSource ds = newDataSource();
         try (SqlSession session = openSession(ds)) {

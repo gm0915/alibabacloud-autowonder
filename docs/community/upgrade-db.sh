@@ -4,6 +4,7 @@
 # backup is written to docs/community/backups/ before the first script runs.
 #
 # build.sh runs this before it starts the new image. Options:
+#   --check-login           only inspect login compatibility with the target image
 #   --baseline <tag|commit>   the database predates this script and has no
 #                             history: record the scripts of that version as
 #                             applied, because its schema file contains them
@@ -13,17 +14,21 @@ set -eu
 
 die() { echo "upgrade-db.sh: $*" >&2; exit 1; }
 
+check_login=
 baseline_ref=
 allow_destructive=
 restore=
 while [ $# -gt 0 ]; do
   case $1 in
+    --check-login) check_login=1; shift ;;
     --baseline) [ $# -ge 2 ] || die '--baseline needs a tag or commit'; baseline_ref=$2; shift 2 ;;
     --allow-destructive) allow_destructive=1; shift ;;
     --restore) [ $# -ge 2 ] || die '--restore needs a backup file'; restore=$2; shift 2 ;;
     *) die "unknown option: $1" ;;
   esac
 done
+[ -z "$check_login" ] || [ -z "$restore$baseline_ref$allow_destructive" ] ||
+  die '--check-login cannot be combined with migration or restore options'
 [ -z "$restore" ] || [ -f "$restore" ] || die "backup not found: $restore"
 
 cd "$(dirname "$0")/../.."
@@ -122,7 +127,44 @@ SQL
   exit 0
 fi
 
-start_mysql
+# Run with the target JVM, Compose DNS and effective application configuration.
+# Bind the result to the server and schema that the migration client will change.
+check_identity() {
+  database=$(db <<'SQL'
+SELECT CONCAT(@@server_uuid, '/', DATABASE());
+SQL
+  ) || die 'cannot identify the migration database'
+  [ -n "$database" ] || die 'missing migration database identity'
+  result=0
+  compose run --rm --no-deps -T --entrypoint sh autowonder -c '
+    exec java $JAVA_OPTS -Dloader.main=com.aliyun.autowonder.auth.federation.IdentityUpgradeCheck \
+      -cp /app/auto-wonder.jar org.springframework.boot.loader.PropertiesLauncher "$1"
+  ' check-login "$database" >"$tmp_dir/identity" 2>&1 || result=$?
+  # Launcher, JDBC and Compose diagnostics may include environment values.
+  grep -E '^IDENTITY_(WARN|BLOCK) code=[A-Z_]+( connection=[0-9]+ field=[A-Z_]+)?$' "$tmp_dir/identity" >&2 || :
+  if grep -q '^IDENTITY_WARN code=CHECK_ADMIN_PASSWORD$' "$tmp_dir/identity"; then
+    echo 'Verify a local platform administrator password on the old release. /login?local=1 only suppresses redirects. A stored hash is not proof of sign-in.' >&2
+  fi
+  if grep -q '^IDENTITY_WARN code=PASSWORD_DISABLED$' "$tmp_dir/identity"; then
+    echo 'Password login is disabled. Confirm a tested administrator recovery route before switching traffic.' >&2
+  fi
+  if [ "$result" -ne 0 ] || [ "$(grep -cx 'IDENTITY_PREFLIGHT=PASS' "$tmp_dir/identity" || :)" != 1 ] ||
+     grep -Eq '^IDENTITY_(BLOCK |PREFLIGHT=BLOCKED)' "$tmp_dir/identity"; then
+    echo 'Use HTTPS for Token/JWKS. Check DNS and exact AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS for private or proxied IdP targets. Keep certificate checks enabled.' >&2
+    echo 'NO_RECOVERY_ADMIN requires an active platform administrator with a local password. Do not edit grants or password hashes in SQL.' >&2
+    die 'Login preflight blocked before migration. Use the target image, correct login settings on the old release and retry --check-login. See docs/enterprise-identity-operations.md. 升级已阻止，请在旧版修复登录配置并确认管理员本地密码。'
+  fi
+  echo 'Login preflight passed. Verify actual administrator and SSO sign-in before switching traffic.'
+}
+
+if [ -n "$check_login" ]; then
+  # A standalone inspection must never initialize an empty data volume.
+  check_identity
+  exit 0
+fi
+# Never initialize a new volume while adopting an existing database.
+if [ -z "$baseline_ref" ]; then start_mysql; fi
+check_identity
 has_history=$(db <<'SQL'
 SELECT COUNT(*) FROM information_schema.tables
 WHERE table_schema = DATABASE() AND table_name = 'autowonder_schema_history';

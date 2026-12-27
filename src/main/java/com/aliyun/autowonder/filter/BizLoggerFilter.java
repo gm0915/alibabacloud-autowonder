@@ -23,8 +23,11 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @WebFilter(asyncSupported = true)
@@ -33,6 +36,7 @@ public class BizLoggerFilter implements Filter {
     public static final String REQUEST_ID_KEY = "requestId";
     public static final String OPERATION = "operation";
     public static final String REQUEST_ID_HEADER = "x-acs-request-id";
+    public static final String BIZ_LOG_ATTRIBUTE = BizLoggerFilter.class.getName() + ".bizLog";
 
     private static Logger LOGGER = LoggerFactory.getLogger(BizLoggerFilter.class);
 
@@ -61,6 +65,10 @@ public class BizLoggerFilter implements Filter {
     @Override
     public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse, FilterChain filterChain) throws IOException, ServletException {
         HttpServletRequest request = (HttpServletRequest) servletRequest;
+        if (request.getDispatcherType() == DispatcherType.ASYNC) {
+            filterChain.doFilter(servletRequest, servletResponse);
+            return;
+        }
         long startedNanos = System.nanoTime();
 
         BizLog bizLog = null;
@@ -105,6 +113,7 @@ public class BizLoggerFilter implements Filter {
             MDC.put(OPERATION, operation);
 
             bizLog = new BizLog();
+            request.setAttribute(BIZ_LOG_ATTRIBUTE, bizLog);
             AutoWonderContext.get().setBizLog(bizLog);
             bizLog.setRequestId(requestId);
             bizLog.setOperation(operation);
@@ -133,41 +142,95 @@ public class BizLoggerFilter implements Filter {
             }
             throw e;
         } finally {
-            if (uploadProbe != null) {
-                LOGGER.info("artifact upload http completed requestPath={} requestId={} status={} contentType={} contentEncoding={} streamBytes={} firstNonWhitespaceByte={} writerUsed={} containerResponse={} committed={} asyncStarted={} exceptionType={} elapsedMs={}",
-                        apiRequestPath, MDC.get(REQUEST_ID_KEY), uploadProbe.getStatus(),
-                        uploadProbe.getContentType(), uploadProbe.getHeader("Content-Encoding"),
-                        uploadProbe.bytesWritten(), uploadProbe.firstNonWhitespaceByte(),
-                        uploadProbe.writerUsed(), uploadProbe.containerResponse(), uploadProbe.isCommitted(), request.isAsyncStarted(),
-                        uploadFailureType, elapsedMillis(startedNanos, System.nanoTime()));
-            }
-            if (timeContext != null) {
-                timeContext.stop();
-            }
-
-            if (arrivedAt >= 0) {
-                long elapsedMs = elapsedMillis(startedNanos, System.nanoTime());
-                int status = ((HttpServletResponse) servletResponse).getStatus();
-                LOGGER.info(responseEndLogMessage(apiRequestPath, status, elapsedMs));
-                if (bizLog != null) {
-                    bizLog.setHttpStatus(status);
-                    bizLog.setTotalUsedTimeMs(elapsedMs);
-                    if (bizLog.getSuccess() == null) {
-                        bizLog.setSuccess(status < 400);
+            RequestCompletion completion = new RequestCompletion(bizLog, timeContext, startedNanos,
+                    arrivedAt, apiRequestPath, (HttpServletResponse) servletResponse, uploadProbe, uploadFailureType);
+            try {
+                if (arrivedAt >= 0 && request.isAsyncStarted()) {
+                    try {
+                        request.getAsyncContext().addListener(completion);
+                    } catch (IllegalStateException ended) {
+                        if (request.isAsyncStarted()) throw ended;
+                        completion.finish();
                     }
-                    metricRegistry.meter(MetricUtils.name(
-                            "invoke_success", "operation", bizLog.getOperation(),
-                            "success", bizLog.getSuccess().toString())).mark();
+                } else {
+                    completion.finish();
                 }
+            } finally {
+                AutoWonderContext.destroy();
+                MDC.remove(REQUEST_ID_KEY);
+                MDC.remove(OPERATION);
             }
-
-            AutoWonderContext.destroy();
-            if (bizLog != null) {
-                bizLog.endLog(bizLogProducer);
-            }
-            MDC.remove(REQUEST_ID_KEY);
-            MDC.remove(OPERATION);
         }
+    }
+
+    /** Response outcome and timing belong to completion, including an MVC async error dispatch. */
+    private final class RequestCompletion implements AsyncListener {
+        private final BizLog log;
+        private final Timer.Context timer;
+        private final long startedNanos;
+        private final long arrivedAt;
+        private final String path;
+        private final HttpServletResponse response;
+        private final UploadResponseProbe upload;
+        private final AtomicReference<String> failure;
+        private final AtomicBoolean ended = new AtomicBoolean();
+        private final AtomicBoolean transportFailed = new AtomicBoolean();
+
+        RequestCompletion(BizLog log, Timer.Context timer, long startedNanos, long arrivedAt, String path,
+                          HttpServletResponse response, UploadResponseProbe upload, String failure) {
+            this.log = log;
+            this.timer = timer;
+            this.startedNanos = startedNanos;
+            this.arrivedAt = arrivedAt;
+            this.path = path;
+            this.response = response;
+            this.upload = upload;
+            this.failure = new AtomicReference<>(failure);
+        }
+
+        void finish() {
+            if (!ended.compareAndSet(false, true)) return;
+            Map<String, String> previousMdc = MDC.getCopyOfContextMap();
+            try {
+                if (log != null) {
+                    MDC.put(REQUEST_ID_KEY, log.getRequestId());
+                    MDC.put(OPERATION, log.getOperation());
+                }
+                if (upload != null) {
+                    LOGGER.info("artifact upload http completed requestPath={} requestId={} status={} contentType={} contentEncoding={} streamBytes={} firstNonWhitespaceByte={} writerUsed={} containerResponse={} committed={} asyncStarted={} exceptionType={} elapsedMs={}",
+                            path, MDC.get(REQUEST_ID_KEY), upload.getStatus(), upload.getContentType(),
+                            upload.getHeader("Content-Encoding"), upload.bytesWritten(), upload.firstNonWhitespaceByte(),
+                            upload.writerUsed(), upload.containerResponse(), upload.isCommitted(), false,
+                            failure.get(), elapsedMillis(startedNanos, System.nanoTime()));
+                }
+                if (timer != null) timer.stop();
+                if (arrivedAt >= 0) {
+                    long elapsedMs = elapsedMillis(startedNanos, System.nanoTime());
+                    int status = response.getStatus();
+                    LOGGER.info(responseEndLogMessage(path, status, elapsedMs));
+                    if (log != null) {
+                        log.setHttpStatus(status);
+                        log.setTotalUsedTimeMs(elapsedMs);
+                        if (transportFailed.get()) log.setSuccess(false);
+                        else if (log.getSuccess() == null) log.setSuccess(status < 400);
+                        metricRegistry.meter(MetricUtils.name("invoke_success", "operation", log.getOperation(),
+                                "success", log.getSuccess().toString())).mark();
+                    }
+                }
+                if (log != null) log.endLog(bizLogProducer);
+            } finally {
+                if (previousMdc == null) MDC.clear();
+                else MDC.setContextMap(previousMdc);
+            }
+        }
+
+        @Override public void onComplete(AsyncEvent event) { finish(); }
+        @Override public void onTimeout(AsyncEvent event) { /* MVC decides the final timeout response. */ }
+        @Override public void onError(AsyncEvent event) {
+            transportFailed.set(true);
+            failure.set(event.getThrowable() == null ? "unknown" : event.getThrowable().getClass().getName());
+        }
+        @Override public void onStartAsync(AsyncEvent event) { event.getAsyncContext().addListener(this); }
     }
 
     static String resolveOperation(String header, String method, String path) {

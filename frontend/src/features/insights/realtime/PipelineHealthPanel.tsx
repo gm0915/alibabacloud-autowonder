@@ -4,6 +4,7 @@ import { Alert, Button, Empty, Segmented, Spin, Tooltip } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { formatMinutesCompact } from '@/shared/lib/duration';
 import { usePipelineHealth } from './hooks';
+import { useInsightsWorkHours } from '../hooks';
 import { splitStatValue } from '../components/StatValue';
 import FlashValue from './FlashValue';
 import type { PipelineRange } from './api';
@@ -42,6 +43,9 @@ export default function PipelineHealthPanel() {
   const { t } = useTranslation('insights');
   const [range, setRange] = useState<PipelineRange>('today');
   const { data, isLoading, isError, error, isFetching, refetch } = usePipelineHealth(range);
+  const { data: workHours } = useInsightsWorkHours();
+  const workStart = workHours?.workStart ?? '09:00';
+  const workEnd = workHours?.workEnd ?? '18:00';
   const rangeLabel = t(RANGE_LABEL_KEYS[range]);
 
   const today = shanghaiMidnight(new Date());
@@ -60,7 +64,7 @@ export default function PipelineHealthPanel() {
   const showRealtimeTag = range === 'today';
   const avgTooltip = data ? (
     <div className="insight-pl-tip">
-      <div>{t('pipeline.avgTooltipCaliber')}</div>
+      <div>{t('pipeline.avgTooltipCaliber', { start: workStart, end: workEnd })}</div>
       <div>{t('pipeline.avgTooltipSource')}</div>
     </div>
   ) : null;

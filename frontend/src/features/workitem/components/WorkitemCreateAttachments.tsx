@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import {
   DOCUMENT_ACCEPT_ATTRIBUTE,
-  DOCUMENT_MAX_DOCUMENTS,
   validateDocumentSelection,
 } from '@/shared/lib/documentUpload';
 
@@ -13,16 +12,14 @@ export interface CreateAttachmentSelection {
   error?: string;
 }
 
-/** 新建工单附件沿用需求文档的额度与重名规则，粘贴与选择文件走同一处校验。 */
+/** 新建工单附件沿用需求文档的单文件平台上限与重名规则；数量不限，粘贴与选择文件走同一处校验。 */
 export function appendCreateAttachments(
   current: File[],
   incoming: File[],
 ): CreateAttachmentSelection {
   if (incoming.length === 0) return { files: current };
   const verdict = validateDocumentSelection(incoming, {
-    existingCount: current.length,
     existingNames: current.map((file) => file.name),
-    existingTotalBytes: current.reduce((total, file) => total + file.size, 0),
   });
   if (!verdict.ok) return { files: current, error: verdict.message };
   return { files: [...current, ...incoming] };
@@ -104,7 +101,7 @@ export function WorkitemCreateAttachments({
         </Button>
         {files.length > 0 ? (
           <span className="aw-create-attach-count">
-            {t('create.attachmentCount', { count: files.length, max: DOCUMENT_MAX_DOCUMENTS })}
+            {t('create.attachmentCount', { count: files.length })}
           </span>
         ) : null}
       </div>

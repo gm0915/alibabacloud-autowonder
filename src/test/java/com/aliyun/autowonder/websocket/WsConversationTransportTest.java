@@ -20,6 +20,66 @@ import static org.mockito.Mockito.*;
 class WsConversationTransportTest {
 
     @ParameterizedTest
+    @CsvSource({"true,false,false,qoder", "false,false,false,qoder", "true,true,false,qoder",
+            "true,true,true,qoder", "true,true,true,qodercn", "false,true,true,qoder", "true,true,true,qca"})
+    void advertisesUsageRecoveryOnlyWithReliableConversationDelivery(boolean reliable, boolean managed,
+            boolean nativeUsage, String provider) throws Exception {
+        var presence = mock(PresenceManager.class);
+        when(presence.supportsProtocolFeature(9L, "CONVERSATION_DELIVERY_ACK_V1")).thenReturn(reliable);
+        when(presence.supportsProtocolFeature(9L, "QODER_NATIVE_USAGE_V1")).thenReturn(nativeUsage);
+        var sender = new WsConversationTransport(sessionRegistry, redisManager, capabilityService, null, presence);
+        var conv = new AgentConversationDO();
+        conv.setId(5L); conv.setTenantId(7L); conv.setExecutorId(9L); conv.setAgentId(3L);
+        if (managed) {
+            var policy = mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+            sender.setProviderBindings(policy);
+            when(policy.managed(7L, 9L)).thenReturn(true);
+            when(policy.turnSnapshot(7L, 5L, 11L, 9L)).thenReturn(new ObjectMapper().readTree(
+                    "{\"provider_id\":\"%s\",\"cliSessionRef\":\"session\",\"agentVersionId\":50}".formatted(provider)));
+        }
+        when(capabilityService.prepare(any(), eq(11L))).thenReturn(new ConversationCapabilitySnapshot(
+                50L, "https://bundle", "sha", "hash", "token", Map.of()));
+        sender.send(conv, 11L, "hello", "prompt", 1);
+        var payload = ArgumentCaptor.forClass(String.class);
+        verify(redisManager).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL), payload.capture());
+        var frame = new ObjectMapper().readTree(payload.getValue());
+        if (reliable) {
+            assertEquals(1, frame.path("conversationDeliveryProtocolVersion").asInt());
+        } else {
+            assertFalse(frame.has("conversationDeliveryProtocolVersion"));
+        }
+        if (reliable && (!managed || nativeUsage && (provider.equals("qoder") || provider.equals("qodercn")))) {
+            assertEquals(1, frame.path("conversationUsageProtocolVersion").asInt());
+        } else {
+            assertFalse(frame.has("conversationUsageProtocolVersion"));
+        }
+    }
+
+    @Test void managedFirstSendAndReplayConsumeSameFrozenTurnReferences() throws Exception {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        transport.setProviderBindings(policy);
+        var conv=new AgentConversationDO(); conv.setId(5L); conv.setTenantId(7L); conv.setExecutorId(9L);
+        conv.setAgentId(3L); conv.setAgentVersionId(99L); conv.setCliSessionRef("latest-session");
+        when(policy.managed(7L,9L)).thenReturn(true);
+        when(policy.turnSnapshot(7L,5L,11L,9L)).thenReturn(new ObjectMapper().readTree("{\"provider_id\":\"qoder\",\"config_version\":3,\"cliSessionRef\":\"original-session\",\"agentVersionId\":50}"));
+        when(capabilityService.prepare(any(),eq(11L))).thenAnswer(call->{
+            AgentConversationDO frozen=call.getArgument(0);
+            assertEquals(50L,frozen.getAgentVersionId()); assertEquals("original-session",frozen.getCliSessionRef());
+            return new ConversationCapabilitySnapshot(50L,"https://bundle","sha","hash","actor-token",Map.of());
+        });
+        transport.send(conv,11L,"first","prompt",1);
+        conv.setCliSessionRef("later-session"); conv.setAgentVersionId(100L);
+        transport.send(conv,11L,"first","prompt",1);
+        var payload=ArgumentCaptor.forClass(String.class);
+        verify(redisManager,times(2)).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL),payload.capture());
+        for(String value:payload.getAllValues()) {
+            var frame=new ObjectMapper().readTree(value);
+            assertEquals("original-session",frame.path("cliSessionRef").asText());
+            assertEquals(3,frame.path("providerConfigSnapshot").path("config_version").asInt());
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"true", "false"})
     void officialIdentityReplacesLegacyPromptWithoutLosingChannelPolicy(boolean acp) throws Exception {
         var presence = mock(PresenceManager.class);
@@ -75,6 +135,23 @@ class WsConversationTransportTest {
         assertFalse(prompt.contains("OLD_IDENTITY"));
         assertTrue(prompt.contains("autowonder.propose_platform_actions"));
         assertEquals(!acp, prompt.contains("不能使用AskUserQuestion"));
+    }
+
+    @Test void managedTurnCarriesVerifiedExecutionGrantWithoutChangingActorPayload() throws Exception {
+        var ownership=mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        transport.setExecutionOwnership(ownership);
+        var conv=new AgentConversationDO(); conv.setId(5L); conv.setTenantId(7L); conv.setExecutorId(9L); conv.setAgentId(3L); conv.setChannel("DINGTALK");
+        when(capabilityService.prepare(conv,11L)).thenReturn(new ConversationCapabilitySnapshot(50L,"https://bundle","sha","hash","actor-token",Map.of()));
+        when(ownership.isManagedBinding(7,9)).thenReturn(true);
+        var ref=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.InstanceRef("installation-A",com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(10),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(7),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(7));
+        var fence=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionFence(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(9),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(3),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1),null,com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(11),com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(1));
+        var grant=new com.aliyun.autowonder.runtimeinstance.ManagedProtocol.ExecutionGrant(fence,"2026-11-11T01:00:00Z","awex1.fixture");
+        when(ownership.currentGrant(7,9,null,11L)).thenReturn(new com.aliyun.autowonder.dispatch.ManagedExecutionGrant.Verified(ref,grant,"reservation-A","origin-capsule"));
+        transport.send(conv,11L,"original actor content","prompt",1);
+        var payload=ArgumentCaptor.forClass(String.class); verify(redisManager).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL),payload.capture());
+        var frame=new ObjectMapper().readTree(payload.getValue());
+        assertEquals("11",frame.path("executionGrant").path("fence").path("conversationTurnId").asText());
+        assertEquals("actor-token",frame.path("mcpToken").asText()); assertEquals("original actor content",frame.path("content").asText());
     }
 
     private final SessionRegistry sessionRegistry = mock(SessionRegistry.class);
@@ -166,11 +243,12 @@ class WsConversationTransportTest {
     @Test
     void scopedActorSnapshotSignalsFailClosedRuntimeProtocol() {
         AgentConversationDO conv = new AgentConversationDO(); conv.setId(5L); conv.setExecutorId(9L); conv.setAgentId(3L);
-        when(capabilityService.prepare(conv,11L)).thenReturn(new ConversationCapabilitySnapshot(50L,"url","sha","hash","token",Map.of(),1));
+        when(capabilityService.prepare(conv,11L)).thenReturn(new ConversationCapabilitySnapshot(50L,"url","sha","hash","token",Map.of(),1,null,7002L));
         transport.send(conv,11L,"hello",null,null);
         ArgumentCaptor<String> payload=ArgumentCaptor.forClass(String.class);
         verify(redisManager).publish(eq(WsDispatchTransport.BROADCAST_CHANNEL),payload.capture());
         assertTrue(payload.getValue().contains("\"conversationActorProtocolVersion\":1"));
+        assertTrue(payload.getValue().contains("\"conversationMcpPrincipalId\":7002"));
     }
 
     @Test

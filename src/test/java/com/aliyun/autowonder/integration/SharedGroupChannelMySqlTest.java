@@ -123,6 +123,15 @@ class SharedGroupChannelMySqlTest {
                 "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
                         + "AND TABLE_NAME = 'platform_im_channel_config' AND COLUMN_NAME = 'credential_ref'",
                 String.class));
+        // V093: upgraded rows keep running the original HTTP callback without re-saving.
+        assertEquals("HTTP", jdbc.queryForObject(
+                "SELECT subscription_mode FROM platform_im_channel_config WHERE id = 50",
+                String.class));
+        assertEquals("varchar", jdbc.queryForObject(
+                "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+                        + "AND TABLE_NAME = 'platform_im_channel_config' "
+                        + "AND COLUMN_NAME = 'subscription_mode'",
+                String.class));
 
         assertNull(jdbc.queryForObject(
                 "SELECT receipt_context FROM feishu_message_inbox WHERE id = 9", String.class));
@@ -665,6 +674,8 @@ class SharedGroupChannelMySqlTest {
         try (Connection connection = dataSource.getConnection()) {
             ScriptUtils.executeSqlScript(connection,
                     new FileSystemResource("docs/migration/V094__shared_group_channels.sql"));
+            ScriptUtils.executeSqlScript(connection,
+                    new FileSystemResource("docs/migration/V132__feishu_group_subscription_mode.sql"));
         }
     }
 
@@ -722,6 +733,7 @@ class SharedGroupChannelMySqlTest {
                 + "last_success_at DATETIME NULL,"
                 + "last_error VARCHAR(1024) NULL,"
                 + "status VARCHAR(16) NOT NULL DEFAULT 'ENABLED',"
+                + "needs_rebind TINYINT NOT NULL DEFAULT 0,"
                 + "gmt_create DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,"
                 + "gmt_modified DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,"
                 + "creator_id BIGINT NULL,"
@@ -739,6 +751,7 @@ class SharedGroupChannelMySqlTest {
                 + "credential_ref TEXT NOT NULL,"
                 + "agent_id BIGINT NOT NULL,"
                 + "status VARCHAR(16) NOT NULL DEFAULT 'ENABLED',"
+                + "needs_rebind TINYINT NOT NULL DEFAULT 0,"
                 + "last_success_at DATETIME NULL,"
                 + "last_error VARCHAR(1024) NULL,"
                 + "creator_id BIGINT NULL,"

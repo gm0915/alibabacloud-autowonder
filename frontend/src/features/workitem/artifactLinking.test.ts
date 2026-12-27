@@ -71,6 +71,49 @@ describe('artifactLinking', () => {
     )?.id).toBe(51432);
   });
 
+  it('bridges unique subdirectory references to registered artifact output paths', () => {
+    const artifacts = [
+      artifact(1, 'artifacts/output/deliverables/需求方案.md'),
+      artifact(2, 'artifacts/output/deliverables/release-approval-request.md'),
+    ];
+
+    expect(findArtifactForPath('deliverables/需求方案.md', artifacts)?.id).toBe(1);
+    expect(findArtifactForPath('./deliverables/需求方案.md', artifacts)?.id).toBe(1);
+    expect(findArtifactForPath('deliverables\\需求方案.md', artifacts)?.id).toBe(1);
+    expect(findArtifactForPath('deliverables/release-approval-request.md', artifacts)?.id).toBe(2);
+    expect(findArtifactForPath('artifacts/output/deliverables/需求方案.md', artifacts)?.id).toBe(1);
+  });
+
+  it('prefers exact artifact matches before subdirectory suffix bridging', () => {
+    const exactNames = [artifact(1, 'b/report.md'), artifact(2, 'a/b/report.md')];
+    expect(findArtifactForPath('b/report.md', exactNames)?.id).toBe(1);
+
+    const outputNames = [
+      artifact(3, 'artifacts/output/b/report.md'),
+      artifact(4, 'artifacts/output/a/b/report.md'),
+    ];
+    expect(findArtifactForPath('output/b/report.md', outputNames)?.id).toBe(3);
+  });
+
+  it('keeps ambiguity protection and full path segments when bridging subdirectory references', () => {
+    const ambiguous = [
+      artifact(1, 'artifacts/output/a/sub/report.md'),
+      artifact(2, 'artifacts/output/b/sub/report.md'),
+    ];
+    expect(findArtifactForPath('sub/report.md', ambiguous)).toBeNull();
+
+    const wrongSuffix = [artifact(3, 'artifacts/output/deliverables/需求方案.md')];
+    expect(findArtifactForPath('other/需求方案.md', wrongSuffix)).toBeNull();
+    expect(findArtifactForPath('deliverables/需求方案.md', wrongSuffix)?.id).toBe(3);
+  });
+
+  it('uses the newest duplicate artifact when bridging subdirectory references', () => {
+    expect(findArtifactForPath('deliverables/report.md', [
+      artifact(1, 'artifacts/output/deliverables/report.md'),
+      artifact(2, 'artifacts/output/deliverables/report.md'),
+    ])?.id).toBe(2);
+  });
+
   it('splits comment text into plain text and artifact path candidates', () => {
     const segments = splitArtifactPathSegments('证据：artifacts/output/evidence/report.md 和 observability/events.jsonl 和 insights-cost-card.png。');
 

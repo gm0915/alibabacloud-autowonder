@@ -8,6 +8,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { WorkitemListPage } from './WorkitemListPage';
+import * as kanban from './components/WorkitemKanban';
 
 function pageData(list: unknown[], total = list.length) {
   return { list, total, pageNum: 1, pageSize: 100 };
@@ -54,6 +55,19 @@ describe('WorkitemListPage 筛选条件与 URL 同步', () => {
     useAuthStore.getState().clear();
     window.localStorage.clear();
     vi.restoreAllMocks();
+  });
+
+  it('keeps unsubmitted ID edits local to the search input', async () => {
+    captureWorkitemRequests();
+    const renderBoard = vi.spyOn(kanban, 'WorkitemKanban');
+    renderPage('/workitems?scope=ALL');
+    const input = await screen.findByPlaceholderText('搜索工单ID、外部工单ID或标题');
+    expect(renderBoard).toHaveBeenCalled();
+    renderBoard.mockClear();
+    fireEvent.change(input, { target: { value: '2073' } });
+    expect(input).toHaveValue('2073');
+    expect(renderBoard).not.toHaveBeenCalled();
+    expect(screen.getByTestId('url-search')).not.toHaveTextContent('keyword=');
   });
 
   it('applies the filters from a shared link on first load', async () => {

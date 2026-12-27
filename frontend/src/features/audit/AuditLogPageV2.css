@@ -6,7 +6,7 @@
 
 /* 原型 .count-chip */
 .audit-count-chip {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-2);
   background: var(--aw-panel);
   border: 1px solid var(--aw-border);
@@ -93,7 +93,7 @@
 
 .audit-mono {
   font-family: var(--aw-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   white-space: nowrap;
 }
 
@@ -107,12 +107,12 @@
 
 .audit-actor-tag {
   flex: none;
-  font-size: 10px;
+  font-size: var(--aw-fs-chart);
   font-weight: 600;
   letter-spacing: 0.4px;
   border-radius: 4px;
   padding: 1px 5px;
-  line-height: 16px;
+  line-height: var(--aw-lh-micro);
 }
 
 .audit-actor-tag.human {
@@ -155,7 +155,7 @@
 }
 
 .audit-module-tag {
-  font-size: 10px;
+  font-size: var(--aw-fs-chart);
   font-weight: 600;
   color: #4e5964;
   background: #eef1f4;
@@ -185,7 +185,7 @@
 
 .audit-risk-pill {
   display: inline-block;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 600;
   padding: 2px 9px;
   border-radius: 5px;
@@ -217,7 +217,7 @@
 }
 
 .audit-trigger {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -242,7 +242,7 @@
   gap: 8px;
   padding: 32px 0;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 /* 原型 .empty-box */
@@ -259,7 +259,7 @@
 
 .audit-empty-text {
   margin-top: 8px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
 }
 
@@ -272,7 +272,7 @@
 }
 
 .audit-json-title {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   color: var(--aw-text);
 }
@@ -286,7 +286,7 @@
   color: var(--aw-text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   line-height: 1.6;
   font-family: var(--aw-font-mono);
 }
@@ -317,3 +317,25 @@ html[data-appearance=dark] .audit-risk-pill.high { background: var(--aw-error-bg
 html[data-appearance=dark] .audit-risk-pill.medium { background: var(--aw-warning-bg); color: var(--aw-warning-deep); }
 html[data-appearance=dark] .audit-risk-pill.low { background: var(--aw-gray-bg); color: var(--aw-text-2); }
 html[data-appearance=dark] .audit-detail-link { color: var(--aw-warning-deep); }
+
+html[data-ui-layout='mobile'] .audit-filter-primary .audit-filter-kw,
+html[data-ui-layout='mobile'] .audit-filter-primary .ant-picker,
+html[data-ui-layout='mobile'] .audit-filter-secondary .ant-select { width: 100%; min-width: 0; max-width: none; flex-basis: 100%; }
+html[data-ui-layout='mobile'] .audit-filter-meta { margin-left: 0; flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .audit-module-action { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+html[data-ui-layout='mobile'] .audit-table .audit-mono { white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .audit-filter-secondary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+html[data-ui-layout='mobile'] .audit-filter-secondary > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+html[data-ui-layout='mobile'] .audit-filter-meta { width: 100%; justify-content: space-between; }
+html[data-ui-layout='mobile'] .audit-filter-card { padding: 0; background: transparent; border: 0; }
+html[data-ui-layout='mobile'] .audit-filter-primary .ant-picker-input > input { min-width: 0; }
+html[data-ui-layout='mobile'] .audit-json-head { flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 380px) {
+  html[lang|="en"][data-ui-layout="mobile"] .audit-filter-secondary {
+    grid-template-columns: minmax(0,1fr);
+  }
+}

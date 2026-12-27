@@ -14,6 +14,15 @@ function firePointer(type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointe
   fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, ...coords }));
 }
 
+// React 的 onPointerEnter/Leave 由 pointerover/pointerout 合成，直接派发原生事件保证 jsdom 命中
+function firePointerOver(target: HTMLElement) {
+  fireEvent(target, new MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body }));
+}
+
+function firePointerOut(target: HTMLElement) {
+  fireEvent(target, new MouseEvent('pointerout', { bubbles: true, relatedTarget: document.body }));
+}
+
 describe('ResizeHandle', () => {
   it('computes width as start width minus deltaX for the horizontal (left edge) handle', () => {
     const onChange = vi.fn();
@@ -54,7 +63,7 @@ describe('ResizeHandle', () => {
   it('clamps values to the min/max range', () => {
     const onChange = vi.fn();
     render(
-      <ResizeHandle direction="horizontal" value={400} min={320} max={720} onChange={onChange} />,
+      <ResizeHandle direction="horizontal" value={300} min={320} max={720} onChange={onChange} />,
     );
 
     const handle = screen.getByTestId('resize-handle-horizontal');
@@ -78,6 +87,22 @@ describe('ResizeHandle', () => {
 
     firePointer('pointerup', handle, { clientX: 480, clientY: 0 });
     expect(document.body.style.userSelect).toBe('');
+  });
+
+  it('restores text selection on pointercancel and stops reporting changes', () => {
+    const onChange = vi.fn();
+    render(
+      <ResizeHandle direction="horizontal" value={400} min={320} max={720} onChange={onChange} />,
+    );
+
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    firePointer('pointerdown', handle, { clientX: 500, clientY: 0 });
+    expect(document.body.style.userSelect).toBe('none');
+
+    firePointer('pointercancel', handle, { clientX: 480, clientY: 0 });
+    expect(document.body.style.userSelect).toBe('');
+    firePointer('pointermove', handle, { clientX: 300, clientY: 0 });
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it('stops reporting changes after the drag ends', () => {
@@ -154,5 +179,207 @@ describe('ResizeHandle', () => {
     expect(onChange).toHaveBeenLastCalledWith(410);
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(onChange).toHaveBeenLastCalledWith(390);
+    fireEvent.keyDown(handle, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders the centered short capsule indicator with the finalized geometry', () => {
+    const { unmount } = render(
+      <ResizeHandle direction="horizontal" value={400} min={320} max={720} onChange={vi.fn()} />,
+    );
+    const horizontal = screen.getByTestId('resize-indicator-horizontal');
+    expect(horizontal).toHaveAttribute('aria-hidden', 'true');
+    expect(horizontal).toHaveAttribute('data-state', 'default');
+    expect(horizontal).toHaveStyle({
+      position: 'absolute',
+      left: '50%',
+      top: '50%',
+      width: '4px',
+      height: '28px',
+      borderRadius: '2px',
+      opacity: '0',
+      pointerEvents: 'none',
+    });
+    expect(horizontal.style.transform).toContain('-50%');
+    expect(horizontal.style.transition).toContain('background-color');
+    unmount();
+
+    render(<ResizeHandle direction="vertical" value={500} min={280} max={900} onChange={vi.fn()} />);
+    const vertical = screen.getByTestId('resize-indicator-vertical');
+    expect(vertical).toHaveStyle({ width: '28px', height: '4px', borderRadius: '2px' });
+  });
+
+  it('switches the capsule through default, hover and dragging states', () => {
+    const onChange = vi.fn();
+    render(<ResizeHandle direction="horizontal" value={400} min={320} max={720} onChange={onChange} />);
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    const indicator = screen.getByTestId('resize-indicator-horizontal');
+
+    expect(indicator.style.opacity).toBe('0');
+    firePointerOver(handle);
+    expect(indicator).toHaveAttribute('data-state', 'hover');
+    expect(indicator.style.opacity).toBe('0.6');
+
+    firePointer('pointerdown', handle, { clientX: 500, clientY: 0 });
+    expect(indicator).toHaveAttribute('data-state', 'dragging');
+    expect(indicator.style.opacity).toBe('0.95');
+
+    firePointer('pointerup', handle, { clientX: 500, clientY: 0 });
+    expect(indicator).toHaveAttribute('data-state', 'hover');
+    expect(indicator.style.opacity).toBe('0.6');
+
+    firePointerOut(handle);
+    expect(indicator).toHaveAttribute('data-state', 'default');
+    expect(indicator.style.opacity).toBe('0');
+  });
+
+  it('can hide the indicator via the escape hatch prop', () => {
+    render(
+      <ResizeHandle direction="vertical" value={500} min={280} max={900} showIndicator={false} onChange={vi.fn()} />,
+    );
+    expect(screen.getByTestId('resize-handle-vertical')).toBeEmptyDOMElement();
+  });
+
+  it('supports anchor="end" for horizontal handles (drag right increases, keys reversed)', () => {
+    const onChange = vi.fn();
+    render(
+      <ResizeHandle direction="horizontal" anchor="end" value={300} min={200} max={400} onChange={onChange} />,
+    );
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    expect(handle).toHaveAttribute('data-anchor', 'end');
+    expect(handle.style.right).toBe('0px');
+    expect(handle.style.left).toBe('');
+
+    firePointer('pointerdown', handle, { clientX: 100, clientY: 0 });
+    firePointer('pointermove', handle, { clientX: 140, clientY: 0 });
+    expect(onChange).toHaveBeenLastCalledWith(340);
+
+    firePointer('pointermove', handle, { clientX: 1000, clientY: 0 });
+    expect(onChange).toHaveBeenLastCalledWith(400);
+    firePointer('pointermove', handle, { clientX: -500, clientY: 0 });
+    expect(onChange).toHaveBeenLastCalledWith(200);
+    firePointer('pointerup', handle, { clientX: -500, clientY: 0 });
+
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(onChange).toHaveBeenLastCalledWith(310);
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith(290);
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    expect(onChange).toHaveBeenCalledTimes(5);
+  });
+
+  it('supports anchor="end" for vertical handles (drag down increases, keys reversed)', () => {
+    const onChange = vi.fn();
+    render(
+      <ResizeHandle direction="vertical" anchor="end" value={300} min={200} max={400} onChange={onChange} />,
+    );
+    const handle = screen.getByTestId('resize-handle-vertical');
+    expect(handle.style.bottom).toBe('0px');
+    expect(handle.style.top).toBe('');
+
+    firePointer('pointerdown', handle, { clientX: 0, clientY: 100 });
+    firePointer('pointermove', handle, { clientX: 0, clientY: 150 });
+    expect(onChange).toHaveBeenLastCalledWith(350);
+    firePointer('pointerup', handle, { clientX: 0, clientY: 150 });
+
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
+    expect(onChange).toHaveBeenLastCalledWith(310);
+    fireEvent.keyDown(handle, { key: 'ArrowUp' });
+    expect(onChange).toHaveBeenLastCalledWith(290);
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps anchor="start" layout on the left/top edge and steps vertical keys symmetrically', () => {
+    const onChange = vi.fn();
+    render(
+      <>
+        <ResizeHandle direction="horizontal" value={300} min={200} max={400} onChange={onChange} />
+        <ResizeHandle direction="vertical" value={300} min={200} max={400} onChange={onChange} />
+      </>,
+    );
+    const horizontalHandle = screen.getByTestId('resize-handle-horizontal');
+    expect(horizontalHandle.style.left).toBe('0px');
+    expect(horizontalHandle.style.right).toBe('');
+    const verticalHandle = screen.getByTestId('resize-handle-vertical');
+    expect(verticalHandle.style.top).toBe('0px');
+    expect(verticalHandle.style.bottom).toBe('');
+
+    fireEvent.keyDown(verticalHandle, { key: 'ArrowUp' });
+    expect(onChange).toHaveBeenLastCalledWith(310);
+    fireEvent.keyDown(verticalHandle, { key: 'ArrowDown' });
+    expect(onChange).toHaveBeenLastCalledWith(290);
+  });
+
+  it('uses measured current size and measured max as the keyboard baseline and clamps to them', () => {
+    const onChange = vi.fn();
+    let measured = 380;
+    render(
+      <ResizeHandle
+        direction="horizontal"
+        value={0}
+        min={320}
+        max={720}
+        measureValue={() => measured}
+        measureMax={() => 600}
+        onChange={onChange}
+      />,
+    );
+    const handle = screen.getByRole('separator');
+    expect(handle).toHaveAttribute('aria-valuenow', '380');
+    expect(handle).toHaveAttribute('aria-valuemax', '600');
+
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith(390);
+    fireEvent.keyDown(handle, { key: 'ArrowRight' });
+    expect(onChange).toHaveBeenLastCalledWith(370);
+
+    measured = 600;
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith(600);
+  });
+
+  it('falls back to value/max when measurement callbacks return zero', () => {
+    const onChange = vi.fn();
+    render(
+      <ResizeHandle
+        direction="horizontal"
+        value={400}
+        min={320}
+        max={720}
+        measureValue={() => 0}
+        measureMax={() => 0}
+        onChange={onChange}
+      />,
+    );
+    const handle = screen.getByRole('separator');
+    expect(handle).toHaveAttribute('aria-valuenow', '400');
+    expect(handle).toHaveAttribute('aria-valuemax', '720');
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    expect(onChange).toHaveBeenLastCalledWith(410);
+  });
+
+  it('refreshes measured aria values on focus and window resize', () => {
+    let measured = 0;
+    render(
+      <ResizeHandle
+        direction="horizontal"
+        value={0}
+        min={320}
+        max={720}
+        measureValue={() => measured}
+        onChange={vi.fn()}
+      />,
+    );
+    const handle = screen.getByRole('separator');
+    expect(handle).toHaveAttribute('aria-valuenow', '0');
+
+    measured = 380;
+    fireEvent.focus(handle);
+    expect(handle).toHaveAttribute('aria-valuenow', '380');
+
+    measured = 390;
+    fireEvent(window, new Event('resize'));
+    expect(handle).toHaveAttribute('aria-valuenow', '390');
   });
 });

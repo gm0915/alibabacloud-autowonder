@@ -2,6 +2,11 @@ import { i18n } from '@/shared/i18n';
 import { message } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as api from './api';
+import {
+  PartialDocumentUploadError,
+  uploadDocumentsInBatches,
+  type DocumentUploadProgress,
+} from '@/shared/lib/documentUpload';
 import type { CreateScheduledTaskBody, ScheduledTaskListQuery, UpdateScheduledTaskBody } from './types';
 
 export const scheduledTaskCapabilityQueryKey = ['capabilities', 'scheduled-task'] as const;
@@ -65,11 +70,27 @@ export function useDeleteScheduledTask() {
   });
 }
 
+export interface UploadScheduledTaskDocumentsVariables {
+  id: number;
+  files: File[];
+  onProgress?: (progress: DocumentUploadProgress) => void;
+}
+
 export function useUploadScheduledTaskDocuments() {
   const client = useQueryClient();
+  const invalidateDocuments = (id: number) => client.invalidateQueries({ queryKey: ['scheduled-tasks', id, 'documents'] });
   return useMutation({
-    mutationFn: ({ id, files }: { id: number; files: File[] }) => api.uploadScheduledTaskDocuments(id, files),
-    onSuccess: (_data, variables) => { message.success(i18n.t('scheduledTask:messages.documentsUploaded')); client.invalidateQueries({ queryKey: ['scheduled-tasks', variables.id, 'documents'] }); },
+    mutationFn: ({ id, files, onProgress }: UploadScheduledTaskDocumentsVariables) => uploadDocumentsInBatches(
+      files,
+      (batch) => api.uploadScheduledTaskDocuments(id, batch),
+      { onProgress },
+    ),
+    onSuccess: (_data, variables) => { message.success(i18n.t('scheduledTask:messages.documentsUploaded')); invalidateDocuments(variables.id); },
+    onError: (error: Error, variables) => {
+      // The create page owns the failure toast (it adds task-created context); still refresh the
+      // document list when earlier batches succeeded so they are visible on the detail page.
+      if (error instanceof PartialDocumentUploadError && error.uploaded.length > 0) invalidateDocuments(variables.id);
+    },
   });
 }
 

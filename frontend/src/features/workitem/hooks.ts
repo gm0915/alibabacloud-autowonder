@@ -2,11 +2,17 @@ import { transitionWarningText } from './runtimeLabels';
 import { message } from 'antd';
 import { i18n } from '@/shared/i18n';
 import { keepPreviousData, useInfiniteQuery, useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useEffect, useRef } from 'react';
 import * as api from './api';
 import { isTerminalInteractionExecution } from './interactionExecution';
+import { showExecutionApprovalRequired, withExecutionApproval } from './executionApproval';
+import {
+  PartialDocumentUploadError,
+  uploadDocumentsInBatches,
+  type DocumentUploadProgress,
+} from '@/shared/lib/documentUpload';
 import type { WorkitemQuery, WorkitemStatusCategory, RecycledWorkitemQuery } from './api';
-import type { DeliveryProgress, Workitem } from '@/shared/types/workitem';
+import type { Artifact, DeliveryProgress, DeliveryProgressSummary, Workitem } from '@/shared/types/workitem';
 
 export function useWorkitemList(query: WorkitemQuery, options?: { enabled?: boolean }) {
   return useQuery({
@@ -149,10 +155,14 @@ export function useUpdateScheduledStart(workitemId: number | string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (params: { scheduledStartAt?: string | null; executeNow?: boolean }) =>
-      api.updateScheduledStart(workitemId, params),
+      params.executeNow ? withExecutionApproval(workitemId, () => api.updateScheduledStart(workitemId, params))
+        : api.updateScheduledStart(workitemId, params),
     onSuccess: (_data, variables) => {
       message.success(variables.executeNow ? i18n.t('workitem:messages.executedNow') : variables.scheduledStartAt ? i18n.t('workitem:messages.scheduledUpdated') : i18n.t('workitem:messages.scheduledCancelled'));
       invalidateWorkitemCaches(queryClient, workitemId);
+    },
+    onError: (error: Error) => {
+      if (!showExecutionApprovalRequired(error)) message.error(error.message);
     },
   });
 }
@@ -370,27 +380,83 @@ function hasActiveDelivery(progress: DeliveryProgress | undefined): boolean {
 }
 
 export function useDeliveryProgress(workitemId: number | string, statusCategory?: string | null) {
-  return useQuery({
-    queryKey: ['workitem', workitemId, 'delivery-progress'],
+  const queryClient = useQueryClient();
+  const progressQueryKey = ['workitem', workitemId, 'delivery-progress'];
+  const summaryQueryKey = ['workitem', workitemId, 'delivery-progress', 'summary'];
+
+  const summaryQuery = useQuery({
+    queryKey: summaryQueryKey,
+    queryFn: () => api.getDeliveryProgressSummary(workitemId),
+    retry: false,
+    enabled: !!workitemId,
+    // 默认只跟踪实际读取的 result 字段；error 必须显式订阅，否则 warm-cache 刷新失败不会触发重算。
+    notifyOnChangeProps: ['data', 'error'],
+    refetchInterval: (query) => {
+      // error 同时覆盖首载失败与带缓存的后台刷新失败；后者 v5 仍保留 data。
+      if (query.state.error) return 30000;
+      const summary = query.state.data;
+      if (!progressSummaryRevision(summary)) {
+        const progressState = queryClient.getQueryState<DeliveryProgress>(progressQueryKey);
+        return legacyProgressInterval(progressState?.status, queryClient.getQueryData<DeliveryProgress>(progressQueryKey), statusCategory);
+      }
+      return summary?.active || statusCategory === 'IN_PROGRESS' ? 5000 : 30000;
+    },
+  });
+
+  // 摘要通道失败（含首次加载失败与 warm-cache 后台刷新失败）时退回原有全量轮询节奏。
+  const summaryFailed = summaryQuery.error != null;
+  const progressQuery = useQuery({
+    queryKey: progressQueryKey,
     queryFn: () => api.getDeliveryProgress(workitemId),
     retry: false,
     enabled: !!workitemId,
     refetchInterval: (query) => {
-      if (query.state.status === 'error') return 30000;
-      return hasActiveDelivery(query.state.data) || statusCategory === 'IN_PROGRESS' ? 5000 : 30000;
+      const summary = summaryQuery.data;
+      if (summaryFailed || !progressSummaryRevision(summary)) {
+        return legacyProgressInterval(query.state.status, query.state.data, statusCategory);
+      }
+      // 活跃执行保留 30s 有界全量刷新：耗时为服务端按请求时刻计算、用量随执行写入，只有全量请求才会推进。
+      return summary?.active ? 30000 : false;
     },
   });
+
+  const revision = progressSummaryRevision(summaryQuery.data);
+  const lastRevisionRef = useRef<{ workitemId: number | string; revision: string } | null>(null);
+  useEffect(() => {
+    if (!revision) return;
+    const last = lastRevisionRef.current;
+    lastRevisionRef.current = { workitemId, revision };
+    // 该 effect 只在 revision 变化时重跑；同一工单下走到这里即为新数据，切工单只重建基线。
+    if (!last || last.workitemId !== workitemId) return;
+    void queryClient.invalidateQueries({ queryKey: progressQueryKey, exact: true });
+  }, [revision, workitemId, queryClient]);
+
+  return progressQuery;
+}
+
+function progressSummaryRevision(summary: DeliveryProgressSummary | undefined): string | null {
+  return summary?.revision ? summary.revision : null;
+}
+
+function legacyProgressInterval(
+  status: 'pending' | 'error' | 'success' | undefined,
+  progress: DeliveryProgress | undefined,
+  statusCategory?: string | null,
+): number {
+  if (status === 'error') return 30000;
+  return hasActiveDelivery(progress) || statusCategory === 'IN_PROGRESS' ? 5000 : 30000;
 }
 
 export function useContinueDispatch(workitemId: number | string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ dispatchId }: { dispatchId: number }) => api.continueDispatch(workitemId, dispatchId),
+    mutationFn: ({ dispatchId }: { dispatchId: number }) => withExecutionApproval(workitemId, () => api.continueDispatch(workitemId, dispatchId)),
     onSuccess: () => {
       message.success(i18n.t('workitem:messages.continued'));
       queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'delivery-progress'] });
       queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'unified-timeline'] });
     },
+    onError: (error: Error) => { if (!showExecutionApprovalRequired(error)) message.error(error.message); },
   });
 }
 
@@ -413,8 +479,8 @@ export function useExecutionControl(workitemId: number | string) {
   return useMutation({
     mutationFn: async ({ dispatchId, action }: { dispatchId: number; action: ExecutionActionKind }) => {
       if (action === 'pause') return api.pauseDispatch(workitemId, dispatchId);
-      if (action === 'resume') return api.continueDispatch(workitemId, dispatchId);
-      if (action === 'restartLatest') return api.restartLatestWorkflow(workitemId, dispatchId);
+      if (action === 'resume') return withExecutionApproval(workitemId, () => api.continueDispatch(workitemId, dispatchId));
+      if (action === 'restartLatest') return withExecutionApproval(workitemId, () => api.restartLatestWorkflow(workitemId, dispatchId));
       return api.cancelDispatch(workitemId, dispatchId, action === 'forceEnd');
     },
     onSuccess: (_data, variables) => {
@@ -426,7 +492,7 @@ export function useExecutionControl(workitemId: number | string) {
       queryClient.invalidateQueries({ queryKey: ['workitem-recovery', workitemId] });
     },
     onError: (error: Error) => {
-      message.error(error.message || i18n.t('workitem:messages.executionFailed'));
+      if (!showExecutionApprovalRequired(error)) message.error(error.message || i18n.t('workitem:messages.executionFailed'));
       queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'delivery-progress'] });
       queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'unified-timeline'] });
       queryClient.invalidateQueries({ queryKey: ['workitem-recovery', workitemId] });
@@ -458,16 +524,30 @@ export function useRequirementDocuments(workitemId: number | string) {
   });
 }
 
+export interface UploadRequirementDocumentsVariables {
+  files: File[];
+  onProgress?: (progress: DocumentUploadProgress) => void;
+  /** Called after each successful batch with all artifacts uploaded so far, in original file order. */
+  onBatchUploaded?: (uploaded: Artifact[]) => void;
+}
+
 export function useUploadRequirementDocuments(workitemId: number | string) {
   const queryClient = useQueryClient();
+  const invalidateDocuments = () => queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'requirement-documents'] });
   return useMutation({
-    mutationFn: ({ files }: { files: File[] }) => api.uploadRequirementDocuments(workitemId, files),
+    mutationFn: ({ files, onProgress, onBatchUploaded }: UploadRequirementDocumentsVariables) => uploadDocumentsInBatches(
+      files,
+      (batch) => api.uploadRequirementDocuments(workitemId, batch),
+      { onProgress, onBatchUploaded },
+    ),
     onSuccess: () => {
       message.success(i18n.t('workitem:messages.documentsUploaded'));
-      queryClient.invalidateQueries({ queryKey: ['workitem', workitemId, 'requirement-documents'] });
+      invalidateDocuments();
     },
     onError: (error: Error) => {
       message.error(error.message || i18n.t('workitem:messages.documentUploadFailed'));
+      // Earlier batches may already be persisted; refresh so they show up despite the failed batch.
+      if (error instanceof PartialDocumentUploadError && error.uploaded.length > 0) invalidateDocuments();
     },
   });
 }

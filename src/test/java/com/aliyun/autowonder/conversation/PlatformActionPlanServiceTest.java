@@ -64,4 +64,40 @@ class PlatformActionPlanServiceTest {
         assertEquals(java.time.Instant.parse(second.expiresAt()).getEpochSecond(),java.time.Instant.parse(newest.expiresAt()).getEpochSecond());
         assertEquals(first.id(),listed.get(1).id());assertEquals(4L,listed.get(1).turnId());
     }
+
+    @Test void approvalPublicationUsesFrozenNestedDraftAndRequiresTheOwnersHashOnce() {
+        var module = new LinkedHashMap<String,Object>(Map.of("moduleKey","billing","name","原始账单模块",
+                "scopeText","仅修复账单 raw scope"));
+        var members = new ArrayList<>(List.of(3L,5L));
+        var group = new LinkedHashMap<String,Object>(Map.of("groupKey","MODULE:billing","ruleType","N_OF_M",
+                "threshold",1,"fallbackGroup",true,"protectedGroup",false,"memberIds",members));
+        var arguments = new LinkedHashMap<String,Object>(Map.of("workspaceId",1L,"reason","原始发布理由 raw reason",
+                "modules",List.of(module),"groups",List.of(group)));
+        String frozen = com.aliyun.autowonder.json.JSON.toJSONString(arguments);
+        var plan = service.propose(1,3,2,List.of(new PlatformActionPlanService.Action(
+                "autowonder.publish_execution_approval_policy",arguments)));
+        assertEquals("PENDING",plan.status());
+        module.put("scopeText","changed after proposal");
+        group.put("threshold",2); members.add(99L); arguments.put("reason","changed after proposal");
+        var calls = new AtomicInteger();
+        java.util.function.Function<PlatformActionPlanService.Action,Object> execute = action -> {
+            calls.incrementAndGet();
+            assertEquals("autowonder.publish_execution_approval_policy",action.tool());
+            assertEquals(com.aliyun.autowonder.json.JSON.parse(frozen),
+                    com.aliyun.autowonder.json.JSON.parse(com.aliyun.autowonder.json.JSON.toJSONString(action.arguments())));
+            return Map.of("version",1);
+        };
+        assertThrows(BizException.class,()->service.resolve(1,3,2,plan.id(),"wrong-hash",true,execute));
+        when(access.requireBodyWrite(1L,2L,4L)).thenThrow(new BizException(
+                com.aliyun.autowonder.common.error.ErrorCode.PLATFORM_CONVERSATION_NOT_FOUND_OR_NO_PERMISSION));
+        assertThrows(BizException.class,()->service.resolve(1,4,2,plan.id(),plan.payloadHash(),true,execute));
+        assertEquals(0,calls.get());
+        assertEquals("PENDING",service.list(1,3,2).get(0).status());
+        var complete = service.resolve(1,3,2,plan.id(),plan.payloadHash(),true,execute);
+        assertEquals("COMPLETED",complete.status());
+        assertEquals(1,calls.get());
+        assertEquals(3L,jdbc.queryForObject("SELECT approved_by FROM conversation_action_plan WHERE id=?",Long.class,plan.id()));
+        assertThrows(BizException.class,()->service.resolve(1,3,2,plan.id(),plan.payloadHash(),true,execute));
+        assertEquals(1,calls.get());
+    }
 }

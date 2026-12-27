@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { Alert, Segmented, Select, Spin } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Segmented, Spin } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { CostStatsCard } from '../components/CostStatsCard';
 import { InsightsCostComposition } from '../components/InsightsCostComposition';

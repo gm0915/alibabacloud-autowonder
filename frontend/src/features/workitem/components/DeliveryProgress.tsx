@@ -1,20 +1,22 @@
 import { formatDuration } from '../duration';
-import { formatDateTime, formatNumber } from '@/shared/i18n/format';
+import { formatDateTime } from '@/shared/i18n/format';
 import { i18n } from '@/shared/i18n';
-import { runtimeStatusLabel, dispatchExecutionLabel, runtimeEdgeLabel, artifactTypeLabel, subStepName, graphAgentName } from '../runtimeLabels';
+import { runtimeStatusLabel, dispatchExecutionLabel, runtimeEdgeLabel, subStepName, graphAgentName } from '../runtimeLabels';
 import { Trans, useTranslation } from 'react-i18next';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Card, Typography, Space, Spin, Collapse, Tag, Tooltip, Button, Popover, ConfigProvider, Modal, Tabs, Alert, Empty } from 'antd';
 import { CheckCircleFilled, CloseCircleFilled, CompressOutlined, LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import type { AgentDeliveryProgress, Artifact, DeliveryProgress as DeliveryProgressModel, DeliveryStep, DispatchAttempt, ProcessGraph, ProcessGraphEdge, ProcessGraphNode, StepTiming, SubStep, WorkflowPlan } from '@/shared/types/workitem';
-import { artifactCategories, artifactsForReadingCategory, groupArtifactsByExecution } from '../artifactGrouping';
-import { basename } from '@/shared/lib/artifactLinking';
+import { useAppearance } from '@/shared/theme/AppearanceProvider';
+import { getFontScaleMetrics, normalizeFontScale } from '@/shared/theme/fontScale';
+import type { AgentDeliveryProgress, Artifact, DeliveryProgress as DeliveryProgressModel, DeliveryStep, DispatchAttempt, HandoffFailureDetail, ProcessGraph, ProcessGraphEdge, ProcessGraphNode, StepTiming, SubStep, WorkflowPlan } from '@/shared/types/workitem';
+import { artifactCategories, artifactsForReadingCategory, imageArtifactsInNaturalOrder } from '../artifactGrouping';
 import { formatCredits } from '@/shared/lib/tokenFormat';
-import { getArtifactDownloadUrl, getRuntimeTrace } from '../api';
+import { getRuntimeTrace } from '../api';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ArtifactPreviewModal } from './ArtifactPreviewModal';
+import { ArtifactRows } from './ArtifactRows';
 import { DispatchActivityFeed } from './DispatchActivityFeed';
 import { ExecutionActionBar } from './ExecutionActionBar';
 import type { ExecutionActionKind } from '../hooks';
@@ -26,6 +28,7 @@ import { TokenUsageBadge, StepTokenBadge } from './TokenUsageBadge';
 import { StepDurationChart } from './StepDurationChart';
 import { creditRunLabel, creditRuns } from './creditsBreakdown';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
+import { ResizeHandle } from '@/shared/ui/ResizeHandle';
 import { DeliveryStartRecords, useRecoveryState } from './RecoveryControls';
 import type { RestartRound } from './RecoveryControls';
 
@@ -35,6 +38,10 @@ type DisplayAttempt = DispatchAttempt & {
   displayIndex: number;
   isActivityFeedHost: boolean;
 };
+
+/** Prefer the server-rendered handoff explanation; the raw code remains available for details. */
+const attemptFailureText = (attempt: DispatchAttempt): string | null =>
+  attempt.failureDetail?.message ?? attempt.error ?? null;
 
 type GraphSelection = { node: ProcessGraphNode } | { edge: ProcessGraphEdge; index: number; source: ProcessGraphNode; target: ProcessGraphNode };
 
@@ -139,7 +146,7 @@ function StepIcon({ step, index, pausing = false }: { step: ConvergedDeliverySte
     return <span style={{ color: 'var(--aw-warning-deep)', display: 'inline-flex' }}><AwStrokeIcon name="pause" size={16} /></span>;
   }
   if (step.status === 'skipped' || step.status === 'stale' || step.status === 'interrupted' || step.planStatus === 'SKIPPED') {
-    return <span style={{ color: step.status === 'stale' || step.status === 'interrupted' ? 'var(--aw-warning)' : 'var(--aw-muted)', fontSize: 11 }}>—</span>;
+    return <span style={{ color: step.status === 'stale' || step.status === 'interrupted' ? 'var(--aw-warning)' : 'var(--aw-muted)', fontSize: 'var(--aw-fs-micro)' }}>—</span>;
   }
   // pending
   return (
@@ -148,11 +155,11 @@ function StepIcon({ step, index, pausing = false }: { step: ConvergedDeliverySte
         display: 'inline-flex',
         alignItems: 'center',
         justifyContent: 'center',
-        width: 16,
-        height: 16,
+        width: 'calc(16px + var(--aw-height-boost))',
+        height: 'calc(16px + var(--aw-height-boost))',
         borderRadius: '50%',
         border: '1.5px solid var(--aw-border)',
-        fontSize: 10,
+        fontSize: 'calc(10px + var(--aw-font-boost))',
         color: 'var(--aw-muted)',
         lineHeight: 1,
       }}
@@ -271,7 +278,8 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
       : step.planStatus === 'SKIPPED'
         ? t('delivery.skipped')
         : null;
-  const hasAttemptDetails = attempts.length > 0 || Boolean(step.agentName) || Boolean(step.executorName) || Boolean(step.subSteps?.length);
+  const stepAgentName = normalizeAgentName(step.agentName) ?? normalizeAgentName(attempts[0]?.agentName);
+  const hasAttemptDetails = attempts.length > 0 || Boolean(stepAgentName) || Boolean(step.executorName) || Boolean(step.subSteps?.length);
   const attentionStatus = isActive || isPaused || isFailed;
   const [recordsOpen, setRecordsOpen] = useState(collapsible ? defaultOpen || attentionStatus : attentionStatus);
   const previousAttentionStatus = useRef(attentionStatus);
@@ -285,36 +293,41 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
     previousAttentionStatus.current = attentionStatus;
   }, [attentionStatus]);
 
-  const attemptLine = (attempt: DisplayAttempt) => <>
-    {attempt.executorName
-      ? t('delivery.attemptOnRunner', { number: attempt.displayIndex + 1, name: attempt.agentName ?? '—', runner: attempt.executorName, status: dispatchExecutionLabel(attempt.status, attempt.waitingReason) })
-      : t('delivery.attempt', { number: attempt.displayIndex + 1, name: attempt.agentName ?? '—', status: dispatchExecutionLabel(attempt.status, attempt.waitingReason) })}
-    {attempt.durationMs != null && ` · ${formatDuration(attempt.durationMs)}`}
-    {attempt.error && !collapsible && ` · ${attempt.error}`}
-  </>;
+  const attemptLine = (attempt: DisplayAttempt) => {
+    const attemptFailure = attemptFailureText(attempt);
+    return <>
+      {attempt.executorName
+        ? t('delivery.attemptOnRunner', { number: attempt.displayIndex + 1, name: agentNameOrFallback(attempt.agentName), runner: attempt.executorName, status: dispatchExecutionLabel(attempt.status, attempt.waitingReason) })
+        : t('delivery.attempt', { number: attempt.displayIndex + 1, name: agentNameOrFallback(attempt.agentName), status: dispatchExecutionLabel(attempt.status, attempt.waitingReason) })}
+      {attempt.durationMs != null && ` · ${formatDuration(attempt.durationMs)}`}
+      {attemptFailure && !collapsible && t('delivery.attemptFailureSuffix', { error: attemptFailure })}
+    </>;
+  };
+  const stepFailureText = step.failureDetail?.message ?? step.error;
+  const stepFailureLabel = step.failureDetail?.message
+    ?? t('delivery.failureDetail', { error: stepFailureText ?? '' });
   const headerContent = <>
     {collapsible && <AwStrokeIcon name={recordsOpen ? 'chev-d' : 'chev-r'} size={12} className="delivery-stage-chev" />}
     <span className="delivery-step-icon"><StepIcon step={step} index={index} pausing={isPausing} /></span>
-    <Text style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, color: 'var(--aw-text)' }}>
+    <Text style={{ flex: 1, minWidth: 0, fontSize: 'var(--aw-fs-table)', fontWeight: 600, color: 'var(--aw-text)' }}>
       {step.name}
     </Text>
-    {step.error && (
-      <Tooltip title={step.error}>
+    {stepFailureText && (
+      <Tooltip title={stepFailureText}>
         <Tag color="error" style={{ marginInlineEnd: 0, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {t('delivery.failureDetail', { error: step.error })}
+          {stepFailureLabel}
         </Tag>
       </Tooltip>
     )}
     <Text
       type="secondary"
-      style={{ fontSize: 11, color: isPausing || isPaused ? 'var(--aw-warning-deep)' : isActive ? 'var(--aw-primary)' : isFailed ? 'var(--aw-error)' : isInterrupted ? 'var(--aw-warning-deep)' : isDone ? 'var(--aw-success)' : 'var(--aw-text-3)' }}
+      style={{ fontSize: 'var(--aw-fs-micro)', color: isPausing || isPaused ? 'var(--aw-warning-deep)' : isActive ? 'var(--aw-primary)' : isFailed ? 'var(--aw-error)' : isInterrupted ? 'var(--aw-warning-deep)' : isDone ? 'var(--aw-success)' : 'var(--aw-text-3)' }}
     >
       {planLabel ? t('delivery.stepStatus', { plan: planLabel, status: executionLabel }) : step.status === 'reused' ? t('delivery.reusedPrevious') : step.status === 'skipped' ? t('delivery.skipped') : step.status === 'stale' ? t('delivery.stale') : executionLabel}
       {step.durationMs != null && `  ${formatDuration(step.durationMs)}`}
     </Text>
     {step.usage && <StepTokenBadge usage={step.usage} />}
   </>;
-  const agentName = step.agentName ?? attempts[0]?.agentName;
 
   return (
     <div
@@ -328,8 +341,8 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
 
       {collapsible && recordsOpen && (
         <div id={bodyId} className="delivery-stage-body">
-          {(agentName || step.executorName || feedAttempt) && <div className="delivery-stage-meta">
-            {agentName && <span>{t('delivery.executor', { name: agentName })}</span>}
+          {(stepAgentName || step.executorName || feedAttempt) && <div className="delivery-stage-meta">
+            {stepAgentName && <span>{t('delivery.executor', { name: stepAgentName })}</span>}
             {step.executorName && <span>{t('delivery.runner', { name: step.executorName })}</span>}
             {feedAttempt && <span data-testid="delivery-stage-attempt">{attemptLine(feedAttempt)}</span>}
           </div>}
@@ -342,7 +355,7 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
               {step.subSteps.map((sub, i) => (
                 <div key={i} style={{ display: 'flex', alignItems: 'center' }}>
                   <SubStepDot status={sub.status} />
-                  <Text style={{ fontSize: 12, color: 'var(--aw-muted)' }}>{subStepName(sub)}</Text>
+                  <Text style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)' }}>{subStepName(sub)}</Text>
                 </div>
               ))}
             </div>
@@ -359,23 +372,23 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
             items={[
               {
                 key: 'records',
-                label: <Text type="secondary" style={{ fontSize: 12 }}>{t('artifacts.runtime')}</Text>,
+                label: <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('artifacts.runtime')}</Text>,
                 children: (
                   <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                    {step.agentName && (
-                      <Text type="secondary" style={{ fontSize: 11, display: 'block' }}>
-                        {t('delivery.executor', { name: step.agentName })}
+                    {stepAgentName && (
+                      <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', display: 'block' }}>
+                        {t('delivery.executor', { name: stepAgentName })}
                       </Text>
                     )}
                     {step.executorName && (
-                      <Text type="secondary" style={{ fontSize: 11, display: 'block' }}>
+                      <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', display: 'block' }}>
                         {t('delivery.runner', { name: step.executorName })}
                       </Text>
                     )}
                     {recordsOpen && attemptRecords.map((attempt) => (
                       <div key={String(attempt.dispatchId)}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <Text type="secondary" style={{ fontSize: 11, flex: 1 }}>
+                          <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', flex: 1 }}>
                             {attemptLine(attempt)}
                           </Text>
                         </div>
@@ -392,7 +405,7 @@ function StepCard({ step, index, attempts, renderControlTimeline, collapsible = 
                         {step.subSteps.map((sub, i) => (
                           <div key={i} style={{ display: 'flex', alignItems: 'center' }}>
                             <SubStepDot status={sub.status} />
-                            <Text style={{ fontSize: 12, color: sub.status === 'pending' ? 'var(--aw-muted)' : 'var(--aw-muted)' }}>
+                            <Text style={{ fontSize: 'var(--aw-fs-table)', color: sub.status === 'pending' ? 'var(--aw-muted)' : 'var(--aw-muted)' }}>
                               {subStepName(sub)}
                             </Text>
                           </div>
@@ -444,6 +457,7 @@ export function WorkflowPlanSummary({ plan }: { plan: WorkflowPlan }) {
   const reused = grouped('REUSED');
   const run = grouped('RUN');
   const skipped = grouped('SKIPPED');
+  const planAgentName = normalizeAgentName(plan.agentName);
 
   return (
     <Card
@@ -461,13 +475,13 @@ export function WorkflowPlanSummary({ plan }: { plan: WorkflowPlan }) {
         <Tag>{t('delivery.skipNames', { names: skipped.length > 0 ? skipped.join(i18n.language === 'en-US' ? ', ' : '、') : t('delivery.none') })}</Tag>
       </Space>
       {plan.reason && (
-        <Text type="secondary" style={{ display: 'block', marginTop: 7, fontSize: 11 }}>
+        <Text type="secondary" style={{ display: 'block', marginTop: 7, fontSize: 'var(--aw-fs-micro)' }}>
           {t('delivery.reason', { reason: plan.reason })}
         </Text>
       )}
-      {plan.agentName && (
-        <Text type="secondary" style={{ display: 'block', marginTop: 3, fontSize: 11 }}>
-          {t('delivery.executor', { name: plan.agentName })}
+      {planAgentName && (
+        <Text type="secondary" style={{ display: 'block', marginTop: 3, fontSize: 'var(--aw-fs-micro)' }}>
+          {t('delivery.executor', { name: planAgentName })}
         </Text>
       )}
     </Card>
@@ -511,12 +525,6 @@ function artifactDispatchIds(agent: ConvergedAgentProgress): Set<number> {
 // multi-dispatch history stay selectable instead of only exposing the latest one.
 function orderedDispatchIds(agent: ConvergedAgentProgress): number[] {
   return Array.from(artifactDispatchIds(agent));
-}
-
-function artifactsForAgent(agent: ConvergedAgentProgress, artifacts: Artifact[], executions?: DispatchAttempt[] | null): Artifact[] {
-  const dispatchIds = artifactDispatchIds(agent);
-  executions?.filter(execution => execution.agentId === agent.agentId).forEach(execution => dispatchIds.add(execution.dispatchId));
-  return artifacts.filter((artifact) => artifact.dispatchId != null && dispatchIds.has(Number(artifact.dispatchId)));
 }
 
 function clampZoom(value: number): number {
@@ -646,7 +654,15 @@ function AuthoritativeExecutionProcessGraph({ processGraph, entries, onOpenTrace
         <span className="is-mono">{t('delivery.stageTotal', { duration: formatDuration(node.durationMs) || t('workbench.unknownTime') })}</span>
       </> : <span>{t('delivery.selection', { status: runtimeStatusLabel(node.status), duration: formatDuration(node.durationMs) })}</span>}
       {node.dispatchId != null && <DispatchUsage dispatchId={node.dispatchId} visible />}
-      {node.error && <span className="is-error">{node.error}</span>}
+      {node.failureMessage
+        ? <>
+            <span className="is-error">{node.failureMessage}</span>
+            {node.error && <details>
+              <summary>{t('delivery.handoffRawReason')}</summary>
+              <span className="is-mono">{node.error}</span>
+            </details>}
+          </>
+        : node.error && <span className="is-error">{node.error}</span>}
       {node.triggerCommentId != null && <span>{t('delivery.reworkComment', { id: node.triggerCommentId })}</span>}
       {node.dispatchId != null && <span className="is-dim">{t('delivery.openTrace')}</span>}
     </Space>;
@@ -743,117 +759,32 @@ function AuthoritativeExecutionProcessGraph({ processGraph, entries, onOpenTrace
   </div>;
 }
 
-async function downloadArtifact(artifact: Artifact) {
-  const url = await getArtifactDownloadUrl(artifact.id);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = basename(artifact.name);
-  link.rel = 'noreferrer';
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
-function formatFileSize(size: number): string {
-  if (size < 1024) return `${formatNumber(size)} B`;
-  if (size < 1024 * 1024) return `${formatNumber(size / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KB`;
-  return `${formatNumber(size / 1024 / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} MB`;
-}
-
-function ArtifactRows({
-  artifacts,
-  loading,
-  onPreview,
-}: {
+function ArtifactGroup({ artifacts, loading, onPreview }: {
   artifacts: Artifact[];
   loading?: boolean;
-  onPreview: (artifact: Artifact) => void;
+  onPreview: (artifact: Artifact, group: Artifact[]) => void;
 }) {
   const { t } = useTranslation('workitem');
-  if (loading) {
-    return <Spin size="small" />;
-  }
-  if (artifacts.length === 0) {
-    return <Text type="secondary" style={{ fontSize: 12 }}>{t('artifacts.none')}</Text>;
-  }
-  return (
-    <div className="delivery-artifact-list">
-      {artifacts.map((artifact) => (
-        <Tooltip key={String(artifact.id)} title={artifact.name}>
-          <div className="delivery-artifact-row">
-            <AwStrokeIcon name="file" size={14} className="delivery-artifact-icon" />
-            <button
-              type="button"
-              className="delivery-artifact-name"
-              aria-label={t('artifacts.openName', { name: artifact.name })}
-              onClick={() => onPreview(artifact)}
-            >
-              {basename(artifact.name)}
-            </button>
-            <span className="delivery-artifact-meta">
-              {artifact.size != null
-                ? t('artifacts.meta', { size: formatFileSize(artifact.size), type: artifactTypeLabel(artifact.type) })
-                : artifactTypeLabel(artifact.type)}
-            </span>
-            <Button
-              type="text"
-              size="small"
-              aria-label={t('artifacts.previewName', { name: artifact.name })}
-              icon={<AwStrokeIcon name="eye" />}
-              onClick={() => onPreview(artifact)}
-            />
-            <Button
-              type="text"
-              size="small"
-              aria-label={t('artifacts.downloadName', { name: artifact.name })}
-              icon={<AwStrokeIcon name="dl" />}
-              onClick={() => void downloadArtifact(artifact)}
-            />
-          </div>
-        </Tooltip>
-      ))}
-    </div>
-  );
-}
-
-function ArtifactGroup({ artifacts, steps, executions: attempts, loading, onPreview }: {
-  artifacts: Artifact[];
-  steps: ConvergedDeliveryStep[];
-  executions?: DispatchAttempt[];
-  loading?: boolean;
-  onPreview: (artifact: Artifact) => void;
-}) {
-  const { t } = useTranslation('workitem');
+  const { scale } = useAppearance();
+  const { tableFont } = getFontScaleMetrics(normalizeFontScale(scale));
   if (loading) return <Spin size="small" />;
-  const executions = groupArtifactsByExecution(steps, artifacts, attempts);
   if (!artifacts.length) return <Text type="secondary">{t('artifacts.none')}</Text>;
-  const categories = (files: Artifact[]) => files.length === 0 ? <Text type="secondary">{t('artifacts.executionEmpty')}</Text> : <Collapse
+  return <ConfigProvider theme={{
+    token: { fontSize: tableFont, lineHeight: 1.5 },
+    components: { Collapse: { headerPadding: '4px 0', contentPadding: '0 0 8px 0' } },
+  }}><Collapse
     ghost
     size="small"
     defaultActiveKey={['handoff', 'evidence']}
     items={artifactCategories.flatMap(category => {
-      const grouped = artifactsForReadingCategory(files, category.key);
+      const grouped = artifactsForReadingCategory(artifacts, category.key);
       return grouped.length ? [{
         key: category.key,
         label: <Tooltip title={category.hint}><Text className="delivery-artifact-gname">{t('artifacts.categoryCount', { label: category.label, count: grouped.length })}</Text></Tooltip>,
         children: <ArtifactRows artifacts={grouped} onPreview={onPreview} />,
       }] : [];
     })}
-  />;
-  return <ConfigProvider theme={{
-    token: { fontSize: 12, lineHeight: 1.5 },
-    components: { Collapse: { headerPadding: '4px 0', contentPadding: '0 0 8px 0' } },
-  }}>{executions.length === 1 ? categories(executions[0].artifacts) : <Collapse
-    ghost
-    size="small"
-    defaultActiveKey={executions[0] ? [String(executions[0].dispatchId)] : []}
-    items={executions.map((execution, index) => ({
-      key: String(execution.dispatchId),
-      label: <span title={`Dispatch ${execution.dispatchId}`} style={{ fontSize: 12, lineHeight: '18px', overflowWrap: 'anywhere' }}>{t('artifacts.executionSummary', { latest: index === 0 ? t('artifacts.latest') : '', label: execution.label, count: execution.artifacts.length })}</span>,
-      children: categories(execution.artifacts),
-    }))}
-  />}</ConfigProvider>;
+  /></ConfigProvider>;
 }
 
 type ExecutionEntry = { agent: ConvergedAgentProgress; dispatchId: number; attempt: DispatchAttempt; steps: ConvergedDeliveryStep[] };
@@ -870,6 +801,7 @@ function stageFromTiming(timing: StepTiming): ConvergedDeliveryStep {
     executorId: null,
     executorName: null,
     error: null,
+    failureDetail: null,
     subSteps: null,
     durationMs: timing.durationMs,
     attempts: null,
@@ -898,6 +830,7 @@ function withExecutionStages(entry: ExecutionEntry): ExecutionEntry {
       sourceAttempt: latest ? step.sourceAttempt : null,
       subSteps: latest ? step.subSteps : null,
       error: latest ? step.error : null,
+      failureDetail: latest ? (step.failureDetail ?? null) : null,
       executorName: entry.attempt.executorName,
       attempts: timing.status === 'pending' ? null : [entry.attempt],
     };
@@ -930,7 +863,7 @@ function executionEntries(agents: ConvergedAgentProgress[], executions?: Dispatc
       };
     } else {
       const agent = agents.find(value => value.agentId === attempt.agentId) ?? {
-        agentId: attempt.agentId ?? -attempt.dispatchId, agentName: attempt.agentName ?? '—',
+        agentId: attempt.agentId ?? -attempt.dispatchId, agentName: normalizeAgentName(attempt.agentName),
         status: 'pending' as const, durationMs: null, steps: [],
       };
       entries.set(attempt.dispatchId, { agent, dispatchId: attempt.dispatchId, attempt, steps: [] });
@@ -939,11 +872,24 @@ function executionEntries(agents: ConvergedAgentProgress[], executions?: Dispatc
   return [...entries.values()].sort((a, b) => a.dispatchId - b.dispatchId).map(withExecutionStages);
 }
 
-function DispatchFailureDetails({ dispatchId, error, status }: { dispatchId: number; error: string; status: string | null }) {
+function DispatchFailureDetails({ dispatchId, error, status, detail }: {
+  dispatchId: number; error: string; status: string | null; detail?: HandoffFailureDetail | null;
+}) {
   const { t } = useTranslation('workitem');
   const heading = t(status === 'FAILED' || status === 'TIMEOUT' ? 'delivery.dispatchFailure' : 'delivery.dispatchDiagnostic', { id: dispatchId });
   const checklist = /checklist not fully checked: "([^"]+)" remains pending/.exec(error);
   const artifact = /code=ARTIFACT_REFERENCE_INVALID path="([^"]+)"/.exec(error);
+  if (detail?.message) {
+    return <div role="note" aria-label={heading}>
+      <Text strong>{heading}</Text>
+      <div>{detail.message}</div>
+      {detail.suggestion && <div>{t('delivery.failureSuggestion', { suggestion: detail.suggestion })}</div>}
+      <details>
+        <summary>{t('delivery.handoffRawReason')}</summary>
+        <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: 'var(--aw-error-deep)' }}>{error}</pre>
+      </details>
+    </div>;
+  }
   return <div role="note" aria-label={heading}>
     <Text strong>{heading}</Text>
     {checklist && <div>{t('delivery.checklistPending', { id: checklist[1] })}</div>}
@@ -973,6 +919,8 @@ export interface WorkbenchEntryRequest {
   tab: string;
   pinnedAgent?: number | null;
   pinnedDispatch?: number | null;
+  /** 右轨阶段行入口：打开后直接筛选到该阶段。 */
+  pinnedStepId?: number | null;
 }
 
 function activeAgent(agents: ConvergedAgentProgress[]): ConvergedAgentProgress | null {
@@ -998,6 +946,17 @@ const META_SEPARATOR = ' · ';
 const EMDASH = '—';
 const DOT_MARK = '·';
 
+/** 历史交付关联的数字员工可能已被删除，接口名称允许为 null；空串与纯空白按缺失处理。 */
+function normalizeAgentName(name?: string | null): string | null {
+  const trimmed = name?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/** 缺失名称沿用既有破折号占位；头像首字另由 DOT_MARK 兜底。 */
+function agentNameOrFallback(name?: string | null): string {
+  return normalizeAgentName(name) ?? EMDASH;
+}
+
 function entryStageName(entry: ExecutionEntry | null): string | null {
   if (!entry) return null;
   const active = entry.steps.find(step => step.status === 'active');
@@ -1005,10 +964,56 @@ function entryStageName(entry: ExecutionEntry | null): string | null {
   return [...entry.steps].reverse().find(step => step.status !== 'pending')?.name ?? null;
 }
 
+type StepTone = 'done' | 'current' | 'warn' | 'error' | 'muted' | 'pending';
+
+/** 右轨步进与工作台流程条共用一套阶段色调；沿用原 stageDotClass 的状态语义。 */
+function stepTone(step: ConvergedDeliveryStep): StepTone {
+  if (step.status === 'pending') return 'pending';
+  if (stepIsPausing(step) || step.status === 'paused' || step.status === 'stale' || step.status === 'interrupted') return 'warn';
+  if (step.status === 'failed') return 'error';
+  if (step.status === 'active') return 'current';
+  if (step.status === 'cancelled' || step.status === 'skipped') return 'muted';
+  return 'done';
+}
+
+function stepToneLabel(step: ConvergedDeliveryStep, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const tone = stepTone(step);
+  if (tone === 'pending') return t('delivery.pending');
+  if (tone === 'muted') return step.status === 'skipped' ? t('delivery.skipped') : t('delivery.cancelled');
+  if (tone === 'warn') return step.status === 'stale' ? t('delivery.stale') : t('delivery.paused');
+  if (tone === 'error') return t('delivery.failed');
+  if (tone === 'current') return t('delivery.running');
+  return t('delivery.completed');
+}
+
+function stepFlowMeta(step: ConvergedDeliveryStep, t: (key: string, options?: Record<string, unknown>) => string): string | null {
+  const tone = stepTone(step);
+  if (tone === 'pending' || tone === 'muted') return null;
+  const duration = formatDuration(step.durationMs);
+  if (tone === 'done') return duration || null;
+  return [stepToneLabel(step, t), duration].filter(Boolean).join(META_SEPARATOR);
+}
+
+/** 已完成打勾、其余按阶段序号编号；抽出后避免在 JSX 表达式内出现裸文案字面量。 */
+function stepMark(step: ConvergedDeliveryStep, index: number): ReactNode {
+  return stepTone(step) === 'done'
+    ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5" /></svg>
+    : index + 1;
+}
+
+function stageTipToneClass(tone: StepTone): string {
+  if (tone === 'current') return ' is-current';
+  if (tone === 'pending' || tone === 'muted') return ' is-pending';
+  if (tone === 'warn') return ' is-warn';
+  if (tone === 'error') return ' is-error';
+  return '';
+}
+
 type RailNotice = { text: string; error?: boolean };
 
 function railNotice(t: (key: string, options?: Record<string, unknown>) => string, attempt: DispatchAttempt, activity?: string | null): RailNotice | null {
   const status = attempt.status ?? '';
+  const failure = attemptFailureText(attempt);
   if (status === 'SUCCEEDED') return { text: t('delivery.railNoticeSucceeded') };
   if (status === 'CANCELED' || status === 'CANCELLED') return { text: t('delivery.railNoticeCanceled') };
   if (status === 'PENDING') return { text: attempt.waitingReason ? t('delivery.railWaitingReason', { reason: attempt.waitingReason }) : t('delivery.railNoticeQueued') };
@@ -1017,10 +1022,48 @@ function railNotice(t: (key: string, options?: Record<string, unknown>) => strin
   if (status === 'PAUSED') return { text: activity ?? t('delivery.railNoticePaused') };
   if (status === 'PAUSING') return { text: t('delivery.railNoticePausing') };
   if (status === 'WAITING_FOR_PAUSE') return { text: t('delivery.railNoticeWaitingPause') };
-  if (status === 'PAUSE_FAILED') return attempt.error ? { text: attempt.error, error: true } : { text: t('delivery.railNoticePauseFailed') };
-  if (status === 'FAILED') return attempt.error ? { text: attempt.error, error: true } : { text: t('delivery.railNoticeFailed') };
-  if (status === 'TIMEOUT') return attempt.error ? { text: attempt.error, error: true } : { text: t('delivery.railNoticeTimeout') };
+  if (status === 'PAUSE_FAILED') return failure ? { text: failure, error: true } : { text: t('delivery.railNoticePauseFailed') };
+  if (status === 'FAILED') return failure ? { text: failure, error: true } : { text: t('delivery.railNoticeFailed') };
+  if (status === 'TIMEOUT') return failure ? { text: failure, error: true } : { text: t('delivery.railNoticeTimeout') };
   return null;
+}
+
+/** 右轨「执行阶段」纵向编号步进：名称与耗时直出，标题行可折叠，每行都在工作台里筛选到该阶段。 */
+function StageFlow({ agent, entry, onOpen }: {
+  agent: ConvergedAgentProgress;
+  entry: ExecutionEntry;
+  onOpen: (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null, pinnedStepId?: number | null) => void;
+}) {
+  const { t } = useTranslation('workitem');
+  const [expanded, setExpanded] = useState(true);
+  const steps = agent.steps;
+  if (steps.length === 0) return null;
+  const done = steps.filter(step => stepTone(step) === 'done').length;
+  return <div className={`aw-flow${expanded ? '' : ' is-collapsed'}`} data-testid="rail-stage-flow">
+    <div className="aw-flow-head">
+      <button type="button" className="aw-flow-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <AwStrokeIcon name={expanded ? 'chev-d' : 'chev-r'} className="aw-flow-chev" />
+        <span className="aw-flow-label">{t('delivery.railFlowLabel')}</span>
+        <span className="aw-flow-count">{t('delivery.railFlowDone', { done, total: steps.length })}</span>
+      </button>
+      <button type="button" className="aw-flow-more" title={t('delivery.railEnterWorkbench')}
+        onClick={() => onOpen('details', agent.agentId, entry.dispatchId)}>{t('delivery.railFlowMore')}</button>
+    </div>
+    <ol className="aw-flow-steps">
+      {steps.map((step, index) => {
+        const tone = stepTone(step);
+        const meta = stepFlowMeta(step, t);
+        return <li key={step.stepId} className={`aw-flow-step is-${tone}`}>
+          <button type="button" className="aw-flow-step-main" data-testid={`rail-stage-step-${step.stepId}`}
+            onClick={() => onOpen('details', agent.agentId, entry.dispatchId, step.stepId)}>
+            <span className="aw-flow-mark">{stepMark(step, index)}</span>
+            <span className="aw-flow-step-name" title={step.name}>{step.name}</span>
+            {meta && <span className="aw-flow-step-meta">{meta}</span>}
+          </button>
+        </li>;
+      })}
+    </ol>
+  </div>;
 }
 
 /** 关注块的卡身：执行详情（只看当前/最近一次）+ 动作，数字人身份只在卡头出现一次。 */
@@ -1030,7 +1073,7 @@ function AgentExecutionBody({ agent, entry, isLive, stageName, artifacts, onOpen
   isLive: boolean;
   stageName: string | null;
   artifacts: Artifact[];
-  onOpen: (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null) => void;
+  onOpen: (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null, pinnedStepId?: number | null) => void;
   onAction?: (attempt: DispatchAttempt, action: ExecutionActionKind) => void;
   pendingAction?: { dispatchId: number; action: ExecutionActionKind } | null;
 }) {
@@ -1040,10 +1083,8 @@ function AgentExecutionBody({ agent, entry, isLive, stageName, artifacts, onOpen
   }
   const entryArtifacts = artifacts.filter(artifact => artifact.dispatchId === entry.dispatchId).length;
   const execParts = [entryStageName(entry) ?? stageName, t('delivery.railDispatch', { id: entry.dispatchId })].filter(Boolean);
-  const dimParts = [
-    entry.attempt.executorName ? t('delivery.runner', { name: entry.attempt.executorName }) : '',
-    t('delivery.railArtifacts', { count: entryArtifacts }),
-  ].filter(Boolean);
+  const execName = entry.attempt.executorName ? t('delivery.runner', { name: entry.attempt.executorName }) : '';
+  const artifactCount = t('delivery.railArtifacts', { count: entryArtifacts });
   const notice = railNotice(t, entry.attempt, agent.currentActivity);
   const showActivity = isLive && entry.attempt.status === 'RUNNING';
   return <>
@@ -1051,16 +1092,30 @@ function AgentExecutionBody({ agent, entry, isLive, stageName, artifacts, onOpen
       <span className={`aw-agent-block-exec-k${isLive ? ' is-live' : ''}`}>{t(isLive ? 'delivery.railCurrentExecution' : 'delivery.railRecentExecution')}</span>
       <span className="aw-agent-block-exec-main" title={execParts.join(META_SEPARATOR)}>{execParts.join(META_SEPARATOR)}</span>
     </div>
-    {dimParts.length > 0 && <div className="aw-agent-block-exec-sub" title={dimParts.join(META_SEPARATOR)}>{dimParts.join(META_SEPARATOR)}</div>}
+    <div className="aw-agent-block-exec-sub">
+      {execName && <span className="aw-agent-block-exec-sub-main" title={execName}>{execName}</span>}
+      {execName && <span className="aw-agent-block-exec-sub-sep">{META_SEPARATOR}</span>}
+      {entryArtifacts > 0
+        ? <button type="button" className="aw-agent-block-exec-sub-art"
+            title={t('delivery.railOpenArtifacts')} aria-label={t('delivery.railOpenArtifacts')}
+            onClick={() => onOpen('artifacts', null, entry.dispatchId)}>
+            <span>{artifactCount}</span><AwStrokeIcon name="chev-r" />
+          </button>
+        : <span className="aw-agent-block-exec-sub-art">{artifactCount}</span>}
+    </div>
+    <StageFlow key={agent.agentId} agent={agent} entry={entry} onOpen={onOpen} />
     {notice && <p className={`aw-agent-block-notice${notice.error ? ' is-error' : ''}`}>
       {notice.error && <AwStrokeIcon name="alert-t" size={12} />}
       <span>{notice.text}</span>
     </p>}
     {showActivity && (
-      <div className="aw-agent-block-live" data-testid="rail-live-activity">
+      <button type="button" className="aw-agent-block-live" data-testid="rail-live-activity"
+        title={t('delivery.railOpenActivity')} aria-label={t('delivery.railOpenActivity')}
+        onClick={() => onOpen('activity', null, entry.dispatchId)}>
         <AwStrokeIcon name="eye" className="aw-agent-block-live-icon" />
-        <div className="aw-agent-block-live-body"><LiveActivityPanel key={entry.dispatchId} dispatchId={entry.dispatchId} enabled summaryOnly /></div>
-      </div>
+        <span className="aw-agent-block-live-body"><LiveActivityPanel key={entry.dispatchId} dispatchId={entry.dispatchId} enabled summaryOnly /></span>
+        <AwStrokeIcon name="chev-r" className="aw-agent-block-live-chev" />
+      </button>
     )}
     <div className="aw-agent-block-actions">
       <Button size="small" icon={<AwStrokeIcon name="term" />} onClick={() => onOpen('terminal', null, entry.dispatchId)}>
@@ -1076,7 +1131,7 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
   progress?: DeliveryProgressModel | null;
   artifacts: Artifact[];
   restartsByAgent: Map<number, RestartRound[]>;
-  onOpenWorkbench: (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null) => void;
+  onOpenWorkbench: (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null, pinnedStepId?: number | null) => void;
   onExecutionAction?: (attempt: DispatchAttempt, action: ExecutionActionKind) => void;
   pendingExecutionAction?: { dispatchId: number; action: ExecutionActionKind } | null;
 }) {
@@ -1120,14 +1175,28 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
     || (restartsByAgent.get(agent.agentId)?.length ?? 0) > 0);
   const usageRuns = totalUsage ? creditRuns(totalUsage) : [];
   const runsDetail = usageRuns.length ? (
-    <div className="aw-credit-pop" data-testid="rail-credits-breakdown">
-      {usageRuns.map(({ run, sourceIndex }, index) => (
-        <div className="aw-credit-row" key={`${run.agentId ?? 'unknown'}-${run.runIndex ?? index + 1}-${sourceIndex}`}>
-          <span className="aw-credit-run">{creditRunLabel(run, index)}</span>
-          <span className="aw-credit-amount">{formatCredits(run.credits)}</span>
-        </div>
-      ))}
-      <div className="aw-credit-row is-total">
+    <div
+      className="aw-credit-pop"
+      data-testid="rail-credits-breakdown"
+      style={{ display: 'flex', flexDirection: 'column', maxHeight: 396, maxWidth: '100%' }}
+    >
+      <div
+        className="aw-credit-runs"
+        data-testid="rail-credits-runs"
+        style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden', overflowWrap: 'anywhere' }}
+      >
+        {usageRuns.map(({ run, sourceIndex }, index) => (
+          <div className="aw-credit-row" key={`${run.agentId ?? 'unknown'}-${run.runIndex ?? index + 1}-${sourceIndex}`}>
+            <span className="aw-credit-run">{creditRunLabel(run, index)}</span>
+            <span className="aw-credit-amount">{formatCredits(run.credits)}</span>
+          </div>
+        ))}
+      </div>
+      <div
+        className="aw-credit-row is-total"
+        data-testid="rail-credits-total"
+        style={{ flexShrink: 0 }}
+      >
         <span className="aw-credit-run">{t('delivery.railCreditsTotal')}</span>
         <span className="aw-credit-amount">{formatCredits(totalUsage?.credits)}</span>
       </div>
@@ -1138,7 +1207,7 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
     <div className="aw-side-kpis">
       <div className="aw-side-kpi">
         <div className="aw-side-kpi-k">{t('delivery.railCurrentStage')}</div>
-        <div className="aw-side-kpi-v" style={{ fontSize: 13 }}>
+        <div className="aw-side-kpi-v" style={{ fontSize: 'var(--aw-fs-body)' }}>
           {stageName ?? EMDASH}
           {stageNote && <small>{stageNote}</small>}
         </div>
@@ -1148,7 +1217,13 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
         <div className="aw-side-kpi-v">
           {totalUsage?.credits != null && totalUsage.credits > 0 ? (
             runsDetail ? (
-              <Popover content={runsDetail} trigger="hover" placement="left">
+              <Popover
+                content={runsDetail}
+                trigger="hover"
+                placement="left"
+                mouseLeaveDelay={0.3}
+                styles={{ root: { maxWidth: 360 } }}
+              >
                 <span className="aw-credit-trigger" tabIndex={0} data-testid="rail-credits-trigger">
                   <span className="aw-credit-hover">{formatCredits(totalUsage.credits)}</span>
                   <small>{t('delivery.railCreditsHint')}</small>
@@ -1180,10 +1255,10 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
           className={`aw-agent-block${isFocus ? ` is-open ${tone}` : ''}`}
           data-testid={isFocus ? 'delivery-current-execution' : undefined}>
           <div className="aw-agent-block-head">
-            <button type="button" className="aw-agent-block-main" title={t('delivery.railEnterWorkbench')}
-              data-testid="delivery-agent-row" onClick={() => onOpenWorkbench('details', agent.agentId)}>
-              <span className="aw-fn-mark" aria-hidden="true">{Array.from(agent.agentName.trim())[0] ?? DOT_MARK}</span>
-              <span className="aw-agent-name" data-testid={attention != null && agent.agentId === attention.agentId ? 'current-agent-name' : undefined}>{agent.agentName}</span>
+            <button type="button" className="aw-agent-block-main" title={t('delivery.railOpenWorkbench')}
+              data-testid="delivery-agent-row" onClick={() => onOpenWorkbench('terminal', agent.agentId)}>
+              <span className="aw-fn-mark" aria-hidden="true">{Array.from(normalizeAgentName(agent.agentName) ?? '')[0] ?? DOT_MARK}</span>
+              <span className="aw-agent-name" data-testid={attention != null && agent.agentId === attention.agentId ? 'current-agent-name' : undefined}>{agentNameOrFallback(agent.agentName)}</span>
               {dispatchMeta && <span className="aw-agent-meta">{dispatchMeta}</span>}
               {credits != null && credits > 0 && (
                 <span className="aw-agent-meta is-credits"><AwStrokeIcon name="zap" />{formatCredits(credits)}</span>
@@ -1197,12 +1272,6 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
               artifacts={artifacts}
               onOpen={onOpenWorkbench} onAction={onExecutionAction} pendingAction={pendingExecutionAction} />
             <DeliveryStartRecords rounds={agentRounds} variant="section" currentDispatchId={agentDispatchId} />
-            {dispatchCount > 0 && (
-              <button type="button" className="aw-history-link" onClick={() => onOpenWorkbench('terminal', agent.agentId)}>
-                <span>{t('delivery.railHistory', { count: dispatchCount })}</span>
-                <AwStrokeIcon name="chev-r" />
-              </button>
-            )}
           </div>}
           {!isFocus && <DeliveryStartRecords rounds={agentRounds} variant="summary" currentDispatchId={agentDispatchId} />}
         </section>;
@@ -1222,6 +1291,21 @@ function DeliveryRail({ agents, progress, artifacts, restartsByAgent, onOpenWork
   </div>;
 }
 
+/** 会话行阶段提示的 hover 浮层：一次看全流程与各阶段状态/耗时。 */
+function StageFlowTip({ steps }: { steps: ConvergedDeliveryStep[] }) {
+  const { t } = useTranslation('workitem');
+  return <div className="aw-flow-tip">
+    {steps.map(step => {
+      const rowTone = stageTipToneClass(stepTone(step));
+      return <div key={step.stepId} className={`aw-flow-tip-row${rowTone}`}>
+        <span className="aw-flow-tip-dot" aria-hidden="true" />
+        <span className="aw-flow-tip-name">{step.name}</span>
+        <span className="aw-flow-tip-meta">{[stepToneLabel(step, t), formatDuration(step.durationMs)].filter(Boolean).join(META_SEPARATOR)}</span>
+      </div>;
+    })}
+  </div>;
+}
+
 function DispatchUsage({ dispatchId, visible }: { dispatchId: number; visible: boolean }) {
   const { t } = useTranslation('workitem');
   const [usage, setUsage] = useState<import('@/shared/types/workitem').RuntimeTraceTokenUsage | null>(null);
@@ -1229,11 +1313,42 @@ function DispatchUsage({ dispatchId, visible }: { dispatchId: number; visible: b
     setUsage(null);
     if (!visible) return;
     let cancelled = false;
-    getRuntimeTrace(dispatchId).then(trace => { if (!cancelled) setUsage(trace.tokenUsage); }).catch(() => {});
+    getRuntimeTrace(dispatchId).then(trace => { if (!cancelled) setUsage(trace.dispatchTokenUsage ?? trace.tokenUsage); }).catch(() => {});
     return () => { cancelled = true; };
   }, [dispatchId, visible]);
   if (!usage?.available || usage.credits == null) return <Text type="secondary">{t('workbench.dispatchCreditsMissing')}</Text>;
   return usage.credits > 0 ? <TokenUsageBadge usage={usage} /> : <Text type="secondary">{t('usage.creditAmount', { amount: formatCredits(usage.credits) })}</Text>;
+}
+
+function DispatchWarnings({ dispatchId, visible }: { dispatchId: number; visible: boolean }) {
+  const { t } = useTranslation('workitem');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  useEffect(() => {
+    setWarnings([]);
+    if (!visible) return;
+    let cancelled = false;
+    getRuntimeTrace(dispatchId).then(trace => {
+      if (cancelled) return;
+      const items = (trace.events ?? [])
+        .filter(event => event.eventType === 'runtime.warning')
+        .map(event => {
+          const detail = event.detail ?? {};
+          const text = detail.message ?? detail.content ?? detail.reason;
+          return typeof text === 'string' && text.trim() ? text.trim() : null;
+        })
+        .filter((item): item is string => item !== null);
+      setWarnings(Array.from(new Set(items)));
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [dispatchId, visible]);
+  if (warnings.length === 0) return null;
+  return <Alert
+    type="warning"
+    showIcon
+    style={{ marginBottom: 8 }}
+    message={t('delivery.dispatchWarnings')}
+    description={warnings.length === 1 ? warnings[0] : <ul style={{ margin: 0, paddingLeft: 16 }}>{warnings.map((item, idx) => <li key={idx}>{item}</li>)}</ul>}
+  />;
 }
 
 const RAIL_DEFAULT_WIDTH = 228;
@@ -1241,7 +1356,6 @@ const RAIL_MIN_WIDTH = 200;
 const RAIL_MAX_WIDTH = 400;
 const RECENT_ENTRY_LIMIT = 1;
 const TIME_RECENT_LIMIT = 10;
-const clampRailWidth = (width: number) => Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, Math.round(width)));
 
 function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onExecutionAction, pendingExecutionAction, renderRecovery, renderControlTimeline, entry }: {
   agents: ConvergedAgentProgress[];
@@ -1261,31 +1375,45 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
     ?? [...entries].reverse().find(entry => entry.agent.agentId === currentAgent.agentId) : null;
   const defaultEntry = currentEntry ?? [...entries].reverse().find(entry => entry.agent.agentId === attentionAgent?.agentId) ?? entries[entries.length - 1];
   const [expanded, setExpanded] = useState(false);
-  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [preview, setPreview] = useState<{ artifact: Artifact; artifacts: Artifact[] } | null>(null);
   const [tab, setTab] = useState('terminal');
   const [pinnedDispatch, setPinnedDispatch] = useState<number | null>(null);
   const [pinnedAgent, setPinnedAgent] = useState<number | null>(null);
   const [selectedStepId, setSelectedStepId] = useState<number | null>(null);
   const [railVisible, setRailVisible] = useState(() => window.innerWidth >= 760);
   const [railWidth, setRailWidth] = useState(RAIL_DEFAULT_WIDTH);
-  const railDrag = useRef<{ x: number; width: number } | null>(null);
   const [groupBy, setGroupBy] = useState<'agent' | 'time'>('agent');
   const [showAllExecutions, setShowAllExecutions] = useState(false);
   const [expandedAgents, setExpandedAgents] = useState<number[]>([]);
   const [collapsedAgents, setCollapsedAgents] = useState<number[]>([]);
-  // 数字人行只固定员工、不固定会话，仍跟随该员工最近一次执行；只有选中历史 Dispatch 才退出跟随。
-  const followCurrent = pinnedDispatch === null;
+  // 数字人行只固定员工、不固定会话，仍跟随该员工最近一次执行；固定到默认会话仍属跟随，只有选中更早 Dispatch 才退出跟随。
+  const followCurrent = pinnedDispatch === null || pinnedDispatch === defaultEntry?.dispatchId;
   const selectedEntry = pinnedDispatch !== null ? entries.find(entry => entry.dispatchId === pinnedDispatch) : pinnedAgent !== null ? [...entries].reverse().find(entry => entry.agent.agentId === pinnedAgent) : defaultEntry;
   const selectedAgent = pinnedAgent !== null ? agents.find(agent => agent.agentId === pinnedAgent) : selectedEntry?.agent ?? attentionAgent ?? agents[agents.length - 1];
   const selectedStep = selectedEntry?.steps.find(step => step.stepId === selectedStepId);
   const selectedTraceNode = progress?.processGraph?.nodes.find(node => node.dispatchId === selectedEntry?.dispatchId);
+  // 产物按 Dispatch 归属：Tab 计数与列表只取选中会话自己上传的文件，与右轨「本 Dispatch」同口径。
+  const selectedArtifacts = selectedEntry
+    ? artifacts.filter(artifact => artifact.dispatchId != null && Number(artifact.dispatchId) === selectedEntry.dispatchId)
+    : [];
   const selectedIsTimeout = selectedEntry?.attempt.status === 'TIMEOUT';
   const selectedLive = selectedEntry?.dispatchId === currentEntry?.dispatchId && currentAgent !== null;
+  // 仅同组图片参与翻页；非图片产物仍按单张打开。
+  const openArtifactPreview = (artifact: Artifact, group: Artifact[]) => {
+    const images = imageArtifactsInNaturalOrder(group);
+    setPreview({ artifact, artifacts: images.some(item => item.id === artifact.id) ? images : [artifact] });
+  };
   const [handoffId, setHandoffId] = useState<number | null>(null);
   const previousCurrent = useRef(currentEntry?.dispatchId ?? null);
+  // 右轨阶段行可能跨 Dispatch 打开：目标阶段先写 ref，等 entry 真正切换后再消费，避免被清空 effect 覆盖。
+  const pendingStepId = useRef<number | null>(null);
   useEffect(() => {
-    setSelectedStepId(null);
-    setPreviewArtifact(null);
+    const pending = pendingStepId.current;
+    pendingStepId.current = null;
+    if (pending != null) setSelectedStepId(pending);
+    // 切换会话时把筛选迁移到同名阶段；新会话没有该阶段才回到全部阶段。
+    else setSelectedStepId(current => current != null && (selectedEntry?.steps.some(step => step.stepId === current) ?? false) ? current : null);
+    setPreview(null);
   }, [selectedEntry?.dispatchId]);
   useEffect(() => {
     const next = currentEntry?.dispatchId ?? null;
@@ -1295,26 +1423,39 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
   useEffect(() => {
     if (!entry) return;
     setTab(entry.tab);
-    // 仅显式传入的固定选择才覆盖：工作台入口按钮沿用当前会话，轨道行/当前执行卡按需固定。
-    if (entry.pinnedAgent !== undefined) setPinnedAgent(entry.pinnedAgent);
-    if (entry.pinnedDispatch !== undefined) setPinnedDispatch(entry.pinnedDispatch);
-    if (entry.pinnedAgent !== undefined || entry.pinnedDispatch !== undefined) setSelectedStepId(null);
+    // 未显式传入的固定选择即清空：避免上一次「查看执行」的 pin 残留到卡头等跟随入口。
+    setPinnedAgent(entry.pinnedAgent ?? null);
+    setPinnedDispatch(entry.pinnedDispatch ?? null);
+    if (entry.pinnedStepId != null) {
+      if (entry.pinnedDispatch == null || entry.pinnedDispatch === selectedEntry?.dispatchId) {
+        setSelectedStepId(entry.pinnedStepId);
+        pendingStepId.current = null;
+      } else {
+        pendingStepId.current = entry.pinnedStepId;
+      }
+    } else if (entry.pinnedAgent !== undefined || entry.pinnedDispatch !== undefined) {
+      setSelectedStepId(null);
+      pendingStepId.current = null;
+    }
     setExpanded(true);
   }, [entry]);
   const open = (nextTab: string) => { setTab(nextTab); setExpanded(true); };
-  const selectEntry = (entry: ExecutionEntry) => { setPinnedDispatch(entry.dispatchId); setPinnedAgent(null); setSelectedStepId(null); };
-  const returnToCurrent = () => { setPinnedDispatch(null); setPinnedAgent(null); setSelectedStepId(null); setHandoffId(null); };
+  const selectEntry = (entry: ExecutionEntry) => { setPinnedDispatch(entry.dispatchId); setPinnedAgent(null); };
+  const returnToCurrent = () => { setPinnedDispatch(null); setPinnedAgent(null); setHandoffId(null); };
   const keepWithin = (limit: number) => (entry: ExecutionEntry, index: number) => index < limit || entry.dispatchId === defaultEntry?.dispatchId || entry.dispatchId === selectedEntry?.dispatchId;
   const keepVisible = keepWithin(RECENT_ENTRY_LIMIT);
   const timeRecentEntries = [...entries].reverse().filter(keepWithin(TIME_RECENT_LIMIT));
   const sidebarEntries = showAllExecutions ? [...entries].reverse() : timeRecentEntries;
   const timeHiddenCount = entries.length - timeRecentEntries.length;
-  const executionTimes = (attempt: DispatchAttempt, timesOnly = false) => <div className="delivery-workbench-entry-meta">
-    {!timesOnly && attempt.agentName && <div>{t('delivery.executor', { name: attempt.agentName })}</div>}
-    {!timesOnly && attempt.executorName && <div>{t('delivery.runner', { name: attempt.executorName })}</div>}
-    <div>{t('workbench.startedAt', { time: attempt.startedAt ? formatDateTime(attempt.startedAt) : t('workbench.unknownTime') })}</div>
-    <div>{t('workbench.endedAt', { time: attempt.endedAt ? formatDateTime(attempt.endedAt) : attempt.status && ['SUCCEEDED', 'FAILED', 'TIMEOUT', 'CANCELED'].includes(attempt.status) ? t('workbench.unknownTime') : t('workbench.notEnded') })}</div>
-  </div>;
+  const executionTimes = (attempt: DispatchAttempt, timesOnly = false) => {
+    const executorAgentName = normalizeAgentName(attempt.agentName);
+    return <div className="delivery-workbench-entry-meta">
+      {!timesOnly && executorAgentName && <div>{t('delivery.executor', { name: executorAgentName })}</div>}
+      {!timesOnly && attempt.executorName && <div>{t('delivery.runner', { name: attempt.executorName })}</div>}
+      <div>{t('workbench.startedAt', { time: attempt.startedAt ? formatDateTime(attempt.startedAt) : t('workbench.unknownTime') })}</div>
+      <div>{t('workbench.endedAt', { time: attempt.endedAt ? formatDateTime(attempt.endedAt) : attempt.status && ['SUCCEEDED', 'FAILED', 'TIMEOUT', 'CANCELED'].includes(attempt.status) ? t('workbench.unknownTime') : t('workbench.notEnded') })}</div>
+    </div>;
+  };
   const timeline = (visibleEntries: ExecutionEntry[], byTime = false) => <div className="delivery-workbench-timeline" aria-label={t('workbench.handoffs')}>
     {visibleEntries.map(entry => <div key={entry.dispatchId} className="delivery-workbench-entry-card">
       <button type="button" className={`delivery-workbench-entry ${selectedEntry?.dispatchId === entry.dispatchId ? 'is-selected' : ''}`}
@@ -1324,56 +1465,74 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
           <Tag color={executionStatusColor(entry.attempt.status)}>{dispatchExecutionLabel(entry.attempt.status, entry.attempt.waitingReason)}</Tag>
         </span>
         <span className="delivery-workbench-entry-r2">
-          <span className="delivery-workbench-entry-name" data-testid="agent-progress-name">{entry.agent.agentName}</span>
+          <span className="delivery-workbench-entry-name" data-testid="agent-progress-name">{agentNameOrFallback(entry.agent.agentName)}</span>
           {entry.attempt.executorName && <span>{META_SEPARATOR}{t('delivery.runner', { name: entry.attempt.executorName })}</span>}
         </span>
       </button>
     </div>)}
     {byTime && agents.filter(agent => !entries.some(entry => entry.agent.agentId === agent.agentId)).slice(0, 3).map(agent => <button key={agent.agentId} type="button" className="delivery-workbench-entry" onClick={() => { setPinnedAgent(agent.agentId); setPinnedDispatch(null); setSelectedStepId(null); if (!expanded) open('details'); }}>
-      <span className="delivery-workbench-entry-r1"><span className="delivery-workbench-entry-name" data-testid="agent-progress-name">{agent.agentName}</span><Tag>{statusLabel(agent.status, agent.executionStatus, agent.waitingReason).text}</Tag></span>
+      <span className="delivery-workbench-entry-r1"><span className="delivery-workbench-entry-name" data-testid="agent-progress-name">{agentNameOrFallback(agent.agentName)}</span><Tag>{statusLabel(agent.status, agent.executionStatus, agent.waitingReason).text}</Tag></span>
       <span className="delivery-workbench-entry-r2"><span className="delivery-workbench-entry-meta">{formatDuration(agent.durationMs)}</span></span>
     </button>)}
   </div>;
   const stagePlanLabel = (step: ConvergedDeliveryStep) => step.planStatus === 'REUSED' || step.status === 'reused' ? t('delivery.reusedPrevious') : step.planStatus === 'RUN' ? t('delivery.rerun') : null;
-  const stageDotClass = (step: ConvergedDeliveryStep) => step.status === 'pending' ? 'is-pending'
-    : stepIsPausing(step) || step.status === 'paused' || step.status === 'stale' || step.status === 'interrupted' ? 'is-warning'
-      : step.status === 'failed' ? 'is-error'
-        : step.status === 'active' ? step.executionStatus && step.executionStatus !== 'RUNNING' ? 'is-waiting' : 'is-running'
-          : step.status === 'cancelled' || step.status === 'skipped' ? 'is-muted' : 'is-done';
-  const stageList = selectedEntry && <div className="delivery-workbench-stages" aria-label={t('workbench.stages')}>
-    {selectedEntry.steps.length > 1 && <button type="button" className={`delivery-workbench-stage is-all ${selectedStepId == null ? 'is-selected' : ''}`} aria-pressed={selectedStepId == null}
-      onClick={() => setSelectedStepId(null)}>{t('workbench.allStages')}</button>}
-    {selectedEntry.steps.map(step => <button key={step.stepId} type="button" className={`delivery-workbench-stage ${stageDotClass(step)} ${step.stepId === selectedStepId ? 'is-selected' : ''}`} aria-pressed={step.stepId === selectedStepId}
-      onClick={() => { setPinnedDispatch(selectedEntry.dispatchId); setPinnedAgent(null); setSelectedStepId(current => current === step.stepId ? null : step.stepId); }}>
-      <span className="delivery-workbench-stage-dot" aria-hidden="true" /><span>{step.name}</span>{stagePlanLabel(step) && <span className="delivery-workbench-stage-plan">{stagePlanLabel(step)}</span>}
-    </button>)}
+  const stageDoneCount = selectedEntry?.steps.filter(step => stepTone(step) === 'done').length ?? 0;
+  // 流程条即筛选器：无边框无底色，节点标记与右轨同一套语义（已完成打勾、其余编号），「全部阶段」常显。
+  const stageFlow = selectedEntry && <div className="delivery-workbench-flow" data-testid="workbench-stage-flow">
+    <span className="delivery-workbench-flow-label">{t('workbench.stages')}</span>
+    <div className="delivery-workbench-flow-track" role="group" aria-label={t('workbench.stages')}>
+      {selectedEntry.steps.map((step, index) => {
+        const tone = stepTone(step);
+        const selected = step.stepId === selectedStepId;
+        const status = [stepToneLabel(step, t), formatDuration(step.durationMs)].filter(Boolean).join(META_SEPARATOR);
+        const title = status ? [step.name, status].join(META_SEPARATOR) : step.name;
+        const plan = stagePlanLabel(step);
+        return <Fragment key={step.stepId}>
+          <button type="button" className={`delivery-workbench-flow-item is-${tone}${selected ? ' is-sel' : ''}`} aria-pressed={selected}
+            data-testid={`wb-stage-${step.stepId}`} title={title}
+            onClick={() => { setPinnedDispatch(selectedEntry.dispatchId); setPinnedAgent(null); setSelectedStepId(current => current === step.stepId ? null : step.stepId); }}>
+            <span className="delivery-workbench-flow-mark">{stepMark(step, index)}</span>
+            <span className="delivery-workbench-flow-name">{step.name}</span>
+            {plan && <span className="delivery-workbench-flow-plan">{plan}</span>}
+          </button>
+          {index < selectedEntry.steps.length - 1 && <span className={`delivery-workbench-flow-sep${tone === 'done' ? ' is-done' : ''}`} aria-hidden="true" />}
+        </Fragment>;
+      })}
+    </div>
+    <span className="delivery-workbench-flow-count">{t('delivery.railFlowDone', { done: stageDoneCount, total: selectedEntry.steps.length })}</span>
+    <button type="button" className={`delivery-workbench-flow-clear${selectedStepId == null ? ' is-on' : ''}`} aria-pressed={selectedStepId == null}
+      onClick={() => setSelectedStepId(null)}>{t('workbench.allStages')}</button>
   </div>;
   const executedSteps = selectedEntry?.steps.filter(step => step.status !== 'pending') ?? [];
-  const selectedStepPending = selectedStep?.status === 'pending';
+  const selectedStepPending = selectedStepId != null && (!selectedStep || selectedStep.status === 'pending');
+  const hintStep = selectedEntry?.steps.find(step => step.status === 'active')
+    ?? (selectedEntry ? [...selectedEntry.steps].reverse().find(step => step.status !== 'pending') : undefined);
   const groupedByTime = groupBy === 'time';
   const railAgents = [...agents, ...entries.map(entry => entry.agent).filter((agent, index, all) =>
     !agents.some(value => value.agentId === agent.agentId) && all.findIndex(value => value.agentId === agent.agentId) === index)];
   const details = selectedEntry ? <>
-    {stageList}
-    <div className="delivery-workbench-detail-heading"><Text strong>{selectedStep?.name ?? selectedAgent?.agentName}</Text><Space wrap>
+    <div className="delivery-workbench-detail-heading"><Text strong>{selectedAgent ? agentNameOrFallback(selectedAgent.agentName) : null}</Text><Space wrap>
+      <Text type="secondary">{t('workbench.dispatchLabel', { id: selectedEntry.dispatchId })}</Text>
       {selectedEntry.attempt.durationMs != null && <Text type="secondary">{formatDuration(selectedEntry.attempt.durationMs)}</Text>}
       <DispatchUsage key={selectedEntry.dispatchId} dispatchId={selectedEntry.dispatchId} visible={expanded && tab === 'details'} />
     </Space></div>
-    {executionTimes(selectedEntry.attempt, !selectedStepPending && executedSteps.length > 0)}
-    {selectedEntry.attempt.error && <DispatchFailureDetails dispatchId={selectedEntry.dispatchId} error={selectedEntry.attempt.error} status={selectedEntry.attempt.status} />}
+    {executionTimes(selectedEntry.attempt, executedSteps.length > 0)}
+    {stageFlow}
+    <DispatchWarnings key={`warn-${selectedEntry.dispatchId}`} dispatchId={selectedEntry.dispatchId} visible={expanded && tab === 'details'} />
+    {selectedEntry.attempt.error && <DispatchFailureDetails dispatchId={selectedEntry.dispatchId} error={selectedEntry.attempt.error} status={selectedEntry.attempt.status} detail={selectedEntry.attempt.failureDetail} />}
     {selectedStepPending ? <Empty description={t('workbench.noExecution')} /> : executedSteps.length === 0
       ? <DispatchActivityFeed dispatchId={selectedEntry.dispatchId} status={selectedEntry.attempt.status} />
-      : <StepList key={`${selectedEntry.dispatchId}:${selectedStepId ?? 'all'}`} collapsible feedAttempt={selectedEntry.attempt} steps={selectedStep ? [selectedStep] : executedSteps} />}
+      : <StepList key={`${selectedEntry.dispatchId}:${selectedStepId ?? 'all'}`} collapsible feedAttempt={selectedEntry.attempt} steps={selectedStep && !selectedStepPending ? [selectedStep] : executedSteps} />}
   </> : <Empty description={t('workbench.noSession')} />;
   return <>
     <Modal open={expanded} destroyOnClose onCancel={() => setExpanded(false)} footer={null} width="calc(100vw - 32px)" style={{ top: 16 }} className="delivery-workbench-modal"
       title={<div className="delivery-workbench-heading">
         <AwStrokeIcon name="term" size={14} className="delivery-workbench-heading-icon" />
         <span className="delivery-workbench-title">{t('delivery.title')}</span>
-        {selectedEntry && <span className={`delivery-workbench-run-chip is-${executionStatusColor(selectedEntry.attempt.status)}`}><span className="delivery-workbench-run-dot" aria-hidden="true" />{selectedAgent?.agentName}{META_SEPARATOR}{dispatchExecutionLabel(selectedEntry.attempt.status, selectedEntry.attempt.waitingReason)}</span>}
+        {selectedEntry && <span className={`delivery-workbench-run-chip is-${executionStatusColor(selectedEntry.attempt.status)}`}><span className="delivery-workbench-run-dot" aria-hidden="true" />{selectedAgent ? agentNameOrFallback(selectedAgent.agentName) : null}{META_SEPARATOR}{dispatchExecutionLabel(selectedEntry.attempt.status, selectedEntry.attempt.waitingReason)}</span>}
       </div>}>
       <div className="delivery-workbench-expanded" data-testid="delivery-workbench">
-        {handoffId !== null && <Alert showIcon type="info" message={t(followCurrent ? 'workbench.handoffFollowing' : 'workbench.handoffPinned', { name: currentAgent?.agentName ?? '' })} closable onClose={() => setHandoffId(null)} />}
+        {handoffId !== null && <Alert showIcon type="info" message={t(followCurrent ? 'workbench.handoffFollowing' : 'workbench.handoffPinned', { name: normalizeAgentName(currentAgent?.agentName) ?? '' })} closable onClose={() => setHandoffId(null)} />}
         <div className={`delivery-workbench-layout ${railVisible ? '' : 'without-rail'}`} style={{ '--delivery-rail-width': `${railWidth}px` } as React.CSSProperties}>
           <aside className="delivery-workbench-rail" hidden={!railVisible}>
             <div className="delivery-workbench-section-heading">
@@ -1398,7 +1557,7 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
                   onClick={() => setCollapsedAgents(value => groupCollapsed ? value.filter(id => id !== agent.agentId) : [...value, agent.agentId])}>
                   <AwStrokeIcon name={groupCollapsed ? 'chev-r' : 'chev-d'} size={12} className="delivery-workbench-ghead-chev" />
                   <span className="delivery-workbench-ai-tag" aria-hidden="true" />
-                  <span className="delivery-workbench-group-heading">{agent.agentName}</span>
+                  <span className="delivery-workbench-group-heading">{agentNameOrFallback(agent.agentName)}</span>
                   <span className="delivery-workbench-count is-times">{agentEntries.length}</span>
                 </button>
                 {!groupCollapsed && <>
@@ -1418,25 +1577,33 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
             <div className="delivery-workbench-side-foot">
               {groupedByTime && (showAllExecutions || timeHiddenCount > 0) && <Button type="text" size="small" onClick={() => setShowAllExecutions(value => !value)}>{showAllExecutions ? t('workbench.recentOnly') : t('workbench.historyCount', { count: entries.length })}</Button>}
             </div>
-            <div className="delivery-workbench-resizer" role="separator" aria-orientation="vertical" aria-label={t('workbench.sidebarWidth')}
-              aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={RAIL_MAX_WIDTH} aria-valuenow={railWidth} tabIndex={0}
-              onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture?.(event.pointerId); railDrag.current = { x: event.clientX, width: railWidth }; }}
-              onPointerMove={event => { if (railDrag.current) setRailWidth(clampRailWidth(railDrag.current.width + event.clientX - railDrag.current.x)); }}
-              onPointerUp={() => { railDrag.current = null; }}
-              onPointerCancel={() => { railDrag.current = null; }}
+            <ResizeHandle
+              direction="horizontal"
+              anchor="end"
+              value={railWidth}
+              min={RAIL_MIN_WIDTH}
+              max={RAIL_MAX_WIDTH}
+              onChange={setRailWidth}
               onDoubleClick={() => setRailWidth(RAIL_DEFAULT_WIDTH)}
-              onKeyDown={event => {
-                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-                event.preventDefault();
-                setRailWidth(width => clampRailWidth(width + (event.key === 'ArrowRight' ? 8 : -8)));
-              }} />
+              aria-label={t('workbench.sidebarWidth')}
+            />
           </aside>
           <main className="delivery-workbench-main">
             <div className="delivery-workbench-session">
               {!railVisible && <button type="button" className="delivery-workbench-icon-btn" aria-label={t('workbench.showSidebar')} onClick={() => setRailVisible(true)}><AwStrokeIcon name="chev-r" size={12} /></button>}
               {selectedEntry && <span className="delivery-workbench-session-dispatch" data-testid="live-activity-dispatch-select">{t('delivery.dispatchOption', { id: selectedEntry.dispatchId, latest: selectedEntry.dispatchId === defaultEntry?.dispatchId ? t('delivery.latest') : '' })}</span>}
-              <span className="delivery-workbench-session-agent" data-testid="selected-agent-name">{selectedAgent?.agentName}</span>
+              <span className="delivery-workbench-session-agent" data-testid="selected-agent-name">{selectedAgent ? agentNameOrFallback(selectedAgent.agentName) : null}</span>
               {selectedEntry?.attempt.executorName && <span>{t('delivery.runner', { name: selectedEntry.attempt.executorName })}</span>}
+              {selectedEntry && hintStep && (
+                <Tooltip title={<StageFlowTip steps={selectedEntry.steps} />} placement="bottomLeft">
+                  <span className={`delivery-workbench-stagehint is-${stepTone(hintStep)}`} data-testid="session-stage-hint">
+                    <i aria-hidden="true" />
+                    <span className="delivery-workbench-stagehint-text">
+                      {t('workbench.stageHint', { done: stageDoneCount, total: selectedEntry.steps.length, name: hintStep.name })}
+                    </span>
+                  </span>
+                </Tooltip>
+              )}
               <span>{t(followCurrent ? currentEntry ? 'workbench.following' : 'workbench.latestSession' : 'workbench.history')}</span>
               {!followCurrent && <Button size="small" onClick={returnToCurrent}>{t('workbench.returnCurrent')}</Button>}
               {selectedEntry && onExecutionAction && (
@@ -1463,15 +1630,16 @@ function DeliveryWorkbench({ agents, progress, artifacts, artifactsLoading, onEx
               { key: 'details', label: t('workbench.details'), children: details },
               { key: 'trace', label: t('trace.timeline'), children: selectedEntry ? <RuntimeTracePanel dispatchId={selectedEntry.dispatchId} status={selectedEntry.attempt.status ?? undefined} node={selectedTraceNode} processGraph={progress?.processGraph ?? undefined} visible={expanded && tab === 'trace'} /> : <Empty description={t('workbench.noSession')} /> },
               { key: 'timing', label: t('stepTiming.title'), children: selectedEntry ? <StepDurationChart key={selectedEntry.dispatchId} dispatchId={selectedEntry.dispatchId} steps={selectedEntry.attempt.stepTimings} /> : <Empty description={t('workbench.noSession')} /> },
-              { key: 'artifacts', label: t('artifacts.agentCount', { count: selectedAgent ? artifactsForAgent(selectedAgent, artifacts, progress?.executions).length : artifacts.length }), children: <ArtifactGroup key={selectedAgent?.agentId ?? 'all'} executions={progress?.executions?.filter(attempt => !selectedAgent || attempt.agentId === selectedAgent.agentId)} steps={selectedAgent?.steps ?? []} artifacts={selectedAgent ? artifactsForAgent(selectedAgent, artifacts, progress?.executions) : artifacts} loading={artifactsLoading} onPreview={setPreviewArtifact} /> },
+              { key: 'artifacts', label: t('artifacts.dispatchCount', { count: selectedArtifacts.length }), children: selectedEntry ? <ArtifactGroup key={selectedEntry.dispatchId} artifacts={selectedArtifacts} loading={artifactsLoading} onPreview={openArtifactPreview} /> : <Empty description={t('workbench.noSession')} /> },
             ]} />
           </main>
         </div>
       </div>
       <ArtifactPreviewModal
-        open={expanded && previewArtifact != null}
-        artifact={previewArtifact}
-        onClose={() => setPreviewArtifact(null)}
+        open={expanded && preview != null}
+        artifact={preview?.artifact ?? null}
+        artifacts={preview?.artifacts}
+        onClose={() => setPreview(null)}
       />
     </Modal>
   </>;
@@ -1494,12 +1662,13 @@ export function DeliveryProgress(props: DeliveryProgressProps) {
 function DeliveryProgressView({ showWorkflowPlan = true, steps = [], progress, artifacts = [], artifactsLoading, loading, terminalStatus, onContinue, onPause, onExecutionAction, pendingExecutionAction, renderRecovery, renderControlTimeline, restarts = [] }: DeliveryProgressProps & { restarts?: RestartRound[] }) {
   const { t } = useTranslation('workitem');
   const [workbenchEntry, setWorkbenchEntry] = useState<WorkbenchEntryRequest | null>(null);
-  const openWorkbench = (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null) => {
+  const openWorkbench = (tab: string, pinnedAgent?: number | null, pinnedDispatch?: number | null, pinnedStepId?: number | null) => {
     setWorkbenchEntry(prev => ({
       token: (prev?.token ?? 0) + 1,
       tab,
       ...(pinnedAgent !== undefined ? { pinnedAgent } : {}),
       ...(pinnedDispatch !== undefined ? { pinnedDispatch } : {}),
+      ...(pinnedStepId !== undefined ? { pinnedStepId } : {}),
     }));
   };
   const handleExecutionAction = onExecutionAction ?? ((attempt: DispatchAttempt, action: ExecutionActionKind) => {
@@ -1523,6 +1692,7 @@ function DeliveryProgressView({ showWorkflowPlan = true, steps = [], progress, a
     const terminal = normalizeTerminalStatus(terminalStatus);
     const agents: ConvergedAgentProgress[] = (progress?.agents ?? []).map((agent) => ({
       ...agent,
+      agentName: normalizeAgentName(agent.agentName),
       status: terminal && (agent.status === 'active' || agent.status === 'paused')
         ? terminal === 'SUCCEEDED' ? 'finished' : terminal === 'FAILED' ? 'failed' : 'cancelled'
         : agent.status,
@@ -1546,14 +1716,14 @@ function DeliveryProgressView({ showWorkflowPlan = true, steps = [], progress, a
         }
         return;
       }
-      agents.push({ agentId, agentName: execution.agentName ?? '—', currentDispatchId: execution.dispatchId, executionStatus: execution.status, waitingReason: execution.waitingReason,
+      agents.push({ agentId, agentName: normalizeAgentName(execution.agentName), currentDispatchId: execution.dispatchId, executionStatus: execution.status, waitingReason: execution.waitingReason,
         status: terminal ? terminal === 'SUCCEEDED' ? 'finished' : terminal === 'FAILED' ? 'failed' : 'cancelled' : status,
         durationMs: execution.durationMs, steps: [] });
     });
     // 0 派发但被再次交付的目标数字人也要有一行，否则启动失败的轮次无处归属。
     restartsByAgent.forEach((rounds, agentId) => {
       if (agents.some(agent => agent.agentId === agentId)) return;
-      agents.push({ agentId, agentName: rounds.find(round => round.agent_name)?.agent_name ?? EMDASH,
+      agents.push({ agentId, agentName: normalizeAgentName(rounds.find(round => round.agent_name)?.agent_name),
         currentDispatchId: null, executionStatus: null, waitingReason: null, status: 'pending',
         durationMs: null, steps: [] });
     });
@@ -1579,7 +1749,7 @@ function DeliveryProgressView({ showWorkflowPlan = true, steps = [], progress, a
       <span style={{ flex: 1 }}>{t('delivery.title')}</span>
       {progress?.totalDurationMs != null && (
         <Tooltip title={t('delivery.durationHint')}>
-          <Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+          <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)', fontWeight: 400 }}>
             {t('delivery.totalDuration', { duration: formatDuration(progress.totalDurationMs) })}
           </Text>
         </Tooltip>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Collapse, Drawer, Empty, Segmented, Select, Tag, Tooltip } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Collapse, Drawer, Empty, Segmented, Tag, Tooltip } from 'antd';
 import { formatDateTime } from '@/shared/i18n/format';
 import { Table } from '@/shared/theme/ThemedTable';
 import { compareStageSnapshots, previousStageConfiguration, observedRange, hasRecordedStageIdentity, snapshotValue, stageConfigurationGroups, stageDefinitions as stagesOf, stageDurationStatistics, canCompareStageTiming, stageExecutionDate,
@@ -8,6 +9,7 @@ import { compareStageSnapshots, previousStageConfiguration, observedRange, hasRe
 import type { StageDurationAgentVersion, StageDurationFlowSnapshot, StageDurationReport, StageDurationSample, StageDurationStepSample, StageDurationVersionSample } from '../types';
 import { StageDurationDetails, StageSampleCount, formatStageDuration } from './StageDurationDetails';
 import { StageVersionOverview } from './StageVersionOverview';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 
 function ConfigurationVersions({ group }: { group: StageConfigurationGroup }) {
   const { t } = useTranslation('insights');
@@ -101,7 +103,7 @@ function StageFlowComparison({ groups, snapshots, duration, view, candidate, bas
     {!daily && <div className="stage-detail-actions">
       <Button disabled={!baseline} onClick={() => setChangesOpen(true)}>{t('timeline.configurationChanges')}</Button>
     </div>}
-    <Drawer open={changesOpen} title={t('timeline.configurationChanges')} width={900} onClose={() => setChangesOpen(false)} destroyOnClose>
+    <Drawer rootClassName="stage-mobile-sheet" open={changesOpen} title={t('timeline.configurationChanges')} width={900} onClose={() => setChangesOpen(false)} destroyOnClose>
       {changesOpen && <SnapshotChanges key={flow.key}
         left={samples.filter(row => String(row.agentVersionId) === String(candidate?.agentVersionId))}
         right={samples.filter(row => String(row.agentVersionId) === String(baseline?.agentVersionId))} snapshots={snapshots} />}
@@ -206,7 +208,7 @@ function StageConfigurationChart({ groups, snapshots, duration, basis }: { snaps
           })}</div>
         </figure>}
     </>}
-    <Drawer open={!!changePair} title={t('cohorts.viewConfigurationChanges')} width={900} onClose={() => setChangePair(undefined)} destroyOnClose>
+    <Drawer rootClassName="stage-mobile-sheet" open={!!changePair} title={t('cohorts.viewConfigurationChanges')} width={900} onClose={() => setChangePair(undefined)} destroyOnClose>
       {changePair && <SnapshotDifferenceDetails before={changePair.before} after={changePair.after} />}
     </Drawer>
   </section>;
@@ -266,13 +268,16 @@ function StageConfigurationPanel({ group, snapshots, view, candidate, baseline, 
       ? t('cohorts.verifiedConfiguration', { hash: group.snapshot.contentHash.slice(0, 7), count: samples.length }) : t('cohorts.unverifiedConfiguration', { count: samples.length })}</p></div>
     </div>
     {!group.snapshot && <p>{t('cohorts.unverifiedTimingHint')}</p>}
-    <Table<StageRow> className="stage-breakdown-table" size="small" rowKey="key" dataSource={rows} pagination={false} scroll={{ x: daily || cohorts.length === 1 ? 680 : 840 }}
+    <Table<StageRow> className="stage-breakdown-table" size="small" rowKey="key" dataSource={rows} pagination={false} scroll={{ x: daily || cohorts.length === 1 ? 680 : 840 }} tableLayout="fixed"
       locale={{ emptyText: t('cohorts.noStageEvents') }} columns={[
-        { title: t('stages.stage'), align: 'left', width: 220, onCell: stageCell, render: (_, row) => <span className="stage-row-name">{stageName(row.stage)}</span> },
-        ...(!daily && cohorts.length > 1 ? [{ title: t('stages.agentVersion'), width: 130, render: (_: unknown, row: StageRow) => <div className="stage-stat-cell">
+        { title: t('stages.stage'), align: 'center', width: 220, onCell: stageCell, render: (_, row) => {
+          const name = stageName(row.stage);
+          return <EllipsisText tooltip={name}><span className="stage-row-name">{name}</span></EllipsisText>;
+        } },
+        ...(!daily && cohorts.length > 1 ? [{ title: t('stages.agentVersion'), align: 'center' as const, width: 130, render: (_: unknown, row: StageRow) => <div className="stage-stat-cell">
           <strong>{versionName(row.cohort.version)}</strong>
         </div> }] : []),
-        ...(['p50', 'p90', 'average'] as const).map(metric => ({ title: t(`comparison.${metric}`), width: 120, render: (_: unknown, row: StageRow) => {
+        ...(['p50', 'p90', 'average'] as const).map(metric => ({ title: t(`comparison.${metric}`), align: 'center' as const, width: 120, render: (_: unknown, row: StageRow) => {
           const value = row.stat[metric], before = row.baselineStat[metric];
           return <div className="stage-stat-cell"><strong>{duration(value)}</strong>
             {!daily && !row.isBaseline && group.snapshot && canCompareStageTiming(basis, row.baselineStat, row.stat) && value != null && before != null && <small>
@@ -280,10 +285,10 @@ function StageConfigurationPanel({ group, snapshots, view, candidate, baseline, 
             </small>}
           </div>;
         } })),
-        { title: t('cohorts.validSamples'), width: 110, render: (_, row) => <Tooltip title={t('cohorts.stageQuality', { observed: row.stat.observed, excluded: row.stat.excluded })}>
+        { title: t('cohorts.validSamples'), align: 'center', width: 110, render: (_, row) => <Tooltip title={t('cohorts.stageQuality', { observed: row.stat.observed, excluded: row.stat.excluded })}>
           <span><StageSampleCount valid={row.stat.measured} total={row.stat.count} coverage={row.stat.coverage} /></span>
         </Tooltip> },
-        { title: t('comparison.details'), width: 130, render: (_, row) => <Button type="text" size="small" disabled={!row.stat.observed}
+        { title: t('comparison.details'), align: 'center', width: 130, render: (_, row) => <Button type="text" size="small" disabled={!row.stat.observed}
           onClick={() => openDetails(row.stage, row.cohort.samples, row.cohort.version)}
           aria-label={daily ? t('stages.showSamples', { stage: stageName(row.stage) }) : t('evolution.detailTitle', { stage: stageName(row.stage), version: versionName(row.cohort.version) })}>{t('comparison.details')}</Button> },
       ]} />
@@ -295,7 +300,7 @@ function StageConfigurationPanel({ group, snapshots, view, candidate, baseline, 
       })}
       <Button onClick={() => openDetails()}>{t('cohorts.sampleDetails')}</Button>
     </> }]} />
-    <Drawer open={!!detail} title={detail?.title} width={1100} onClose={() => setDetail(undefined)} destroyOnClose>
+    <Drawer rootClassName="stage-mobile-sheet" open={!!detail} title={detail?.title} width={1100} onClose={() => setDetail(undefined)} destroyOnClose>
       {detail && <StageDurationDetails samples={detail.rows} basis={basis} total={detail.total} />}
     </Drawer>
   </section>;

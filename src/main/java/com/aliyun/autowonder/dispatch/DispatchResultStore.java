@@ -16,6 +16,7 @@ public class DispatchResultStore {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private volatile boolean ready;
+    private volatile boolean managedReady;
     public DispatchResultStore(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
@@ -38,6 +39,13 @@ public class DispatchResultStore {
                 || !indexes.contains("dispatch_recovery_checkpoint:uk_checkpoint_completion:tenant_id,dispatch_id,completion_result_id"))
             throw new IllegalStateException("RESULT_SCHEMA_NOT_READY");
         ready = true;
+    }
+    public void requireManagedReady() {
+        if(!hasManagedOrigin()) throw new IllegalStateException("MANAGED_RESULT_SCHEMA_NOT_READY");
+    }
+    private boolean hasManagedOrigin() {
+        if(!managedReady) managedReady=Integer.valueOf(1).equals(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='dispatch_result_decision' AND column_name='managed_origin' AND data_type='json'",Integer.class));
+        return managedReady;
     }
     public <T> T transaction(Supplier<T> action) { return tx.execute(status -> action.get()); }
     public void lockDispatch(long tenantId, long dispatchId) {
@@ -67,21 +75,87 @@ public class DispatchResultStore {
                         + "AND checkpoint_seq>0", Long.class, tenantId, dispatchId, executorId, sha256);
     }
     private Decision find(long tenantId, long dispatchId, String resultId, boolean locked) {
-        List<Decision> rows = jdbc.query("SELECT executor_id,payload_sha256,ack_json,handoff_json "
+        boolean managed=hasManagedOrigin();
+        List<Decision> rows = jdbc.query("SELECT executor_id,payload_sha256,ack_json,handoff_json " + (managed?",managed_origin ":"")
                         + "FROM dispatch_result_decision WHERE tenant_id=? AND dispatch_id=? AND result_id=?" + (locked ? " FOR UPDATE" : ""),
                 (rs, n) -> new Decision(rs.getLong(1), rs.getString(2),
-                        JSON.parseObject(rs.getString(3)), rs.getString(4) == null ? null : JSON.parseObject(rs.getString(4))),
+                        JSON.parseObject(rs.getString(3)), rs.getString(4) == null ? null : JSON.parseObject(rs.getString(4)),
+                        managed?decodeOrigin(rs.getString(5)):null),
                 tenantId, dispatchId, resultId);
         return rows.isEmpty() ? null : rows.get(0);
     }
+    /**
+     * Counts committed session-recovery decisions across the automatic
+     * inventory-recovery chain. A new dispatch created after RUNTIME_INVENTORY_LOST
+     * continues the same recovery chain, so its budget must not reset; only
+     * platform-created continue links (creator 0, {@code continue:<parent>}) are
+     * followed, never a user's manual continue.
+     */
     public long countSessionRecoveryDecisions(long tenantId, long dispatchId) {
+        long total = 0;
+        long current = dispatchId;
+        for (int depth = 0; depth < 8 && current > 0; depth++) {
+            total += countSessionRecoveryDecisionsFor(tenantId, current);
+            Long parent = automaticRecoveryParent(tenantId, current);
+            if (parent == null || parent == current) break;
+            current = parent;
+        }
+        return total;
+    }
+
+    /**
+     * Counts committed model/credential failover decisions for one dispatch. A failover keeps the
+     * same dispatch row, so this is the attempt budget that keeps a deterministic credential
+     * failure from being requeued forever on a single executor.
+     */
+    public long countModelCredentialFailovers(long tenantId, long dispatchId) {
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_result_decision "
+                        + "WHERE tenant_id=? AND dispatch_id=? AND disposition='ACCEPTED' "
+                        + "AND failure_category IN (?,?)",
+                Long.class, tenantId, dispatchId,
+                DispatchFailureClassifier.CATEGORY_AUTH_OR_ACCESS,
+                DispatchFailureClassifier.CATEGORY_MODEL_UNAVAILABLE);
+        return count == null ? 0 : count;
+    }
+
+    private long countSessionRecoveryDecisionsFor(long tenantId, long dispatchId) {
         Long count = jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_result_decision "
                 + "WHERE tenant_id=? AND dispatch_id=? AND disposition='ACCEPTED' AND failure_category='runtime_recovery'",
                 Long.class, tenantId, dispatchId);
         return count == null ? 0 : count;
     }
+
+    /**
+     * Counts committed provider-class failover decisions on this dispatch. The
+     * dispatch id is stable across requeues, so this counter survives an
+     * outage that keeps returning the dispatch to PENDING; an automatic
+     * inventory-recovery child intentionally starts its own budget.
+     */
+    public long countProviderFailoverDecisions(long tenantId, long dispatchId) {
+        Long count = jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_result_decision "
+                + "WHERE tenant_id=? AND dispatch_id=? AND disposition='ACCEPTED' "
+                + "AND failure_category LIKE 'agent_error.provider%'",
+                Long.class, tenantId, dispatchId);
+        return count == null ? 0 : count;
+    }
+
+    private Long automaticRecoveryParent(long tenantId, long dispatchId) {
+        List<Long> rows = jdbc.query("SELECT resume_from_dispatch_id FROM dispatch WHERE tenant_id=? AND id=? "
+                        + "AND creator_id=0 AND idempotency_key=CONCAT('continue:', resume_from_dispatch_id)",
+                (rs, n) -> rs.getLong(1), tenantId, dispatchId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
     public void insert(long tenantId, long executorId, JSONObject input, String hash,
             JSONObject ack, JSONObject handoff) {
+        insert(tenantId,executorId,input,hash,ack,handoff,null);
+    }
+    public void insert(long tenantId,long executorId,JSONObject input,String hash,JSONObject ack,JSONObject handoff,ManagedResultOrigin origin) {
+        if(origin!=null) {
+            requireManagedReady();
+            jdbc.update("INSERT INTO dispatch_result_decision (tenant_id,dispatch_id,result_id,executor_id,payload_sha256,checkpoint_seq,checkpoint_sha256,failure_category,disposition,reason_code,ack_json,handoff_json,managed_origin) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    tenantId,input.getLongValue("dispatchId"),input.getString("resultId"),executorId,hash,input.getLong("checkpointSeq"),input.getString("checkpointSha256"),input.getString("failureCategory"),ack.getString("disposition"),ack.getString("reasonCode"),ack.toJSONString(),handoff==null?null:handoff.toJSONString(),encodeOrigin(origin));
+            return;
+        }
         jdbc.update("INSERT INTO dispatch_result_decision (tenant_id,dispatch_id,result_id,executor_id,"
                         + "payload_sha256,checkpoint_seq,checkpoint_sha256,failure_category,disposition,reason_code,ack_json,handoff_json) "
                         + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", tenantId, input.getLongValue("dispatchId"),
@@ -89,5 +163,16 @@ public class DispatchResultStore {
                 input.getString("checkpointSha256"), input.getString("failureCategory"), ack.getString("disposition"), ack.getString("reasonCode"),
                 ack.toJSONString(), handoff == null ? null : handoff.toJSONString());
     }
-    public record Decision(long executorId, String hash, JSONObject ack, JSONObject handoff) { }
+    private static ManagedResultOrigin decodeOrigin(String value) {
+        if(value==null) return null;
+        try { return new com.fasterxml.jackson.databind.ObjectMapper().readValue(value,ManagedResultOrigin.class); }
+        catch(java.io.IOException invalid) { throw new IllegalStateException("invalid durable result origin",invalid); }
+    }
+    static String encodeOrigin(ManagedResultOrigin origin) {
+        try { return new com.fasterxml.jackson.databind.ObjectMapper().setSerializationInclusion(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL).writeValueAsString(origin); }
+        catch(java.io.IOException invalid) { throw new IllegalStateException("result origin encoding failed",invalid); }
+    }
+    public record Decision(long executorId, String hash, JSONObject ack, JSONObject handoff,ManagedResultOrigin managedOrigin) {
+        public Decision(long executorId,String hash,JSONObject ack,JSONObject handoff) { this(executorId,hash,ack,handoff,null); }
+    }
 }

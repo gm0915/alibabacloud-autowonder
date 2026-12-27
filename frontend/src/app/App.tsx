@@ -8,6 +8,9 @@ import { compactFavicon } from './favicon';
 import { BrandBootstrap } from './BrandBootstrap';
 import { BRANDING_QUERY_KEY, DEFAULT_BRANDING, getPublicBranding } from '@/features/platform/brandingApi';
 import { refreshTenantScopedQueries } from '@/features/workitem/queryCache';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
+import { StandaloneDisplayModeControl } from './mobile/MobileNavigation';
+import './mobile/mobile.css';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -28,7 +31,7 @@ export function App() {
   }, []);
   return (
     <QueryClientProvider client={queryClient}>
-      <BrandedApp />
+      <DisplayModeProvider><BrandedApp /></DisplayModeProvider>
     </QueryClientProvider>
   );
 }
@@ -70,6 +73,7 @@ function BrandedApp() {
   return (
     <AppearanceProvider accent={branding.primaryColor || DEFAULT_BRANDING.primaryColor}>
       <RouterProvider router={router} />
+      <StandaloneDisplayModeControl />
     </AppearanceProvider>
   );
 }

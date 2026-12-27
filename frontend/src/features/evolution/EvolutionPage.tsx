@@ -239,9 +239,10 @@ export function EvolutionPage() {
   const manifestCards = manifest?.cards ?? [];
 
   const proposalColumns = useMemo<ColumnsType<EvolutionProposal>>(() => [
-    { title: t('columns.id'), dataIndex: 'id', width: 80, render: idText },
+    { title: t('columns.id'), align: 'center', dataIndex: 'id', width: 80, render: idText },
     {
       title: t('columns.asset'),
+      align: 'center',
       dataIndex: 'assetType',
       width: 150,
       render: (assetType: string, record) => (
@@ -253,12 +254,13 @@ export function EvolutionPage() {
     },
     {
       title: t('columns.status'),
+      align: 'center',
       dataIndex: 'status',
       width: 140,
       render: (status: string) => <Tag color={codeColor(statusColor, status)}>{codeLabel(status, codeKeys.status)}</Tag>,
     },
-    { title: t('columns.trigger'), dataIndex: 'triggerType', width: 140 },
-    { title: t('columns.action'), dataIndex: 'policyJson', width: 120, render: (_, record) => <Tag>{policyAction(record)}</Tag> },
+    { title: t('columns.trigger'), align: 'center', dataIndex: 'triggerType', width: 140 },
+    { title: t('columns.action'), align: 'center', dataIndex: 'policyJson', width: 120, render: (_, record) => <Tag>{policyAction(record)}</Tag> },
     {
       title: t('columns.policy'), dataIndex: 'policyJson', width: 180, ellipsis: { showTitle: false },
       render: (_, record) => { const reason = policyReason(record); return <EllipsisText tooltip={reason}>{reason}</EllipsisText>; },
@@ -271,8 +273,8 @@ export function EvolutionPage() {
         if (record.status !== 'TRIAL' && !record.trialJson) return '-';
         const info = trialInfo(record);
         return (
-          <Space direction="vertical" size={0}>
-            <Text>{info.taskPatternKey}</Text>
+          <Space direction="vertical" size={0} style={{ maxWidth: '100%' }}>
+            <EllipsisText tooltip={info.taskPatternKey}><Text>{info.taskPatternKey}</Text></EllipsisText>
             <Tag color={codeColor(statusColor, record.status)}>{codeLabel(info.decision, codeKeys.decision)}</Tag>
             <Text type="secondary">
               {t('trial.posterior', { baseline: numberText(info.baselineMean), candidate: numberText(info.candidateMean), samples: integerText(info.candidateN) })}
@@ -290,9 +292,10 @@ export function EvolutionPage() {
       title: t('columns.candidateSummary'), dataIndex: 'candidatePatchJson', ellipsis: { showTitle: false },
       render: (_, record) => { const title = patchTitle(record); return <EllipsisText tooltip={title}>{title}</EllipsisText>; },
     },
-    { title: t('columns.createdAt'), dataIndex: 'gmtCreate', width: 170, render: formatTime },
+    { title: t('columns.createdAt'), align: 'center', dataIndex: 'gmtCreate', width: 170, render: formatTime },
     {
       title: t('columns.actions'),
+      align: 'center',
       key: 'actions',
       fixed: 'right',
       width: 300,
@@ -351,21 +354,22 @@ export function EvolutionPage() {
   ], [accessCommand, actionMutation, replayForm, t]);
 
   const evidenceColumns: ColumnsType<EvolutionEvidence> = [
-    { title: t('columns.id'), dataIndex: 'id', width: 80, render: idText },
-    { title: t('columns.asset'), dataIndex: 'assetType', width: 130, render: (v, r) => `${codeLabel(v, codeKeys.asset)} #${idText(r.assetId)}` },
-    { title: t('columns.posterior'), dataIndex: 'posteriorType', width: 120 },
+    { title: t('columns.id'), align: 'center', dataIndex: 'id', width: 80, render: idText },
+    { title: t('columns.asset'), align: 'center', dataIndex: 'assetType', width: 130, render: (v, r) => `${codeLabel(v, codeKeys.asset)} #${idText(r.assetId)}` },
+    { title: t('columns.posterior'), align: 'center', dataIndex: 'posteriorType', width: 120 },
     { title: t('columns.context'), dataIndex: 'contextKey', width: 180, ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{v ?? '-'}</EllipsisText> },
-    { title: t('columns.source'), dataIndex: 'sourceType', width: 140 },
+    { title: t('columns.source'), align: 'center', dataIndex: 'sourceType', width: 140 },
     { title: t('columns.sourceRef'), dataIndex: 'sourceRef', width: 180, ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{v ?? '-'}</EllipsisText> },
-    { title: t('columns.outcome'), dataIndex: 'outcome', width: 120, render: (v: string) => <Tag color={codeColor(verdictColor, v)}>{codeLabel(v || '-', codeKeys.verdict)}</Tag> },
-    { title: t('columns.mean'), dataIndex: 'posteriorMean', width: 90, render: (v: number | null) => v == null ? '-' : formatNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }) },
-    { title: t('columns.sampleSize'), dataIndex: 'effectiveSampleSize', width: 70 },
-    { title: t('columns.time'), dataIndex: 'gmtCreate', width: 170, render: formatTime },
+    { title: t('columns.outcome'), align: 'center', dataIndex: 'outcome', width: 120, render: (v: string) => <Tag color={codeColor(verdictColor, v)}>{codeLabel(v || '-', codeKeys.verdict)}</Tag> },
+    { title: t('columns.mean'), align: 'center', dataIndex: 'posteriorMean', width: 90, render: (v: number | null) => v == null ? '-' : formatNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }) },
+    { title: t('columns.sampleSize'), align: 'center', dataIndex: 'effectiveSampleSize', width: 70 },
+    { title: t('columns.time'), align: 'center', dataIndex: 'gmtCreate', width: 170, render: formatTime },
   ];
 
   const manifestColumns: ColumnsType<EvolutionAssetManifestCard> = [
     {
       title: t('columns.asset'),
+      align: 'center',
       dataIndex: 'assetType',
       width: 150,
       render: (assetType: string, record) => (
@@ -375,12 +379,12 @@ export function EvolutionPage() {
         </Space>
       ),
     },
-    { title: t('columns.name'), dataIndex: 'name', align: 'left', width: 220, ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{idText(v)}</EllipsisText> },
-    { title: t('columns.category'), dataIndex: 'category', width: 150, render: idText },
+    { title: t('columns.name'), dataIndex: 'name', align: 'center', width: 220, ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{idText(v)}</EllipsisText> },
+    { title: t('columns.category'), align: 'center', dataIndex: 'category', width: 150, render: idText },
     { title: t('columns.triggerHint'), dataIndex: 'triggerHint', ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{idText(v)}</EllipsisText> },
     { title: t('columns.lazyLoadRef'), dataIndex: 'lazyLoadRef', width: 260, ellipsis: { showTitle: false }, render: (v: string) => <EllipsisText tooltip={v}>{idText(v)}</EllipsisText> },
-    { title: t('columns.mean'), dataIndex: 'posteriorMean', width: 90, render: (v: number | null) => v == null ? '-' : formatNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }) },
-    { title: t('columns.sampleSize'), dataIndex: 'effectiveSampleSize', width: 70, render: idText },
+    { title: t('columns.mean'), align: 'center', dataIndex: 'posteriorMean', width: 90, render: (v: number | null) => v == null ? '-' : formatNumber(v, { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false }) },
+    { title: t('columns.sampleSize'), align: 'center', dataIndex: 'effectiveSampleSize', width: 70, render: idText },
   ];
 
   const submitDelta = async () => {

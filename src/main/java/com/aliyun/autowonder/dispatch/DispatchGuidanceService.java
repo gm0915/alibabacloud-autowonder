@@ -13,6 +13,10 @@ import java.util.*;
 /** Immutable human steering corpus. Delivery retries never alter the original instruction or actor. */
 @Service
 public class DispatchGuidanceService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    @org.springframework.beans.factory.annotation.Autowired(required=false)
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard approvalGuard;
     private final JdbcTemplate jdbc;
     private final DispatchDao dispatches;
     private final PresenceManager presence;
@@ -21,6 +25,9 @@ public class DispatchGuidanceService {
     public DispatchGuidanceService(JdbcTemplate jdbc, DispatchDao dispatches, PresenceManager presence,
             SessionRegistry sessions, RedisManager redis) {
         this.jdbc=jdbc; this.dispatches=dispatches; this.presence=presence; this.sessions=sessions; this.redis=redis;
+    }
+    void setApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard approvalGuard) {
+        this.approvalGuard = approvalGuard;
     }
     public DispatchDO require(long tenantId, long dispatchId) {
         DispatchDO d=dispatches.findById(dispatchId);
@@ -35,6 +42,9 @@ public class DispatchGuidanceService {
     }
     public List<Map<String,Object>> create(long tenantId, long dispatchId, long actorId, String content, String requestKey) {
         DispatchDO d=require(tenantId, dispatchId);
+        if (approvalGuard != null && !approvalGuard.authorizeGuidance(tenantId, d.getWorkitemId()).allowed()) {
+            throw problem("approval_required", "Execution guidance must be added to the workitem and approved in a new execution snapshot");
+        }
         if(content==null || content.isBlank() || content.length()>16000 || requestKey==null || !requestKey.matches("[a-zA-Z0-9-]{1,64}"))
             throw problem("invalid", "A non-empty instruction (up to 16000 characters) and request key are required");
         var previous=jdbc.queryForList("SELECT actor_id, content FROM dispatch_guidance WHERE workspace_id=? AND dispatch_id=? AND request_key=?",tenantId,dispatchId,requestKey);
@@ -66,8 +76,21 @@ public class DispatchGuidanceService {
                 jdbc.update("UPDATE dispatch_guidance SET status='FAILED',error=?,gmt_modified=NOW(3) WHERE id=? AND status='QUEUED'","Dispatch ended or changed executor before steering acknowledgement",id);
                 continue;
             }
+            // Steering is an execution input too: queued guidance may not bypass a stale grant.
+            if(approvalGuard!=null) {
+                var approval=approvalGuard.authorizeGuidance(tenant,d.getWorkitemId());
+                if(!approval.allowed()) {
+                    jdbc.update("UPDATE dispatch_guidance SET status='FAILED',error=?,gmt_modified=NOW(3) WHERE id=? AND status='QUEUED'","Execution approval is not valid: "+approval.reason(),id);
+                    continue;
+                }
+            }
             JSONObject f=new JSONObject(); f.put("type","TASK_STEER"); f.put("guidanceId",id); f.put("dispatchId",dispatch); f.put("executorId",executor); f.put("content",row.get("content"));
             try {
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(tenant,executor)) {
+            var proof=executionOwnership.currentGrant(tenant,executor,dispatch,null);
+            f.put("executionGrant",com.aliyun.autowonder.json.JSON.parseObject(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.encode(
+                    com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionGrant/v1",proof.grant()))).getJSONObject("payload"));
+        }
                 var session=sessions.findByExecutorId(executor);
                 if(session!=null && session.getSession().isOpen()) session.sendText(f.toJSONString());
                 else redis.publish(WsDispatchTransport.BROADCAST_CHANNEL,f.toJSONString());

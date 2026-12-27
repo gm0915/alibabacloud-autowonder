@@ -158,7 +158,7 @@ export function ParticipationDailyChart({ trend, startDate, endDate, span }: Dai
         })}
         {points.map(point => <rect key={point.index} x={center(point.index) - slot / 2} y={geometry.top}
           width={Math.max(slot, 1)} height={geometry.bottom - geometry.top} fill="transparent"
-          onMouseEnter={() => setHover(point.index)} />)}
+          onClick={() => setHover(point.index)} onMouseEnter={() => setHover(point.index)} />)}
       </svg>
       {hovered && <div className="participation-tooltip" style={{ left: `${tooltipLeft}%` }} role="status">
         <div className="participation-tooltip-title">
@@ -218,7 +218,7 @@ export function ParticipationDistribution({ average }: DistributionProps) {
           stroke={row.color} strokeWidth={DONUT.stroke}
           strokeDasharray={`${row.length} ${circumference}`} strokeDashoffset={row.dashOffset}
           transform={`rotate(-90 ${DONUT.center} 80)`}
-          onMouseEnter={() => setHover(row.key)} />)}
+          onClick={() => setHover(row.key)} onMouseEnter={() => setHover(row.key)} />)}
         <text className="participation-donut-total" x={DONUT.center} y="77" textAnchor="middle">{formatDurationCompact(total)}</text>
         <text className="participation-chart-axis" x={DONUT.center} y="94" textAnchor="middle">{t('participation.distribution.centerLabel')}</text>
       </svg>
@@ -231,7 +231,7 @@ export function ParticipationDistribution({ average }: DistributionProps) {
       </div>}
     </div>
     <div className="participation-dist-values">
-      {arcs.map(row => <div key={row.key} className={`participation-dist-value is-${row.key}`} onMouseEnter={() => setHover(row.key)}>
+      {arcs.map(row => <div key={row.key} className={`participation-dist-value is-${row.key}`} onClick={() => setHover(row.key)} onMouseEnter={() => setHover(row.key)}>
         <span className="participation-dist-label"><i style={{ background: row.color }} />{row.label}</span>
         <b>{formatDuration(row.value)}</b>
         <small>{t('participation.percentValue', { value: (row.percent * 100).toFixed(1) })}</small>
@@ -308,7 +308,7 @@ export function ParticipationRatioTrend({ trend, startDate, endDate }: RatioProp
         })}
         {points.map(point => <rect key={point.index} x={center(point.index) - slot / 2} y={geometry.top}
           width={Math.max(slot, 1)} height={height} fill="transparent"
-          onMouseEnter={() => setHover(point.index)} />)}
+          onClick={() => setHover(point.index)} onMouseEnter={() => setHover(point.index)} />)}
       </svg>
       {hovered && <div className="participation-tooltip" style={{ left: `${tooltipLeft}%` }} role="status">
         <div className="participation-tooltip-title">

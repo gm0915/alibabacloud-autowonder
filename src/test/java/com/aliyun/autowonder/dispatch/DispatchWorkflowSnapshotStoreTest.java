@@ -109,6 +109,55 @@ class DispatchWorkflowSnapshotStoreTest {
         assertNull(f.snapshots.find(1, 101));
     }
 
+    @Test void restartOfFailedReviewerKeepsAcceptedDeliverySeparateFromRestartAuditSource() {
+        DispatchDO development = f.dispatch(90L, "SUCCEEDED");
+        development.setAgentId(19L);
+        DispatchDO review = f.dispatch(100L, "CANCELED");
+        review.setDeliverySourceDispatchId(90L);
+        f.freeze(review);
+        f.jdbc.update("INSERT INTO workitem_delivery_restart VALUES (1,10,1,'review-restart','STARTING')");
+        f.snapshots.freezeRestart(1, 10, 1, 77L, 20L);
+        DispatchDO restarted = f.dispatch(101L, "PENDING");
+        restarted.setIdempotencyKey("restart:1:10");
+        restarted.setDeliverySourceDispatchId(90L);
+
+        var snapshot = f.freeze(restarted);
+
+        assertEquals(90L, restarted.getDeliverySourceDispatchId(),
+                "a rejected review cannot replace its accepted development inputs");
+        assertEquals(100L, snapshot.sourceDispatchId(), "restart audit still identifies the stopped review");
+        assertEquals(101L, snapshot.roundId());
+        assertNull(restarted.getResumeFromDispatchId(), "a restart cannot borrow the stopped session");
+        assertTrue(f.snapshots.fenced(review));
+    }
+
+    @Test void restartOfSuccessfulDeliveryUsesItsOwnAcceptedOutputs() {
+        DispatchDO source = f.dispatch(100L, "SUCCEEDED");
+        source.setDeliverySourceDispatchId(90L);
+        f.freeze(source);
+        f.jdbc.update("INSERT INTO workitem_delivery_restart VALUES (1,10,1,'success-restart','STARTING')");
+        f.snapshots.freezeRestart(1, 10, 1, 77L, 20L);
+        DispatchDO restarted = f.dispatch(101L, "PENDING");
+        restarted.setIdempotencyKey("restart:1:10");
+
+        f.freeze(restarted);
+
+        assertEquals(100L, restarted.getDeliverySourceDispatchId());
+    }
+
+    @Test void restartCannotResolveDeliveryThroughAnotherWorkitem() {
+        DispatchDO source = f.dispatch(100L, "CANCELED");
+        f.freeze(source);
+        f.jdbc.update("INSERT INTO workitem_delivery_restart VALUES (1,10,1,'scope-restart','STARTING')");
+        f.snapshots.freezeRestart(1, 10, 1, 77L, 20L);
+        source.setWorkitemId(11L);
+        DispatchDO restarted = f.dispatch(101L, "PENDING");
+        restarted.setIdempotencyKey("restart:1:10");
+
+        assertThrows(BizException.class, () -> f.freeze(restarted));
+        assertNull(f.snapshots.find(1, 101));
+    }
+
     @Test void tenantCannotBorrowAnotherWorkitemsSnapshot() {
         f.freeze(f.dispatch(100L, "PAUSED"));
         assertNull(f.snapshots.find(2, 100));

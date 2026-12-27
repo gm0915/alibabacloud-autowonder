@@ -7,6 +7,7 @@ type StoredLaunchConfig = {
   contextWindow: string | null;
   memoryMode: string | null;
   maxConcurrentDispatches?: number;
+  maxConcurrentDispatchesCeiling?: number | null;
   runtimeVersion?: string | null;
   runtimeVersionPinned?: boolean | null;
   workspaceRoot?: string | null;
@@ -58,6 +59,8 @@ export type SeededLaunchConfig = {
   reasoningEffort?: string | null;
   contextWindow?: string | null;
   memoryMode?: string | null;
+  maxConcurrentDispatches?: number;
+  maxConcurrentDispatchesCeiling?: number | null;
   runtimeVersion?: string | null;
   runtimeVersionPinned?: boolean | null;
   workspaceRoot?: string | null;
@@ -85,7 +88,7 @@ function emptyLaunchConfig(): StoredLaunchConfig {
 }
 
 const MOCK_WS_URL = 'wss://community.example/ws/executor';
-const MOCK_RUNTIME_VERSION = '0.3.48';
+const MOCK_RUNTIME_VERSION = '0.3.63';
 const MOCK_POWERSHELL_UTF8_PREAMBLE = '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ';
 const MOCK_PROVIDERS: Record<string, string> = {
   QODER_CN_CLI: 'qodercn',
@@ -155,8 +158,7 @@ function buildMockLaunchCommand(id: number, stored: StoredLaunchConfig, fixture:
   if (isQoder) {
     argv.push('--model', stored.model as string,
       '--reasoning-effort', stored.reasoningEffort as string,
-      '--context-window', stored.contextWindow as string,
-      '--token-aware-enable');
+      '--context-window', stored.contextWindow as string);
   }
   if (stored.workspaceRoot) argv.push('--workspace-root', `'${stored.workspaceRoot.replace(/'/g, "'\\''")}'`);
   if (stored.daemonName) argv.push('--name', `'${stored.daemonName.replace(/'/g, "'\\''")}'`);
@@ -289,8 +291,11 @@ export function summaryPage(items: unknown[], over: Record<string, unknown> = {}
 }
 
 export const handlers = [
+  http.get('/api/agents/:agentId/executors', () => HttpResponse.json({ success: true, code: '0', data: [] })),
+  http.get('/api/runtime-instances', () => HttpResponse.json({ success: true, code: '0', data: [] })),
+  http.post('/api/workitems/:id/quick-decision/prepare', () => HttpResponse.json({ success: true, data: null })),
   http.get('/api/notifications/unread-count', () => HttpResponse.json({ success: true, code: '0', data: 0 })),
-  http.get('/api/repos', () => HttpResponse.json({ success: true, code: '0', data: [] })),
+  http.get('/api/repos', () => HttpResponse.json({ success: true, code: '0', data: { list: [], total: 0, pageNum: 1, pageSize: 20 } })),
   http.post('/api/repos/frontend-projects/discover', () => HttpResponse.json({ success: true, code: '0', data: [] })),
   http.get('/api/repos/:id/frontend-projects/latest', () => HttpResponse.json({ success: true, code: '0', data: null })),
   http.get('/api/repos/:id/frontend-projects', () => HttpResponse.json({ success: true, code: '0', data: [] })),
@@ -367,6 +372,27 @@ export const handlers = [
     return HttpResponse.json({
       success: true, code: '0', message: '', traceId: null,
       data: { dispatchId: Number(params.dispatchId), activities: [] },
+    });
+  }),
+  // 明确返回 null 表示当前空间未启用审批；读取失败不得作为此默认值。
+  http.get('/api/workitem-approval/policy', () => HttpResponse.json({ success: true, code: '0', message: '', data: null })),
+  // 工单详情页挂载即读取执行审批摘要；默认未启用规则、无讨论，具体用例按需覆盖。
+  http.get('/api/workitem-approval/overview', () => {
+    return HttpResponse.json({
+      success: true,
+      code: '0',
+      message: '',
+      data: {
+        policy: null,
+        round: null,
+        classification: null,
+        spec: null,
+        grant: null,
+        chief: { ready: false, agentId: null, executorId: null, reason: 'CONFIGURATION_REQUIRED' },
+        discussionKey: null,
+        executionPreflight: { enabled: false, allowed: true, reason: null, discussionKey: null },
+      },
+      traceId: null,
     });
   }),
   // 管理员登录后 Chief 入口、浮标与执行器页共用该状态查询；全局兜底为一切正常，
@@ -539,8 +565,8 @@ export const handlers = [
       data: {
         platformName: 'AutoWonder',
         logoUrl: '/logo.svg',
-        themeKey: 'aliyun-orange',
-        primaryColor: '#f97316',
+        themeKey: 'alicloud-blue',
+        primaryColor: '#0064C8',
         domain: 'https://community.example',
         mcpBaseUrl: 'https://community.example/api/mcp',
         recommendedRuntimeVersion: MOCK_RUNTIME_VERSION,
@@ -559,8 +585,8 @@ export const handlers = [
       data: {
         platformName: 'AutoWonder',
         logoUrl: '/logo.svg',
-        themeKey: 'aliyun-orange',
-        primaryColor: '#f97316',
+        themeKey: 'alicloud-blue',
+        primaryColor: '#0064C8',
         domain: 'https://community.example',
         mcpBaseUrl: 'https://community.example/api/mcp',
         communityEdition: false,
@@ -661,7 +687,7 @@ export const handlers = [
       success: true,
       code: '0',
       message: '',
-      data: { registrationEnabled: true, defaultProviderId: null },
+      data: { registrationEnabled: true, allowPasswordLogin: true, autoRedirectEnabled: false, defaultProviderId: null },
       traceId: 'trace-sso-config',
     });
   }),
@@ -671,8 +697,18 @@ export const handlers = [
       success: true,
       code: '0',
       message: '',
-      data: { registrationEnabled: true, defaultProviderId: null },
+      data: { registrationEnabled: true, allowPasswordLogin: true, autoRedirectEnabled: false, defaultProviderId: null },
       traceId: 'trace-federation-auth-config',
+    });
+  }),
+  // 企业 SSO 配置页同时读取目录来源；默认无来源，用例可覆盖。
+  http.get('/api/platform/directory/sources', () => {
+    return HttpResponse.json({
+      success: true,
+      code: '0',
+      message: '',
+      data: { items: [] },
+      traceId: 'trace-directory-sources',
     });
   }),
   // 企业 SSO 配置页展示当前消息通道；默认钉钉，用例可覆盖。
@@ -836,6 +872,17 @@ export const handlers = [
       message: '',
       data: { closed: false, canReopen: true, executions: [], restarts: [] },
       traceId: 'trace-workitem-recovery',
+    });
+  }),
+  // 交付进度轮询先读轻量摘要；全局兜底返回无 revision，让既有页面用例沿用全量轮询，
+  // 需要验证摘要通道的用例用 server.use 覆盖。
+  http.get('/api/workitems/:workitemId/delivery-progress/summary', () => {
+    return HttpResponse.json({
+      success: true,
+      code: '0',
+      message: '',
+      data: { revision: null, active: false, closed: false },
+      traceId: 'trace-delivery-progress-summary',
     });
   }),
   // 工单详情页的 PRD 设计入口卡片挂载即读只读摘要；全局兜底为「尚无设计」，
@@ -1053,8 +1100,16 @@ export const handlers = [
       traceId: null,
     });
   }),
+  http.get('/api/insights/work-hours', () => HttpResponse.json({
+    success: true, code: '0', message: '', traceId: null,
+    data: { workStart: '09:00', workEnd: '18:00', timezone: 'Asia/Shanghai', calendarScope: 'CALENDAR_2026' },
+  })),
   // 阶段耗时工作区视图先探测只读概览；默认模拟旧后端 404，客户端回退为单请求，分片用例按需覆盖。
   http.get('/api/insights/stage-duration/plan', () => {
     return HttpResponse.json({ success: false, code: '404', message: 'Not Found', traceId: null }, { status: 404 });
+  }),
+  // 渠道级机器人配置默认模拟未提供该接口：data=null 时页面回退为旧通知/群聊卡片，新页面对照用例按需覆盖。
+  http.get('/api/platform/im-channels/:provider/configuration', () => {
+    return HttpResponse.json({ success: true, code: '0', message: '', traceId: null, data: null });
   }),
 ];

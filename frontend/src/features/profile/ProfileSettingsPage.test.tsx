@@ -374,6 +374,13 @@ describe('ProfileSettingsPage', () => {
     expect(await screen.findByRole('heading', { name: '个人设置' })).toBeInTheDocument();
   });
 
+  it('opens the new MCP token form from discussion guidance without submitting it', async () => {
+    stubMcpEndpoints([]);
+    renderPage('/profile/settings?tab=mcp&create=1');
+    await waitFor(() => expect(screen.getByText('新建 MCP 令牌')).toBeVisible());
+    expect(await screen.findByLabelText('名称')).toBeEnabled();
+  });
+
   it('renders MCP token management inside personal settings', async () => {
     stubMcpEndpoints([
       {
@@ -551,6 +558,64 @@ describe('ProfileSettingsPage', () => {
       expect(router.state.location.search).toBe('?tab=mcp');
     });
   });
+  it('opens the MCP guide view directly from the URL and syncs view changes', async () => {
+    stubMcpEndpoints();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter([{ path: '/profile/settings', element: <ProfileSettingsPage /> }], {
+      initialEntries: ['/profile/settings?tab=mcp&view=guide'],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('link', { name: '下载 SKILL' })).toBeInTheDocument();
+    await userEvent.click(screen.getByText('概览', { selector: '.ant-segmented-item-label' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=mcp'));
+    expect(screen.queryByRole('link', { name: '下载 SKILL' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByText('平台使用指南SKILL', { selector: '.ant-segmented-item-label' }));
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=mcp&view=guide'));
+    expect(screen.getByRole('link', { name: '下载 SKILL' })).toBeInTheDocument();
+  });
+
+  it('defaults to the MCP overview when the URL has no view parameter', async () => {
+    stubMcpEndpoints([
+      {
+        id: 10,
+        name: 'local-codex',
+        tokenPrefix: 'awmcp_abcdef',
+        lastUsedAt: null,
+        revokedAt: null,
+        gmtCreate: '2026-08-03 10:00:00',
+      },
+    ]);
+
+    renderPage('/profile/settings?tab=mcp');
+
+    expect(await screen.findByText('local-codex')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '下载 SKILL' })).not.toBeInTheDocument();
+  });
+  it('clears the stale view parameter when switching away from the MCP tab', async () => {
+    stubMcpEndpoints();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createMemoryRouter([{ path: '/profile/settings', element: <ProfileSettingsPage /> }], {
+      initialEntries: ['/profile/settings?tab=mcp&view=guide'],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('link', { name: '下载 SKILL' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: /IM 工号/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=im'));
+
+    await userEvent.click(screen.getByRole('tab', { name: /MCP 令牌/ }));
+    await waitFor(() => expect(router.state.location.search).toBe('?tab=mcp'));
+  });
 });
 
 it('edits and tests the platform-selected Feishu identity', async () => {
@@ -568,13 +633,43 @@ it('edits and tests the platform-selected Feishu identity', async () => {
   const { queryClient } = renderPage();
   // 页面挂载即拉取个人资料；标签页只看 IM 时也要等它落地，否则请求会在用例结束后才发出而被 MSW 判为未处理。
   await waitFor(() => expect(queryClient.getQueryState(USER_PROFILE_QUERY_KEY)?.status).toBe('success'));
-  const input = await screen.findByLabelText('飞书工号');
+  const input = await screen.findByLabelText('飞书用户 ID');
   expect(screen.queryByLabelText('钉钉工号')).not.toBeInTheDocument();
-  expect(screen.getByText(/不是员工编号或 open_id/)).toBeInTheDocument();
+  expect(input).toHaveAttribute('placeholder', '请输入当前飞书应用下的 user_id');
   await userEvent.clear(input); await userEvent.type(input, 'fs-new');
   expect(screen.getByRole('button', { name: /发送测试/ })).toBeDisabled();
   await userEvent.click(screen.getByRole('button', { name: /保存/ }));
   await waitFor(() => expect(saved).toEqual({ externalUserId: 'fs-new' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: /发送测试/ })).toBeEnabled());
+  await userEvent.click(screen.getByRole('button', { name: /发送测试/ }));
+  await waitFor(() => expect(tests).toBe(1));
+});
+
+it('edits and tests the WeCom identity through the wecom endpoints', async () => {
+  let saved: UpdateDingTalkIdentityParams | undefined; let tests = 0;
+  server.use(
+    http.get('/api/users/me/im-identities', () => HttpResponse.json(identityPayload({
+      provider: 'WECOM', externalUserId: saved?.externalUserId ?? 'wc-user',
+    }))),
+    http.put('/api/users/me/im-identities/wecom', async ({ request }) => {
+      saved = await request.json() as UpdateDingTalkIdentityParams;
+      return HttpResponse.json({ ...identityPayload(), data: { provider: 'WECOM', ...saved } });
+    }),
+    http.post('/api/users/me/im-identities/wecom/test', () => { tests++; return HttpResponse.json(mcpPayload(null)); }),
+    http.get('/api/users/me/profile', () => HttpResponse.json(mcpPayload({
+      id: 1, username: 'alice', nickname: '爱丽丝', email: 'alice@example.com', phone: '',
+    }))),
+  );
+  const { queryClient } = renderPage();
+  await waitFor(() => expect(queryClient.getQueryState(USER_PROFILE_QUERY_KEY)?.status).toBe('success'));
+  const input = await screen.findByLabelText('企业微信用户 ID（userid）');
+  expect(input).toHaveAttribute('placeholder', '例如 staff-001');
+  expect(screen.getByText(/私聊平台机器人/)).toBeInTheDocument();
+  expect(screen.queryByLabelText('飞书用户 ID')).not.toBeInTheDocument();
+  await userEvent.clear(input); await userEvent.type(input, 'wc-new');
+  expect(screen.getByRole('button', { name: /发送测试/ })).toBeDisabled();
+  await userEvent.click(screen.getByRole('button', { name: /保存/ }));
+  await waitFor(() => expect(saved).toEqual({ externalUserId: 'wc-new' }));
   await waitFor(() => expect(screen.getByRole('button', { name: /发送测试/ })).toBeEnabled());
   await userEvent.click(screen.getByRole('button', { name: /发送测试/ }));
   await waitFor(() => expect(tests).toBe(1));

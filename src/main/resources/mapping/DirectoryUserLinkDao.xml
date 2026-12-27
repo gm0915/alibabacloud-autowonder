@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.auth.directory.DirectoryUserLinkDao">
+
+    <select id="listActiveBySource" resultType="com.aliyun.autowonder.auth.directory.DirectoryUserLinkDO">
+        SELECT * FROM directory_user_link
+        WHERE source_id = #{sourceId}
+          AND status = 'ACTIVE'
+        ORDER BY id ASC
+    </select>
+
+    <!-- 调用方保证 userIds 非空（空集合在 MySQL 中会拼出非法 IN ()）。 -->
+    <select id="listActiveByUserIds" resultType="com.aliyun.autowonder.auth.directory.DirectoryUserLinkDO">
+        SELECT * FROM directory_user_link
+        WHERE status = 'ACTIVE'
+          AND user_id IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">#{userId}</foreach>
+        ORDER BY user_id ASC, source_id ASC
+    </select>
+
+</mapper>

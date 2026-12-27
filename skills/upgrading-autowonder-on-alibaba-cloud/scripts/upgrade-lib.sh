@@ -189,9 +189,13 @@ refresh_and_require_upgrade_approval() {
 }
 
 require_current_upgrade_staging() {
+  if [[ $(jq -r '.deployment.lastRun.identityPreflight // empty' "$1") == legacy ]]; then
+    python3 -B "$UPGRADE_SCRIPT_DIR/identity_preflight.py" legacy "$(jq -r '.releaseVersion // empty' "$1")" || die "Repeat identity preflight for this release"
+  fi
   jq -e '
     .upgrade as $u | .deployment.lastRun as $s |
     .runtimeConfig as $r |
+    ($s.identityPreflight == "passed" or $s.identityPreflight == "legacy") and
     $s.mode == "stage-only" and $s.planFingerprint == $u.planFingerprint and
     $s.targetCommit == $u.toCommit and $s.targetCommit == .repositoryCommit and
     ($s.jarSha256 | type == "string" and test("^[0-9a-f]{64}$")) and

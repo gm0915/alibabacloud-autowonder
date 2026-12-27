@@ -1,19 +1,30 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DOCUMENT_ACCEPT_ATTRIBUTE,
+  DOCUMENT_MAX_FILE_BYTES,
+  DOCUMENT_REQUEST_BUDGET_BYTES,
   DOCUMENT_UPLOAD_MESSAGES,
+  PartialDocumentUploadError,
   documentsFromDataTransfer,
   filesFromClipboard,
   pastedFileForUpload,
+  planDocumentUploadBatches,
   transferContainsFiles,
+  uploadDocumentsInBatches,
   validateDocumentSelection,
 } from './documentUpload';
 
 function file(name: string, options: { size?: number; type?: string } = {}): File {
-  return new File([new Uint8Array(options.size ?? 4)], name, { type: options.type ?? 'application/octet-stream' });
+  const created = new File([new Uint8Array(4)], name, { type: options.type ?? 'application/octet-stream' });
+  if (options.size !== undefined) Object.defineProperty(created, 'size', { value: options.size });
+  return created;
 }
 
-const emptyContext = { existingCount: 0, existingNames: [], existingTotalBytes: 0 };
+function bytes(megabytes: number): number {
+  return megabytes * 1024 * 1024;
+}
+
+const emptyContext = { existingNames: [] };
 
 describe('documentUpload rules', () => {
   it('does not restrict the file picker by extension', () => {
@@ -28,7 +39,7 @@ describe('documentUpload rules', () => {
     expect(validateDocumentSelection([], emptyContext)).toEqual({ ok: true });
     expect(validateDocumentSelection(
       [file('plan.md'), file('shot.png', { type: 'image/png' })],
-      { existingCount: 2, existingNames: ['old.md', 'old.png'], existingTotalBytes: 1024 },
+      { existingNames: ['old.md', 'old.png'] },
     )).toEqual({ ok: true });
   });
 
@@ -38,24 +49,34 @@ describe('documentUpload rules', () => {
     expect(pastedFileForUpload(file('README'))).toHaveProperty('name', 'README');
   });
 
-  it('rejects a file above the 5 MB single-file limit', () => {
-    expect(validateDocumentSelection([file('big.pdf', { size: 5 * 1024 * 1024 + 1 })], emptyContext)).toEqual({
+  it('accepts a file exactly at the 100 MB platform limit and rejects one above it', () => {
+    expect(validateDocumentSelection([file('at-limit.pdf', { size: DOCUMENT_MAX_FILE_BYTES })], emptyContext)).toEqual({ ok: true });
+    expect(validateDocumentSelection([file('big.pdf', { size: bytes(100) + 1 })], emptyContext)).toEqual({
       ok: false,
       message: DOCUMENT_UPLOAD_MESSAGES.fileTooLarge,
     });
+    expect(DOCUMENT_UPLOAD_MESSAGES.fileTooLarge).toContain('100 MB');
   });
 
-  it('caps the total document count at ten', () => {
-    const ten = Array.from({ length: 10 }, (_, index) => file(`doc-${index}.md`));
-    expect(validateDocumentSelection(ten, emptyContext)).toEqual({ ok: true });
-    expect(validateDocumentSelection(ten, { ...emptyContext, existingCount: 1 })).toEqual({
-      ok: false,
-      message: DOCUMENT_UPLOAD_MESSAGES.tooMany,
-    });
+  it('no longer caps the document count at ten', () => {
+    const eleven = Array.from({ length: 11 }, (_, index) => file(`doc-${index}.md`));
+    expect(validateDocumentSelection(eleven, emptyContext)).toEqual({ ok: true });
+    expect(validateDocumentSelection([file('extra.md')], {
+      existingNames: eleven.map((item) => item.name),
+      existingCount: 11,
+    })).toEqual({ ok: true });
+  });
+
+  it('no longer caps the total selection size at 20 MB', () => {
+    const heavy = Array.from({ length: 6 }, (_, index) => file(`heavy-${index}.pdf`, { size: bytes(4) }));
+    expect(validateDocumentSelection(heavy, {
+      existingNames: ['old.md'],
+      existingTotalBytes: bytes(19),
+    })).toEqual({ ok: true });
   });
 
   it('rejects names that already exist or repeat inside the selection', () => {
-    expect(validateDocumentSelection([file('Plan.md')], { ...emptyContext, existingNames: ['plan.md'] })).toEqual({
+    expect(validateDocumentSelection([file('Plan.md')], { existingNames: ['plan.md'] })).toEqual({
       ok: false,
       message: DOCUMENT_UPLOAD_MESSAGES.duplicate('Plan.md'),
     });
@@ -64,13 +85,140 @@ describe('documentUpload rules', () => {
       message: DOCUMENT_UPLOAD_MESSAGES.duplicate('same.md'),
     });
   });
+});
 
-  it('rejects a selection that would push the total beyond 20 MB', () => {
-    const context = { existingCount: 1, existingNames: ['old.md'], existingTotalBytes: 19 * 1024 * 1024 };
-    expect(validateDocumentSelection([file('new.md', { size: 2 * 1024 * 1024 })], context)).toEqual({
-      ok: false,
-      message: DOCUMENT_UPLOAD_MESSAGES.totalTooLarge,
+describe('planDocumentUploadBatches', () => {
+  it('returns no batches for an empty selection', () => {
+    expect(planDocumentUploadBatches([])).toEqual([]);
+  });
+
+  it('keeps a selection that exactly fills the budget in one batch', () => {
+    const items = [file('a.bin', { size: bytes(100) }), file('b.bin', { size: bytes(80) })];
+    const batches = planDocumentUploadBatches(items, bytes(180));
+    expect(batches).toHaveLength(1);
+    expect(batches[0].items).toEqual(items);
+    expect(batches[0].bytes).toBe(bytes(180));
+  });
+
+  it('starts a new batch when the next item would exceed the budget, preserving order', () => {
+    const a = file('a.bin', { size: bytes(100) });
+    const b = file('b.bin', { size: bytes(100) });
+    const c = file('c.bin', { size: bytes(10) });
+    const batches = planDocumentUploadBatches([a, b, c], bytes(180));
+    expect(batches.map((batch) => batch.items.map((item) => item.name))).toEqual([['a.bin'], ['b.bin', 'c.bin']]);
+    expect(batches.map((batch) => batch.bytes)).toEqual([bytes(100), bytes(110)]);
+  });
+
+  it('puts an item at or above the budget in its own batch', () => {
+    const small = file('small.bin', { size: bytes(1) });
+    const huge = file('huge.bin', { size: bytes(180) });
+    const over = file('over.bin', { size: bytes(300) });
+    const tail = file('tail.bin', { size: bytes(2) });
+    const batches = planDocumentUploadBatches([small, huge, over, tail], bytes(180));
+    expect(batches.map((batch) => batch.items.map((item) => item.name))).toEqual([['small.bin'], ['huge.bin'], ['over.bin'], ['tail.bin']]);
+    expect(batches.map((batch) => batch.bytes)).toEqual([bytes(1), bytes(180), bytes(300), bytes(2)]);
+  });
+
+  it('defaults to the 180 MB request budget', () => {
+    expect(DOCUMENT_REQUEST_BUDGET_BYTES).toBe(bytes(180));
+    const items = [file('a.bin', { size: bytes(100) }), file('b.bin', { size: bytes(100) })];
+    expect(planDocumentUploadBatches(items)).toHaveLength(2);
+  });
+});
+
+describe('uploadDocumentsInBatches', () => {
+  it('returns an empty result without calling the uploader for an empty selection', async () => {
+    const uploadBatch = vi.fn(async (_batch: File[]) => [] as string[]);
+    await expect(uploadDocumentsInBatches<File, string>([], uploadBatch)).resolves.toEqual([]);
+    expect(uploadBatch).not.toHaveBeenCalled();
+  });
+
+  it('uploads batches sequentially, reports progress and merges results in original order', async () => {
+    const items = [
+      file('a.bin', { size: bytes(60) }),
+      file('b.bin', { size: bytes(60) }),
+      file('c.bin', { size: bytes(60) }),
+    ];
+    const progress: unknown[] = [];
+    const mergedSnapshots: string[][] = [];
+    const calls: string[][] = [];
+    const uploadBatch = vi.fn(async (batch: File[]) => {
+      calls.push(batch.map((item) => item.name));
+      return batch.map((item) => `artifact:${item.name}`);
     });
+
+    const results = await uploadDocumentsInBatches(items, uploadBatch, {
+      budgetBytes: 100 * 1024 * 1024,
+      onProgress: (value) => progress.push(value),
+      onBatchUploaded: (uploaded) => mergedSnapshots.push([...uploaded]),
+    });
+
+    expect(results).toEqual(['artifact:a.bin', 'artifact:b.bin', 'artifact:c.bin']);
+    expect(mergedSnapshots).toEqual([
+      ['artifact:a.bin'],
+      ['artifact:a.bin', 'artifact:b.bin'],
+      ['artifact:a.bin', 'artifact:b.bin', 'artifact:c.bin'],
+    ]);
+    expect(calls).toEqual([['a.bin'], ['b.bin'], ['c.bin']]);
+    expect(progress).toEqual([
+      { uploadedCount: 0, totalCount: 3, batchIndex: 1, totalBatches: 3 },
+      { uploadedCount: 1, totalCount: 3, batchIndex: 1, totalBatches: 3 },
+      { uploadedCount: 1, totalCount: 3, batchIndex: 2, totalBatches: 3 },
+      { uploadedCount: 2, totalCount: 3, batchIndex: 2, totalBatches: 3 },
+      { uploadedCount: 2, totalCount: 3, batchIndex: 3, totalBatches: 3 },
+      { uploadedCount: 3, totalCount: 3, batchIndex: 3, totalBatches: 3 },
+    ]);
+  });
+
+  it('calls the uploader once with the same files array for a single batch', async () => {
+    const items = [file('spec.md'), file('notes.txt')];
+    const uploadBatch = vi.fn(async (batch: File[]) => batch.map((item) => item.name));
+    const results = await uploadDocumentsInBatches(items, uploadBatch);
+    expect(uploadBatch).toHaveBeenCalledTimes(1);
+    expect(uploadBatch.mock.calls[0][0]).toEqual(items);
+    expect(results).toEqual(['spec.md', 'notes.txt']);
+  });
+
+  it('stops on a failing batch and throws a partial error carrying uploaded results and reason', async () => {
+    const items = [
+      file('a.bin', { size: bytes(60) }),
+      file('b.bin', { size: bytes(60) }),
+      file('c.bin', { size: bytes(60) }),
+    ];
+    const uploadBatch = vi.fn(async (batch: File[]) => {
+      if (batch[0].name === 'b.bin') throw new Error('storage down');
+      return batch.map((item) => `artifact:${item.name}`);
+    });
+
+    let caught: unknown;
+    try {
+      await uploadDocumentsInBatches(items, uploadBatch, { budgetBytes: 100 * 1024 * 1024 });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(PartialDocumentUploadError);
+    const partial = caught as PartialDocumentUploadError<string>;
+    expect(partial.name).toBe('PartialDocumentUploadError');
+    expect(partial.uploaded).toEqual(['artifact:a.bin']);
+    expect(partial.totalCount).toBe(3);
+    expect(partial.failedBatchIndex).toBe(2);
+    expect(partial.totalBatches).toBe(3);
+    expect((partial.cause as Error).message).toBe('storage down');
+    expect(partial.message).toBe('已成功上传 1 个，第 2 批失败：storage down');
+    expect(uploadBatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the generic failure reason when the batch error has no message', async () => {
+    const items = [file('a.bin', { size: bytes(10) })];
+    let caught: unknown;
+    try {
+      await uploadDocumentsInBatches(items, async () => { throw new Error('   '); });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PartialDocumentUploadError);
+    expect((caught as Error).message).toBe('已成功上传 0 个，第 1 批失败：上传失败');
   });
 });
 

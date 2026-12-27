@@ -1,5 +1,5 @@
 import { Tooltip } from 'antd';
-import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 
 interface Props {
   children: ReactNode;
@@ -11,9 +11,12 @@ interface Props {
   style?: CSSProperties;
 }
 
-/** 单行/多行省略文本；仅当内容实际被截断时才显示悬停提示。 */
-export function EllipsisText({ children, tooltip, lines = 1, placement = 'top', style }: Props) {
-  const ref = useRef<HTMLSpanElement>(null);
+/**
+ * 检测元素内容是否被裁剪，供 EllipsisText 与需要自定义触发元素（如按钮）的单元格复用。
+ * 返回的 ref 必须挂到真正做 ellipsis 的元素上。
+ */
+export function useEllipsisOverflow<T extends HTMLElement>(lines = 1): [RefObject<T>, boolean] {
+  const ref = useRef<T>(null);
   const [overflow, setOverflow] = useState(false);
 
   useLayoutEffect(() => {
@@ -32,9 +35,17 @@ export function EllipsisText({ children, tooltip, lines = 1, placement = 'top', 
     return () => ro.disconnect();
   }, [lines]);
 
+  return [ref, overflow];
+}
+
+/** 单行/多行省略文本；仅当内容实际被截断时才显示悬停提示。 */
+export function EllipsisText({ children, tooltip, lines = 1, placement = 'top', style }: Props) {
+  const [ref, overflow] = useEllipsisOverflow<HTMLSpanElement>(lines);
+
   const span = (
     <span
       ref={ref}
+      data-aw-ellipsis=""
       tabIndex={overflow ? 0 : undefined}
       style={{
         display: 'block',

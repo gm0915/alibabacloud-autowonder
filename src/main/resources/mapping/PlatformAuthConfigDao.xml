@@ -3,27 +3,34 @@
 <mapper namespace="com.aliyun.autowonder.auth.federation.PlatformAuthConfigDao">
 
     <select id="find" resultType="com.aliyun.autowonder.auth.federation.PlatformAuthConfigDO">
-        SELECT id, registration_enabled, default_provider_id, gmt_create, gmt_modified
+        SELECT id, registration_enabled, default_provider_id, allow_password_login,
+               auto_redirect_enabled, password_reset_generation, version, gmt_create, gmt_modified
         FROM platform_auth_config
         WHERE id = 1
     </select>
 
     <select id="lock" resultType="com.aliyun.autowonder.auth.federation.PlatformAuthConfigDO">
-        SELECT id, registration_enabled, default_provider_id, gmt_create, gmt_modified
+        SELECT id, registration_enabled, default_provider_id, allow_password_login,
+               auto_redirect_enabled, password_reset_generation, version, gmt_create, gmt_modified
         FROM platform_auth_config
         WHERE id = 1
         FOR UPDATE
     </select>
 
     <insert id="insert" parameterType="com.aliyun.autowonder.auth.federation.PlatformAuthConfigDO">
-        INSERT INTO platform_auth_config (id, registration_enabled, default_provider_id)
-        VALUES (1, #{registrationEnabled}, #{defaultProviderId})
+        INSERT INTO platform_auth_config
+            (id, registration_enabled, default_provider_id, allow_password_login, auto_redirect_enabled, password_reset_generation)
+        VALUES (1, #{registrationEnabled}, #{defaultProviderId}, #{allowPasswordLogin}, #{autoRedirectEnabled}, COALESCE(#{passwordResetGeneration,jdbcType=BIGINT}, 0))
     </insert>
 
     <update id="update" parameterType="com.aliyun.autowonder.auth.federation.PlatformAuthConfigDO">
         UPDATE platform_auth_config
         SET registration_enabled = #{registrationEnabled},
-            default_provider_id = #{defaultProviderId}
+            default_provider_id = #{defaultProviderId},
+            allow_password_login = #{allowPasswordLogin},
+            auto_redirect_enabled = #{autoRedirectEnabled},
+            version = version + 1,
+            password_reset_generation = #{passwordResetGeneration}
         WHERE id = 1
     </update>
 

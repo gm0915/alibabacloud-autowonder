@@ -18,13 +18,16 @@ import com.aliyun.autowonder.workitem.WorkitemDao;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
+import java.io.InputStream;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -33,6 +36,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -43,9 +47,6 @@ public class RequirementDocumentService {
     public static final String TYPE = "REQUIREMENT_DOC";
     public static final String PREFIX = "requirements/";
     public static final String CLARIFICATION_FILENAME = "clarification.md";
-    private static final int MAX_DOCUMENTS = 10;
-    private static final long MAX_TOTAL_BYTES = 20L * 1024L * 1024L;
-    private static final long MAX_FILE_BYTES = 5L * 1024L * 1024L;
 
     /** Archive guards for .zip and .docx; entry cap matches SkillPackageService.MAX_ENTRIES. */
     static final int MAX_ZIP_ENTRIES = 500;
@@ -115,6 +116,12 @@ public class RequirementDocumentService {
         return Collections.unmodifiableMap(types);
     }
 
+    /** Shared monitor for every requirement-document write entry point in this JVM. */
+    private static final Object WRITE_LOCK = new Object();
+
+    @Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+    @Autowired private ManagedRequirementStaging managedStaging;
+
     private final ArtifactDao artifactDao;
     private final WorkitemDao workitemDao;
     private final ScheduledTaskDao scheduledTaskDao;
@@ -142,27 +149,36 @@ public class RequirementDocumentService {
     }
 
     @Transactional
-    public synchronized List<ArtifactVO> uploadWeb(long workitemId, MultipartFile[] files,
-                                                   long workspaceId, long userId) throws IOException {
-        return uploadMultipart(workitemOwner(workitemId), files, workspaceId, userId, "WEB");
+    public List<ArtifactVO> uploadWeb(long workitemId, MultipartFile[] files,
+                                      long workspaceId, long userId) throws IOException {
+        synchronized (WRITE_LOCK) {
+            return uploadMultipart(workitemOwner(workitemId), files, workspaceId, userId, "WEB");
+        }
     }
 
     @Transactional
-    public synchronized List<ArtifactVO> uploadWeb(ArtifactOwnerRef owner, MultipartFile[] files,
-                                                   long workspaceId, long userId) throws IOException {
-        return uploadMultipart(owner, files, workspaceId, userId, "WEB");
+    public List<ArtifactVO> uploadWeb(ArtifactOwnerRef owner, MultipartFile[] files,
+                                      long workspaceId, long userId) throws IOException {
+        synchronized (WRITE_LOCK) {
+            return uploadMultipart(owner, files, workspaceId, userId, "WEB");
+        }
     }
 
-    @Transactional
-    public synchronized List<ArtifactVO> uploadCli(long workitemId, MultipartFile[] files,
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public List<ArtifactVO> uploadCli(long workitemId, MultipartFile[] files,
                                                    long workspaceId, long userId) throws IOException {
-        return uploadMultipart(workitemOwner(workitemId), files, workspaceId, userId, "CLI");
+        return uploadCli(workitemOwner(workitemId),files,workspaceId,userId);
     }
 
-    @Transactional
-    public synchronized List<ArtifactVO> uploadCli(ArtifactOwnerRef owner, MultipartFile[] files,
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public List<ArtifactVO> uploadCli(ArtifactOwnerRef owner, MultipartFile[] files,
                                                    long workspaceId, long userId) throws IOException {
-        return uploadMultipart(owner, files, workspaceId, userId, "CLI");
+        if(managedWrites!=null && managedWrites.hasContext()) return uploadMultipart(owner,files,workspaceId,userId,"CLI");
+        synchronized(WRITE_LOCK) {
+            if(managedWrites==null) return uploadMultipart(owner,files,workspaceId,userId,"CLI");
+            try { return managedWrites.commit(workspaceId,()->{try {return uploadMultipart(owner,files,workspaceId,userId,"CLI");} catch(IOException failure) {throw new java.io.UncheckedIOException(failure);}}); }
+            catch(java.io.UncheckedIOException failure) {throw failure.getCause();}
+        }
     }
 
     private List<ArtifactVO> uploadMultipart(ArtifactOwnerRef owner, MultipartFile[] files,
@@ -171,52 +187,134 @@ public class RequirementDocumentService {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
         List<Candidate> candidates = new ArrayList<>();
-        for (MultipartFile file : files) {
-            String filename = sanitizeFilename(file.getOriginalFilename());
-            ContextFileType type = fileTypeFor(filename);
-            byte[] bytes = file.getBytes();
-            validateBytes(bytes, type);
-            candidates.add(new Candidate(filename, bytes, null, type));
+        try {
+            for (MultipartFile file : files) {
+                String filename = sanitizeFilename(file.getOriginalFilename());
+                ContextFileType type = fileTypeFor(filename);
+                Path temp = Files.createTempFile("aw-reqdoc-", ".tmp");
+                long size;
+                try {
+                    file.transferTo(temp.toFile());
+                    size = Files.size(temp);
+                    validateFile(temp, type);
+                } catch (IOException | RuntimeException e) {
+                    deleteQuietly(temp);
+                    throw e;
+                }
+                candidates.add(new Candidate(filename, temp, size, null, type));
+            }
+            if (managedWrites != null && managedWrites.hasContext()) {
+                return uploadManaged(owner, candidates, workspaceId, userId, source);
+            }
+            return uploadCandidates(owner, candidates, workspaceId, userId, source);
+        } finally {
+            for (Candidate candidate : candidates) {
+                deleteQuietly(candidate.tempFile());
+            }
         }
-        return uploadCandidates(owner, candidates, workspaceId, userId, source);
     }
 
-    public synchronized ArtifactVO uploadMcp(long workitemId, String filename, byte[] bytes,
+    public ArtifactVO uploadMcp(long workitemId, String filename, byte[] bytes,
                                              long workspaceId, long userId, String sourcePath) {
         return uploadMcp(workitemOwner(workitemId), filename, bytes, workspaceId, userId, sourcePath);
     }
 
-    @Transactional
-    public synchronized ArtifactVO uploadMcp(ArtifactOwnerRef owner, String filename, byte[] bytes,
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public ArtifactVO uploadMcp(ArtifactOwnerRef owner, String filename, byte[] bytes,
                                              long workspaceId, long userId, String sourcePath) {
+        return withValidatedCandidate(filename, bytes, sourcePath, candidate -> {
+            var candidates = List.of(candidate);
+            if (managedWrites != null && managedWrites.hasContext()) {
+                return uploadManaged(owner, candidates, workspaceId, userId, "MCP").getFirst();
+            }
+            synchronized (WRITE_LOCK) {
+                if (managedWrites != null) {
+                    return managedWrites.commit(workspaceId,
+                            () -> uploadCandidates(owner, candidates, workspaceId, userId, "MCP").getFirst());
+                }
+                return uploadCandidates(owner, candidates, workspaceId, userId, "MCP").getFirst();
+            }
+        });
+    }
+
+    private ArtifactVO withValidatedCandidate(String filename, byte[] bytes, String sourcePath,
+                                              Function<Candidate, ArtifactVO> store) {
         String safeFilename = sanitizeFilename(filename);
         ContextFileType type = fileTypeFor(safeFilename);
-        validateBytes(bytes, type);
-        return uploadCandidates(owner, List.of(new Candidate(safeFilename, bytes, sourcePath, type)),
-                workspaceId, userId, "MCP").get(0);
+        if (bytes == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+        Path temp = null;
+        try {
+            temp = Files.createTempFile("aw-reqdoc-", ".tmp");
+            Files.write(temp, bytes);
+            validateFile(temp, type);
+            return store.apply(new Candidate(safeFilename, temp, bytes.length, sourcePath, type));
+        } catch (IOException failure) {
+            throw new BizException(ErrorCode.STORAGE_ERROR);
+        } finally {
+            deleteQuietly(temp);
+        }
     }
 
     /**
      * Keeps exactly one generated clarification attachment. A later confirmed rewrite replaces
      * the previous generated document instead of consuming another requirement-document slot.
      */
-    public synchronized ArtifactVO replaceClarificationDocument(long workitemId, String contentMd,
-                                                                  long workspaceId, long userId) {
-        ArtifactOwnerRef owner = workitemOwner(workitemId);
-        ensureOwner(owner, workspaceId, true);
-        List<ArtifactDO> existing = listDocuments(owner, workspaceId);
-        for (ArtifactDO artifact : existing) {
-            if (isClarificationDocument(artifact)) {
-                storage.delete(artifact.getOssRef());
-                deleteArtifact(owner, workspaceId, artifact.getId());
-                recordAudit(workspaceId, userId, owner, artifact.getId(), artifact.getName(),
-                        artifact.getSize(), "DELETE_REQUIREMENT_DOC", "CLARIFICATION");
+    public ArtifactVO replaceClarificationDocument(long workitemId, String contentMd,
+                                                    long workspaceId, long userId) {
+        synchronized (WRITE_LOCK) {
+            ArtifactOwnerRef owner = workitemOwner(workitemId);
+            ensureOwner(owner, workspaceId, true);
+            List<ArtifactDO> existing = listDocuments(owner, workspaceId);
+            for (ArtifactDO artifact : existing) {
+                if (isClarificationDocument(artifact)) {
+                    storage.delete(artifact.getOssRef());
+                    deleteArtifact(owner, workspaceId, artifact.getId());
+                    recordAudit(workspaceId, userId, owner, artifact.getId(), artifact.getName(),
+                            artifact.getSize(), "DELETE_REQUIREMENT_DOC", "CLARIFICATION");
+                }
+            }
+            byte[] bytes = contentMd == null ? new byte[0] : contentMd.getBytes(StandardCharsets.UTF_8);
+            Path temp = null;
+            try {
+                temp = Files.createTempFile("aw-reqdoc-", ".tmp");
+                Files.write(temp, bytes);
+                return uploadCandidates(owner,
+                        List.of(new Candidate(CLARIFICATION_FILENAME, temp, bytes.length, "autowonder:clarification", MARKDOWN_TYPE)),
+                        workspaceId, userId, "CLARIFICATION").get(0);
+            } catch (IOException failure) {
+                throw new BizException(ErrorCode.STORAGE_ERROR);
+            } finally {
+                deleteQuietly(temp);
             }
         }
-        byte[] bytes = contentMd == null ? new byte[0] : contentMd.getBytes(StandardCharsets.UTF_8);
-        return uploadCandidates(owner,
-                List.of(new Candidate(CLARIFICATION_FILENAME, bytes, "autowonder:clarification", MARKDOWN_TYPE)),
-                workspaceId, userId, "CLARIFICATION").get(0);
+    }
+
+    /** Publish an independent copy. Never overwrite the object behind a live document or a discussion message. */
+    @Transactional
+    public ArtifactVO syncDiscussionFile(long workitemId, long workspaceId, long userId, long fileId,
+                                         String filename, byte[] bytes, Long expectedDocumentId) {
+        var owner = workitemOwner(workitemId);
+        if (workitemDao.findByIdForUpdate(workitemId, workspaceId) == null) {
+            throw new BizException(ErrorCode.WORKITEM_NOT_FOUND);
+        }
+        return withValidatedCandidate(filename, bytes, "discussion:" + fileId, candidate -> {
+            var existing = artifactDao.listDocumentsForUpdate(workspaceId, owner.sourceType().name(), workitemId, TYPE);
+            String name = PREFIX + candidate.filename();
+            var previous = existing.stream().filter(a -> name.equals(a.getName())).findFirst().orElse(null);
+            if (!java.util.Objects.equals(expectedDocumentId, previous == null ? null : previous.getId())) {
+                throw new BizException(ErrorCode.CONFLICT);
+            }
+            validateConflicts(existing.stream().filter(a -> a != previous).toList(), List.of(candidate));
+            if (previous != null) {
+                if (artifactDao.deleteById(workspaceId, previous.getId()) != 1) throw new BizException(ErrorCode.CONFLICT);
+                recordAudit(workspaceId, userId, owner, previous.getId(), previous.getName(), previous.getSize(),
+                        "DELETE_REQUIREMENT_DOC", "DISCUSSION");
+            }
+            return storeCandidate(owner, candidate, workspaceId, userId, "DISCUSSION",
+                    java.util.UUID.randomUUID() + "/" + candidate.filename(), previous);
+        });
     }
 
     public List<ArtifactVO> list(long workitemId, long workspaceId) {
@@ -258,12 +356,32 @@ public class RequirementDocumentService {
 
     public record DocumentContent(String filename, byte[] bytes, String contentType) { }
 
-    public synchronized void delete(long workitemId, long artifactId, long workspaceId, long userId) {
+    public void delete(long workitemId, long artifactId, long workspaceId, long userId) {
         delete(workitemOwner(workitemId), artifactId, workspaceId, userId);
     }
 
-    @Transactional
-    public synchronized void delete(ArtifactOwnerRef owner, long artifactId, long workspaceId, long userId) {
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public void delete(ArtifactOwnerRef owner, long artifactId, long workspaceId, long userId) {
+        if(managedWrites!=null && managedWrites.hasContext()) {
+            String detached=managedWrites.commit(workspaceId,()->{
+                ensureOwner(owner,workspaceId,true);
+                var artifact=findArtifact(owner,workspaceId,artifactId);
+                if(!isRequirementDocument(artifact,workspaceId,owner)) throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
+                deleteArtifact(owner,workspaceId,artifactId);
+                recordAudit(workspaceId,userId,owner,artifactId,artifact.getName(),artifact.getSize(),auditAction(owner,"DELETE_REQUIREMENT_DOC"),null);
+                return artifact.getOssRef();
+            },managedStaging.target(owner));
+            // Only private, non-reusable keys are owned by this detach. Historical shared bytes remain intact.
+            managedStaging.deleteAfterDetach(detached);
+            return;
+        }
+        synchronized(WRITE_LOCK) {
+            if(managedWrites!=null) managedWrites.commit(workspaceId,()->{deleteLegacy(owner,artifactId,workspaceId,userId);return null;});
+            else deleteLegacy(owner,artifactId,workspaceId,userId);
+        }
+    }
+
+    private void deleteLegacy(ArtifactOwnerRef owner,long artifactId,long workspaceId,long userId) {
         ensureOwner(owner, workspaceId, true);
         ArtifactDO artifact = findArtifact(owner, workspaceId, artifactId);
         if (!isRequirementDocument(artifact, workspaceId, owner)) {
@@ -279,7 +397,7 @@ public class RequirementDocumentService {
                                               long workspaceId, long userId, String source) {
         ensureOwner(owner, workspaceId, true);
         List<ArtifactDO> existing = listDocuments(owner, workspaceId);
-        validateLimits(existing, candidates);
+        validateConflicts(existing, candidates);
         List<ArtifactVO> result = new ArrayList<>();
         for (Candidate candidate : candidates) {
             result.add(storeCandidate(owner, candidate, workspaceId, userId, source));
@@ -287,13 +405,43 @@ public class RequirementDocumentService {
         return result;
     }
 
+    private List<ArtifactVO> uploadManaged(ArtifactOwnerRef owner,List<Candidate> candidates,long tenant,long actor,String source) {
+        ensureOwner(owner,tenant,false);
+        validateConflicts(listDocuments(owner,tenant),candidates);
+        List<ManagedRequirementStaging.Prepared> prepared=new ArrayList<>();
+        for(var candidate:candidates) prepared.add(managedStaging.prepare(tenant,owner,candidate.tempFile(),candidate.size()));
+        return managedWrites.commit(tenant,()->{
+            // Current reads after the exact target lock serialize duplicate-name decisions.
+            ensureOwner(owner,tenant,true);
+            validateConflicts(artifactDao.listDocumentsForUpdate(tenant,owner.sourceType().name(),owner.sourceId(),TYPE),candidates);
+            List<ArtifactVO> result=new ArrayList<>();
+            for(int i=0;i<candidates.size();i++) {
+                var stage=prepared.get(i);managedStaging.verifyAttach(stage,tenant,owner);
+                var candidate=candidates.get(i);var stored=stage.object();
+                ArtifactDO artifact=new ArtifactDO();artifact.setTenantId(tenant);artifact.setSourceType(owner.sourceType().name());
+                artifact.setWorkitemId(owner.sourceId());artifact.setName(PREFIX+candidate.filename);artifact.setType(TYPE);
+                artifact.setOssRef(stored.getOssRef());artifact.setSize(stored.getSize());
+                artifact.setMetaJson(metaJson(source,actor,candidate.sourcePath,candidate.type));artifactDao.insert(artifact);
+                recordAudit(tenant,actor,owner,artifact.getId(),artifact.getName(),stored.getSize(),auditAction(owner,"UPLOAD_REQUIREMENT_DOC"),source);
+                result.add(toVO(artifact));
+            }
+            return result;
+        },managedStaging.target(owner));
+        // An ambiguous commit is deliberately left for the expiry collector, never deleted on exception.
+    }
+
     private ArtifactVO storeCandidate(ArtifactOwnerRef owner, Candidate candidate,
                                       long workspaceId, long userId, String source) {
+        return storeCandidate(owner, candidate, workspaceId, userId, source, candidate.filename, null);
+    }
+
+    private ArtifactVO storeCandidate(ArtifactOwnerRef owner, Candidate candidate, long workspaceId,
+                                      long userId, String source, String objectName, ArtifactDO previous) {
         String name = PREFIX + candidate.filename;
-        String key = ownerPath(workspaceId, owner) + candidate.filename;
+        String key = ownerPath(workspaceId, owner) + objectName;
         StoredObject stored;
         try {
-            stored = storage.put(artifactBucket, key, candidate.bytes);
+            stored = storage.putFile(artifactBucket, key, candidate.tempFile());
         } catch (RuntimeException e) {
             throw new BizException(ErrorCode.STORAGE_ERROR);
         }
@@ -314,35 +462,29 @@ public class RequirementDocumentService {
             storage.delete(stored.getOssRef());
             throw e;
         }
+        if ("DISCUSSION".equals(source)) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCompletion(int status) {
+                    if (status == STATUS_ROLLED_BACK) storage.delete(stored.getOssRef());
+                    if (status == STATUS_COMMITTED && previous != null) storage.delete(previous.getOssRef());
+                }
+            });
+        }
         recordAudit(workspaceId, userId, owner, artifact.getId(), name, stored.getSize(),
                 auditAction(owner, "UPLOAD_REQUIREMENT_DOC"), source);
         return toVO(artifact);
     }
 
-    private void validateLimits(List<ArtifactDO> existing, List<Candidate> candidates) {
+    private void validateConflicts(List<ArtifactDO> existing, List<Candidate> candidates) {
         Set<String> names = new LinkedHashSet<>();
-        long totalBytes = 0;
         for (ArtifactDO artifact : existing) {
             names.add(artifact.getName());
-            if (artifact.getSize() != null) {
-                totalBytes += artifact.getSize();
-            }
-        }
-        if (existing.size() + candidates.size() > MAX_DOCUMENTS) {
-            throw new BizException(ErrorCode.PARAM_INVALID);
         }
         for (Candidate candidate : candidates) {
-            String name = PREFIX + candidate.filename;
+            String name = PREFIX + candidate.filename();
             if (!names.add(name)) {
                 throw new BizException(ErrorCode.CONFLICT);
             }
-            if (candidate.bytes.length > MAX_FILE_BYTES) {
-                throw new BizException(ErrorCode.PARAM_INVALID);
-            }
-            totalBytes += candidate.bytes.length;
-        }
-        if (totalBytes > MAX_TOTAL_BYTES) {
-            throw new BizException(ErrorCode.PARAM_INVALID);
         }
     }
 
@@ -444,25 +586,42 @@ public class RequirementDocumentService {
         return dot < 0 || dot == lower.length() - 1 ? "" : lower.substring(dot + 1);
     }
 
-    private void validateBytes(byte[] bytes, ContextFileType type) {
-        if (bytes == null || bytes.length > MAX_FILE_BYTES) {
-            throw new BizException(ErrorCode.PARAM_INVALID);
-        }
+    private void validateFile(Path file, ContextFileType type) {
+        byte[] header = readHeader(file, 16);
         switch (type.contextKind()) {
-            case MARKDOWN, TEXT, CODE -> validateTextBytes(bytes);
-            case PDF -> requireSignature(hasPdfSignature(bytes), "artifact.document.signature_pdf", "文件内容与 PDF 格式不符");
-            case VISUAL -> requireSignature(hasImageSignature(type.contentType(), bytes),
+            case MARKDOWN, TEXT, CODE -> validateTextFile(file);
+            case PDF -> requireSignature(hasPdfSignature(header), "artifact.document.signature_pdf", "文件内容与 PDF 格式不符");
+            case VISUAL -> requireSignature(hasImageSignature(type.contentType(), header),
                     "artifact.document.signature_image", "文件内容与图片格式不符");
-            case WORD -> validateWordBytes(bytes, type.contentType());
-            case ARCHIVE -> validateZipBytes(bytes, null);
+            case WORD -> validateWordFile(file, header, type.contentType());
+            case ARCHIVE -> validateZipFile(file, header, null);
             case BINARY -> {
                 // OOXML (including Excel), JAR and renamed ZIP files keep archive protections.
-                if (hasZipSignature(bytes)) {
-                    validateZipBytes(bytes, null);
+                if (hasZipSignature(header)) {
+                    validateZipFile(file, header, null);
                 }
             }
             // Exhaustive today; an explicit default keeps a future ContextKind from failing open.
             default -> throw new BizException(ErrorCode.PARAM_INVALID);
+        }
+    }
+
+    private static byte[] readHeader(Path file, int maxBytes) {
+        try (InputStream input = Files.newInputStream(file)) {
+            return input.readNBytes(maxBytes);
+        } catch (IOException failure) {
+            throw new BizException(ErrorCode.STORAGE_ERROR);
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // Best-effort temp cleanup; the OS temp sweeper handles stragglers.
         }
     }
 
@@ -471,12 +630,12 @@ public class RequirementDocumentService {
      * word/document.xml; a renamed plain ZIP is rejected as format forgery. .doc is legacy OLE2.
      * Neither path ever parses or runs document macros.
      */
-    private void validateWordBytes(byte[] bytes, String contentType) {
+    private void validateWordFile(Path file, byte[] header, String contentType) {
         if (DOCX_CONTENT_TYPE.equals(contentType)) {
-            validateZipBytes(bytes, DOCX_REQUIRED_ENTRY);
+            validateZipFile(file, header, DOCX_REQUIRED_ENTRY);
             return;
         }
-        requireSignature(hasOle2Signature(bytes), "artifact.document.signature_doc", "文件内容与 .doc 格式不符");
+        requireSignature(hasOle2Signature(header), "artifact.document.signature_doc", "文件内容与 .doc 格式不符");
     }
 
     private static void requireSignature(boolean valid, String key, String message) {
@@ -485,13 +644,13 @@ public class RequirementDocumentService {
         }
     }
 
-    private void validateZipBytes(byte[] bytes, String requiredEntry) {
-        requireSignature(hasZipSignature(bytes), "artifact.document.signature_zip", "文件内容与 ZIP 格式不符");
+    private void validateZipFile(Path file, byte[] header, String requiredEntry) {
+        requireSignature(hasZipSignature(header), "artifact.document.signature_zip", "文件内容与 ZIP 格式不符");
         int entries = 0;
         long inflated = 0;
         boolean foundRequired = requiredEntry == null;
         byte[] buffer = new byte[8192];
-        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+        try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(file))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 if (++entries > MAX_ZIP_ENTRIES) {
@@ -550,12 +709,16 @@ public class RequirementDocumentService {
         }
     }
 
-    private void validateTextBytes(byte[] bytes) {
-        try {
-            StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes));
+    private void validateTextFile(Path file) {
+        try (java.io.Reader reader = new java.io.InputStreamReader(
+                Files.newInputStream(file),
+                StandardCharsets.UTF_8.newDecoder()
+                        .onMalformedInput(CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(CodingErrorAction.REPORT))) {
+            char[] buffer = new char[8192];
+            while (reader.read(buffer) >= 0) {
+                // Stream-decode without buffering the whole file.
+            }
         } catch (Exception e) {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
@@ -649,17 +812,5 @@ public class RequirementDocumentService {
         return vo;
     }
 
-    private static class Candidate {
-        private final String filename;
-        private final byte[] bytes;
-        private final String sourcePath;
-        private final ContextFileType type;
-
-        private Candidate(String filename, byte[] bytes, String sourcePath, ContextFileType type) {
-            this.filename = filename;
-            this.bytes = bytes;
-            this.sourcePath = sourcePath;
-            this.type = type;
-        }
-    }
+    private record Candidate(String filename, Path tempFile, long size, String sourcePath, ContextFileType type) { }
 }

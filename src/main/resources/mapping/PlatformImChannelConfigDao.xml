@@ -70,17 +70,42 @@
     <insert id="upsert" parameterType="com.aliyun.autowonder.im.PlatformImChannelConfigDO"
             useGeneratedKeys="true" keyProperty="id">
         INSERT INTO platform_im_channel_config
-            (provider, purpose, enabled, route_version, app_key, credential_ref, robot_code, base_url,
-             creator_id, modifier_id, is_deleted)
+            (provider, purpose, subscription_mode, enabled, route_version, app_key, credential_ref,
+             robot_code, base_url, creator_id, modifier_id, is_deleted)
         VALUES
-            (#{provider}, #{purpose}, #{enabled}, #{routeVersion}, #{appKey}, #{credentialRef},
+            (#{provider}, #{purpose}, COALESCE(#{subscriptionMode}, 'HTTP'), #{enabled},
+             #{routeVersion}, #{appKey}, #{credentialRef},
              #{robotCode}, #{baseUrl}, #{creatorId}, #{modifierId}, 0)
         ON DUPLICATE KEY UPDATE
             id = LAST_INSERT_ID(id),
+            subscription_mode = VALUES(subscription_mode),
             enabled = VALUES(enabled),
             route_version = VALUES(route_version),
             app_key = VALUES(app_key),
             credential_ref = COALESCE(NULLIF(VALUES(credential_ref), ''), credential_ref),
+            robot_code = VALUES(robot_code),
+            base_url = VALUES(base_url),
+            modifier_id = VALUES(modifier_id),
+            is_deleted = 0,
+            version = version + 1
+    </insert>
+
+    <insert id="upsertExplicit" parameterType="com.aliyun.autowonder.im.PlatformImChannelConfigDO"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO platform_im_channel_config
+            (provider, purpose, subscription_mode, enabled, route_version, app_key, credential_ref,
+             robot_code, base_url, creator_id, modifier_id, is_deleted)
+        VALUES
+            (#{provider}, #{purpose}, COALESCE(#{subscriptionMode}, 'HTTP'), #{enabled},
+             #{routeVersion}, #{appKey}, #{credentialRef},
+             #{robotCode}, #{baseUrl}, #{creatorId}, #{modifierId}, 0)
+        ON DUPLICATE KEY UPDATE
+            id = LAST_INSERT_ID(id),
+            subscription_mode = VALUES(subscription_mode),
+            enabled = VALUES(enabled),
+            route_version = VALUES(route_version),
+            app_key = VALUES(app_key),
+            credential_ref = VALUES(credential_ref),
             robot_code = VALUES(robot_code),
             base_url = VALUES(base_url),
             modifier_id = VALUES(modifier_id),

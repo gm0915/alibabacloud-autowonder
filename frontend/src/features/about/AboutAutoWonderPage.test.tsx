@@ -19,7 +19,7 @@ describe('AboutAutoWonderPage', () => {
     expect(screen.getByRole('heading', { name: '软件产品自动交付平台' })).toBeInTheDocument();
     expect(screen.getByText('AI Native SDLC Platform')).toBeInTheDocument();
     expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      '需求澄清', '启动', '开发', '验证', '评审', '部署', '测试', '交付',
+      '需求澄清', '启动', '开发', '验证', '评审', '测试', '部署', '交付',
     ]);
     const accentFlags = screen.getAllByRole('listitem')
       .map((item) => item.querySelector('.about-aw-delivery-label')!.className

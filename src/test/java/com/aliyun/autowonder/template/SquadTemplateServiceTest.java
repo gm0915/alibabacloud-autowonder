@@ -9,6 +9,7 @@ import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import com.aliyun.autowonder.squad.SquadDO;
 import com.aliyun.autowonder.squad.SquadDao;
 import com.aliyun.autowonder.squad.SquadMemberDao;
@@ -44,6 +45,7 @@ class SquadTemplateServiceTest {
     AgentRepoPermDao agentRepoPermDao;
     SdlcDao sdlcDao;
     SdlcStepDao sdlcStepDao;
+    SdlcVersionService sdlcVersionService;
     RepoDao repoDao;
     WorkspaceMemberDao workspaceMemberDao;
     SquadTemplateService service;
@@ -58,11 +60,12 @@ class SquadTemplateServiceTest {
         agentRepoPermDao = mock(AgentRepoPermDao.class);
         sdlcDao = mock(SdlcDao.class);
         sdlcStepDao = mock(SdlcStepDao.class);
+        sdlcVersionService = mock(SdlcVersionService.class);
         repoDao = mock(RepoDao.class);
         workspaceMemberDao = mock(WorkspaceMemberDao.class);
         service = new SquadTemplateService(templateDao, squadDao, squadMemberDao,
-                agentDao, agentVersionDao, agentRepoPermDao, sdlcDao, sdlcStepDao, repoDao,
-                new com.aliyun.autowonder.access.WorkspaceDomainGuard(workspaceMemberDao));
+                agentDao, agentVersionDao, agentRepoPermDao, sdlcDao, sdlcStepDao, sdlcVersionService,
+                repoDao, new com.aliyun.autowonder.access.WorkspaceDomainGuard(workspaceMemberDao));
     }
 
     @Test
@@ -193,6 +196,12 @@ class SquadTemplateServiceTest {
         verify(squadMemberDao).insert(any());
         verify(agentRepoPermDao, times(2)).insert(any(AgentRepoPermDO.class));
         verify(sdlcDao).updateStatus(eq(600L), eq(100L), eq("ENABLED"), eq(700L), eq(0), eq(7L));
+        ArgumentCaptor<SdlcDO> versionSdlc = ArgumentCaptor.forClass(SdlcDO.class);
+        verify(sdlcVersionService).record(versionSdlc.capture(), anyList(), eq("CREATE"),
+                eq("创建流程"), eq(100L), eq(7L));
+        assertEquals(600L, versionSdlc.getValue().getId());
+        assertEquals("DevSDLC", versionSdlc.getValue().getName());
+        assertEquals("ENABLED", versionSdlc.getValue().getStatus());
         verify(agentDao).updateStatus(eq(800L), eq(100L), eq("ONLINE"), eq(900L), isNull(), eq(1), eq(0), eq(7L));
     }
 

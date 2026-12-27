@@ -1,23 +1,39 @@
-/* Page 18 geometry stays local; PlatformShell owns the centered 1080px column. */
+.aw-platform-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-inline-start: 12px;
+  white-space: nowrap;
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-body);
+}
+
+.aw-platform-back:hover {
+  color: var(--aw-link);
+  text-decoration: underline;
+}
+
 .aw-branding-config {
   min-width: 0;
+  container: branding-config / inline-size;
   color: var(--aw-text);
-}
-
-.aw-branding-config > .aw-page-head {
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 18px;
-}
-
-.aw-branding-config .aw-branding-hint {
-  margin-bottom: 12px;
 }
 
 .aw-branding-config .aw-branding-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+
+@container branding-config (min-width: 900px) {
+  .aw-branding-config .aw-branding-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .aw-branding-config .aw-branding-theme-card {
+    grid-column: 1 / -1;
+  }
 }
 
 .aw-branding-config .aw-branding-grid > .ant-card {
@@ -35,7 +51,7 @@
 
 .aw-branding-config .aw-branding-grid .ant-card-head-title {
   padding: 0;
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
 }
 
@@ -50,8 +66,8 @@
 
 .aw-branding-config .aw-branding-grid .ant-form-item-extra {
   margin-top: 4px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-branding-config .aw-branding-basic-fields {
@@ -95,35 +111,91 @@
 
 .aw-branding-config .aw-branding-logo-hint {
   min-width: 0;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .aw-branding-config .aw-branding-accent-hint {
   margin-bottom: 12px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
-.aw-branding-config .aw-branding-theme-fields {
+.aw-branding-config .aw-branding-color-options {
+  --preset-height: 40px;
+  --preset-gap: 6px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
-  gap: 24px;
+  grid-template-columns: max-content minmax(0, 1fr);
   align-items: start;
+  gap: var(--preset-gap);
+}
+
+.aw-branding-config .aw-branding-custom-color {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: calc(var(--preset-height) + var(--preset-gap) + var(--preset-height));
+  padding: 0 12px;
+  border: 1px solid var(--aw-border);
+  border-radius: 6px;
+  background: var(--aw-field);
+  color: var(--aw-text);
+  font: inherit;
+  font-size: var(--aw-fs-table);
+  cursor: pointer;
+}
+
+.aw-branding-config .aw-branding-custom-color:hover:not(:disabled) {
+  border-color: var(--aw-accent-text);
+}
+
+.aw-branding-config .aw-branding-custom-color:not(:disabled):focus-visible {
+  outline: 2px solid var(--aw-accent-text);
+  outline-offset: 2px;
+}
+
+.aw-branding-config .aw-branding-custom-color:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.aw-branding-config .aw-branding-spectrum-dot {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(#f33, #ffdf00, #2c5, #00d9ff, #36f, #d4f, #f33);
 }
 
 .aw-branding-config .aw-branding-presets {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-auto-rows: var(--preset-height);
+  min-width: 0;
+  gap: var(--preset-gap);
+}
+
+@container branding-config (max-width: 1100px) {
+  .aw-branding-config .aw-branding-presets {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@container branding-config (max-width: 600px) {
+  .aw-branding-config .aw-branding-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .aw-branding-config .aw-branding-presets .ant-radio-button-wrapper {
-  min-height: 36px;
+  min-width: 0;
+  margin-inline: 0;
   height: auto;
-  padding: 6px 8px;
-  font-size: 12px;
-  line-height: 16px;
+  padding: 0 6px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-micro);
   white-space: normal;
   display: flex;
   align-items: center;
@@ -156,27 +228,49 @@
 }
 
 .aw-branding-config .aw-branding-color-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 108px), 1fr));
+  max-width: 244px;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+
+.aw-branding-config .aw-branding-color-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-micro);
+}
+
+.aw-branding-config .aw-branding-selected-dot {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border: 1px solid var(--aw-border);
+  border-radius: 50%;
+}
+
+.aw-branding-config .aw-branding-color-field .ant-input,
+.aw-branding-config .aw-branding-color-field output {
+  font-family: var(--aw-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
+}
+
+.aw-branding-config .aw-branding-color-field .ant-input-affix-wrapper,
+.aw-branding-config .aw-branding-color-field output {
+  height: var(--aw-control-height);
   display: flex;
   align-items: center;
-  gap: 8px;
 }
 
-.aw-branding-config .aw-branding-color-row input[type="color"] {
-  width: 96px;
-  height: 36px;
-  padding: 2px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-
-.aw-branding-config .aw-branding-color-row input[type="color"]:disabled {
-  cursor: not-allowed;
-}
-
-.aw-branding-config .aw-branding-color-hex {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--aw-font-mono);
+.aw-branding-config .aw-branding-color-field output {
+  padding: 0;
+  color: var(--aw-text);
+  white-space: nowrap;
 }
 
 .aw-branding-config .aw-branding-save-bar {
@@ -206,8 +300,8 @@
 }
 
 .aw-branding-config .aw-platform-message-card .ant-card-head-title,
-.aw-branding-config .aw-platform-feature-head > .ant-typography:first-child {
-  font-size: 14px;
+.aw-branding-config .aw-platform-feature-label > .ant-typography {
+  font-size: var(--aw-fs-card);
   font-weight: 600;
 }
 
@@ -228,23 +322,42 @@
   align-items: start;
 }
 
+.aw-branding-config .aw-subscription-mode {
+  display: grid;
+  gap: 4px;
+}
+
+.aw-branding-config .aw-subscription-mode-choice {
+  margin-bottom: 0;
+}
+
+.aw-branding-config .aw-subscription-mode .ant-segmented-item-label {
+  white-space: normal;
+  line-height: 1.4;
+  padding-block: 4px;
+}
+
+.aw-branding-config .aw-config-check-row-inline {
+  margin-top: 8px;
+}
+
 .aw-branding-config .aw-platform-feature-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.aw-branding-config .aw-platform-feature-label {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
 }
 
-.aw-branding-config .aw-platform-feature-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .aw-branding-config .aw-platform-message-card .ant-btn {
-  height: 32px;
-  font-size: 12px;
+  height: var(--aw-control-height);
+  font-size: var(--aw-fs-table);
   border-radius: 6px;
 }
 
@@ -254,22 +367,22 @@
 
 .aw-branding-config .aw-im-form .ant-form-item-label > label {
   height: auto;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-branding-config .aw-im-form .ant-input {
-  min-height: 32px;
+  min-height: var(--aw-control-height);
   padding: 5px 10px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-branding-config .aw-im-form .ant-input-affix-wrapper {
-  height: 32px;
-  min-height: 32px;
+  height: var(--aw-control-height);
+  min-height: var(--aw-control-height);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-branding-config .aw-im-form .ant-input-affix-wrapper > input.ant-input {
@@ -279,7 +392,7 @@
 }
 
 .aw-branding-config .aw-im-form .ant-input-affix-wrapper .ant-input-suffix > .ant-btn {
-  height: 22px;
+  height: calc(22px + var(--aw-height-boost));
   padding: 0 4px;
 }
 
@@ -287,16 +400,16 @@
 .aw-branding-config .aw-im-form .ant-form-item-extra {
   min-height: 0;
   margin-top: 4px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   color: var(--aw-text-3);
   overflow-wrap: anywhere;
 }
 
 .aw-platform-channel-modal .ant-modal-title {
-  font-size: 16px;
+  font-size: var(--aw-fs-page);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--aw-lh-page);
 }
 
 .aw-platform-channel-modal .ant-modal-footer {
@@ -306,9 +419,9 @@
 }
 
 .aw-platform-channel-modal .ant-modal-footer .ant-btn {
-  height: 32px;
+  height: var(--aw-control-height);
   margin-inline-start: 0;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-platform-channel-modal .aw-channel-switch-error {
@@ -318,8 +431,8 @@
   border-radius: 6px;
   background: var(--aw-error-bg);
   color: var(--aw-error-deep);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .aw-admin-add-modal .ant-modal-content {
@@ -335,15 +448,15 @@
 }
 
 .aw-admin-add-modal .ant-modal-title {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 .aw-admin-add-modal .ant-modal-body {
   padding: 14px 18px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 .aw-admin-add-modal .ant-modal-footer {
@@ -353,16 +466,16 @@
 }
 
 .aw-admin-add-modal .ant-btn {
-  height: 32px;
-  font-size: 12px;
+  height: var(--aw-control-height);
+  font-size: var(--aw-fs-table);
 }
 
 .aw-admin-add-modal .ant-select {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-admin-add-modal .ant-select-selector {
-  min-height: 32px;
+  min-height: var(--aw-control-height);
 }
 
 .aw-admin-add-modal .ant-select-selection-overflow {
@@ -422,19 +535,194 @@
   color: var(--aw-warning);
 }
 
-@media (max-width: 700px) {
-  .aw-branding-config > .aw-page-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .aw-branding-config > .aw-page-head > .aw-page-actions {
-    margin-left: 0;
-    align-self: flex-start;
-  }
-
+@container branding-config (max-width: 700px) {
   .aw-branding-config .aw-branding-basic-fields {
     grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
+}
+
+/* Whole-channel robot settings */
+.aw-branding-config .aw-platform-bot-card {
+  border: 1px solid var(--aw-border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.aw-wecom-settings .aw-config-help {
+  margin: 8px 0 0;
+}
+
+.aw-wecom-callback {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.aw-wecom-callback > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.aw-wecom-callback code {
+  min-width: 0;
+  user-select: all;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--aw-bg);
+}
+
+.aw-wecom-callback .hint,
+.aw-wecom-settings .aw-config-help {
+  color: var(--aw-text-2);
+  font-size: var(--aw-fs-body);
+}
+
+html[data-ui-layout='mobile'] .aw-wecom-settings :is(.aw-config-check, .ant-segmented-item-label, .ant-btn, .aw-field > .ant-input, .ant-input-affix-wrapper) {
+  min-height: 44px;
+}
+
+html[data-ui-layout='mobile'] .aw-wecom-settings .ant-segmented-item-label {
+  display: grid;
+  align-content: center;
+  line-height: 1.4;
+  white-space: normal;
+}
+
+html[data-ui-layout='mobile'] .aw-wecom-settings .aw-config-card-title .ant-tag {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+html[data-ui-layout='mobile'] .aw-wecom-settings .ant-input-password-icon {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.aw-branding-config .aw-setting-label {
+  display: block;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.aw-branding-config .aw-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.aw-branding-config .aw-field .hint {
+  font-size: 11px;
+  line-height: 16px;
+  color: #8a909b;
+}
+
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-grid,
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-basic-fields,
+html[data-ui-layout='mobile'] .aw-branding-config .aw-platform-message-fields { grid-template-columns: minmax(0, 1fr); }
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-presets { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-logo-row,
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-color-row,
+html[data-ui-layout='mobile'] .aw-branding-config .aw-platform-feature-head,
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-save-bar { flex-wrap: wrap; gap: 10px; }
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-logo-hint { min-width: 0; flex-basis: 100%; }
+html[data-ui-layout='mobile'] .aw-branding-config .aw-platform-feature-card > .ant-card-body { padding: 14px; }
+
+/* Mobile sections share the desktop form state, but use the settings drill-down header. */
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 18px;
+  border-radius: 15px;
+}
+html[data-ui-layout='mobile'] .aw-branding-preview img {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+html[data-ui-layout='mobile'] .aw-branding-preview strong {
+  font-size: var(--aw-fs-page-title, 19px);
+  overflow-wrap: anywhere;
+  color: white;
+  text-shadow: 0 1px 3px rgb(0 0 0 / 65%);
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-color-options {
+  --preset-height: 44px;
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-custom-color {
+  height: var(--preset-height);
+  flex-direction: row;
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-presets {
+  grid-auto-rows: minmax(var(--preset-height), auto);
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-color-row {
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-save-bar {
+  position: sticky;
+  bottom: 0;
+  padding: 8px 0 max(8px, env(safe-area-inset-bottom));
+  background: var(--aw-bg);
+  z-index: 2;
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-branding-save-bar button {
+  flex: 1;
+}
+html[data-ui-layout='mobile'] .aw-branding-config :is(.ant-card-head-wrapper, .mail-policy-row, .aw-config-check, .aw-config-tags) {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-ui-layout='mobile'] .aw-branding-config :is(.ant-card-head-title, .ant-card-extra, .aw-config-tags .ant-tag) {
+  white-space: normal;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout='mobile'] .aw-branding-config .ant-card-extra {
+  margin-inline-start: 0;
+}
+html[data-ui-layout='mobile'] .aw-branding-config :is(.aw-platform-message-panels, .aw-platform-group-content, .aw-platform-message-fields, .aw-branding-basic-fields) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-platform-filter-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+html[data-ui-layout='mobile'] .aw-platform-filter-row > .ant-space-item:has(.ant-input-search),
+html[data-ui-layout='mobile'] .aw-platform-filter-row > .ant-space-item:only-child {
+  grid-column: 1 / -1;
+}
+html[data-ui-layout='mobile'] .aw-branding-config .aw-platform-filter-row :is(.ant-input-search, .ant-select, .ant-space-item > button) {
+  width: 100% !important;
+}
+html[data-ui-layout='mobile'] .aw-platform-user-views {
+  min-width: 0;
+  overflow-x: auto;
+}
+html[data-ui-layout='mobile'] .aw-platform-user-views .ant-segmented-item {
+  flex: 1 0 auto;
+}
+html[data-ui-layout='mobile'] .aw-platform-user-views .ant-segmented-item-label {
+  white-space: normal;
+  line-height: 1.4;
+  display: grid;
+  align-content: center;
+  min-height: 44px;
 }

@@ -8,14 +8,18 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DuplicateKeyException;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -143,6 +147,210 @@ class PlatformAuthConfigServiceTest {
         assertNull(stored.getDefaultProviderId());
     }
 
+    @Test
+    void storedSwitchValuesDriveThePolicyReaders() {
+        PlatformAuthConfigDO stored = config(1, null);
+        stored.setAllowPasswordLogin(0);
+        stored.setAutoRedirectEnabled(1);
+        when(configDao.find()).thenReturn(stored);
+
+        assertFalse(service.allowPasswordLogin());
+        assertTrue(service.autoRedirectEnabled());
+    }
+
+    @Test
+    void missingConfigKeepsPasswordLoginAllowedAndAutoRedirectOff() {
+        when(configDao.find()).thenReturn(null);
+
+        assertTrue(service.allowPasswordLogin());
+        assertFalse(service.autoRedirectEnabled());
+    }
+
+    @Test
+    void publicConfigReadsTheRowExactlyOnce() {
+        PlatformAuthConfigDO stored = config(0, PROVIDER_ID);
+        stored.setAllowPasswordLogin(0);
+        stored.setAutoRedirectEnabled(1);
+        when(configDao.find()).thenReturn(stored);
+
+        com.aliyun.autowonder.auth.federation.dto.SsoLoginConfigVO config = service.publicConfig();
+
+        assertEquals(Boolean.FALSE, config.getRegistrationEnabled());
+        assertEquals(Boolean.FALSE, config.getAllowPasswordLogin());
+        assertEquals(Boolean.TRUE, config.getAutoRedirectEnabled());
+        assertEquals(PROVIDER_ID, config.getDefaultProviderId());
+        verify(configDao, times(1)).find();
+    }
+
+    @Test
+    void publicConfigFallsBackToOpenDefaultsWhenTheRowIsMissing() {
+        when(configDao.find()).thenReturn(null);
+
+        com.aliyun.autowonder.auth.federation.dto.SsoLoginConfigVO config = service.publicConfig();
+
+        assertEquals(Boolean.TRUE, config.getRegistrationEnabled());
+        assertEquals(Boolean.TRUE, config.getAllowPasswordLogin());
+        assertEquals(Boolean.FALSE, config.getAutoRedirectEnabled());
+        assertNull(config.getDefaultProviderId());
+    }
+
+    @Test
+    void updatePersistsPasswordLoginAndRedirectFlags() {
+        PlatformAuthConfigDO stored = config(1, PROVIDER_ID);
+        when(configDao.lock()).thenReturn(stored);
+        when(configDao.find()).thenReturn(stored);
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(connection(1));
+        when(idpDao.findById(IDP_ID)).thenReturn(idp(1));
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(connection(1)));
+        when(idpDao.listAll()).thenReturn(List.of(idp(1)));
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+        request.setAutoRedirectEnabled(true);
+
+        PlatformAuthConfigVO updated = service.update(request);
+
+        assertEquals(Boolean.FALSE, updated.getAllowPasswordLogin());
+        assertEquals(Boolean.TRUE, updated.getAutoRedirectEnabled());
+        assertEquals(0, stored.getAllowPasswordLogin());
+        assertEquals(1, stored.getAutoRedirectEnabled());
+    }
+
+    @Test
+    void disablingPasswordLoginWithoutAnyUsableLoginPathIsRejected() {
+        PlatformAuthConfigDO stored = config(1, null);
+        when(configDao.lock()).thenReturn(stored);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of());
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(request));
+
+        assertEquals("36023", error.getCode());
+        verify(configDao, never()).update(any());
+    }
+
+    @Test
+    void disablingPasswordLoginIsRejectedWhenTheOnlyConnectionsIdpIsDisabled() {
+        PlatformAuthConfigDO stored = config(1, null);
+        when(configDao.lock()).thenReturn(stored);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(connection(1)));
+        when(idpDao.listAll()).thenReturn(List.of(idp(0)));
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(request));
+
+        assertEquals("36023", error.getCode());
+        verify(configDao, never()).update(any());
+    }
+
+    @Test
+    void disablingPasswordLoginSucceedsWhenAnEnabledConnectionAndIdpRemain() {
+        PlatformAuthConfigDO stored = config(1, null);
+        when(configDao.lock()).thenReturn(stored);
+        when(configDao.find()).thenReturn(stored);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(connection(1)));
+        when(idpDao.listAll()).thenReturn(List.of(idp(1)));
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+
+        PlatformAuthConfigVO updated = service.update(request);
+
+        assertEquals(Boolean.FALSE, updated.getAllowPasswordLogin());
+        assertEquals(0, stored.getAllowPasswordLogin());
+    }
+
+    @Test
+    void repeatedDisableOnAnAlreadyLockedDownConfigDoesNotRevalidateTheLoginPath() {
+        PlatformAuthConfigDO stored = config(1, null);
+        stored.setAllowPasswordLogin(0);
+        when(configDao.lock()).thenReturn(stored);
+        when(configDao.find()).thenReturn(stored);
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAllowPasswordLogin(false);
+
+        service.update(request);
+
+        verify(connectionDao, never()).listByEnabled(anyInt());
+    }
+
+    @Test
+    void enablingAutoRedirectWithoutADefaultConnectionIsRejected() {
+        PlatformAuthConfigDO stored = config(1, null);
+        when(configDao.lock()).thenReturn(stored);
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setAutoRedirectEnabled(true);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(request));
+
+        assertEquals("36021", error.getCode());
+        verify(configDao, never()).update(any());
+    }
+
+    @Test
+    void enablingAutoRedirectToADisabledConnectionIsRejected() {
+        PlatformAuthConfigDO stored = config(1, null);
+        when(configDao.lock()).thenReturn(stored);
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(connection(0));
+        when(idpDao.findById(IDP_ID)).thenReturn(idp(1));
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setDefaultProviderId(PROVIDER_ID);
+        request.setAutoRedirectEnabled(true);
+
+        BizException error = assertThrows(BizException.class, () -> service.update(request));
+
+        assertEquals("10001", error.getCode());
+        verify(configDao, never()).update(any());
+    }
+
+    @Test
+    void unrelatedUpdateDoesNotRevalidateAStaleAutoRedirectReference() {
+        PlatformAuthConfigDO stored = config(1, PROVIDER_ID);
+        stored.setAutoRedirectEnabled(1);
+        when(configDao.lock()).thenReturn(stored);
+        when(configDao.find()).thenReturn(stored);
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setRegistrationEnabled(false);
+
+        PlatformAuthConfigVO updated = service.update(request);
+
+        assertEquals(Boolean.FALSE, updated.getRegistrationEnabled());
+        verify(connectionDao, never()).findById(any());
+    }
+
+    @Test
+    void passwordClosureInvalidatesPreviousResetGeneration() {
+        PlatformAuthConfigDO stored = config(1, null);
+        stored.setAllowPasswordLogin(1);
+        stored.setPasswordResetGeneration(4L);
+        when(configDao.lock()).thenReturn(stored);
+        when(configDao.find()).thenReturn(stored);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(connection(1)));
+        when(idpDao.listAll()).thenReturn(List.of(idp(1)));
+        UpdatePlatformAuthConfigRequest close = new UpdatePlatformAuthConfigRequest();
+        close.setAllowPasswordLogin(false);
+
+        service.update(close);
+        assertEquals(5L, stored.getPasswordResetGeneration());
+        UpdatePlatformAuthConfigRequest reopen = new UpdatePlatformAuthConfigRequest();
+        reopen.setAllowPasswordLogin(true);
+        service.update(reopen);
+        assertEquals(5L, service.lockPasswordResetGeneration());
+    }
+
+    @Test
+    void credentialOnlyConnectionCannotBeAutoRedirectTarget() {
+        FederationConnectionDO ldap = connection(1);
+        ldap.setProtocol("LDAP");
+        when(configDao.lock()).thenReturn(config(1, null));
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(ldap);
+        UpdatePlatformAuthConfigRequest request = new UpdatePlatformAuthConfigRequest();
+        request.setDefaultProviderId(PROVIDER_ID);
+        request.setAutoRedirectEnabled(true);
+        assertThrows(BizException.class, () -> service.update(request));
+        verify(configDao, never()).update(any());
+    }
+
     private static PlatformAuthConfigDO config(int registrationEnabled, Long defaultProviderId) {
         PlatformAuthConfigDO config = new PlatformAuthConfigDO();
         config.setId(PlatformAuthConfigDO.SINGLETON_ID);
@@ -156,6 +364,7 @@ class PlatformAuthConfigServiceTest {
         connection.setId(PROVIDER_ID);
         connection.setIdpId(IDP_ID);
         connection.setEnabled(enabled);
+        connection.setProtocol("OIDC");
         return connection;
     }
 

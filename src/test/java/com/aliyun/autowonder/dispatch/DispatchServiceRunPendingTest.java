@@ -756,6 +756,23 @@ class DispatchServiceRunPendingTest {
     }
 
     @Test
+    void managedPreparationTimeoutNeverSendsOrConsumesBusinessRetry() {
+        DispatchDO d=pending();
+        when(dispatchDao.findById(500L)).thenReturn(d);
+        when(agentDao.findById(400L)).thenReturn(onlineAgent());
+        when(agentVersionDao.findById(410L)).thenReturn(onlineVersion());
+        when(executorSelector.select(400L)).thenReturn(9L);
+        when(assembler.assemble(eq(d),any())).thenReturn(new PackageContext());
+        when(taskPackager.build(any())).thenReturn(new TaskPackageResult("oss://b/500.zip","md5",10L,"http://dl","deadbeef"));
+        var coordinator=mock(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.class);
+        when(coordinator.prepare(d)).thenThrow(new com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.Deferred());
+        service.setManagedAdmissionCoordinator(coordinator);
+        assertFalse(service.runPending(500L));
+        verifyNoInteractions(transport);
+        verify(dispatchDao).returnPackagingToPending(eq(500L),eq(TENANT),anyInt(),anyLong());
+        assertEquals(1,d.getAttempt());
+    }
+    @Test
     void runPendingHappyPathDispatches() {
         verifyPackagedConfigurationCapture(false, false);
     }
@@ -1020,7 +1037,7 @@ class DispatchServiceRunPendingTest {
                 "oss://b/failover.zip", "md5", 10L, "http://dl", "deadbeef"));
 
         assertTrue(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
-                "agent_error.provider_quota_limit", "quota exhausted", 0L));
+                "agent_error.provider_quota_limit", "quota exhausted", 0L, 0L));
         assertTrue(service.runPending(500L));
 
         verify(agentVersionDao).findById(401L);
@@ -1786,6 +1803,39 @@ class DispatchServiceRunPendingTest {
                 isNull(), isNull(), isNull(), isNull(), startsWith("SDLC_DISABLED:"), anyInt(), anyLong());
         verify(transport, never()).dispatch(any(), any());
         verify(sdlcDriver, never()).onDeliveryStart(anyLong(), anyLong());
+    }
+
+    @Test
+    void approvalPackagingDenialConvergesImmediatelyWithoutStorageRetryOrSend() {
+        DispatchDO d = pending();
+        stubPackagingHappyPath(d);
+        when(assembler.assemble(eq(d), any(AgentVersionDO.class))).thenThrow(new IllegalStateException(
+                "wrapper", new com.aliyun.autowonder.approval.ApprovalPackagingDeniedException("APPROVAL_MISSING")));
+
+        assertFalse(service.runPending(500L));
+
+        verify(dispatchDao).updateStatus(eq(500L), eq(TENANT), eq(DispatchStatus.FAILED),
+                isNull(), isNull(), isNull(), isNull(), startsWith("APPROVAL_NOT_GRANTED:"), anyInt(), anyLong());
+        verify(dispatchDao, never()).returnPackagingToPending(anyLong(), anyLong(), anyInt(), anyLong());
+        verify(taskPackager, never()).build(any());
+        verify(transport, never()).dispatch(any(), any());
+        verify(sdlcDriver).onFail(TENANT, 200L, 300L);
+    }
+
+    @Test
+    void approvalRejectionAtFinalAdmissionKeepsItsStableReason() {
+        DispatchDO d = pending();
+        stubPackagingHappyPath(d);
+        DispatchAdmissionService admission = mock(DispatchAdmissionService.class);
+        when(admission.admit(any(), any(), anyLong(), any()))
+                .thenReturn(DispatchAdmissionService.Result.rejected(DispatchFailureReason.APPROVAL_NOT_GRANTED));
+        service.setDispatchAdmissionService(admission);
+
+        assertFalse(service.runPending(500L));
+
+        verify(dispatchDao).updateStatus(eq(500L), eq(TENANT), eq(DispatchStatus.FAILED),
+                isNull(), isNull(), isNull(), isNull(), startsWith("APPROVAL_NOT_GRANTED:"), anyInt(), anyLong());
+        verify(transport, never()).dispatch(any(), any());
     }
 
     @Test

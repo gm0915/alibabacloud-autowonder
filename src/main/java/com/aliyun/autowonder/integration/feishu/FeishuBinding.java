@@ -15,6 +15,8 @@ public class FeishuBinding {
     private Long agentId;
     private Long routeVersion;
     private String status;
+    /** Shared bindings whose platform group application changed must be re-confirmed. */
+    private Integer needsRebind = 0;
     private Date lastSuccessAt;
     private String lastError;
     private Long creatorId;

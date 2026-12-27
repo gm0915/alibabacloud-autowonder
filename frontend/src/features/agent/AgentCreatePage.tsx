@@ -3,15 +3,23 @@ import { i18n } from '@/shared/i18n';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
 import { type FocusEvent, useRef, type KeyboardEvent, useState } from 'react';
-import { Alert, AutoComplete, Button, Form, Input, Select, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, AutoComplete, Button, Form, Input, Radio, message } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { AiSessionPanel } from '@/shared/ui/AiSessionPanel';
 import type { AgentConfigGenResult } from '@/shared/types/ai';
 import { useAgentSdlcOptions, useCreateAgent } from './hooks';
 import type { CreateAgentRequest } from './api';
-import { getAgentRoleCodeOptions, getAgentRoleNameOptions, getRoleCodeByName, getRoleNameByCode, withCustomRoleOption } from './constants';
+import {
+  AgentCreateBindings,
+  type CreateEnvironmentVariableRow,
+  type CreateRepoPermRow,
+  type CreateSkillRow,
+} from './AgentCreateBindings';
+import { getAgentRoleCodeOptions, getAgentRoleNameOptions, getEvolutionModeOptions, getRoleCodeByName, getRoleNameByCode, withCustomRoleOption } from './constants';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+import { useAuthStore } from '@/shared/auth/store';
 import './AgentForm.css';
 
 const { TextArea } = Input;
@@ -33,6 +41,16 @@ export function AgentCreatePage() {
   const createAgent = useCreateAgent();
   const sdlcOptions = useAgentSdlcOptions();
   const accessCommand = useAccessCommand();
+  const canManageBindings = useAuthStore((state) => state.hasAccess('READ_WRITE'));
+  const [repoPerms, setRepoPerms] = useState<CreateRepoPermRow[]>([]);
+  const [skills, setSkills] = useState<CreateSkillRow[]>([]);
+  const [environmentVariables, setEnvironmentVariables] = useState<CreateEnvironmentVariableRow[]>([]);
+
+  const evolutionDescriptions: Record<string, string> = {
+    MANUAL: t('evolutionDescription.MANUAL'),
+    ASSISTED: t('evolutionDescription.ASSISTED'),
+    AUTO_PROPOSAL: t('evolutionDescription.AUTO_PROPOSAL'),
+  };
 
   const syncRoleNameToCode = (value: string) => {
     const roleCode = getRoleCodeByName(value);
@@ -52,7 +70,17 @@ export function AgentCreatePage() {
     accessCommand('READ_WRITE', t('actions.create'), async () => {
       try {
         // Clearing the picker must reach the server as an explicit "no binding".
-        const agent = await createAgent.mutateAsync({ ...values, sdlcId: values.sdlcId ?? null });
+        const payload: CreateAgentRequest = {
+          ...values,
+          sdlcId: values.sdlcId ?? null,
+          evolutionMode: values.evolutionMode ?? 'ASSISTED',
+          repoPerms: repoPerms.map(({ repoId, permLevel, allowedBranchPatterns }) => ({
+            repoId, permLevel, allowedBranchPatterns,
+          })),
+          skillIds: skills.map(row => row.skillId),
+          environmentVariableIds: environmentVariables.map(row => row.id),
+        };
+        const agent = await createAgent.mutateAsync(payload);
         message.success(i18n.t('create.success', { ns: 'agent' }));
         navigate(`/agents/${agent.id}`);
       } catch {
@@ -137,7 +165,9 @@ export function AgentCreatePage() {
             </div>
           </div>
       ) : (
-        <Form form={form} className="aw-create-form" layout="vertical" onFinish={handleSubmit}>
+        <>
+        <Form form={form} className="aw-create-form" layout="vertical" onFinish={handleSubmit}
+          initialValues={{ evolutionMode: 'ASSISTED' }}>
           <div className="aw-agent-sec">
             <div className="aw-agent-sec-title">{t('form.sections.basic')}</div>
             <Form.Item label={t('fields.name')} name="name" rules={[{ required: true, message: t('validation.name') }]}>
@@ -214,6 +244,16 @@ export function AgentCreatePage() {
           </div>
           <div className="aw-agent-sec">
             <div className="aw-agent-sec-title">{t('form.sections.role')}<span className="aw-agent-opt">{t('placeholders.optional')}</span></div>
+            <Form.Item label={t('fields.evolution')} name="evolutionMode" tooltip={t('evolution.tooltip')}>
+              <Radio.Group className="aw-agent-evo" aria-label={t('fields.evolution')}>
+                {getEvolutionModeOptions().map(option => (
+                  <Radio key={option.value} value={option.value} className="aw-agent-evo-opt">
+                    <span className="aw-agent-evo-name">{option.label}</span>
+                    <span className="aw-agent-evo-desc">{evolutionDescriptions[String(option.value)]}</span>
+                  </Radio>
+                ))}
+              </Radio.Group>
+            </Form.Item>
             <Form.Item label="SOUL.md" name="businessBackground">
               <TextArea
                 ref={businessBackgroundRef}
@@ -226,6 +266,20 @@ export function AgentCreatePage() {
             </Form.Item>
           </div>
         </Form>
+        {canManageBindings && (
+          <div className="aw-create-form aw-agent-rel">
+            <AgentCreateBindings
+              canManage={canManageBindings}
+              repoPerms={repoPerms}
+              onRepoPermsChange={setRepoPerms}
+              skills={skills}
+              onSkillsChange={setSkills}
+              environmentVariables={environmentVariables}
+              onEnvironmentVariablesChange={setEnvironmentVariables}
+            />
+          </div>
+        )}
+        </>
       )}
       <div className="aw-form-foot">
         <Button type="primary" onClick={() => form.submit()} loading={createAgent.isPending}>

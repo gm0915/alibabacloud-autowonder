@@ -62,6 +62,16 @@ class LatestWorkflowRestartServiceTest {
         assertNull(source.getResumeFromDispatchId());
     }
 
+    @Test void approvalRejectionKeepsThePausedSourceAndDoesNotTouchControlOrRestartIntent() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        latest.setExecutionApprovalGuard(guard);
+        var rejection = BizException.keyed(ErrorCode.CONFLICT, "approval.error.execution_blocked", new Object[0], "missing approval");
+        doThrow(rejection).when(guard).requireExecutionStart(1L, 10L);
+        assertSame(rejection, assertThrows(BizException.class, () -> latest.restart(1, 10, 100, 7)));
+        assertEquals("PAUSED", source.getStatus());
+        verifyNoInteractions(recovery, service, restarts, restartStore, snapshots, availability);
+    }
+
     @Test void replayReturnsTheOriginalIntentEvenIfDefaultsChangedAgain() {
         when(restartStore.roundByToken(1L, 10L, "latest-workflow:100")).thenReturn(1);
         source.setStatus("CANCELED");

@@ -25,7 +25,7 @@ export function MetricCardShell({ title, icon, color, bg, kpis, trend, tooltip, 
         <div aria-hidden="true" style={{ width: 30, height: 30, borderRadius: 7, background: bg, display: 'flex', alignItems: 'center', justifyContent: 'center', color, fontSize: 14 }}>
           {icon}
         </div>
-        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--aw-text)' }}>{title}</span>
+        <span style={{ fontSize: 'var(--aw-fs-body)', fontWeight: 600, color: 'var(--aw-text)' }}>{title}</span>
         <div style={{ marginLeft: 'auto' }}>
           <Sparkline data={trend} color={color} />
         </div>
@@ -40,8 +40,8 @@ function CardKpis({ kpis, tooltip, layout }: { kpis: MetricKpi[]; tooltip?: Reac
     <div className={`metric-card-kpis${layout === 'center' ? ' is-centered' : ''}`}>
       {kpis.map((kpi, index) => (
         <div key={index} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-          <span style={{ fontSize: 17, fontWeight: 700, color: 'var(--aw-text)' }}>{kpi.value}</span>
-          <span style={{ fontSize: 11, color: 'var(--aw-muted)' }}>{kpi.label}</span>
+          <span style={{ fontSize: 'calc(17px + var(--aw-font-boost))', fontWeight: 700, color: 'var(--aw-text)' }}>{kpi.value}</span>
+          <span style={{ fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-muted)' }}>{kpi.label}</span>
         </div>
       ))}
     </div>

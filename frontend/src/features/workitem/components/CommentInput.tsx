@@ -1,21 +1,26 @@
 import { i18n } from '@/shared/i18n';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type CSSProperties, type ChangeEvent, type KeyboardEvent } from 'react';
-import { Alert, Button, Input, Space, message } from 'antd';
+import { Alert, Button, Input, Space, Spin, message } from 'antd';
 import type { TextAreaRef } from 'antd/es/input/TextArea';
 import { PaperClipOutlined } from '@ant-design/icons';
+import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { MentionMenu, type MentionMenuRow, type MentionMenuSection } from '@/shared/ui/MentionMenu';
 import { useAddComment, useMentionCandidates, useUploadRequirementDocuments } from '../hooks';
-import type { Artifact, Participant } from '@/shared/types/workitem';
+import type { Artifact, Comment as WorkitemComment, Participant } from '@/shared/types/workitem';
+import { executionApprovalPath } from '../executionApproval';
 import { ApiError, ErrorCodes } from '@/shared/types/common';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import {
-  DOCUMENT_ACCEPT_ATTRIBUTE, DOCUMENT_UPLOAD_MESSAGES, documentsFromDataTransfer,
+  DOCUMENT_ACCEPT_ATTRIBUTE, DOCUMENT_UPLOAD_MESSAGES, PartialDocumentUploadError, documentsFromDataTransfer,
   filesFromClipboard, pastedFileForUpload, transferContainsFiles, validateDocumentSelection,
+  type DocumentUploadProgress,
 } from '@/shared/lib/documentUpload';
 import { CommentAttachment, commentAttachmentMarkdown, type CommentAttachmentDraft } from './CommentAttachment';
+import './mobileCommentInput.css';
 
 interface CommentInputProps {
+  mobile?: { onTransition: () => void };
   workitemId: string;
   participants?: Participant[];
   documents?: Artifact[];
@@ -36,8 +41,8 @@ const MENTION_QUERY_DEBOUNCE_MS = 200;
 
 const composerTextStyle: CSSProperties = {
   fontFamily: 'inherit',
-  fontSize: 13,
-  lineHeight: '20px',
+  fontSize: 'var(--aw-fs-body)',
+  lineHeight: 'var(--aw-lh-body)',
   letterSpacing: 0,
   whiteSpace: 'pre-wrap',
   overflowWrap: 'break-word',
@@ -55,7 +60,18 @@ function findActiveMentionQuery(value: string, caretIndex: number): string | nul
   return query;
 }
 
-export function CommentInput({ workitemId, participants = [], documents = [] }: CommentInputProps) {
+/** Fills pending drafts with uploaded artifacts in order; already-uploaded drafts stay untouched. */
+function mergeUploadedArtifacts(drafts: CommentAttachmentDraft[], uploaded: readonly Artifact[]): CommentAttachmentDraft[] {
+  let index = 0;
+  return drafts.map((draft) => {
+    if (draft.artifact) return draft;
+    const artifact = uploaded[index];
+    index += 1;
+    return artifact ? { ...draft, artifact } : draft;
+  });
+}
+
+export function CommentInput({ mobile, workitemId, participants = [], documents = [] }: CommentInputProps) {
   const { t } = useTranslation('workitem');
   const [content, setContent] = useState('');
   const [targetAgentIds, setTargetAgentIds] = useState<number[]>([]);
@@ -67,12 +83,15 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
   const [isExpanded, setIsExpanded] = useState(false);
   const [deliveryClosed, setDeliveryClosed] = useState(false);
+  const [interactionWarnings, setInteractionWarnings] = useState<NonNullable<WorkitemComment['interactionWarnings']>>([]);
+  useEffect(() => { setInteractionWarnings([]); }, [workitemId]);
   const textAreaRef = useRef<TextAreaRef>(null);
   const { mutate, isPending } = useAddComment();
   const { data: mentionCandidates, isFetching: candidatesFetching } = useMentionCandidates(workitemId, debouncedMentionQuery);
   const accessCommand = useAccessCommand();
   const uploadMutation = useUploadRequirementDocuments(workitemId);
   const [attachments, setAttachments] = useState<CommentAttachmentDraft[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<DocumentUploadProgress | null>(null);
   const [sending, setSending] = useState(false);
   const sendLock = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -89,10 +108,7 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
       const pending = attachments.filter(({ artifact }) => !artifact).map(({ file }) => file);
       const existing = [...saved.values()];
       const verdict = validateDocumentSelection(files, {
-        existingCount: existing.length + pending.length,
         existingNames: [...existing.map((document) => document.name.replace(/^requirements\//, '')), ...pending.map((file) => file.name)],
-        existingTotalBytes: existing.reduce((total, document) => total + (document.size ?? 0), 0)
-          + pending.reduce((total, file) => total + file.size, 0),
       });
       if (!verdict.ok) {
         message.error(verdict.message);
@@ -153,10 +169,15 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
 
   const mentionOptions = useMemo<WorkitemMentionOption[]>(() => {
     const normalizedQuery = mentionQuery?.toLowerCase() ?? '';
+    // 请求结果已按当前输入由服务端过滤（含用户名/邮箱等本地不可见的匹配字段），不再按 label 二次过滤。
+    const serverFiltered = mentionCandidates !== undefined
+      && mentionQuery !== null
+      && debouncedMentionQuery === mentionQuery;
 
     return allMentionCandidates
       .filter((item) => typeof item.name === 'string' && item.name.trim() !== '')
-      .filter((item) => item.name.toLowerCase().includes(normalizedQuery)
+      .filter((item) => serverFiltered
+        || item.name.toLowerCase().includes(normalizedQuery)
         || String(item.displayId ?? item.userId).toLowerCase().includes(normalizedQuery))
       .map((item) => {
         const targetType: 'AGENT' | 'HUMAN' = item.isAgent ? 'AGENT' : 'HUMAN';
@@ -172,7 +193,7 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
           online: item.online ?? null,
         };
       });
-  }, [allMentionCandidates, mentionQuery]);
+  }, [allMentionCandidates, debouncedMentionQuery, mentionCandidates, mentionQuery]);
 
   // 只有后端返回小队信息时才插入分组标题；旧数据与降级场景保持原来的平铺菜单。
   const showMentionSquadGroups = useMemo(
@@ -242,11 +263,12 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
     setActiveMentionIndex(0);
   }, [mentionQuery]);
 
+  const activeMentionIndexRef = useRef(activeMentionIndex);
+  activeMentionIndexRef.current = activeMentionIndex;
   useEffect(() => {
-    setActiveMentionIndex((current) => {
-      if (mentionOptions.length === 0) return 0;
-      return Math.min(current, mentionOptions.length - 1);
-    });
+    const current = activeMentionIndexRef.current;
+    const next = mentionOptions.length === 0 ? 0 : Math.min(current, mentionOptions.length - 1);
+    if (next !== current) setActiveMentionIndex(next);
   }, [mentionOptions.length]);
 
   const hasMentionText = (value: string, targetType: 'AGENT' | 'HUMAN', targetId: number) => {
@@ -274,27 +296,40 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
     accessCommand('READ_WRITE', t('comment.sendCommand'), async () => {
       sendLock.current = true;
       setSending(true);
+      setUploadProgress(null);
       let prepared = attachments;
       const pending = attachments.filter(({ artifact }) => !artifact);
       if (pending.length > 0) {
         try {
-          const uploaded = await uploadMutation.mutateAsync({ files: pending.map(({ file }) => file) });
-          let index = 0;
-          prepared = attachments.map((attachment) => attachment.artifact
-            ? attachment : { ...attachment, artifact: uploaded[index++] });
+          // The hook splits large selections into request batches and merges results in file order;
+          // each finished batch backfills its artifacts so a failure keeps the persisted mappings.
+          const uploaded = await uploadMutation.mutateAsync({
+            files: pending.map(({ file }) => file),
+            onProgress: setUploadProgress,
+            onBatchUploaded: (batchUploaded) => setAttachments(mergeUploadedArtifacts(attachments, batchUploaded)),
+          });
+          prepared = mergeUploadedArtifacts(attachments, uploaded);
           // Keep uploaded identities on comment failure so a retry does not upload duplicates.
           setAttachments(prepared);
-        } catch {
+        } catch (error) {
+          // Earlier batches are already persisted: map their artifacts back so a retry uploads
+          // only the remaining files and Markdown references keep the attachment order.
+          if (error instanceof PartialDocumentUploadError) {
+            const uploaded = (error as PartialDocumentUploadError<Artifact>).uploaded;
+            if (uploaded.length > 0) setAttachments(mergeUploadedArtifacts(attachments, uploaded));
+          }
           // The upload hook displays the server error; retain the entire draft.
+          setUploadProgress(null);
           finishSending();
           return;
         }
+        setUploadProgress(null);
       }
       const contentMd = [trimmed, ...prepared.map(({ artifact }) => commentAttachmentMarkdown(artifact!))].filter(Boolean).join('\n\n');
       mutate(
         { workitemId, contentMd, targetAgentIds, targetHumanIds },
         {
-          onSuccess: () => {
+          onSuccess: (comment) => {
             finishSending();
             setAttachments([]);
             setDeliveryClosed(false);
@@ -305,10 +340,14 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
             clearMentionQuery();
             setActiveMentionIndex(0);
             setIsExpanded(false);
-            message.success(i18n.t('workitem:comment.sent'));
+            const warnings = comment?.interactionWarnings ?? [];
+            setInteractionWarnings(warnings);
+            if (warnings.length) message.warning(t('executionApproval.commentSaved'));
+            else message.success(i18n.t('workitem:comment.sent'));
           },
           onError: (error) => {
             finishSending();
+            setInteractionWarnings([]);
             // The whole comment rolled back, so keep the draft and explain the
             // closed delivery inline instead of leaving only a generic conflict.
             if (error instanceof ApiError && error.code === ErrorCodes.WORKITEM_DELIVERY_CLOSED) {
@@ -337,9 +376,9 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
     const textarea = textAreaRef.current?.resizableTextArea?.textArea;
     const selectionStart = textarea?.selectionStart ?? content.length;
     const selectionEnd = textarea?.selectionEnd ?? selectionStart;
-    const textBeforeSelection = content.slice(0, selectionStart);
-    const mentionStart = textBeforeSelection.lastIndexOf('@');
-    const replaceStart = mentionStart >= 0 ? mentionStart : selectionStart;
+    // The mobile picker can open without a typed @. Keep earlier mentions intact.
+    const query = findActiveMentionQuery(content, selectionStart);
+    const replaceStart = query === null ? selectionStart : selectionStart - query.length - 1;
     const mentionText = `@${option.value} `;
     const nextValue = `${content.slice(0, replaceStart)}${mentionText}${content.slice(selectionEnd)}`;
     const nextCaret = replaceStart + mentionText.length;
@@ -409,7 +448,7 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
       }
     }
 
-    if (event.key !== 'Enter' || event.shiftKey) return;
+    if (mobile || event.key !== 'Enter' || event.shiftKey) return;
 
     event.preventDefault();
     handleSend();
@@ -421,8 +460,90 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
     updateMentionQuery(content, event.currentTarget.selectionStart ?? content.length);
   };
 
+  const showTransition = !isExpanded && !content && !attachments.length && mentionQuery === null && !busy;
+  const openFiles = () => accessCommand('READ_WRITE', t('comment.attachFiles'), () => fileInputRef.current?.click());
+  const fileInput = (
+    <input ref={fileInputRef} type="file" multiple accept={DOCUMENT_ACCEPT_ATTRIBUTE}
+      aria-label={t('comment.attachFiles')} data-testid="comment-file-input" hidden disabled={busy}
+      onChange={(event) => { selectFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
+  );
+  const menu = mentionQuery !== null && (
+    <MentionMenu className={mobile ? undefined : 'aw-mm--floating'} sections={mentionSections}
+      loading={candidatesFetching} query={mentionQuery} onSelect={selectMentionRow} onHover={hoverMentionRow} />
+  );
+  const textarea = (
+    <Input.TextArea ref={textAreaRef} className="workitem-comment-mentions" variant="borderless" value={content}
+      onChange={handleChange}
+      onClick={(event) => updateMentionQuery(content, event.currentTarget.selectionStart ?? content.length)}
+      onFocus={() => setIsExpanded(true)}
+      onBlur={() => { if (!content.trim()) setIsExpanded(false); }}
+      onKeyDown={handleKeyDown} onKeyUp={handleKeyUp}
+      autoSize={mobile ? { minRows: 1, maxRows: 5 } : { minRows: isExpanded ? 3 : 1, maxRows: 10 }}
+      rows={!mobile && isExpanded ? 3 : 1}
+      placeholder={mobile ? t('comment.mobilePlaceholder') : t('comment.placeholder')}
+      aria-label={mobile ? t('comment.add') : undefined}
+      disabled={busy} style={{ width: '100%', padding: 0, ...composerTextStyle }} />
+  );
+  const files = attachments.length > 0 && (
+    <div className="aw-attachment-scroll">
+      {attachments.map((attachment, index) => (
+        <CommentAttachment key={attachment.file.name} attachment={attachment} disabled={busy}
+          onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />
+      ))}
+    </div>
+  );
+  const uploadProgressText = uploadProgress
+    ? t('comment.uploadingAttachmentsProgress', {
+        batch: uploadProgress.batchIndex,
+        total: uploadProgress.totalBatches,
+        uploaded: uploadProgress.uploadedCount,
+        totalCount: uploadProgress.totalCount,
+      })
+    : uploadMutation.isPending ? t('comment.uploadingAttachments') : null;
+  const disabled = !content.trim() && !attachments.length;
+  const mobileInput = mobile && (
+    <>
+      {files}
+      {uploadProgressText && <div className="aw-cm-input-hint" role="status">{uploadProgressText}</div>}
+      {menu}
+      <div className="aw-wi-comment-line">
+        <div className="aw-wi-comment-field">
+          <button type="button" aria-label={t('comment.attachFiles')} onClick={openFiles} disabled={busy}>
+            <AwStrokeIcon name="paperclip" size={20} />
+          </button>
+          <button type="button" aria-label={t('comment.mentionMember')} aria-expanded={mentionQuery !== null}
+            disabled={busy} onClick={() => {
+              applyMentionQuery(mentionQuery === null ? '' : null);
+              textAreaRef.current?.focus({ preventScroll: true });
+            }}>@</button>
+          {textarea}
+          {!showTransition && (
+            <button type="button" className="aw-wi-comment-send" aria-label={t('comment.send')} aria-busy={busy}
+              onClick={handleSend} disabled={busy || disabled}>
+              {busy ? <Spin size="small" /> : <AwStrokeIcon name="send" size={18} />}
+            </button>
+          )}
+        </div>
+        {showTransition && (
+          <button type="button" className="aw-wi-comment-transition" onClick={mobile.onTransition}>
+            <AwStrokeIcon name="shuffle" size={16} />{t('detail.transitionTitle')}
+          </button>
+        )}
+      </div>
+    </>
+  );
+
   return (
-    <Space direction="vertical" size={8} style={{ width: '100%', marginTop: 14, alignItems: 'stretch' }} data-testid="workitem-comment-input">
+    <Space direction="vertical" size={8} style={{ width: '100%', alignItems: 'stretch' }} data-testid="workitem-comment-input">
+      {interactionWarnings.length > 0 ? <Alert type="warning" showIcon message={t('executionApproval.commentSaved')}
+        description={<>
+          {interactionWarnings.map((warning, index) => <p key={`${warning.code}-${index}`}>{warning.message || t('executionApproval.commentHint')}</p>)}
+          <Button onClick={() => {
+            void executionApprovalPath(workitemId, interactionWarnings.find((warning) => warning.discussionKey)?.discussionKey)
+              .then((path) => window.location.assign(path))
+              .catch((error: Error) => message.error(error.message || t('executionApproval.openFailed')));
+          }}>{t('executionApproval.review')}</Button>
+        </>} /> : null}
       {deliveryClosed && (
         <Alert
           type="warning"
@@ -452,70 +573,37 @@ export function CommentInput({ workitemId, participants = [], documents = [] }: 
           dragDepth.current = Math.max(0, dragDepth.current - 1);
           if (dragDepth.current === 0) setDragActive(false);
         }}
-        className="aw-cm-input"
+        className={mobile ? 'aw-wi-composer' : 'aw-cm-input'}
         style={dragActive ? { outline: '2px dashed var(--aw-accent)' } : undefined}
       >
-        <div style={{ position: 'relative' }}>
-          {mentionQuery !== null && (
-            <MentionMenu
-              className="aw-mm--floating"
-              sections={mentionSections}
-              loading={candidatesFetching}
-              query={mentionQuery}
-              onSelect={selectMentionRow}
-              onHover={hoverMentionRow}
-            />
-          )}
-          <Input.TextArea
-            ref={textAreaRef}
-            className="workitem-comment-mentions"
-            variant="borderless"
-            value={content}
-            onChange={handleChange}
-            onClick={(event) => updateMentionQuery(content, event.currentTarget.selectionStart ?? content.length)}
-            onFocus={() => setIsExpanded(true)}
-            onBlur={() => { if (!content.trim()) setIsExpanded(false); }}
-            onKeyDown={handleKeyDown}
-            onKeyUp={handleKeyUp}
-            autoSize={isExpanded ? { minRows: 3, maxRows: 10 } : { minRows: 1, maxRows: 10 }}
-            rows={isExpanded ? 3 : 1}
-            placeholder={t('comment.placeholder')}
-            disabled={busy}
-            style={{ width: '100%', padding: 0, ...composerTextStyle }}
-          />
-        </div>
-        {attachments.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8, maxHeight: 160, overflowY: 'auto' }}>
-            {attachments.map((attachment, index) => (
-              <CommentAttachment key={attachment.file.name} attachment={attachment} disabled={busy}
-                onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />
-            ))}
-          </div>
+        {fileInput}
+        {mobileInput ?? (
+          <>
+            <div style={{ position: 'relative' }}>{menu}{textarea}</div>
+            {files}
+            <div className="aw-cm-input-row">
+              <Button size="small" className="aw-card-head-btn" icon={<PaperClipOutlined />} disabled={busy}
+                onClick={openFiles}>
+                {t('comment.attachFiles')}
+              </Button>
+              <span className="aw-cm-input-hint">
+                {uploadProgressText ?? t('comment.attachmentHint')}
+              </span>
+              <Button
+                type="primary"
+                size="small"
+                className="aw-card-head-btn-primary aw-cm-input-send"
+                onClick={handleSend}
+                loading={busy}
+                disabled={disabled}
+              >
+                {t('comment.send')}
+              </Button>
+            </div>
+          </>
         )}
-        <div className="aw-cm-input-row">
-          <input ref={fileInputRef} type="file" multiple accept={DOCUMENT_ACCEPT_ATTRIBUTE}
-            aria-label={t('comment.attachFiles')} data-testid="comment-file-input" hidden disabled={busy}
-            onChange={(event) => { selectFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
-          <Button size="small" className="aw-card-head-btn" icon={<PaperClipOutlined />} disabled={busy}
-            onClick={() => accessCommand('READ_WRITE', t('comment.attachFiles'), () => fileInputRef.current?.click())}>
-            {t('comment.attachFiles')}
-          </Button>
-          <span className="aw-cm-input-hint">
-            {uploadMutation.isPending ? t('comment.uploadingAttachments') : t('comment.attachmentHint')}
-          </span>
-          <Button
-            type="primary"
-            size="small"
-            className="aw-card-head-btn-primary aw-cm-input-send"
-            onClick={handleSend}
-            loading={busy}
-            disabled={!content.trim() && attachments.length === 0}
-          >
-            {t('comment.send')}
-          </Button>
-        </div>
       </div>
-      {attachments.length > 0 && <div style={{ color: 'var(--aw-text-3)', fontSize: 11 }}>{t('comment.attachmentStorageHint')}</div>}
+      {!mobile && attachments.length > 0 && <div style={{ color: 'var(--aw-text-3)', fontSize: 'var(--aw-fs-micro)' }}>{t('comment.attachmentStorageHint')}</div>}
     </Space>
   );
 }

@@ -59,6 +59,11 @@ class AgentConversationElicitationDaoTest {
         assertEquals(1,dao.saveAnswerIfPending(r));
         assertEquals(1,dao.listDueAnswers(new Date(),100).size());
         assertEquals(1,dao.advanceAnswerDelivery(r.getId(),"answer","WRITTEN"));
+        var recovered = dao.recoveryQuestions(TENANT, CONVERSATION, TURN, TURN);
+        assertEquals(1, recovered.size());
+        assertEquals("{}", recovered.get(0).getAnswerJson());
+        assertEquals("WRITTEN", recovered.get(0).getDeliveryStatus());
+        assertTrue(dao.recoveryQuestions(TENANT + 1, CONVERSATION, TURN, TURN).isEmpty());
         assertEquals(0,dao.advanceAnswerDelivery(r.getId(),"answer","RECEIVED"));
         assertEquals("WRITTEN",dao.findByRequestId(TENANT,CONVERSATION,"ack").getDeliveryStatus());
         assertEquals(0,dao.listDueAnswers(new Date(),100).size());
@@ -302,5 +307,30 @@ class AgentConversationElicitationDaoTest {
         assertEquals(3,history.size());
         assertTrue(history.stream().anyMatch(q->"late".equals(q.getRequestId()) && "CANCELED".equals(q.getStatus()) && "late original question".equals(q.getMessage())));
         assertTrue(history.stream().anyMatch(q->"answered".equals(q.getRequestId()) && "{\"choice\":1}".equals(q.getAnswerJson())));
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"SAVED", "RECEIVED"})
+    void failureBeforeAnswerAckDoesNotLeaveNewStopIntent(String stage) {
+        var row = savedAnswer("failed");
+        if ("RECEIVED".equals(stage)) dao.advanceAnswerDelivery(row.getId(), "a", stage);
+        var service = new ConversationAnswerDeliveryService(dao, mock(AgentConversationTurnDao.class),
+                mock(AgentConversationDao.class), mock(ConversationTransport.class));
+        service.turnTerminated(TENANT, 9L, CONVERSATION, TURN, 3, "FAILED");
+        service.turnTerminated(TENANT, 8L, CONVERSATION, TURN, 2, "FAILED");
+        assertEquals(1, dao.listDueAnswers(new Date(), 100).size());
+        service.turnTerminated(TENANT, 9L, CONVERSATION, TURN, 2, "FAILED");
+        var found = dao.findByRequestId(TENANT, CONVERSATION, "failed");
+        assertEquals("UNKNOWN", found.getDeliveryStatus());
+        assertNull(found.getNextDeliveryAt());
+        assertEquals("{}", found.getAnswerJson());
+    }
+
+    @Test void retainLargeAnswerInsideRecoveryBudget() {
+        var r = pending("large"); r.setAnswerProtocolVersion(1); r.setDispatchAttempt(2); r.setExecutorId(9L);
+        dao.insertIfAbsent(r); r.setStatus("ANSWERED"); r.setAnswerId("a");
+        r.setAnswerJson(com.aliyun.autowonder.json.JSON.toJSONString("x".repeat(18000)));
+        r.setDeliveryDeadline(new Date()); r.setNextDeliveryAt(new Date());
+        assertEquals(1, dao.saveAnswerIfPending(r));
+        assertEquals(r.getAnswerJson(), dao.recoveryQuestions(TENANT, CONVERSATION, TURN, TURN).getFirst().getAnswerJson());
     }
 }

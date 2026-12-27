@@ -15,6 +15,9 @@ public interface AgentConversationDao {
 
     AgentConversationDO findById(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
+    int resetClarificationSession(@Param("tenantId") long tenantId,
+            @Param("id") long id, @Param("workitemId") long workitemId);
+
     int updateCliSessionRef(@Param("tenantId") Long tenantId, @Param("id") Long id,
             @Param("cliSessionRef") String cliSessionRef);
 
@@ -72,4 +75,8 @@ public interface AgentConversationDao {
             @Param("id") Long id,
             @Param("ownerUserId") Long ownerUserId,
             @Param("deletedAt") Date deletedAt);
+
+    /** Managed-only persistence contract; call the local schema/protocol gate first. Legacy callers keep existing methods. */
+    AgentConversationDO findManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    int updateManagedSession(@Param("row") AgentConversationDO row, @Param("expectedVersion") int expectedVersion);
 }

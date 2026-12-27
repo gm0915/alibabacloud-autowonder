@@ -14,6 +14,7 @@ import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import com.aliyun.autowonder.squad.SquadDO;
 import com.aliyun.autowonder.squad.SquadDao;
 import com.aliyun.autowonder.squad.SquadMemberDO;
@@ -39,6 +40,7 @@ public class SquadTemplateService {
     private final AgentRepoPermDao agentRepoPermDao;
     private final SdlcDao sdlcDao;
     private final SdlcStepDao sdlcStepDao;
+    private final SdlcVersionService sdlcVersionService;
     private final RepoDao repoDao;
     private final WorkspaceDomainGuard domainGuard;
 
@@ -47,6 +49,7 @@ public class SquadTemplateService {
                                 AgentDao agentDao, AgentVersionDao agentVersionDao,
                                 AgentRepoPermDao agentRepoPermDao,
                                 SdlcDao sdlcDao, SdlcStepDao sdlcStepDao,
+                                SdlcVersionService sdlcVersionService,
                                 RepoDao repoDao, WorkspaceDomainGuard domainGuard) {
         this.templateDao = templateDao;
         this.squadDao = squadDao;
@@ -56,6 +59,7 @@ public class SquadTemplateService {
         this.agentRepoPermDao = agentRepoPermDao;
         this.sdlcDao = sdlcDao;
         this.sdlcStepDao = sdlcStepDao;
+        this.sdlcVersionService = sdlcVersionService;
         this.repoDao = repoDao;
         this.domainGuard = domainGuard;
     }
@@ -153,6 +157,9 @@ public class SquadTemplateService {
             sdlcDao.updateStatus(sdlc.getId(), tenantId, "ENABLED",
                     entryStepId, sdlc.getVersion(), userId);
         }
+        // 模板应用绕过 SdlcService，仍需在创建完成处记录 v1。
+        sdlcVersionService.record(sdlc, sdlcStepDao.listBySdlc(sdlc.getId()),
+                "CREATE", "创建流程", tenantId, userId);
 
         AgentDO agent = new AgentDO();
         agent.setTenantId(tenantId);

@@ -53,6 +53,8 @@ export interface SquadMember {
   responsibilities?: string;
   sdlcId?: number | null;
   sdlcName?: string;
+  systemTags?: string[] | null;
+  customTags?: string[] | null;
   sdlcSteps?: SquadSdlcStep[];
   executorOnline?: boolean;
 }
@@ -120,9 +122,53 @@ export async function listSquadsWithMembers(pageSize = SQUAD_PAGE_SIZE): Promise
   return Promise.all(squads.map(squad => getSquad(squad.id)));
 }
 
-export async function createSquad(params: { name: string; description?: string }): Promise<Squad> {
+export async function createSquad(params: {
+  name: string;
+  description?: string;
+  initialPlanning?: boolean;
+}): Promise<Squad> {
   const resp = await apiClient.post<Squad>('/api/squads', params);
   return resp.data;
+}
+
+export interface PlanRole {
+  name: string;
+  duty: string;
+  steps: string[];
+}
+
+export interface PlanEdge {
+  from: number;
+  to: number;
+  note: string;
+}
+
+export interface InitialPlan {
+  roles: PlanRole[];
+  edges: PlanEdge[];
+  skip: boolean;
+}
+
+export interface PlanCreated {
+  agentId: number;
+  sdlcId: number | null;
+  roleCode?: string | null;
+  handoffStepName?: string | null;
+  handoffText?: string | null;
+}
+
+export interface PlanReceipt {
+  status: 'OPEN' | 'FINISHED' | 'SKIPPED';
+  plan: InitialPlan | null;
+  created: PlanCreated[];
+}
+
+export async function getInitialPlan(id: number) {
+  return (await apiClient.get<PlanReceipt>(`/api/squads/${id}/initial-plan`)).data;
+}
+
+export async function completeInitialPlan(id: number, plan: InitialPlan) {
+  return (await apiClient.post<PlanReceipt>(`/api/squads/${id}/initial-plan`, plan)).data;
 }
 
 /**

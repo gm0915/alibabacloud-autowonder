@@ -229,7 +229,7 @@ describe('WorkitemRecycleBinPage', () => {
     renderPage();
     await screen.findByText('误删的需求');
     expect(screen.getByText('类型筛选')).toBeInTheDocument();
-    expect(within(screen.getByRole('table')).getByText('删除前状态')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '删除前状态' })).toBeInTheDocument();
     expect(screen.getByText('这里只展示已删除的工单。恢复仅还原可见性，不会自动恢复执行。')).toBeInTheDocument();
   });
 });

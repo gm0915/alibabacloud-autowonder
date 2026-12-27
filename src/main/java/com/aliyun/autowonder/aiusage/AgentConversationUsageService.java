@@ -33,6 +33,22 @@ public class AgentConversationUsageService {
                 || usage == null || !usage.hasPositiveUsage()) {
             return;
         }
+        try {
+            recordTurnUsageReliable(tenantId, conv, turnId, usage);
+        } catch (RuntimeException ex) {
+            // Legacy terminal ACKs keep their best-effort usage contract.
+            log.warn("conversation usage persist failed conversationId={} turnId={} channel={}",
+                    conv.getId(), turnId, conv.getChannel(), ex);
+        }
+    }
+
+    /** Reliable delivery may acknowledge only a successful durable write. */
+    public void recordTurnUsageReliable(Long tenantId, AgentConversationDO conv, Long turnId,
+                                        ConversationTurnUsage usage) {
+        if (tenantId == null || conv == null || conv.getId() == null || turnId == null
+                || usage == null || !usage.hasPositiveUsage()) {
+            throw new IllegalArgumentException("positive conversation usage required");
+        }
         AgentConversationUsageDO row = new AgentConversationUsageDO();
         row.setTenantId(tenantId);
         row.setWorkitemId(workitemIdOf(conv));
@@ -50,13 +66,7 @@ public class AgentConversationUsageService {
         row.setReasoningTokens(zeroIfNull(usage.getReasoningTokens()));
         row.setCredits(usage.getCredits());
         row.setUsageAt(new Date());
-        try {
-            usageDao.upsert(row);
-        } catch (RuntimeException ex) {
-            // 用量表缺失或写入失败都不能影响会话回复；下一轮 ACK 仍会继续尝试。
-            log.warn("conversation usage persist failed conversationId={} turnId={} channel={}",
-                    conv.getId(), turnId, conv.getChannel(), ex);
-        }
+        usageDao.upsert(row);
     }
 
     public List<AgentConversationUsageDO> listByWorkitem(long tenantId, long workitemId,

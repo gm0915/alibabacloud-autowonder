@@ -4,6 +4,14 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -113,5 +121,144 @@ class HarnessTemplateCatalogTest {
         assertEquals(10, defaults.maxConcurrentDispatches());
         assertEquals("platform", defaults.memoryMode());
         assertEquals("默认执行器", defaults.nameSuffix());
+    }
+
+    @Test
+    void readsCrlfTemplateWithReleaseIdentity() throws Exception {
+        HarnessTemplateCatalog crlfCatalog = catalogFor(withCrlfLineEndings(bundledConfig()));
+
+        HarnessTemplate template = crlfCatalog.get("software-delivery");
+        assertNotNull(template);
+        assertEquals("software-delivery", template.getKey());
+        assertEquals("1.0.0", template.getVersion());
+        assertEquals(catalog.manifest().configSha256(), template.getSha256());
+        assertEquals(template.getSha256(), crlfCatalog.list().get(0).getSha256());
+        HarnessTemplate required = crlfCatalog.require("software-delivery", "1.0.0", template.getSha256());
+        assertEquals(template.getSha256(), required.getSha256());
+    }
+
+    @Test
+    void crlfTemplateWithChangedContentByteStaysUnavailable() throws Exception {
+        byte[] changed = changeContentByte(withCrlfLineEndings(bundledConfig()));
+        assertUnavailable(catalogFor(changed));
+    }
+
+    @Test
+    void strayCarriageReturnIsNotCollapsed() throws Exception {
+        assertUnavailable(catalogFor(withLoneCarriageReturn(bundledConfig())));
+        byte[] lf = bundledConfig();
+        byte[] trailingCarriageReturn = Arrays.copyOf(lf, lf.length + 1);
+        trailingCarriageReturn[trailingCarriageReturn.length - 1] = '\r';
+        assertUnavailable(catalogFor(trailingCarriageReturn));
+    }
+
+    @Test
+    void missingTemplateResourceStaysUnavailable() {
+        assertUnavailable(catalogWithMissingConfig());
+    }
+
+    private static void assertUnavailable(HarnessTemplateCatalog unavailableCatalog) {
+        BizException list = assertThrows(BizException.class, unavailableCatalog::list);
+        assertEquals(ErrorCode.HARNESS_TEMPLATE_UNAVAILABLE.getCode(), list.getCode());
+        assertThrows(BizException.class, () -> unavailableCatalog.get("software-delivery"));
+        assertThrows(BizException.class,
+                () -> unavailableCatalog.require("software-delivery", "1.0.0", "digest"));
+    }
+
+    private static byte[] bundledConfig() throws IOException {
+        try (InputStream input = HarnessTemplateCatalogTest.class
+                .getResourceAsStream("/harness/harness-config.json")) {
+            assertNotNull(input, "bundled template config must exist");
+            return input.readAllBytes();
+        }
+    }
+
+    private static byte[] withCrlfLineEndings(byte[] lf) {
+        ByteArrayOutputStream crlf = new ByteArrayOutputStream(lf.length * 2);
+        for (byte value : lf) {
+            if (value == '\n') {
+                crlf.write('\r');
+            }
+            crlf.write(value);
+        }
+        return crlf.toByteArray();
+    }
+
+    private static byte[] changeContentByte(byte[] bytes) {
+        byte[] changed = bytes.clone();
+        for (int index = 0; index < changed.length; index++) {
+            if (changed[index] >= 'a' && changed[index] <= 'z') {
+                changed[index] = (byte) (changed[index] == 'a' ? 'b' : 'a');
+                return changed;
+            }
+        }
+        throw new IllegalStateException("bundled template has no content byte to change");
+    }
+
+    private static byte[] withLoneCarriageReturn(byte[] bytes) {
+        int insertAt = 0;
+        while (insertAt < bytes.length && (bytes[insertAt] == '\r' || bytes[insertAt] == '\n'
+                || bytes[insertAt] == ' ' || bytes[insertAt] == '\t')) {
+            insertAt++;
+        }
+        byte[] injected = new byte[bytes.length + 1];
+        System.arraycopy(bytes, 0, injected, 0, insertAt);
+        injected[insertAt] = '\r';
+        System.arraycopy(bytes, insertAt, injected, insertAt + 1, bytes.length - insertAt);
+        return injected;
+    }
+
+    private static final String CONFIG_RESOURCE = "harness/harness-config.json";
+
+    private static HarnessTemplateCatalog catalogFor(byte[] configBytes) throws IOException {
+        Path directory = Files.createTempDirectory("harness-template-crlf-");
+        Path config = directory.resolve("harness-config.json");
+        Files.write(config, configBytes);
+        directory.toFile().deleteOnExit();
+        config.toFile().deleteOnExit();
+        URL configUrl = config.toUri().toURL();
+        return catalogFromLoader(new ClassLoader(Thread.currentThread().getContextClassLoader()) {
+            @Override
+            public URL getResource(String name) {
+                return CONFIG_RESOURCE.equals(name) ? configUrl : super.getResource(name);
+            }
+
+            @Override
+            public InputStream getResourceAsStream(String name) {
+                if (!CONFIG_RESOURCE.equals(name)) {
+                    return super.getResourceAsStream(name);
+                }
+                try {
+                    return Files.newInputStream(config);
+                } catch (IOException failure) {
+                    throw new UncheckedIOException(failure);
+                }
+            }
+        });
+    }
+
+    private static HarnessTemplateCatalog catalogWithMissingConfig() {
+        return catalogFromLoader(new ClassLoader(Thread.currentThread().getContextClassLoader()) {
+            @Override
+            public URL getResource(String name) {
+                return CONFIG_RESOURCE.equals(name) ? null : super.getResource(name);
+            }
+
+            @Override
+            public InputStream getResourceAsStream(String name) {
+                return CONFIG_RESOURCE.equals(name) ? null : super.getResourceAsStream(name);
+            }
+        });
+    }
+
+    private static HarnessTemplateCatalog catalogFromLoader(ClassLoader loader) {
+        Thread thread = Thread.currentThread();
+        ClassLoader original = thread.getContextClassLoader();
+        try {
+            thread.setContextClassLoader(loader);
+            return new HarnessTemplateCatalog();
+        } finally {
+            thread.setContextClassLoader(original);
+        }
     }
 }

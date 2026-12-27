@@ -123,6 +123,12 @@ supplement_module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(supplement_module)
 supplement_claims = {(row['source'], row['line']): row for row in supplement_module.validate(
     os.path.dirname(os.environ['AW_E2E_RUNTIME_EVIDENCE']), app_log, file_log)}
+scene_path = os.path.join(os.path.dirname(os.environ['AW_E2E_SUPPLEMENT_LIB']), 'scene_diagnostics.py')
+scene_spec = importlib.util.spec_from_file_location('scene_diagnostics', scene_path)
+scene_module = importlib.util.module_from_spec(scene_spec)
+scene_spec.loader.exec_module(scene_module)
+scene_claims = scene_module.validate(os.path.dirname(os.environ['AW_E2E_RUNTIME_EVIDENCE']),
+                                    app_log, file_log, app_all_lines, file_all_lines, supplement_module)
 app_start = app_start if 0 <= app_start <= len(app_all_lines) else 0
 file_start = file_start if 0 <= file_start <= len(file_all_lines) else 0
 app_lines = app_all_lines[app_start:]
@@ -204,6 +210,8 @@ for src, lines, start in (("stdout", app_lines, app_start), ("file", file_lines,
         claim = supplement_claims.get((src, ln))
         if not call and claim and hashlib.sha256((line + '\n').encode()).hexdigest() == claim['sha256']:
             call = 'supplement_owned_teardown_eof:' + claim['scene'] + ':' + claim['proofId']
+        if not call and level == 'WARN' and (src, ln) in scene_claims:
+            call = 'verified_scene:' + scene_claims[src, ln]
         if call:
             attr_counts[level] += 1
             attr_rows.append(f"ATTRIB|{level}|{src}:{ln}|rid={rid}|call={call}|endpoint={endpoint}|{msg}")

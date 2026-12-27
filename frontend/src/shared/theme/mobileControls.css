@@ -1,0 +1,103 @@
+@import './mobileSearch.css';
+@import './mobilePagination.css';
+/* Shared compact-layout tokens and primitives. Feature layouts stay beside their features. */
+html[data-ui-layout=mobile]{
+  --aw-fs-chart:12px;--aw-fs-micro:calc(12px + var(--aw-font-boost));--aw-fs-table:calc(14px + var(--aw-font-boost));
+  --aw-fs-body:calc(16px + var(--aw-font-boost));--aw-fs-card:calc(16px + var(--aw-font-boost));--aw-fs-page:calc(22px + var(--aw-font-boost));
+  --aw-lh-chart:18px;--aw-lh-micro:calc(18px + var(--aw-line-boost));--aw-lh-table:calc(22px + var(--aw-line-boost));
+  --aw-lh-body:calc(26px + var(--aw-line-boost));--aw-lh-card:calc(26px + var(--aw-line-boost));--aw-lh-page:calc(30px + var(--aw-line-boost));
+  --aw-control-height:44px;--aw-control-height-sm:44px;--aw-control-height-lg:48px;--aw-login-control-height:48px;
+}
+html[data-ui-layout=mobile] body{overflow-wrap:anywhere}
+html[data-ui-layout=mobile] :is(button,a,input,textarea,select){-webkit-tap-highlight-color:transparent}
+html[data-ui-layout=mobile] :is(button,a){touch-action:manipulation}
+html[data-ui-layout=mobile] button:not(.ant-switch){min-width:44px;min-height:44px}
+/* Keep the familiar switch drawing; reserve and hit-test a larger transparent touch region. */
+html[data-ui-layout=mobile] .ant-switch{margin-block:14px;margin-inline:8px}
+html[data-ui-layout=mobile] .ant-switch::after{content:"";position:absolute;inset:-14px -8px;cursor:inherit}
+html[data-ui-layout=mobile] :is(button,a):focus-visible{outline:2px solid var(--aw-accent-text);outline-offset:3px}
+html[data-ui-layout=mobile] :is(.aw-page-head,.aw-page-actions,.aw-toolbar){min-width:0;flex-wrap:wrap;row-gap:12px}
+html[data-ui-layout=mobile] .aw-page-head{align-items:flex-start;gap:12px;margin-bottom:20px}
+html[data-ui-layout=mobile] .aw-page-head-copy{min-width:0;flex:1 1 100%}
+html[data-ui-layout=mobile] .aw-page-title{line-height:1.45;white-space:normal;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .aw-page-actions{justify-content:flex-start;margin-inline-start:0}
+html[data-ui-layout=mobile] .aw-page-desc{margin-top:8px;line-height:1.7}
+html[data-ui-layout=mobile] .aw-toolbar{height:auto;align-items:center;gap:10px;margin-block:12px}
+html[data-ui-layout=mobile] .aw-toolbar>.aw-toolbar-gap{display:none}
+html[data-ui-layout=mobile] .aw-toolbar>.ant-space{display:flex;flex-wrap:wrap;max-width:100%;min-width:0;row-gap:10px}
+html[data-ui-layout=mobile] .aw-toolbar-in-card{padding:12px}
+html[data-ui-layout=mobile] .aw-table-card{max-width:100%;min-width:0;border-radius:14px}
+html[data-ui-layout=mobile] :is(.ant-btn,.ant-btn-sm){min-height:44px;height:auto;min-width:44px;line-height:1.5;padding:9px 12px;border-radius:9px;white-space:normal}
+html[data-ui-layout=mobile] .ant-btn.ant-btn-icon-only{width:44px;height:44px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;padding:10px}
+html[data-ui-layout=mobile] .ant-btn.ant-btn-link{padding-inline:6px;font-size:var(--aw-fs-table)}
+html[data-ui-layout=mobile] .ant-space{max-width:100%}
+html[data-ui-layout=mobile] .ant-input,
+html[data-ui-layout=mobile] .ant-input-affix-wrapper,
+html[data-ui-layout=mobile] .ant-input-number,
+html[data-ui-layout=mobile] .ant-picker,
+html[data-ui-layout=mobile] .ant-select:not(.ant-select-customize-input) .ant-select-selector{min-height:44px;border-radius:9px;font-size:max(16px,var(--aw-fs-body))}
+html[data-ui-layout=mobile] .ant-input-affix-wrapper>.ant-input{min-height:24px}
+html[data-ui-layout=mobile] .ant-select-single{height:44px}
+html[data-ui-layout=mobile] .ant-select-single .ant-select-selector{display:flex;align-items:center}
+html[data-ui-layout=mobile] .ant-select-selection-search-input{font-size:16px}
+html[data-ui-layout=mobile] .ant-select-multiple .ant-select-selection-item{height:auto;min-height:28px;line-height:1.6}
+html[data-ui-layout=mobile] .ant-input-number-input{height:42px;font-size:16px}
+html[data-ui-layout=mobile] .ant-picker-input>input{font-size:16px}
+/* Range calendars and presets are a vertical, bounded portal on compact layouts. */
+/* rc-picker writes inline anchor coordinates; compact calendars instead use a safe viewport panel. */
+html[data-ui-layout=mobile] .ant-picker-dropdown{position:fixed;inset:max(12px,env(safe-area-inset-top)) 12px auto !important;max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-panel-container{max-width:calc(100vw - 24px);max-height:calc(100dvh - 24px);overflow:auto}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-panel-layout,
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-panels{display:flex;flex-direction:column;max-width:100%}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-panel{max-width:100%}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-presets{display:block;flex:none;min-width:0;max-width:100%;max-height:160px;border-inline-end:0;border-bottom:1px solid var(--aw-border);overflow:auto}
+/* AntD's sidebar ul has height:0 + flex:auto; that collapses after stacking above the calendar. */
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-presets ul{height:auto;flex:none;overflow:visible;border-inline-end:0}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-presets li{min-height:44px;padding:10px 12px;white-space:normal}
+html[data-ui-layout=mobile] .ant-picker-dropdown .ant-picker-header{padding-inline:4px}
+html[data-ui-layout=mobile] :is(.ant-select-dropdown,.ant-dropdown-menu,.ant-popover,.ant-popconfirm){max-width:calc(100vw - 24px)}
+html[data-ui-layout=mobile] .ant-select-item{min-height:44px;padding:10px 12px;white-space:normal}
+html[data-ui-layout=mobile] .ant-select-item-option-content{white-space:normal;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] :is(.ant-dropdown-menu-item,.ant-dropdown-menu-submenu-title){min-height:44px;line-height:1.6;padding:10px 12px}
+html[data-ui-layout=mobile] .ant-form-item{margin-bottom:20px;min-width:0}
+html[data-ui-layout=mobile] .ant-form-item .ant-form-item-label{white-space:normal}
+html[data-ui-layout=mobile] .ant-form-item-explain-error{font-size:var(--aw-fs-table);line-height:1.6}
+html[data-ui-layout=mobile] .ant-form-item :is(.ant-input,.ant-select,.ant-picker,.ant-input-number){max-width:100%}
+html[data-ui-layout=mobile] :is(.ant-checkbox-wrapper,.ant-radio-wrapper){min-height:44px;align-items:center;line-height:1.6;padding-block:8px}
+html[data-ui-layout=mobile] .ant-checkbox-wrapper>span:last-child,
+html[data-ui-layout=mobile] .ant-radio-wrapper>span:last-child{white-space:normal}
+html[data-ui-layout=mobile] .ant-radio-group{display:flex;flex-wrap:wrap;gap:6px}
+html[data-ui-layout=mobile] .ant-radio-button-wrapper{min-height:44px;height:auto;line-height:1.6;padding:10px 12px}
+html[data-ui-layout=mobile] .ant-segmented{max-width:100%;overflow-x:auto}
+html[data-ui-layout=mobile] .ant-segmented-item-label{min-height:42px;display:flex;align-items:center;justify-content:center;padding:8px 12px;line-height:1.6}
+html[data-ui-layout=mobile] .ant-tabs-nav{max-width:100%;margin-bottom:16px}
+html[data-ui-layout=mobile] .ant-tabs-tab{min-height:44px;padding-block:10px}
+html[data-ui-layout=mobile] .ant-tabs-content-holder{min-width:0}
+html[data-ui-layout=mobile] .ant-modal-root .ant-modal{max-width:calc(100vw - 24px);margin-inline:auto;top:12px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-content{padding:20px 16px;border-radius:16px;max-height:calc(100dvh - 24px);display:flex;flex-direction:column}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-header{padding-inline-end:38px;flex-shrink:0}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-body{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-footer{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;flex-shrink:0;margin-top:20px}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-footer>.ant-btn+.ant-btn{margin-inline-start:0}
+html[data-ui-layout=mobile] .ant-modal .ant-modal-close{top:8px;inset-inline-end:8px;width:44px;height:44px}
+html[data-ui-layout=mobile] .ant-drawer-content-wrapper{max-width:100vw}
+html[data-ui-layout=mobile] .ant-drawer .ant-drawer-header{padding:12px 16px;min-height:60px;flex-shrink:0}
+html[data-ui-layout=mobile] .ant-drawer .ant-drawer-body{padding:16px;min-width:0;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .ant-drawer .ant-drawer-close{width:44px;height:44px;margin-inline-end:4px}
+html[data-ui-layout=mobile] .ant-drawer .ant-drawer-footer{padding:12px 16px max(12px,env(safe-area-inset-bottom))}
+html[data-ui-layout=mobile] .ant-popover-inner{max-width:calc(100vw - 24px);overflow-wrap:anywhere}
+html[data-ui-layout=mobile] .ant-popconfirm-buttons{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+html[data-ui-layout=mobile] .ant-popconfirm-buttons>.ant-btn+.ant-btn{margin-inline-start:0}
+html[data-ui-layout=mobile] :is(.ant-message-notice-content,.ant-notification-notice){max-width:calc(100vw - 24px)}
+html[data-ui-layout=mobile] .aw-detail-page{display:flex;flex-direction:column;gap:16px;height:auto;min-height:100%;overflow:visible}
+html[data-ui-layout=mobile] :is(.aw-detail-main,.aw-detail-aside){flex:none;width:100%;min-width:0;max-width:none;overflow:visible;padding:0}
+html[data-ui-layout=mobile] .aw-detail-aside{border-inline-start:0;border-top:1px solid var(--aw-border);padding-top:16px}
+html[data-ui-layout=mobile] :is(.aw-detail-canvas,.aw-card,.aw-card-body){min-width:0;max-width:100%}
+html[data-ui-layout=mobile] .aw-content-frame{height:auto;min-height:100%;padding:16px 12px;border-radius:14px;overflow:visible}
+html[data-ui-layout=mobile] :is(.aw-markdown,.markdown-body,.aw-file-preview){min-width:0;max-width:100%;overflow-wrap:anywhere}
+html[data-ui-layout=mobile] :is(.aw-markdown,.markdown-body) :is(pre,table){max-width:100%;overflow-x:auto}
+html[data-ui-layout=mobile] :is(.aw-markdown,.markdown-body) :is(img,video,iframe){max-width:100%;height:auto}
+html[data-ui-layout=mobile] .aw-page-header{min-width:0;min-height:64px;height:auto;flex-wrap:wrap;gap:8px;padding:10px 12px}
+html[data-ui-layout=mobile] .aw-page-header-context{min-width:0;flex:1 1 140px}
+html[data-ui-layout=mobile] .aw-page-header-actions{min-width:0;max-width:100%;flex:0 1 auto;flex-wrap:wrap;gap:4px}
+@media(prefers-reduced-motion:reduce){html[data-ui-layout=mobile] *{scroll-behavior:auto;animation-duration:.01ms;transition-duration:.01ms}}

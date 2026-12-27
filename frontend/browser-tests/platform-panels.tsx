@@ -63,13 +63,14 @@ let rosterFailures = 0;
 const client = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } } });
 const roster = () => clone({ admins, canManage });
 const workspaces = Array.from({ length: 12 }, (_, index) => ({ id: 910100 + index, name: index === 0 ? 'Synthetic long workspace '.repeat(9) : index === 1 ? '<img src=x onerror=window.__syntheticXss=1>' : `Synthetic workspace ${index + 1}` }));
-const rank = (value: number) => workspaces.map(workspace => ({ workspaceId: workspace.id, workspaceName: workspace.name, value }));
+// 排行契约：top 为降序，bottom 为升序；Credits 两卡只含有消耗（> 0）的空间。total 与列表长度解耦。
+const rank = (value: (index: number) => number) => workspaces.map((workspace, index) => ({ workspaceId: workspace.id, workspaceName: workspace.name, value: value(index) }));
 function overview(query: Record<string, unknown>) {
   return {
     platformAdmin: canManage, workspaceCount: 12, workspaces,
     agents: { workspaceCount: 12, agentCount: 123456789, humanCount: 4321, squadCount: 789 },
-    delivery: { window: { start: query.deliveryStart, end: query.deliveryEnd, workTypes: String(query.workTypes).split(',') }, workitemCount: 123456789, completedCount: 1234567, inProgressCount: 987654, topCompleted: rank(123456789), topCompletedTotal: 12, bottomCompleted: rank(0), bottomCompletedTotal: 12 },
-    cost: { window: { start: query.costStart, end: query.costEnd }, totalCredits: 123456789.25, dailyAverage: 1234567.89, completedWorkitemCount: 3456, perCompletedWorkitem: 1234567.89, topCredits: rank(123456789.25), topCreditsTotal: 12, bottomCredits: rank(0), bottomCreditsTotal: 12 },
+    delivery: { window: { start: query.deliveryStart, end: query.deliveryEnd, workTypes: String(query.workTypes).split(',') }, workitemCount: 123456789, completedCount: 1234567, inProgressCount: 987654, topCompleted: rank((index) => 123456789 - index), topCompletedTotal: 12, bottomCompleted: rank(() => 0), bottomCompletedTotal: 12 },
+    cost: { window: { start: query.costStart, end: query.costEnd }, totalCredits: 123456789.25, dailyAverage: 1234567.89, completedWorkitemCount: 3456, perCompletedWorkitem: 1234567.89, topCredits: rank((index) => 123456789.25 - index), topCreditsTotal: 12, bottomCredits: rank((index) => 1 + index), bottomCreditsTotal: 12 },
   };
 }
 function denied(method: string, url: string): never {

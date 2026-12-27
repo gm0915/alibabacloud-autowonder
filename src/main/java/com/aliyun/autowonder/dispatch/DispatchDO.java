@@ -7,6 +7,14 @@ import java.util.Date;
 @Getter
 @Setter
 public class DispatchDO {
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private transient com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.Prepared managedAdmission;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private transient String packagedApprovalSpecDigest;
+    private Long executionEpoch;
+    private Long ownerWorkerGeneration;
+    private Date leaseExpiresAt;
+    private String providerConfigSnapshot;
     private Long id;
     private Long tenantId;
     private String sourceType;

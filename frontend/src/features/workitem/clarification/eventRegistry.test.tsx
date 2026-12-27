@@ -4,6 +4,8 @@ import { describe, it, expect } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { renderTimelineNode } from './eventRegistry';
 import type { TimelineNode, TimelineNodeKind } from './timeline';
+import { buildTimeline } from './timeline';
+import type { ProviderEventPayload } from './types';
 
 const node = (kind: TimelineNodeKind | string, over: Partial<TimelineNode> = {}): TimelineNode => ({
   id: `${kind}-1-1`,
@@ -66,6 +68,35 @@ describe('renderTimelineNode', () => {
     expect(view.container.textContent).toBe('');
   });
 
+  it('renders known model progress bilingually as collapsed details while preserving provider text and withholding unverified metrics', async () => {
+    const events = ['llm_started', 'llm_completed', 'llm_failed', 'usage'].map((eventType, index) => ({
+      eventSeq: index + 1, turnId: 8, dispatchAttempt: 2, eventType,
+      payload: { type: eventType, content: eventType === 'llm_failed' ? '<b>Original provider failure</b>' : undefined,
+        data: { inputTokens: 876543, credits: 'not-a-number' } } as unknown as ProviderEventPayload,
+    }));
+    const view = render(<>{buildTimeline(events).map(n => <div key={n.id}>{renderTimelineNode(n)}</div>)}</>);
+    expect(screen.getByText('模型调用中')).toBeInTheDocument();
+    expect(screen.getByText('模型调用已结束')).toBeInTheDocument();
+    expect(screen.getByText('模型调用失败')).toBeInTheDocument();
+    expect(screen.getByText('用量信息')).toBeInTheDocument();
+    expect([...view.container.querySelectorAll('details')].every(details => !details.open)).toBe(true);
+    expect(screen.queryByTestId('timeline-unknown-raw')).not.toBeInTheDocument();
+    expect(view.container.textContent).not.toMatch(/876543|not-a-number|inputTokens/);
+    expect(screen.getByText('<b>Original provider failure</b>').tagName).toBe('PRE');
+    expect(view.container.querySelector('b')).toBeNull();
+    try {
+      await act(async () => { await i18n.changeLanguage('en-US'); });
+      expect(screen.getByText('Calling the model')).toBeInTheDocument();
+      expect(screen.getByText('Model call ended')).toBeInTheDocument();
+      expect(screen.getByText('Model call failed')).toBeInTheDocument();
+      expect(screen.getByText('Usage information')).toBeInTheDocument();
+      expect(screen.getAllByText('A model call is part of execution. The final reply determines the conversation result.')).toHaveLength(3);
+      expect(screen.getByText('<b>Original provider failure</b>')).toBeInTheDocument();
+    } finally {
+      await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    }
+  });
+
   // F5：未注册的 eventType 必须留痕。静默丢弃会让新增的 Agent 能力在
   // 前端凭空消失，且没人知道发生过。
   it('falls back to a collapsible raw JSON dump for unknown event types', () => {
@@ -73,25 +104,25 @@ describe('renderTimelineNode', () => {
       raw: { eventType: 'acp_brand_new', payload: { type: 'acp_brand_new', content: '未来能力' } },
     }))}</>);
 
-    expect(screen.getByText('未识别事件：acp_brand_new')).toBeInTheDocument();
+    expect(screen.getByText('acp_brand_new')).toBeInTheDocument();
     const details = view.container.querySelector('details');
     expect(details?.open).toBe(false);
     const dump = screen.getByTestId('timeline-unknown-raw');
     expect(dump.textContent).toContain('acp_brand_new');
     expect(dump.textContent).toContain('未来能力');
 
-    fireEvent.click(screen.getByText('未识别事件：acp_brand_new'));
+    fireEvent.click(screen.getByText('acp_brand_new'));
     expect(dump.textContent).toContain('未来能力');
   });
 
   it('does not throw on an unknown node without any raw payload', () => {
     expect(() => render(<>{renderTimelineNode(node('unknown'))}</>)).not.toThrow();
-    expect(screen.getByText('未识别事件：unknown')).toBeInTheDocument();
+    expect(screen.getByText('unknown')).toBeInTheDocument();
   });
 
   it('falls back for a node kind that has no registered renderer at all', () => {
     render(<>{renderTimelineNode(node('acp_future_kind'))}</>);
-    expect(screen.getByText('未识别事件：acp_future_kind')).toBeInTheDocument();
+    expect(screen.getByText('acp_future_kind')).toBeInTheDocument();
   });
 
   // 进行中的问题改由面板的 ElicitationWizard 浮层承担，时间线不再内联交互卡片。
@@ -174,7 +205,7 @@ it('updates independently rendered timeline labels while preserving raw provider
   }))}</>);
   await act(async () => { await i18n.changeLanguage('en-US'); });
   expect(screen.getByText('Thinking process')).toBeInTheDocument();
-  expect(screen.getByText('Unrecognized event: provider_custom')).toBeInTheDocument();
+  expect(screen.getByText('provider_custom')).toBeInTheDocument();
   expect(screen.getByText('原始思路')).toBeInTheDocument();
   expect(screen.getByTestId('timeline-unknown-raw')).toHaveTextContent('<b>外部内容</b>');
   await act(async () => { await i18n.changeLanguage('zh-CN'); });

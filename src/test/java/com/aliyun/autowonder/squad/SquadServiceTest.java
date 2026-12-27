@@ -8,6 +8,7 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
+import com.aliyun.autowonder.executor.ManagedExecutorAvailability;
 import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -47,7 +49,7 @@ class SquadServiceTest {
         executorDao = mock(ExecutorDao.class);
         executorRegistry = mock(ExecutorRegistry.class);
         service = new SquadService(squadDao, memberDao, agentDao, agentVersionDao, sdlcDao, sdlcStepDao,
-                executorDao, executorRegistry);
+                executorDao, executorRegistry, mock(com.aliyun.autowonder.agent.AgentTagService.class));
     }
 
     @Test
@@ -58,8 +60,143 @@ class SquadServiceTest {
 
         SquadVO vo = service.create(req, 100L, 7L);
         assertEquals("开发小队", vo.getName());
+        assertEquals(0, vo.getMemberCount());
+        assertEquals(List.of(), vo.getMemberAgentIds());
         verify(squadDao).insert(argThat((SquadDO s) ->
                 s.getTenantId() == 100L && "开发小队".equals(s.getName())));
+        verify(agentDao, never()).listByIds(any(), any());
+        verify(memberDao, never()).insert(any());
+    }
+
+    @Test
+    void initialPlanningRejectsExistingAgentsBeforeWriting() {
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("新小队");
+        req.setInitialPlanning(true);
+        req.setAgentIds(List.of(10L));
+        assertThrows(BizException.class, () -> service.create(req, 100L, 7L));
+        verify(squadDao, never()).insert(any());
+        verify(memberDao, never()).insert(any());
+    }
+
+    @Test
+    void initialPlanningIsOptInAtCreation() {
+        stubSquadId(55L);
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("新小队");
+        req.setInitialPlanning(true);
+        when(squadDao.saveInitialPlan(55L, 100L, "OPEN")).thenReturn(1);
+        assertTrue(service.create(req, 100L, 7L).getMemberAgentIds().isEmpty());
+        verify(squadDao).saveInitialPlan(55L, 100L, "OPEN");
+    }
+
+    @Test
+    void create_with_agent_ids_inserts_members_in_the_same_squad() {
+        stubSquadId(55L);
+        when(agentDao.listByIds(eq(100L), any())).thenReturn(List.of(agent(1L), agent(2L)));
+
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(List.of(1L, 2L));
+
+        SquadVO vo = service.create(req, 100L, 7L);
+
+        assertEquals(List.of(1L, 2L), vo.getMemberAgentIds());
+        assertEquals(2, vo.getMemberCount());
+        verify(memberDao).insert(argThat((SquadMemberDO m) ->
+                m.getSquadId() == 55L && m.getTenantId() == 100L && m.getAgentId() == 1L));
+        verify(memberDao).insert(argThat((SquadMemberDO m) ->
+                m.getSquadId() == 55L && m.getTenantId() == 100L && m.getAgentId() == 2L));
+    }
+
+    @Test
+    void create_dedupes_agent_ids_preserving_first_occurrence() {
+        stubSquadId(56L);
+        when(agentDao.listByIds(eq(100L), any())).thenReturn(List.of(agent(1L), agent(2L)));
+
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(java.util.Arrays.asList(2L, 1L, 2L, null));
+
+        SquadVO vo = service.create(req, 100L, 7L);
+
+        assertEquals(List.of(2L, 1L), vo.getMemberAgentIds());
+        assertEquals(2, vo.getMemberCount());
+        verify(agentDao).listByIds(eq(100L), argThat(ids -> ids.equals(List.of(2L, 1L))));
+        verify(memberDao, times(2)).insert(any());
+    }
+
+    @Test
+    void create_rejects_unresolvable_agent_before_inserting() {
+        when(agentDao.listByIds(eq(100L), any())).thenReturn(List.of(agent(1L)));
+
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(List.of(1L, 99L));
+
+        BizException ex = assertThrows(BizException.class, () -> service.create(req, 100L, 7L));
+
+        assertEquals("15004", ex.getCode());
+        verify(squadDao, never()).insert(any());
+        verify(memberDao, never()).insert(any());
+    }
+
+    @Test
+    void create_rejects_more_than_50_distinct_agents() {
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(java.util.stream.LongStream.rangeClosed(1, 51).boxed().toList());
+
+        BizException ex = assertThrows(BizException.class, () -> service.create(req, 100L, 7L));
+
+        assertEquals("15005", ex.getCode());
+        assertEquals("error.squad_member_limit_exceeded", ex.getMessageKey());
+        assertArrayEquals(new Object[] { 50 }, ex.getMessageArgs());
+        verify(agentDao, never()).listByIds(any(), any());
+        verify(squadDao, never()).insert(any());
+        verify(memberDao, never()).insert(any());
+    }
+
+    @Test
+    void create_allows_50_distinct_agents() {
+        stubSquadId(57L);
+        when(agentDao.listByIds(eq(100L), any()))
+                .thenReturn(java.util.stream.LongStream.rangeClosed(1, 50).mapToObj(this::agent).toList());
+
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(java.util.stream.LongStream.rangeClosed(1, 50).boxed().toList());
+
+        SquadVO vo = service.create(req, 100L, 7L);
+
+        assertEquals(50, vo.getMemberCount());
+        verify(memberDao, times(50)).insert(any());
+    }
+
+    @Test
+    void create_counts_the_limit_after_deduping() {
+        stubSquadId(58L);
+        when(agentDao.listByIds(eq(100L), any()))
+                .thenReturn(java.util.stream.LongStream.rangeClosed(1, 50).mapToObj(this::agent).toList());
+        List<Long> batch = new java.util.ArrayList<>(
+                java.util.stream.LongStream.rangeClosed(1, 50).boxed().toList());
+        batch.add(1L);
+
+        CreateSquadRequest req = new CreateSquadRequest();
+        req.setName("交付小队");
+        req.setAgentIds(batch);
+
+        SquadVO vo = service.create(req, 100L, 7L);
+
+        assertEquals(50, vo.getMemberCount());
+        verify(memberDao, times(50)).insert(any());
+    }
+
+    private void stubSquadId(long id) {
+        doAnswer(invocation -> {
+            ((SquadDO) invocation.getArgument(0)).setId(id);
+            return null;
+        }).when(squadDao).insert(any());
     }
 
     @Test
@@ -309,6 +446,65 @@ class SquadServiceTest {
     }
 
     @Test
+    void list_excludesManagedOnlineExecutorWhenRuntimeCannotDispatch() {
+        SquadDO squad = new SquadDO();
+        squad.setId(10L);
+        squad.setTenantId(100L);
+        squad.setName("交付小队");
+        squad.setVersion(0);
+        when(squadDao.list(0, 20)).thenReturn(List.of(squad));
+
+        SquadMemberDO member1 = new SquadMemberDO();
+        member1.setAgentId(1L);
+        SquadMemberDO member2 = new SquadMemberDO();
+        member2.setAgentId(2L);
+        when(memberDao.listBySquad(10L)).thenReturn(List.of(member1, member2));
+        when(memberDao.countBySquad(10L)).thenReturn(2);
+
+        AgentDO agent1 = new AgentDO();
+        agent1.setId(1L);
+        agent1.setTenantId(100L);
+        AgentDO agent2 = new AgentDO();
+        agent2.setId(2L);
+        agent2.setTenantId(100L);
+        when(agentDao.listByIds(100L, List.of(1L, 2L))).thenReturn(List.of(agent1, agent2));
+
+        ExecutorDO pausedManaged = new ExecutorDO();
+        pausedManaged.setId(301L);
+        pausedManaged.setAgentId(1L);
+        pausedManaged.setManagementMode("managed");
+        pausedManaged.setRuntimeInstanceId(11L);
+        ExecutorDO legacy = new ExecutorDO();
+        legacy.setId(302L);
+        legacy.setAgentId(2L);
+        ExecutorDO unlistedManaged = new ExecutorDO();
+        unlistedManaged.setId(303L);
+        unlistedManaged.setAgentId(2L);
+        unlistedManaged.setManagementMode("managed");
+        unlistedManaged.setRuntimeInstanceId(12L);
+        when(executorDao.listByAgent(100L, 1L)).thenReturn(List.of(pausedManaged));
+        when(executorDao.listByAgent(100L, 2L)).thenReturn(List.of(legacy, unlistedManaged));
+        when(executorRegistry.isOnline(301L)).thenReturn(true);
+        when(executorRegistry.isOnline(302L)).thenReturn(true);
+        when(executorRegistry.isOnline(303L)).thenReturn(true);
+
+        ManagedExecutorAvailability availability = mock(ManagedExecutorAvailability.class);
+        service.setManagedAvailability(availability);
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                301L, new ManagedExecutorAvailability.Availability(false,
+                        ManagedExecutorAvailability.REASON_RUNTIME_ADMISSION_CLOSED, true, "READY", "CLOSED")));
+
+        SquadVO paused = service.list(1, 20).get(0);
+        assertEquals(3, paused.getExecutorTotalCount());
+        assertEquals(1, paused.getExecutorOnlineCount());
+
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                301L, new ManagedExecutorAvailability.Availability(true, null, true, "READY", "OPEN")));
+        SquadVO recovered = service.list(1, 20).get(0);
+        assertEquals(2, recovered.getExecutorOnlineCount());
+    }
+
+    @Test
     void addMembers_skips_duplicates() {
         SquadDO sq = new SquadDO();
         sq.setId(10L);
@@ -377,9 +573,29 @@ class SquadServiceTest {
         BizException ex = assertThrows(BizException.class,
                 () -> service.addMembers(10L, tooMany, 100L));
 
-        assertEquals("10001", ex.getCode());
+        assertEquals("15005", ex.getCode());
+        assertEquals("error.squad_member_limit_exceeded", ex.getMessageKey());
+        assertArrayEquals(new Object[] { 50 }, ex.getMessageArgs());
+        verify(squadDao, never()).findById(anyLong());
         verify(agentDao, never()).listByIds(any(), any());
         verify(memberDao, never()).insert(any());
+    }
+
+    @Test
+    void addMembers_duplicate_heavy_batch_within_limit_is_accepted() {
+        SquadDO sq = new SquadDO();
+        sq.setId(10L);
+        sq.setVersion(0);
+        when(squadDao.findById(10L)).thenReturn(sq);
+        when(agentDao.listByIds(eq(100L), any()))
+                .thenReturn(java.util.stream.LongStream.rangeClosed(1, 50).mapToObj(this::agent).toList());
+        List<Long> batch = new java.util.ArrayList<>(
+                java.util.stream.LongStream.rangeClosed(1, 50).boxed().toList());
+        batch.add(1L);
+
+        service.addMembers(10L, batch, 100L);
+
+        verify(memberDao, times(50)).insert(any());
     }
 
     @Test

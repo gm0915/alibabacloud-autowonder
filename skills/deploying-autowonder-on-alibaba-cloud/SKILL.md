@@ -407,7 +407,7 @@ only when the change plan contains DDL or DML. When these values already exist,
 present them for user confirmation without asking for them again; show only a
 sanitized database summary and the credential source, never the password. When
 the context is incomplete, request only the missing values in one consolidated
-question and wait for confirmation before any dependent operation.
+question and wait for confirmation before any dependent operation. For instrumented nodes, preserve the [observability files](../integrating-autowonder-with-alibaba-cloud-observability/references/install.md#managed-ecs) and re-merge any changed `JAVA_TOOL_OPTIONS` before restarting on upgrade or rollback.
 
 Read `references/upgrade-runbook.md` before any upgrade mutation. Reconcile the
 manifest commit, local source commit, and `/opt/autowonder/current` on every ECS

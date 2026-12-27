@@ -1,7 +1,9 @@
+import { MobileAccountHeading } from '@/features/auth/MobileAccountHeading';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
 import { useState, useEffect, useRef } from 'react';
-import { Alert, Button, Form, Modal, message, Spin, Tabs } from 'antd';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { Alert, Button, Empty, Form, Input, Modal, message, Spin, Tabs } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -16,6 +18,7 @@ import { NotificationBell } from '@/shared/ui/NotificationBell';
 import { UserMenu } from '@/shared/ui/UserMenu';
 import { PlatformShell } from '@/shared/ui/PlatformShell';
 import { ChiefEntryButton } from '@/app/ChiefEntryButton';
+import { McpSkillEntryButton } from '@/app/McpSkillEntryButton';
 import { ChiefOfStaff } from '@/features/chiefOfStaff/ChiefOfStaff';
 import { useAuthStore } from '@/shared/auth/store';
 import type { WorkspaceInfo } from '@/shared/types/common';
@@ -44,6 +47,8 @@ function safeReturnTo(value: string | null): string | null {
 
 export function WorkspaceSelectPage() {
   const { t } = useTranslation('auth');
+  const { isMobile } = useDisplayMode();
+  const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
   const creatingRef = useRef(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -232,37 +237,59 @@ export function WorkspaceSelectPage() {
     navigate({ pathname: '/workspaces', search: next.toString() });
   };
 
+  const keyword = isMobile ? search.trim().toLocaleLowerCase() : '';
+  const mine = keyword ? workspaces?.filter(item =>
+    [item.name, item.description].some(value => value?.toLocaleLowerCase().includes(keyword))
+  ) : workspaces;
   const minePane = isLoading ? <div style={{ textAlign: 'center', padding: 48 }}><Spin /></div> : (
-    <div data-testid="workspace-select-grid" className="ws-grid">
-      {workspaces?.map(workspace => <WorkspaceCard key={workspace.id} workspace={workspace}
-        current={currentWorkspace?.id === workspace.id}
-        onEnter={item => handleSwitch(item, returnTo ?? '/')} onEdit={setEditTarget} onDelete={setDeleteTarget}
-        onBackground={item => setBackgroundTargetId(item.id)}
-      />)}
-      {createWorkspaceCard}
-    </div>
+    <>
+      {isMobile && !!workspaces?.length && <Input className="aw-list-search" allowClear
+        prefix={<AwStrokeIcon name="search" size={16} />} value={search}
+        onChange={e => setSearch(e.target.value)}
+        aria-label={t('workspace.search')} placeholder={t('workspace.searchPlaceholder')} />}
+      {keyword && !mine?.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('workspace.noMatches', { keyword })} />}
+      <div data-testid="workspace-select-grid" className="ws-grid">
+        {mine?.map(workspace => <WorkspaceCard key={workspace.id} workspace={workspace}
+          current={currentWorkspace?.id === workspace.id}
+          onEnter={item => handleSwitch(item, returnTo ?? '/')} onEdit={setEditTarget} onDelete={setDeleteTarget}
+          onBackground={item => setBackgroundTargetId(item.id)}
+        />)}
+        {createWorkspaceCard}
+      </div>
+    </>
+  );
+
+  const recycleAction = (
+    <Button type="text" size="small" className="aw-recycle-bin-entry"
+      data-testid="workspace-recycle-bin-entry" aria-label={t('workspace.openRecycleBin')}
+      icon={<AwStrokeIcon name="trash" size={13} />} onClick={() => navigate('/workspaces/recycle-bin')}
+    >{t('workspace.recycleBin')}</Button>
+  );
+  const platformAction = (
+    <Button type="text" icon={<AwStrokeIcon name="sliders" size={16} />}
+      onClick={() => navigate('/workspaces/branding')}>{t('nav.platformSettings', { ns: 'shell' })}</Button>
   );
 
   return (
-    <PlatformShell topbar={<>
+    <PlatformShell fullWidth topbar={<>
       <PageHeader brandTo="/workspaces" actions={<>
         <ChiefEntryButton standalone />
+        {user && <McpSkillEntryButton />}
         <HelpCenterLink /><LanguageSwitch /><AppearanceSwitch />
         <NotificationBell fetchUnread={!!currentWorkspace} /><UserMenu />
       </>} />
       <ChiefOfStaff hideLauncher />
     </>}>
       <section className="aw-content-frame">
-        <PageHead title={t('workspace.select')} description={t('workspace.selectDesc')}
-          actions={<Button icon={<AwStrokeIcon name="palette" />} onClick={() => navigate('/workspaces/branding')}>{t('workspace.platformSettings')}</Button>}
-        />
+        <MobileAccountHeading title={t('workspace.select')}
+          fallback={<PageHead title={t('workspace.select')} actions={platformAction} />}>
+          {platformAction}
+        </MobileAccountHeading>
+        {isMobile && recycleAction}
         {deepLinkDenied && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={t('workspace.deepLinkDenied')} />}
         {dashboardDenied && <SpaceDashboardForbidden />}
         {!dashboardDenied && <Tabs activeKey={activeTab} onChange={handleTabChange}
-          tabBarExtraContent={<Button type="text" size="small" className="aw-recycle-bin-entry"
-            data-testid="workspace-recycle-bin-entry" aria-label={t('workspace.openRecycleBin')}
-            icon={<AwStrokeIcon name="trash" size={13} />} onClick={() => navigate('/workspaces/recycle-bin')}
-          >{t('workspace.recycleBin')}</Button>}
+          tabBarExtraContent={isMobile ? undefined : recycleAction}
           items={[
             { key: 'mine', label: <span className="ws-tab-label"><AwStrokeIcon name="user" size={13} />{t('workspace.mine')}</span>, children: minePane },
             { key: 'all', label: <span className="ws-tab-label"><AwStrokeIcon name="team" size={13} />{t('workspace.all')}</span>, children: <AllWorkspacesTab switchDestination={returnTo ?? '/'} /> },

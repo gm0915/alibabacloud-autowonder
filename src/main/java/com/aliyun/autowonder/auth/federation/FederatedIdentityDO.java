@@ -14,6 +14,8 @@ public class FederatedIdentityDO {
     private String issuer;
     private String subject;
     private Long userId;
+    /** IdP 用户名展示快照，不参与绑定或本地账号唯一性。 */
+    private String externalUsername;
     private String displayName;
     private String email;
     private Date lastLoginAt;

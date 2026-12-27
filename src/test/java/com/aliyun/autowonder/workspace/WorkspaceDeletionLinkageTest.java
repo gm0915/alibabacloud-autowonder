@@ -3,6 +3,7 @@ package com.aliyun.autowonder.workspace;
 import com.aliyun.autowonder.dispatch.DispatchDO;
 import com.aliyun.autowonder.dispatch.DispatchDao;
 import com.aliyun.autowonder.dispatch.DispatchPauseService;
+import com.aliyun.autowonder.dispatch.DispatchRecoveryService;
 import com.aliyun.autowonder.dispatch.DispatchStatus;
 import com.aliyun.autowonder.scheduledtask.ScheduledTaskDao;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,7 @@ class WorkspaceDeletionLinkageTest {
     private ScheduledTaskDao scheduledTaskDao;
     private DispatchDao dispatchDao;
     private DispatchPauseService dispatchPauseService;
+    private DispatchRecoveryService recovery;
     private JdbcTemplate jdbc;
     private WorkspaceDeletionLinkage linkage;
 
@@ -38,8 +40,9 @@ class WorkspaceDeletionLinkageTest {
         scheduledTaskDao = mock(ScheduledTaskDao.class);
         dispatchDao = mock(DispatchDao.class);
         dispatchPauseService = mock(DispatchPauseService.class);
+        recovery = mock(DispatchRecoveryService.class);
         jdbc = mock(JdbcTemplate.class);
-        linkage = new WorkspaceDeletionLinkage(scheduledTaskDao, dispatchDao, dispatchPauseService, jdbc);
+        linkage = new WorkspaceDeletionLinkage(scheduledTaskDao, dispatchDao, dispatchPauseService, recovery, jdbc);
         // stopInFlightDispatches iterates the result directly, so the default has to be an empty
         // list rather than the null a bare mock returns.
         when(dispatchDao.listInFlightByTenant(anyLong(), anyCollection(), anyInt()))
@@ -202,6 +205,24 @@ class WorkspaceDeletionLinkageTest {
         // dispatch. Sending a run down the wrong one leaves the run stuck in RUNNING.
         verify(dispatchPauseService).requestPauseScheduledRun(WORKSPACE_ID, 604L, 104L, OPERATOR_ID);
         verify(dispatchPauseService).requestPause(WORKSPACE_ID, 605L, 105L, OPERATOR_ID);
+    }
+
+    @Test
+    void failedInteractionStopDoesNotCountOrInterruptScheduledPauseOrTouchAnotherTenant() {
+        DispatchDO failed = dispatch(106L, DispatchStatus.RUNNING, "WORKITEM");
+        DispatchDO scheduled = dispatch(107L, DispatchStatus.RUNNING, "SCHEDULED_TASK_RUN");
+        DispatchDO foreign = dispatch(108L, DispatchStatus.RUNNING, "WORKITEM");
+        foreign.setTenantId(WORKSPACE_ID + 1);
+        for (DispatchDO row : List.of(failed, scheduled, foreign)) row.setResumeMode("SIDE_INTERACTION");
+        given(failed, scheduled, foreign);
+        when(recovery.requestDeletedWorkspaceInteractionStop(failed, OPERATOR_ID))
+                .thenThrow(new IllegalStateException("version conflict"));
+
+        assertEquals(1, linkage.stopInFlightDispatches(WORKSPACE_ID, OPERATOR_ID));
+
+        verify(recovery).requestDeletedWorkspaceInteractionStop(failed, OPERATOR_ID);
+        verify(dispatchPauseService).requestPauseScheduledRun(WORKSPACE_ID, 607L, 107L, OPERATOR_ID);
+        verifyNoMoreInteractions(recovery, dispatchPauseService);
     }
 
     @Test

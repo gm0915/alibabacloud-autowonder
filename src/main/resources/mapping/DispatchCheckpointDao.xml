@@ -77,8 +77,9 @@
             WHERE newer.tenant_id=old_pause.tenant_id AND newer.workitem_id=old_pause.workitem_id
               AND newer.source_type=old_pause.source_type AND newer.agent_id=old_pause.agent_id
               AND ready.executor_id &lt;=> newer.executor_id
+              AND COALESCE(newer.resume_mode,'') NOT IN ('SIDE_INTERACTION','CANONICAL_INTERACTION','COMMENT_INTERACTION')
               AND newer.id>old_pause.id AND (newer.status='SUCCEEDED'
-                OR (newer.status='PAUSED' AND EXISTS (SELECT 1 FROM dispatch_result_decision confirmed WHERE confirmed.tenant_id=ready.tenant_id AND confirmed.dispatch_id=ready.dispatch_id AND confirmed.executor_id=ready.executor_id AND confirmed.checkpoint_seq=ready.checkpoint_seq AND confirmed.reason_code='PAUSE_CONFIRMED')))))
+                OR (newer.status='PAUSED' AND COALESCE(c.provider,'') &lt;&gt; 'qca' AND EXISTS (SELECT 1 FROM dispatch_result_decision confirmed WHERE confirmed.tenant_id=ready.tenant_id AND confirmed.dispatch_id=ready.dispatch_id AND confirmed.executor_id=ready.executor_id AND confirmed.checkpoint_seq=ready.checkpoint_seq AND confirmed.reason_code='PAUSE_CONFIRMED')))))
     </sql>
 
     <sql id="pauseConfirmed">

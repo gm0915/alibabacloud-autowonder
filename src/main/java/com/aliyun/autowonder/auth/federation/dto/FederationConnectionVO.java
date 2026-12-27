@@ -12,6 +12,10 @@ import java.util.Date;
 @Getter
 @Setter
 public class FederationConnectionVO {
+    private Long authenticationVersion;
+    private Long testedVersion;
+    private Integer verificationRequired;
+    private Long version;
     private Long id;
     private Long idpId;
     private String idpName;
@@ -27,6 +31,8 @@ public class FederationConnectionVO {
     private String clientId;
     private String clientSecretMasked;
     private Boolean clientSecretConfigured;
+    /** Public protocol settings only. Credentials belong in clientSecret. */
+    private java.util.Map<String, String> protocolConfig;
     private String scopes;
     private String subjectClaim;
     private String nameClaim;

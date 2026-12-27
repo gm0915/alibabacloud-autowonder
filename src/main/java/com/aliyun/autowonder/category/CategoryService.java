@@ -26,6 +26,9 @@ import java.util.Set;
 
 @Service
 public class CategoryService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     /** 原型建议最多 5 层，正式实现沿用该上限。 */
     static final int MAX_CATEGORY_DEPTH = 5;
@@ -66,6 +69,7 @@ public class CategoryService {
 
     @Transactional
     public CategoryVO create(CreateCategoryRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         String name = requireName(req == null ? null : req.getName());
         Long parentId = requireParent(req == null ? null : req.getParentId());
         if (parentId != null) {
@@ -87,6 +91,7 @@ public class CategoryService {
 
     @Transactional
     public CategoryVO update(long id, UpdateCategoryRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         CategoryDO current = categoryDao.findByIdAndTenantForUpdate(id, tenantId);
         if (current == null) {
             throw new BizException(ErrorCode.CATEGORY_NOT_FOUND);
@@ -119,6 +124,7 @@ public class CategoryService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         CategoryDO node = categoryDao.findByIdAndTenantForUpdate(id, tenantId);
         if (node == null) {
             throw new BizException(ErrorCode.CATEGORY_NOT_FOUND);
@@ -143,12 +149,14 @@ public class CategoryService {
      */
     @Transactional
     public Long setSkillCategory(long skillId, Long categoryId, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         return doSetSkillCategory(skillId, categoryId, tenantId, userId);
     }
 
     @Transactional
     public List<BatchSkillCategoryResultVO> batchSetSkillCategory(List<Long> skillIds, Long categoryId,
                                                                   long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         List<BatchSkillCategoryResultVO> results = new ArrayList<>();
         Set<Long> distinct = new LinkedHashSet<>(skillIds == null ? List.of() : skillIds);
         for (Long skillId : distinct) {
@@ -194,7 +202,9 @@ public class CategoryService {
     }
 
     /** 调用方持有能力行锁，在能力删除事务内清理关联。 */
+    @org.springframework.transaction.annotation.Transactional
     public void removeSkillCategory(long skillId, long tenantId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         skillCategoryRefDao.deleteByAsset(tenantId, ASSET_TYPE_SKILL, skillId);
     }
 

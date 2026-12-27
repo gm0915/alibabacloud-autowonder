@@ -23,6 +23,8 @@ public class PlatformConversationVO {
     private String titleSource;
     private String status;
     private boolean executorOnline;
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private Boolean canContinue;
     private boolean streamingSupported;
     private boolean cancelSupported;
     private boolean acpInteractionSupported;

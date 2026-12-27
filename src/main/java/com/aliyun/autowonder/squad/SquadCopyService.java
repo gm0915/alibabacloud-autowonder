@@ -16,6 +16,7 @@ import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.environment.EnvironmentVariableDO;
 import com.aliyun.autowonder.environment.EnvironmentVariableDao;
+import com.aliyun.autowonder.environment.EnvironmentVariableValueType;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
 import com.aliyun.autowonder.json.JSON;
@@ -517,8 +518,11 @@ public class SquadCopyService {
                 missingDependencies.add("environment_variable#" + envVarId);
                 continue;
             }
+            EnvironmentVariableValueType valueType =
+                    EnvironmentVariableValueType.fromStored(variable.getValueType());
             envVars.add(new CopySourceSnapshot.EnvVarSnapshot(variable.getId(), variable.getName(),
-                    variable.getDescription(), variable.getCredentialRef()));
+                    variable.getDescription(), variable.getCredentialRef(), valueType.name(),
+                    valueType == EnvironmentVariableValueType.PLAIN ? variable.getPlainValue() : null));
         }
 
         List<CopySourceSnapshot.SdlcSnapshot> sdlcs = new ArrayList<>();
@@ -545,6 +549,9 @@ public class SquadCopyService {
         List<CopySourceSnapshot.ExecutorSnapshot> executors = new ArrayList<>();
         for (AgentDO agent : copyableAgents) {
             for (ExecutorDO executor : executorDao.listByAgent(sourceWorkspaceId, agent.getId())) {
+                if ("managed".equals(executor.getManagementMode()) && "qca".equals(executor.getProviderId())) {
+                    continue;
+                }
                 executors.add(new CopySourceSnapshot.ExecutorSnapshot(executor.getId(), agent.getId(),
                         executor.getName(), executor.getClientKind(), executor.getLaunchConfig()));
             }

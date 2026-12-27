@@ -8,6 +8,7 @@ import com.aliyun.autowonder.email.dto.TestMailRequest;
 import com.aliyun.autowonder.email.dto.UpdateMailSettingsRequest;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.security.crypto.SecretCrypto;
+import com.aliyun.autowonder.user.UserSettingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -36,14 +37,19 @@ public class MailSettingsService {
     private final SmtpMailSender smtpMailSender;
     private final SecretCrypto secretCrypto;
     private final ObjectProvider<EmailVerificationPolicyService> policyProvider;
+    private final MailTemplate mailTemplate;
+    private final UserSettingService userSettings;
 
     public MailSettingsService(MailSettingsDao mailSettingsDao, SmtpMailSender smtpMailSender,
                                SecretCrypto secretCrypto,
-                               ObjectProvider<EmailVerificationPolicyService> policyProvider) {
+                               ObjectProvider<EmailVerificationPolicyService> policyProvider,
+                               MailTemplate mailTemplate, UserSettingService userSettings) {
         this.mailSettingsDao = mailSettingsDao;
         this.smtpMailSender = smtpMailSender;
         this.secretCrypto = secretCrypto;
         this.policyProvider = policyProvider;
+        this.mailTemplate = mailTemplate;
+        this.userSettings = userSettings;
     }
 
     public MailSettingsVO get() {
@@ -175,10 +181,9 @@ public class MailSettingsService {
         boolean success;
         String failureCode = null;
         try {
+            // 测试地址由管理员任意指定，按发起测试的管理员偏好展示。
             smtpMailSender.send(config, decrypt(secretRef), recipient,
-                    "AutoWonder 邮件配置测试 / Mail settings test",
-                    "This is a test message from AutoWonder platform mail settings. "
-                            + "SMTP acceptance does not guarantee final delivery.");
+                    mailTemplate.settingsTest(userSettings.recipientLocale(userId)));
             success = true;
         } catch (SmtpMailSender.MailDeliveryException e) {
             success = false;
@@ -218,16 +223,18 @@ public class MailSettingsService {
     }
 
     /** 真实发信统一使用生效配置；未配置或解密失败一律按发送失败处理，绝不放行验证。 */
-    public void sendActiveMail(String recipient, String subject, String body) {
+    public void sendVerificationCode(String recipient, String code, Locale locale) {
         MailSettingsDO row = mailSettingsDao.find();
         MailConfig config = row == null ? null : parseConfig(row.getActiveConfig());
         if (config == null) {
             throw new BizException(ErrorCode.EMAIL_SEND_FAILED);
         }
         try {
-            smtpMailSender.send(config, decrypt(row.getActiveSecretRef()), recipient, subject, body);
+            smtpMailSender.send(config, decrypt(row.getActiveSecretRef()), recipient,
+                    mailTemplate.verification(code, EmailVerificationPolicyService.CODE_TTL_SECONDS / 60, locale));
         } catch (RuntimeException e) {
-            LOGGER.warn("email delivery failed via active mail settings", e);
+            // SMTP 异常可能回显含验证码的主题，仅记录失败分类。
+            LOGGER.warn("email delivery failed via active mail settings failureCode={}", describeFailure(e));
             throw new BizException(ErrorCode.EMAIL_SEND_FAILED);
         }
     }

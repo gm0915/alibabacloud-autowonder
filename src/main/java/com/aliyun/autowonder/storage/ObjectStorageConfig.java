@@ -3,6 +3,7 @@ package com.aliyun.autowonder.storage;
 import com.aliyun.autowonder.branding.PlatformBrandingService;
 import com.aliyun.autowonder.taskpackage.TaskPackager;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Profile;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
@@ -17,11 +18,29 @@ public class ObjectStorageConfig {
             "autowonder-artifacts-daily-tmp");
 
     @Bean
+    @Profile("local-storage-dev")
+    @ConditionalOnProperty(prefix = "local-object-storage", name = "enabled", havingValue = "true")
+    public ObjectStorage localHttpObjectStorage(
+            @org.springframework.beans.factory.annotation.Value("${local-object-storage.base-url:http://127.0.0.1:7001}")
+            String baseUrl,
+            OssProperties ossProps,
+            S3Properties s3Props) {
+        if (ossProps.isEnabled() || s3Props.isEnabled()) {
+            throw new IllegalStateException(
+                    "local-object-storage.enabled is mutually exclusive with oss.enabled and s3.enabled");
+        }
+        return new LocalHttpObjectStorage(baseUrl);
+    }
+
+    @Bean
     @ConditionalOnProperty(prefix = "oss", name = "enabled", havingValue = "true")
     public ObjectStorage aliyunObjectStorage(OssProperties props) {
         validateRequiredProperties(props);
         validateConfiguredBuckets(props);
         validateEndpointRouting(props);
+        var sts = props.getPresign().getSts();
+        sts.validate(props.getAccessKeyId(), props.getAccessKeySecret());
+        if (sts.isEnabled()) return AliyunOssObjectStorage.withSts(props);
         return new AliyunOssObjectStorage(props.getEndpoint(), props.resolvePublicEndpoint(),
                 props.getAccessKeyId(), props.getAccessKeySecret());
     }

@@ -26,11 +26,18 @@ public class EvolutionOrchestratorLiteService {
     }
 
     public EvolutionOrchestrateResult orchestrate(EvolutionOrchestrateCommand cmd, long tenantId, long userId) {
+        return orchestrateCommitted(cmd, tenantId, userId,null);
+    }
+    public EvolutionOrchestrateResult orchestrateCompletion(EvolutionOrchestrateCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return orchestrateCommitted(cmd, tenantId, userId,permit);
+    }
+    private EvolutionOrchestrateResult orchestrateCommitted(EvolutionOrchestrateCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
         if (cmd == null || cmd.getEvidenceEvent() == null || blank(cmd.getCandidateAssetType())) {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
         EvidenceLedgerEventCommand event = cmd.getEvidenceEvent();
-        BayesianEvidenceDO evidence = ledgerService.recordEvent(event, tenantId, userId);
+        BayesianEvidenceDO evidence = (permit==null ? ledgerService.recordEvent(event, tenantId, userId) : ledgerService.recordEventCompletion(event, tenantId, userId,permit));
         BayesianPolicyDecision policyDecision = policyService.decide(tenantId, policyRequest(event));
 
         EvolutionOrchestrateResult result = new EvolutionOrchestrateResult();
@@ -42,10 +49,9 @@ public class EvolutionOrchestratorLiteService {
         }
 
         EvolutionRunCommand run = draftService.draft(cmd, event, policyDecision);
-        EvolutionRunResult runResult = routerService.run(run, tenantId, userId);
+        EvolutionRunResult runResult = (permit==null ? routerService.run(run, tenantId, userId) : routerService.runCompletion(run, tenantId, userId,permit));
         result.setProposalId(runResult.getProposalId());
-        EvolutionTrialDecision trialDecision = trialService.startTrial(runResult.getProposalId(),
-                trialTaskPatternKey(cmd, event), tenantId, userId);
+        EvolutionTrialDecision trialDecision = (permit==null ? trialService.startTrial(runResult.getProposalId(),trialTaskPatternKey(cmd,event),tenantId,userId) : trialService.startTrialCompletion(runResult.getProposalId(),trialTaskPatternKey(cmd,event),tenantId,userId,permit));
         result.setTrialDecision(trialDecision);
         result.setProposalStatus(trialDecision.getProposalStatus());
         result.setAction("TRIAL_STARTED");

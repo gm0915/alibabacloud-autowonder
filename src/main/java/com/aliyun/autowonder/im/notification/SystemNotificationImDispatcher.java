@@ -133,10 +133,13 @@ public class SystemNotificationImDispatcher {
 
     private ImNotificationTask buildTask(NotificationDO notification, String provider) {
         String baseUrl = brandingService.effectivePublicBaseUrl();
+        long workitemId = "WORKITEM".equals(notification.getRefType()) && notification.getRefId() != null
+                ? notification.getRefId() : 0L;
         return ImNotificationTask.systemNotification(
                 KEY_PREFIX + ":" + notification.getId() + ":" + provider + ":" + notification.getRecipientId(),
                 notification.getId(),
                 notification.getTenantId() == null ? 0L : notification.getTenantId(),
+                workitemId,
                 notification.getRecipientId(),
                 notification.getType(),
                 notification.getRecipientLocale(),

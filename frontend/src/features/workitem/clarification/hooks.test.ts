@@ -180,6 +180,39 @@ describe('useClarificationEvents', () => {
     expect(result.current.detailsError).toBe(true);
   });
 
+  it('isolates the completed turn summary on a new opening with the same sequence', async () => {
+    const event = (eventSeq: number, eventType: string, payload: object) =>
+      summaryItem({ eventId: 10 + eventSeq, eventSeq, eventType, payload: JSON.stringify({ type: eventType, ...payload }) });
+    const old = [
+      event(2, 'acp_elicitation', { data: { requestId: 'first', message: 'First' } }),
+      event(4, 'acp_elicitation_resolved', { data: { requestId: 'first', action: 'accept', content: { choice: 'old answer' } } }),
+      event(5, 'status', { status: 'completed' }),
+    ];
+    const opening = { data: { requestId: 'second', message: 'Second' } };
+    let complete = false;
+    const next = [event(2, 'acp_elicitation', opening)];
+    server.use(http.get(SUMMARY_URL, () => ok(summaryPage(old))),
+      http.get(SUMMARY_URL.replace('/10/', '/12/'), () => ok(summaryPage(
+        complete ? [...next, event(6, 'status', { status: 'completed' })] : next))));
+    const { result, rerender } = renderHook(
+      ({ ptid }: { ptid: number | null }) => useClarificationEvents('100', 1, ptid),
+      { wrapper, initialProps: { ptid: 10 as number | null } },
+    );
+    await waitFor(() => expect(result.current.streamedTurnTerminated).toBe(true));
+    rerender({ ptid: null });
+    act(() => emitTurnEvent(capturedCallback!, { ...makeEvent(12, 2, 'acp_elicitation'), dispatchAttempt: 1,
+      payload: { type: 'acp_elicitation', ...opening } }));
+    rerender({ ptid: 12 });
+    await waitFor(() => expect(result.current.timeline.some(node => node.elicitation?.requestId === 'second')).toBe(true));
+    expect(result.current.timeline.find(node => node.elicitation?.requestId === 'second')?.elicitation?.resolved).toBe(false);
+    expect(result.current.timeline.some(node => node.elicitation?.requestId === 'first')).toBe(false);
+    expect(result.current.streamedTurnTerminated).toBe(false);
+    complete = true;
+    act(() => capturedReconnect!());
+    await waitFor(() => expect(result.current.streamedTurnTerminated).toBe(true));
+    expect(result.current.timeline.filter(node => node.kind === 'status').map(node => node.eventSeq)).toEqual([6]);
+  });
+
   it('keeps compensating the finished turn until the published tail arrives', async () => {
     let tailPublished = false;
     server.use(http.get(SUMMARY_URL, () => ok(tailPublished

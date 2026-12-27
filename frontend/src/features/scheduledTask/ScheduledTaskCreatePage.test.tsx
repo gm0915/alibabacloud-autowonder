@@ -233,6 +233,45 @@ describe('ScheduledTaskCreatePage', () => {
     expect(await screen.findByText('任务详情')).toBeInTheDocument();
   });
 
+  it('shows the uploaded count and failed batch when a later batch fails, then opens the created task', async () => {
+    const errorSpy = vi.spyOn(message, 'error');
+    let uploadCalls = 0;
+    let enableCalled = false;
+    server.use(
+      ...SQUAD_HANDLERS,
+      createHandler(),
+      http.post('/api/scheduled-tasks/9/documents', () => {
+        uploadCalls += 1;
+        if (uploadCalls === 1) {
+          return HttpResponse.json({
+            success: true, code: '0', message: '', data: [
+              { id: 1, workitemId: null, dispatchId: null, name: 'requirements/first.bin', type: 'REQUIREMENT_DOC', size: 100 * 1024 * 1024, gmtCreate: '' },
+            ],
+          });
+        }
+        return HttpResponse.json({ success: false, code: 'STORAGE_ERROR', message: 'storage down', traceId: null }, { status: 500 });
+      }),
+      http.post('/api/scheduled-tasks/9/enable', () => { enableCalled = true; return HttpResponse.json(ok); }),
+    );
+    const user = userEvent.setup();
+    const { container } = renderPage();
+    await fillForm(user, container);
+    const first = new File(['a'], 'first.bin'); Object.defineProperty(first, 'size', { value: 100 * 1024 * 1024 });
+    const second = new File(['b'], 'second.bin'); Object.defineProperty(second, 'size', { value: 100 * 1024 * 1024 });
+    fireEvent.change(documentInput(container), { target: { files: [first, second] } });
+    await screen.findByText('first.bin');
+    expect(screen.getByText('second.bin')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '创建并启用' }));
+
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith(
+      '任务已保存为暂停，已成功上传 1 个需求文档，第 2/2 批上传失败：storage down；请在任务详情重试上传后再启用。',
+    ));
+    expect(uploadCalls).toBe(2);
+    expect(enableCalled).toBe(false);
+    expect(await screen.findByText('任务详情')).toBeInTheDocument();
+  });
+
   it('skips document upload and enable when no document is attached', async () => {
     const errorSpy = vi.spyOn(message, 'error');
     let uploadCalled = false;
@@ -276,29 +315,35 @@ describe('ScheduledTaskCreatePage document upload', () => {
     expect(await screen.findByText('notes.xlsx')).toBeInTheDocument();
   });
 
-  it('rejects a file above the 5 MB single-file limit', async () => {
+  it('rejects a file above the 100 MB platform single-file limit', async () => {
     const errorSpy = vi.spyOn(message, 'error');
     const { container } = renderPage();
+    const big = new File(['x'], 'big.pdf', { type: 'application/pdf' });
+    Object.defineProperty(big, 'size', { value: 100 * 1024 * 1024 + 1 });
 
-    fireEvent.change(documentInput(container), { target: { files: [new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'big.pdf', { type: 'application/pdf' })] } });
+    fireEvent.change(documentInput(container), { target: { files: [big] } });
 
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('单个附件大小不能超过 5 MB'));
+    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('单个附件不能超过平台限制 100 MB'));
     expect(screen.queryByText('big.pdf')).not.toBeInTheDocument();
   });
 
-  it('rejects a multi-file selection whose total exceeds 20 MB as one batch', async () => {
+  it('accepts a multi-file selection whose total exceeds the old 20 MB limit', async () => {
     const errorSpy = vi.spyOn(message, 'error');
     const { container } = renderPage();
-    const heavy = Array.from({ length: 6 }, (_, index) => new File([new Uint8Array(4 * 1024 * 1024)], `heavy-${index}.pdf`, { type: 'application/pdf' }));
+    const heavy = Array.from({ length: 6 }, (_, index) => {
+      const item = new File(['x'], `heavy-${index}.pdf`, { type: 'application/pdf' });
+      Object.defineProperty(item, 'size', { value: 4 * 1024 * 1024 });
+      return item;
+    });
 
     fireEvent.change(documentInput(container), { target: { files: heavy } });
 
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('需求/设计上下文总大小不能超过 20 MB'));
-    expect(errorSpy).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('heavy-0.pdf')).not.toBeInTheDocument();
+    expect(await screen.findByText('heavy-0.pdf')).toBeInTheDocument();
+    expect(screen.getByText('heavy-5.pdf')).toBeInTheDocument();
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 
-  it('stops at ten attachments and keeps the ones already accepted', async () => {
+  it('accepts more than ten attachments and keeps the ones already accepted', async () => {
     const errorSpy = vi.spyOn(message, 'error');
     const { container } = renderPage();
     const accepted = Array.from({ length: 10 }, (_, index) => new File(['x'], `doc-${index}.md`, { type: 'text/markdown' }));
@@ -308,8 +353,8 @@ describe('ScheduledTaskCreatePage document upload', () => {
 
     fireEvent.change(documentInput(container), { target: { files: [new File(['x'], 'doc-10.md', { type: 'text/markdown' })] } });
 
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('最多上传 10 个需求/设计上下文附件'));
-    expect(screen.queryByText('doc-10.md')).not.toBeInTheDocument();
+    expect(await screen.findByText('doc-10.md')).toBeInTheDocument();
+    expect(errorSpy).not.toHaveBeenCalled();
     expect(screen.getByText('doc-0.md')).toBeInTheDocument();
     expect(screen.getByText('doc-9.md')).toBeInTheDocument();
   });
@@ -366,15 +411,16 @@ describe('ScheduledTaskCreatePage document upload', () => {
     expect(await screen.findByText('notes.xlsx')).toBeInTheDocument();
   });
 
-  it('applies the shared attachment limit to a dropped batch', async () => {
+  it('accepts a dropped batch of more than ten attachments', async () => {
     const errorSpy = vi.spyOn(message, 'error');
     renderPage();
     const eleven = Array.from({ length: 11 }, (_, index) => new File(['x'], `drop-${index}.md`, { type: 'text/markdown' }));
 
     fireEvent.drop(screen.getByText(/点击或拖拽上传需求文档/), { dataTransfer: fileTransfer(eleven) });
 
-    await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('最多上传 10 个需求/设计上下文附件'));
-    expect(screen.queryByText('drop-0.md')).not.toBeInTheDocument();
+    expect(await screen.findByText('drop-0.md')).toBeInTheDocument();
+    expect(screen.getByText('drop-10.md')).toBeInTheDocument();
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 
   it('prevents the browser from opening a document dropped outside the uploader', () => {

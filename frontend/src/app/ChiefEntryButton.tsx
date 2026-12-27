@@ -15,7 +15,8 @@ export function ChiefEntryButton({ standalone = false }: { standalone?: boolean 
   const { t } = useTranslation('workspaceGuide');
   const { t: chiefT } = useTranslation('chiefOfStaff');
   const panelOpen = useChiefPanelOpen();
-  const issue = platformAgentIssue(usePlatformAgentStatus().data?.state);
+  const status = usePlatformAgentStatus().data;
+  const issue = platformAgentIssue(status?.state);
   const [checking, setChecking] = useState(false);
   const pending = useRef<symbol>();
   useEffect(() => () => { pending.current = undefined; }, []);
@@ -56,7 +57,7 @@ export function ChiefEntryButton({ standalone = false }: { standalone?: boolean 
 
   // 执行器未就绪时把状态挂在 Chief 自己的入口上，不再全站压一条横条。
   const issueLabel = issue
-    ? chiefT(issue === 'NOT_CONFIGURED' ? 'statusNotConfigured' : 'statusOffline')
+    ? chiefT(issue === 'OFFLINE' ? 'statusOffline' : status?.agentId == null ? 'chiefNotConfigured' : 'statusNotConfigured')
     : null;
   const tooltip = issueLabel ? `${chiefT('name')} · ${issueLabel}` : chiefT('name');
 
@@ -66,11 +67,11 @@ export function ChiefEntryButton({ standalone = false }: { standalone?: boolean 
         type="text"
         className={`aw-chief-entry${panelOpen ? ' aw-chief-entry-open' : ''}`}
         aria-label={t('entry')}
-        icon={<ChiefIcon size={16} monochrome />}
+        icon={<ChiefIcon size={16} />}
         loading={checking}
         onClick={handleClick}
       />
-      {issueLabel && <span className="aw-chief-entry-dot" aria-hidden="true" />}
+      {issueLabel && <span className="aw-chief-entry-dot" data-state={issue} aria-hidden="true" />}
     </span>
   </Tooltip>;
 }

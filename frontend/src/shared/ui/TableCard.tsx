@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Pagination } from 'antd';
+import { Pagination } from './Pagination';
 import { useTranslation } from 'react-i18next';
 
 /** Card frame for list pages: flush table body plus a footer slot (total + pager).
@@ -42,18 +42,17 @@ export function TableFooter({ total, page, pageSize, onPageChange, onPageSizeCha
   const { t } = useTranslation('shared');
   return (
     <div className="aw-table-footer">
-      <span>{totalText ?? t('table.total', { count: total })}</span>
-      <div className="aw-table-pager">
-        <Pagination
-          size="small"
-          current={page}
-          pageSize={pageSize}
-          total={total}
-          showSizeChanger={onPageSizeChange != null}
-          onChange={onPageChange}
-          onShowSizeChange={onPageSizeChange == null ? undefined : (_current, size) => onPageSizeChange(size)}
-        />
-      </div>
+      <Pagination
+        className="aw-table-pager"
+        summary={<span>{totalText ?? t('table.total', { count: total })}</span>}
+        size="small"
+        current={page}
+        pageSize={pageSize}
+        total={total}
+        showSizeChanger={onPageSizeChange != null}
+        onChange={onPageChange}
+        onShowSizeChange={onPageSizeChange == null ? undefined : (_current, size) => onPageSizeChange(size)}
+      />
     </div>
   );
 }

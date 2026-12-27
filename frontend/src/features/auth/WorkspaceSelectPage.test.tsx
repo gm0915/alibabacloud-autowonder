@@ -1,5 +1,5 @@
 import { i18n } from '@/shared/i18n';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
+import * as displayMode from '@/shared/layout/DisplayModeProvider';
 import { WorkspaceSelectPage } from './WorkspaceSelectPage';
 
 // antd inserts a thin space between exactly two CJK characters in a Button label (`保存` renders
@@ -86,6 +87,7 @@ function renderPageWithLocation() {
 describe('WorkspaceSelectPage', () => {
   beforeEach(() => {
     useAuthStore.getState().clear();
+    localStorage.setItem('autowonder.mcpSkillEntry.hintSeen', '1');
     server.use(http.get('/api/notifications/unread-count', () => HttpResponse.json({ success: true, data: 0 })));
   });
 
@@ -136,10 +138,11 @@ describe('WorkspaceSelectPage', () => {
     const header = document.querySelector<HTMLElement>('.aw-page-header-actions')!;
     const actions = Array.from(header.children);
     expect(actions.map(action => action.getAttribute('aria-label'))).toEqual([
-      // Chief 入口由 Tooltip 包裹在 span 上，aria-label 位于内部按钮。
-      null, '帮助中心', '切换语言', '切换外观', '通知中心', '用户菜单',
+      // Chief 与 MCP+SKILL 入口由 Tooltip/Popover 包裹在 span 上，aria-label 位于内部按钮。
+      null, null, '帮助中心', '切换语言', '切换外观', '通知中心', '用户菜单',
     ]);
     expect(within(header).getByRole('button', { name: '打开 Chief' })).toBeInTheDocument();
+    expect(within(header).getByRole('button', { name: 'MCP+SKILL 配置入口' })).toBeInTheDocument();
     expect(within(header).getByRole('link', { name: '帮助中心' })).toHaveAttribute('href', '/help');
     const bell = within(header).getByRole('button', { name: '通知中心' });
     expect(bell.querySelector('[data-glyph="bell"]')).not.toBeNull();
@@ -290,7 +293,9 @@ describe('WorkspaceSelectPage', () => {
 
     renderPageWithLocation();
 
-    await userEvent.click(await screen.findByRole('button', { name: /平台配置/ }));
+    const settings = await screen.findByRole('button', { name: '平台设置' });
+    expect(settings.querySelector('svg[data-glyph="sliders"]')).toBeInTheDocument();
+    await userEvent.click(settings);
 
     await waitFor(() => {
       expect(screen.getByTestId('location-path')).toHaveTextContent('/workspaces/branding');
@@ -1146,6 +1151,54 @@ describe('WorkspaceSelectPage', () => {
       expect(screen.getByTestId('workspace-request-permission')).toHaveTextContent('已申请'));
     expect(screen.getByTestId('workspace-request-permission')).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /已申请/ })).toBeDisabled();
+  });
+
+  it('filters the mobile workspace list from the search input', async () => {
+    const spy = vi.spyOn(displayMode, 'useDisplayMode').mockReturnValue({
+      mode: 'mobile', isMobile: true, isMobileBrowser: true, setMode: vi.fn(),
+    });
+    try {
+      mockMine([
+        MANAGEABLE_WORKSPACE,
+        { id: 2, name: '云效集成平台', description: '连接 Aone 工单与执行器集群', canManage: true },
+      ]);
+      renderPage();
+
+      expect(await screen.findByTestId('workspace-card-1')).toBeInTheDocument();
+      expect(screen.getByTestId('workspace-card-2')).toBeInTheDocument();
+      const search = screen.getByRole('textbox', { name: '搜索工作空间' });
+
+      await userEvent.type(search, '云效');
+
+      expect(search).toHaveValue('云效');
+      await waitFor(() => expect(screen.queryByTestId('workspace-card-1')).toBeNull());
+      expect(screen.getByTestId('workspace-card-2')).toBeInTheDocument();
+      expect(screen.queryByText('星云工坊')).not.toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+
+  it('shows the MCP+SKILL entry right after Chief for signed-in users', async () => {
+    useAuthStore.getState().setUser({ id: 7, username: 'alice', nickname: '爱丽丝', email: '' });
+    mockMine([]);
+    renderPageWithLocation();
+
+    const header = document.querySelector<HTMLElement>('.aw-page-header-actions')!;
+    const entry = within(header).getByRole('button', { name: 'MCP+SKILL 配置入口' });
+    const chief = within(header).getByRole('button', { name: '打开 Chief' });
+    const help = within(header).getByRole('link', { name: '帮助中心' });
+    expect(chief.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(entry.compareDocumentPosition(help) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('hides the MCP+SKILL entry from anonymous visitors', async () => {
+    mockMine([MANAGEABLE_WORKSPACE]);
+    renderPageWithLocation();
+
+    expect(await screen.findByTestId('workspace-card-1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'MCP+SKILL 配置入口' })).not.toBeInTheDocument();
   });
 
 });

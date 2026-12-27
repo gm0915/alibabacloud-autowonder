@@ -55,5 +55,6 @@ unset SPRING_DATASOURCE_PASSWORD
 
 case "${1:-deploy}" in
   deploy) exec docs/community/build.sh ;;
+  check-login) shift; exec docs/community/upgrade-db.sh --check-login "$@" ;;
   *) compose "$@" ;;
 esac

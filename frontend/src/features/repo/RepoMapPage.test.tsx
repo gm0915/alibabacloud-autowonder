@@ -113,7 +113,7 @@ describe('RepoMapPage', () => {
     server.use(
       http.get('/api/repos', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 1, name: 'repo-a', url: 'https://github.com/a', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' }],
+        data: { list: [{ id: 1, name: 'repo-a', url: 'https://github.com/a', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' }], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.get('/api/repos/relations', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -128,7 +128,7 @@ describe('RepoMapPage', () => {
 
   it('enters fullscreen, fills its height, and restores the view after Escape', async () => {
     server.use(
-      http.get('/api/repos', () => HttpResponse.json({ success: true, data: [] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [], total: 0, pageNum: 1, pageSize: 100 } })),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [] })),
     );
     renderPage();
@@ -148,7 +148,7 @@ describe('RepoMapPage', () => {
     server.use(
       http.get('/api/repos', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [],
+        data: { list: [], total: 0, pageNum: 1, pageSize: 100 },
       })),
       http.get('/api/repos/relations', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -164,7 +164,7 @@ describe('RepoMapPage', () => {
     server.use(
       http.get('/api/repos', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [{ id: 10001, name: 'client-runtime', url: 'https://example.com/client', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' }],
+        data: { list: [{ id: 10001, name: 'client-runtime', url: 'https://example.com/client', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' }], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.get('/api/repos/relations', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -196,7 +196,7 @@ describe('RepoMapPage', () => {
     server.use(
       http.get('/api/repos', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [],
+        data: { list: [], total: 0, pageNum: 1, pageSize: 100 },
       })),
       http.get('/api/repos/relations', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -216,10 +216,10 @@ describe('RepoMapPage', () => {
     server.use(
       http.get('/api/repos', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
-        data: [
+        data: { list: [
           { id: 10001, name: 'client-runtime', url: 'https://example.com/client', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' },
           { id: 10000, name: 'auto-wonder', url: 'https://example.com/server', defaultBranch: 'main', description: null, scanStatus: 'DONE', version: 1, gmtCreate: '2026-07-01' },
-        ],
+        ], total: 2, pageNum: 1, pageSize: 100 },
       })),
       http.get('/api/repos/relations', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -293,7 +293,7 @@ describe('RepoMapPage', () => {
 
   it('rebuilds canvas labels with resolved colors when the appearance changes', async () => {
     server.use(
-      http.get('/api/repos', () => HttpResponse.json({ success: true, data: [] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [], total: 0, pageNum: 1, pageSize: 100 } })),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, id: 1, relationType: 'SERVICE' }] })),
     );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -325,7 +325,7 @@ describe('RepoMapPage', () => {
     const rawName = '<b>中文仓库</b>';
     const rawDescription = '<img>原始描述';
     server.use(
-      http.get('/api/repos', () => HttpResponse.json({ success: true, data: [{ ...bilingualRepo, name: rawName }] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [{ ...bilingualRepo, name: rawName }], total: 1, pageNum: 1, pageSize: 100 } })),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, description: rawDescription }] })),
     );
     useAuthStore.setState({ accessLevel: 'READ_WRITE' });
@@ -378,7 +378,7 @@ describe('RepoMapPage', () => {
     rejectGraphRender = true;
     let requests = 0;
     server.use(
-      http.get('/api/repos', () => { requests += 1; return HttpResponse.json({ success: true, data: [] }); }),
+      http.get('/api/repos', () => { requests += 1; return HttpResponse.json({ success: true, data: { list: [], total: 0, pageNum: 1, pageSize: 100 } }); }),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, id: 1, relationType: 'SERVICE' }] })),
     );
     renderPage();
@@ -395,7 +395,7 @@ describe('RepoMapPage', () => {
     let payload: unknown;
     const success = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
     server.use(
-      http.get('/api/repos', () => HttpResponse.json({ success: true, data: [bilingualRepo, { ...bilingualRepo, id: 2, name: 'repo-b' }] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [bilingualRepo, { ...bilingualRepo, id: 2, name: 'repo-b' }], total: 2, pageNum: 1, pageSize: 100 } })),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [] })),
       http.post('/api/repos/relations', async ({ request }) => {
         payload = await request.json();
@@ -428,7 +428,7 @@ describe('RepoMapPage', () => {
 
   it('renders unknown prototype-like relation codes as raw text with the fallback color', async () => {
     server.use(
-      http.get('/api/repos', () => HttpResponse.json({ success: true, data: [] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [], total: 0, pageNum: 1, pageSize: 100 } })),
       http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, relationType: 'constructor' }] })),
     );
     renderPage();
@@ -458,7 +458,7 @@ describe('RepoMapPage', () => {
   });
 
   it.each(['zh-CN', 'en-US'])('final widget open relation confirmation keeps its visible warning decorative in %s', async locale => {
-    server.use(http.get('/api/repos', () => HttpResponse.json({ success: true, data: [bilingualRepo] })), http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, description: '<raw>关系' }] })));
+    server.use(http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [bilingualRepo], total: 1, pageNum: 1, pageSize: 100 } })), http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [{ ...bilingualRelation, description: '<raw>关系' }] })));
     await i18n.changeLanguage(locale); renderPage();
     await waitFor(() => expect(graphInstances).toHaveLength(1));
     await act(async () => graphInstances[0].events.get('edge:click')?.({ target: { id: 'edge-8' } }));
@@ -470,7 +470,7 @@ describe('RepoMapPage', () => {
   });
   it.each(['zh-CN', 'en-US'])('final widget pending relation deletion preserves its name and exact id in %s', async locale => {
     let finish!: () => void; const ids: string[] = [];
-    server.use(http.get('/api/repos', () => HttpResponse.json({ success: true, data: [bilingualRepo] })), http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [bilingualRelation] })), http.delete('/api/repos/relations/:id', async ({ params }) => { ids.push(String(params.id)); await new Promise<void>(resolve => { finish = resolve; }); return HttpResponse.json({ success: true, data: null }); }));
+    server.use(http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [bilingualRepo], total: 1, pageNum: 1, pageSize: 100 } })), http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [bilingualRelation] })), http.delete('/api/repos/relations/:id', async ({ params }) => { ids.push(String(params.id)); await new Promise<void>(resolve => { finish = resolve; }); return HttpResponse.json({ success: true, data: null }); }));
     await i18n.changeLanguage(locale); renderPage();
     await waitFor(() => expect(graphInstances).toHaveLength(1));
     await act(async () => graphInstances[0].events.get('edge:click')?.({ target: { id: 'edge-8' } }));

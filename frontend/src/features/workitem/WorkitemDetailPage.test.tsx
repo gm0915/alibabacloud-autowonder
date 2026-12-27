@@ -4,9 +4,11 @@ import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Modal } from 'antd';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
+import { displayModeStorageKey } from '@/shared/layout/displayMode';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
-import { WorkitemDetailPage } from './WorkitemDetailPage';
+import { WorkitemDetailPage, maxRailWidth } from './WorkitemDetailPage';
 import { uploadRequirementDocuments } from './api';
 import { useAuthStore } from '@/shared/auth/store';
 
@@ -224,6 +226,42 @@ function pending<T>() {
 // jsdom 没有 PointerEvent 构造器，fireEvent.pointer* 会丢失坐标，用 MouseEvent 派生 pointer 事件
 function firePointer(type: 'pointerdown' | 'pointermove' | 'pointerup', target: HTMLElement, coords: { clientX?: number; clientY?: number } = {}) {
   fireEvent(target, new MouseEvent(type, { bubbles: true, cancelable: true, ...coords }));
+}
+
+interface MockResizeObserverInstance {
+  callback: ResizeObserverCallback;
+  targets: Element[];
+  disconnected: boolean;
+}
+
+function installResizeObserverMock() {
+  const instances: MockResizeObserverInstance[] = [];
+  class MockResizeObserver {
+    targets: Element[] = [];
+    disconnected = false;
+    constructor(readonly callback: ResizeObserverCallback) { instances.push(this); }
+    observe(target: Element) { this.targets.push(target); }
+    unobserve() {}
+    disconnect() { this.disconnected = true; }
+  }
+  vi.stubGlobal('ResizeObserver', MockResizeObserver);
+  const emit = (entries: Array<{ target: Element; width: number }>) => {
+    const instance = [...instances].reverse()
+      .find((item) => entries.some((entry) => item.targets.includes(entry.target)));
+    if (!instance) throw new Error('ResizeObserver not attached to any entry target');
+    const payload = entries.map((entry) => ({
+      target: entry.target,
+      contentRect: { width: entry.width } as DOMRectReadOnly,
+    } as ResizeObserverEntry));
+    act(() => {
+      instance.callback(payload, instance as unknown as ResizeObserver);
+    });
+  };
+  return {
+    instances,
+    emit,
+    trigger(target: Element, width: number) { emit([{ target, width }]); },
+  };
 }
 
 describe('WorkitemDetailPage', () => {
@@ -590,7 +628,7 @@ describe('WorkitemDetailPage', () => {
     renderPage();
 
     await waitFor(() => expect(document.querySelector('.aw-workitem-meta')).toHaveTextContent('创建者: 导入人'));
-    expect(screen.getByRole('button', { name: '再次交付' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '再次交付' })).toBeInTheDocument();
     const menu = await openWorkitemMenu();
     expect(within(menu).getByRole('menuitem', { name: '重新指派' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '更多工单操作' }));
@@ -799,7 +837,10 @@ describe('WorkitemDetailPage', () => {
     expect(await screen.findByTestId('workitem-content-section')).toHaveClass('aw-wi-section', 'aw-wi-collapsible');
     expect(screen.getByTestId('workitem-timeline-section')).toHaveClass('aw-wi-section');
     expect(screen.getByTestId('workitem-head-card')).toHaveClass('aw-detail-head-card');
-    expect(screen.getByTestId('workitem-right-panel')).toHaveStyle('width: 380px');
+    // 右栏宽度改由 CSS 按内容区百分比决定（折叠 26.5% / 展开 29.1%，限幅 320–480），普通态不再内联像素宽
+    const panel = screen.getByTestId('workitem-right-panel');
+    expect(panel).toHaveClass('aw-detail-aside');
+    expect(panel.style.width).toBe('');
   });
 
   it('applies clarify width on the right panel container and bottom-anchors the clarify box', async () => {
@@ -822,8 +863,15 @@ describe('WorkitemDetailPage', () => {
     renderPage();
     await screen.findByRole('heading', { name: '跨境支付重构' });
 
-    await userEvent.click(screen.getByRole('button', { name: /AI 需求澄清/ }));
     const panel = await screen.findByTestId('workitem-right-panel');
+    // 普通态：无澄清修饰类，宽度交给 CSS 百分比，无内联像素宽
+    expect(panel).not.toHaveClass('aw-detail-aside-clarify');
+    expect(panel.style.width).toBe('');
+
+    await userEvent.click(screen.getByRole('button', { name: /AI 需求澄清/ }));
+    // 进入澄清但未拖拽：挂澄清修饰类解除 max-width，宽度仍继承 CSS 百分比，无内联像素宽
+    await waitFor(() => expect(panel).toHaveClass('aw-detail-aside', 'aw-detail-aside-clarify'));
+    expect(panel.style.width).toBe('');
     // clarify 模式：右栏容器 flex column，box 底部锚定
     await waitFor(() => expect(panel).toHaveStyle({ display: 'flex', flexDirection: 'column' }));
     const box = await screen.findByTestId('clarify-resize-box');
@@ -831,25 +879,28 @@ describe('WorkitemDetailPage', () => {
 
     vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 400 } as DOMRect);
     const handle = await screen.findByTestId('resize-handle-horizontal');
+    expect(handle).toHaveAttribute('aria-label', '调整澄清窗口宽度');
     firePointer('pointerdown', handle, { clientX: 500, clientY: 200 });
     firePointer('pointermove', handle, { clientX: 440, clientY: 200 });
     // 宽度作用在右栏容器层：400 + 60
     expect(panel.style.width).toBe('460px');
+    expect(panel).toHaveClass('is-resized');
     firePointer('pointermove', handle, { clientX: 1200, clientY: 200 });
     // 拖出范围钳制到下限 320px
     expect(panel.style.width).toBe('320px');
     firePointer('pointerup', handle, { clientX: 1200, clientY: 200 });
 
     await userEvent.click(screen.getByRole('button', { name: '返回' }));
-    // 返回进度同样经 Router 的异步导航提交，等待父级布局与手柄一起更新。
-    await waitFor(() => {
-      expect(screen.queryByTestId('resize-handle-horizontal')).not.toBeInTheDocument();
-      expect(panel).toHaveStyle('display: block');
-    });
-    // jsdom 的 CSSOM 不接受 clamp() 赋值，默认宽度的恢复改为行为断言：
-    // 重新进入 clarify 后拖拽从默认测量宽度重新生效（宽度状态已重置）
+    await waitFor(() => expect(panel).toHaveStyle('display: block'));
+    // 退出澄清：共用 railWidth 延续，不清空；插槽手柄始终保留在普通态
+    expect(panel.style.width).toBe('320px');
+    expect(panel).not.toHaveClass('aw-detail-aside-clarify');
+    expect(panel).toHaveClass('is-resized');
+    expect(screen.getByTestId('resize-handle-horizontal')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /AI 需求澄清/ }));
+    // 返回澄清仍保留上次拖拽宽度
+    expect(panel.style.width).toBe('320px');
     const rehandle = await screen.findByTestId('resize-handle-horizontal');
     firePointer('pointerdown', rehandle, { clientX: 500, clientY: 200 });
     firePointer('pointermove', rehandle, { clientX: 440, clientY: 200 });
@@ -857,16 +908,175 @@ describe('WorkitemDetailPage', () => {
     firePointer('pointerup', rehandle, { clientX: 440, clientY: 200 });
   });
 
+  it('renders the rail handle inside the slot outside the right panel and left scroll', async () => {
+    server.use(...setupHandlers());
+    renderPage();
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+
+    const slot = screen.getByTestId('workitem-rail-slot');
+    const panel = screen.getByTestId('workitem-right-panel');
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    expect(slot).toHaveClass('aw-detail-rail-slot');
+    expect(slot.nextElementSibling).toBe(panel);
+    expect(slot).toContainElement(handle);
+    expect(panel).not.toContainElement(handle);
+    expect(screen.getByTestId('workitem-left-scroll')).not.toContainElement(handle);
+    expect(handle).toHaveAttribute('role', 'separator');
+    expect(handle).toHaveAttribute('aria-orientation', 'vertical');
+    expect(handle).toHaveAttribute('aria-label', '调整右栏宽度');
+    expect(panel.style.width).toBe('');
+    expect(panel).not.toHaveClass('is-resized');
+  });
+
+  it('drags the normal-state rail between 320 and the measured upper limit and resets on double click', async () => {
+    const ro = installResizeObserverMock();
+    server.use(...setupHandlers());
+    renderPage();
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+
+    const page = document.querySelector('.aw-detail-page') as HTMLElement;
+    const panel = screen.getByTestId('workitem-right-panel');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue({ width: 1304 } as DOMRect);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 460 } as DOMRect);
+    ro.trigger(page, 1304);
+
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    expect(handle).toHaveAttribute('aria-valuemin', '320');
+    expect(handle).toHaveAttribute('aria-valuemax', '720');
+    expect(handle).toHaveAttribute('aria-valuenow', '460');
+
+    firePointer('pointerdown', handle, { clientX: 500, clientY: 200 });
+    firePointer('pointermove', handle, { clientX: 360, clientY: 200 });
+    expect(panel.style.width).toBe('600px');
+    expect(panel).toHaveClass('is-resized');
+
+    firePointer('pointermove', handle, { clientX: -500, clientY: 200 });
+    expect(panel.style.width).toBe('720px');
+    firePointer('pointermove', handle, { clientX: 1000, clientY: 200 });
+    expect(panel.style.width).toBe('320px');
+    firePointer('pointerup', handle, { clientX: 1000, clientY: 200 });
+
+    fireEvent.doubleClick(handle);
+    expect(panel.style.width).toBe('');
+    expect(panel).not.toHaveClass('is-resized');
+  });
+
+  it('keeps the dragged rail width across clarify mode and resets when switching workitems', async () => {
+    const ro = installResizeObserverMock();
+    const ok = (data: unknown) => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data,
+    });
+    server.use(
+      ...mockClarifyEndpoints(),
+      ...setupHandlers(),
+      http.get('/api/workitems/2', () => ok({ ...mockWorkitem, id: '2', title: '第二张工单' })),
+      http.get('/api/workitems/2/dispatch-requests', () => ok([])),
+      http.get('/api/workitems/2/unified-timeline/window', () => ok([])),
+      http.get('/api/workitems/2/participants', () => ok([])),
+      http.get('/api/workitems/2/mention-candidates', () => ok([])),
+      http.get('/api/workitems/2/delivery-progress', () => ok({ steps: [] })),
+      http.get('/api/workitems/2/clarification', () => ok(null)),
+      http.get('/api/workitems/2/artifacts', () => ok([])),
+      http.get('/api/workitems/2/requirement-documents', () => ok([])),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/workitems/1']}>
+          <Link to="/workitems/2">switch-workitem</Link>
+          <Routes>
+            <Route path="/workitems/:id" element={<WorkitemDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+
+    const page = document.querySelector('.aw-detail-page') as HTMLElement;
+    const panel = screen.getByTestId('workitem-right-panel');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue({ width: 1304 } as DOMRect);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 400 } as DOMRect);
+    ro.trigger(page, 1304);
+
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    firePointer('pointerdown', handle, { clientX: 500, clientY: 200 });
+    firePointer('pointermove', handle, { clientX: 380, clientY: 200 });
+    firePointer('pointerup', handle, { clientX: 380, clientY: 200 });
+    expect(panel.style.width).toBe('520px');
+
+    await userEvent.click(screen.getByRole('button', { name: /AI 需求澄清/ }));
+    await waitFor(() => expect(handle).toHaveAttribute('aria-label', '调整澄清窗口宽度'));
+    expect(panel.style.width).toBe('520px');
+
+    await userEvent.click(screen.getByRole('button', { name: '返回' }));
+    await waitFor(() => expect(handle).toHaveAttribute('aria-label', '调整右栏宽度'));
+    expect(panel.style.width).toBe('520px');
+
+    await userEvent.click(screen.getByText('switch-workitem'));
+    expect(await screen.findByRole('heading', { name: '第二张工单' })).toBeInTheDocument();
+    const switchedPanel = screen.getByTestId('workitem-right-panel');
+    expect(switchedPanel.style.width).toBe('');
+    expect(switchedPanel).not.toHaveClass('is-resized');
+  });
+
+  it('clamps an inline rail width when the measured container shrinks and updates aria limits', async () => {
+    const ro = installResizeObserverMock();
+    server.use(...setupHandlers());
+    renderPage();
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+
+    const page = document.querySelector('.aw-detail-page') as HTMLElement;
+    const panel = screen.getByTestId('workitem-right-panel');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue({ width: 1304 } as DOMRect);
+    vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue({ width: 380 } as DOMRect);
+    ro.emit([
+      { target: document.body, width: 50 },
+      { target: page, width: 1304 },
+      { target: panel, width: 380 },
+      { target: panel, width: 0 },
+    ]);
+
+    const handle = screen.getByTestId('resize-handle-horizontal');
+    expect(handle).toHaveAttribute('aria-valuemax', '720');
+    expect(handle).toHaveAttribute('aria-valuenow', '380');
+
+    firePointer('pointerdown', handle, { clientX: 500, clientY: 200 });
+    firePointer('pointermove', handle, { clientX: 160, clientY: 200 });
+    firePointer('pointerup', handle, { clientX: 160, clientY: 200 });
+    expect(panel.style.width).toBe('720px');
+
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue({ width: 816 } as DOMRect);
+    ro.trigger(page, 816);
+    expect(panel.style.width).toBe('320px');
+    expect(panel).toHaveClass('is-resized');
+    expect(handle).toHaveAttribute('aria-valuemax', '320');
+
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue({ width: 1304 } as DOMRect);
+    ro.trigger(page, 1304);
+    expect(panel.style.width).toBe('320px');
+    expect(handle).toHaveAttribute('aria-valuemax', '720');
+  });
+
+  it('computes the shared rail upper limit from measured content width', () => {
+    expect(maxRailWidth(1304)).toBe(720);
+    expect(maxRailWidth(944)).toBe(448);
+    expect(maxRailWidth(816)).toBe(320);
+    expect(maxRailWidth(700)).toBe(320);
+  });
+
   it('keeps the header, subtitle metadata, timeline, and comment composer comfortably spaced', async () => {
     server.use(...setupHandlers());
     renderPage();
 
     // 副标题元信息区间距已迁到 crystal.css 的 .aw-workitem-meta（margin-top: 12px），
-    // vitest 不加载 CSS 文件（css 未开启），改为断言类名装配；评论区间距仍是内联样式可直接断言。
+    // vitest 不加载 CSS 文件（css 未开启），改为断言类名装配；评论区不再叠加内联上间距，
+    // 静态间距由浮层 .aw-review-composer 的 margin-top 提供，输入框上沿即浮层上沿。
     await screen.findByRole('heading', { name: '跨境支付重构' });
     expect(document.querySelector('.aw-workitem-meta')).toBeInTheDocument();
     expect(within(screen.getByTestId('workitem-action-tags')).getByText('高')).toBeInTheDocument();
-    expect(screen.getByTestId('workitem-comment-input')).toHaveStyle('margin-top: 14px');
+    const commentInput = screen.getByTestId('workitem-comment-input');
+    expect(commentInput.style.marginTop).toBe('');
+    expect(commentInput).toHaveStyle({ width: '100%', alignItems: 'stretch' });
   });
 
   it('only focuses the existing textarea when adding a comment and creates nothing', async () => {
@@ -902,7 +1112,7 @@ describe('WorkitemDetailPage', () => {
     await user.click(composer);
     expect(composer).toHaveAttribute('rows', '3');
     expect(composer).toHaveStyle({
-      lineHeight: '20px',
+      lineHeight: 'var(--aw-lh-body)',
       letterSpacing: '0',
       whiteSpace: 'pre-wrap',
       overflowWrap: 'break-word',
@@ -1204,7 +1414,7 @@ describe('WorkitemDetailPage', () => {
     expect(actionBar.lastElementChild).toBe(tags);
     expect(tags.children).toHaveLength(3);
     expect(Array.from(tags.children).map((tag) => tag.textContent)).toEqual(['需求', '开发中', '高']);
-    expect(within(actionBar).getByRole('button', { name: '再次交付' })).toBeInTheDocument();
+    expect(await within(actionBar).findByRole('button', { name: '再次交付' })).toBeInTheDocument();
     expect(screen.queryByTestId('delivery-toggle')).not.toBeInTheDocument();
     expect(within(actionBar).queryByText('交付已开启')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '关闭交付' })).not.toBeInTheDocument();
@@ -1321,16 +1531,20 @@ describe('WorkitemDetailPage', () => {
     const other = within(dialog).getByRole('radio', { name: '已完成' });
     expect(within(dialog).getByText('推荐流转')).toBeInTheDocument();
     expect(within(dialog).getByText('非推荐流转')).toBeInTheDocument();
-    expect(recommended).not.toBeChecked();
+    expect(within(dialog).getByText('推荐')).toBeInTheDocument();
+    // 首个推荐项默认选中，并同时带推荐描边与选中浅底两个独立标识。
+    expect(recommended).toBeChecked();
+    expect(recommended).toHaveClass('is-rec', 'is-on');
     expect(other).not.toBeChecked();
+    expect(other).not.toHaveClass('is-rec');
     expect(dialog.querySelector('.ant-radio')).toBeNull();
     expect(other.querySelector('.aw-state-dot')).toHaveClass('is-green');
     expect(recommended.querySelector('.aw-state-dot')).toHaveClass('is-blue');
-    await userEvent.click(recommended);
-    expect(recommended).toBeChecked();
     await userEvent.click(other);
     expect(other).toBeChecked();
     expect(recommended).not.toBeChecked();
+    expect(recommended).toHaveClass('is-rec');
+    expect(recommended).not.toHaveClass('is-on');
     await userEvent.keyboard('{ArrowUp}');
     expect(recommended).toBeChecked();
     expect(recommended).toHaveFocus();
@@ -1339,7 +1553,15 @@ describe('WorkitemDetailPage', () => {
 
   it('requires only a target, treats remarks as optional and cancels without a transition request', async () => {
     const transition = vi.fn(() => HttpResponse.json({ success: true, code: '0', data: mockWorkitem }));
-    server.use(...setupHandlers(), http.post('/api/workitems/1/transition', transition));
+    server.use(
+      // 无推荐边时不默认选中，保留「必须显式选目标」的约束。
+      http.get('/api/status-templates/1', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { ...mockTemplateDetail, transitions: [] },
+      })),
+      ...setupHandlers(),
+      http.post('/api/workitems/1/transition', transition),
+    );
     renderPage();
 
     await userEvent.click(await screen.findByRole('button', { name: '流转状态' }));
@@ -1349,6 +1571,7 @@ describe('WorkitemDetailPage', () => {
     expect(reason.tagName).toBe('TEXTAREA');
     expect(reason).not.toBeRequired();
     expect(reason).toHaveAttribute('placeholder', '流转备注（选填）：说明原因，将写入时间线…');
+    expect(within(dialog).getByRole('radio', { name: '验证中' })).not.toBeChecked();
     expect(confirm).toBeDisabled();
     fireEvent.change(reason, { target: { value: '已有备注但未选节点' } });
     expect(confirm).toBeDisabled();
@@ -1364,6 +1587,27 @@ describe('WorkitemDetailPage', () => {
     const reopened = await screen.findByRole('dialog', { name: '流转状态' });
     expect(within(reopened).getByRole('radio', { name: '验证中' })).not.toBeChecked();
     expect(within(reopened).getByRole('textbox', { name: '流转备注' })).toHaveValue('');
+    expect(transition).not.toHaveBeenCalled();
+  });
+
+  it('defaults to the first recommended target so the recommended path is visible on open', async () => {
+    const transition = vi.fn(() => HttpResponse.json({ success: true, code: '0', data: mockWorkitem }));
+    server.use(...setupHandlers(), http.post('/api/workitems/1/transition', transition));
+    renderPage();
+
+    await userEvent.click(await screen.findByRole('button', { name: '流转状态' }));
+    const dialog = await screen.findByRole('dialog', { name: '流转状态' });
+    const recommended = await within(dialog).findByRole('radio', { name: '验证中' });
+    expect(recommended).toBeChecked();
+    expect(recommended).toHaveClass('is-rec', 'is-on');
+    expect(within(dialog).getByRole('button', { name: '确认流转' })).toBeEnabled();
+
+    // 取消不提交；重新打开仍回到推荐默认项。
+    await userEvent.click(within(dialog).getByRole('button', { name: /^取\s*消$/ }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '流转状态' })).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: '流转状态' }));
+    const reopened = await screen.findByRole('dialog', { name: '流转状态' });
+    expect(within(reopened).getByRole('radio', { name: '验证中' })).toBeChecked();
     expect(transition).not.toHaveBeenCalled();
   });
 
@@ -1734,6 +1978,15 @@ describe('WorkitemDetailPage', () => {
     }));
   });
 
+  it('keeps AI clarification available without a PRD design button or link in Community', async () => {
+    server.use(...setupHandlers());
+    renderPage();
+    expect(await screen.findByRole('button', { name: /AI 需求澄清/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /PRD 设计/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /PRD 设计/ })).not.toBeInTheDocument();
+    expect(document.querySelector('a[href*="/workitems/1/design"]')).toBeNull();
+  });
+
   it('shows the AI clarification entry and result card when clarification data exists', async () => {
     server.use(
       http.get('/api/workitems/1/clarification', () => HttpResponse.json({
@@ -1939,7 +2192,8 @@ describe('WorkitemDetailPage clarify URL persistence (工单 53035)', () => {
     server.use(...mockClarifyEndpoints(), ...setupHandlers());
     renderPageAt('/workitems/1');
     await screen.findByRole('heading', { name: '跨境支付重构' });
-    expect(currentSearch()).toBe('');
+    // 工单加载成功后，地址栏记下当前空间，复制出去的链接能落回同一空间
+    await waitFor(() => expect(currentSearch()).toBe('?workspaceId=1'));
 
     await userEvent.click(screen.getByRole('button', { name: /AI 需求澄清/ }));
 
@@ -1964,6 +2218,11 @@ describe('WorkitemDetailPage clarify URL persistence (工单 53035)', () => {
     await waitFor(() => expect(currentSearch()).not.toContain('fullscreen=1'));
     // 退出全屏不等于离开澄清页
     expect(currentSearch()).toContain('panel=clarify');
+
+    // 等最近会话/候选解析完成，避免 click 的按下和抬起之间加载态按钮被替换。
+    await waitFor(() => expect(screen.queryByTestId('clarification-latest-loading')).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: '全屏' }));
+    await waitFor(() => expect(currentSearch()).toContain('fullscreen=1'));
   });
 
   it('clears every clarify param when returning to progress', async () => {
@@ -1974,7 +2233,8 @@ describe('WorkitemDetailPage clarify URL persistence (工单 53035)', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '返回' }));
 
-    await waitFor(() => expect(currentSearch()).toBe(''));
+    // 澄清参数全部清掉，只留下记录归属空间的 workspaceId
+    await waitFor(() => expect(currentSearch()).toBe('?workspaceId=1'));
     expect(screen.getByRole('button', { name: /AI 需求澄清/ })).toBeInTheDocument();
   });
 
@@ -1988,6 +2248,20 @@ describe('WorkitemDetailPage clarify URL persistence (工单 53035)', () => {
     expect(screen.getByRole('button', { name: '退出全屏' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /AI 需求澄清/ })).toBeNull();
     expect(screen.getByTestId('location-pathname').textContent).toBe('/workitems/1');
+  });
+
+  it('hides the rail slot handle in fullscreen clarify and restores it after exiting', async () => {
+    server.use(...mockClarifyEndpoints(), ...setupHandlers());
+    renderPageAt('/workitems/1?panel=clarify&fullscreen=1');
+
+    await screen.findByTestId('clarify-resize-box');
+    expect(screen.getByTestId('workitem-rail-slot')).toBeInTheDocument();
+    expect(screen.queryByTestId('resize-handle-horizontal')).not.toBeInTheDocument();
+
+    await waitFor(() => expect(screen.queryByTestId('clarification-latest-loading')).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole('button', { name: '退出全屏' }));
+    await waitFor(() => expect(screen.getByTestId('resize-handle-horizontal')).toBeInTheDocument());
+    expect(screen.getByTestId('resize-handle-horizontal')).toHaveAttribute('aria-label', '调整澄清窗口宽度');
   });
 
   it('restores the docked clarify page after a refresh', async () => {
@@ -2164,18 +2438,21 @@ describe('WorkitemDetailPage clarify URL persistence (工单 53035)', () => {
 });
 
 describe('WorkitemDetailPage start-delivery clarify reminder (工单 53315 / 54819)', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
   function LocationProbe() {
     const location = useLocation();
     return <span data-testid="location-search">{location.search}</span>;
   }
 
   function renderReminderPage(options: {
+    mobile?: boolean;
     sdlcId?: string | null;
+    deliveryStarted?: boolean;
     clarification?: { workitemId: string; contentMd: string | null } | null;
     /** 需求文档：工单 54819 起「已有需求文档」是抑制引导的条件之一，默认空数组保持既有用例行为。 */
     requirementDocuments?: unknown[];
   } = {}) {
-    const { sdlcId = null, clarification = null, requirementDocuments = [] } = options;
+    const { sdlcId = null, deliveryStarted = false, clarification = null, requirementDocuments = [] } = options;
     server.use(
       http.get('/api/workitems/1', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null,
@@ -2187,15 +2464,19 @@ describe('WorkitemDetailPage start-delivery clarify reminder (工单 53315 / 548
       http.get('/api/workitems/1/requirement-documents', () => HttpResponse.json({
         success: true, code: '0', message: '', traceId: null, data: requirementDocuments,
       })),
+      http.get('/api/workitems/1/delivery-progress', () => HttpResponse.json({
+        success: true, code: '0', data: deliveryStarted ? mockDeliveryProgress : { steps: [] },
+      })),
       ...mockClarifyEndpoints(),
       ...setupHandlers().filter(
         (h) => h.info.path !== '/api/workitems/1'
           && h.info.path !== '/api/workitems/1/clarification'
-          && h.info.path !== '/api/workitems/1/requirement-documents',
+          && h.info.path !== '/api/workitems/1/requirement-documents'
+          && h.info.path !== '/api/workitems/1/delivery-progress',
       ),
     );
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-    return render(
+    const content = (
       <QueryClientProvider client={queryClient}>
         <MemoryRouter initialEntries={['/workitems/1']}>
           <Routes>
@@ -2211,8 +2492,13 @@ describe('WorkitemDetailPage start-delivery clarify reminder (工单 53315 / 548
             <Route path="/workitems" element={<div>工单列表</div>} />
           </Routes>
         </MemoryRouter>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    if (options.mobile) {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+      localStorage.setItem(displayModeStorageKey(null), 'mobile');
+    }
+    return render(options.mobile ? <DisplayModeProvider>{content}</DisplayModeProvider> : content);
   }
 
   function currentSearch() {
@@ -2299,6 +2585,28 @@ describe('WorkitemDetailPage start-delivery clarify reminder (工单 53315 / 548
     expect(screen.queryByText(DELIVERY_MODAL_MARKER)).toBeNull();
   });
 
+  it('reveals the folded mobile task information for each explicit clarification intent', async () => {
+    renderReminderPage({ mobile: true });
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+    const panel = screen.getByTestId('workitem-right-panel') as HTMLDetailsElement;
+    const summary = panel.querySelector('summary')!;
+    const scroll = vi.fn();
+    panel.scrollIntoView = scroll;
+    await userEvent.click(screen.getByRole('button', { name: '关联' }));
+    for (let intent = 1; intent <= 2; intent++) {
+      fireEvent.click(summary);
+      expect(panel.open).toBe(false);
+      await userEvent.click(screen.getByRole('button', { name: '概览' }));
+      await userEvent.click(screen.getByRole('button', { name: '启动交付' }));
+      await waitFor(() => expect(screen.getByText('建议先完成需求澄清')).toBeVisible());
+      await userEvent.click(screen.getByRole('button', { name: '确认，去澄清' }));
+      await waitFor(() => expect(panel.open).toBe(true));
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(intent));
+      expect(screen.getByRole('button', { name: '关联' })).toHaveAttribute('aria-pressed', 'true');
+      expect(currentSearch()).toContain('panel=clarify');
+    }
+  });
+
   it('only dismisses itself through the close icon', async () => {
     renderReminderPage();
     await openReminder();
@@ -2312,8 +2620,8 @@ describe('WorkitemDetailPage start-delivery clarify reminder (工单 53315 / 548
     expect(currentSearch()).not.toContain('panel=clarify');
   });
 
-  it('does not remind once an SDLC is bound via the primary delivery entry', async () => {
-    renderReminderPage({ sdlcId: '10' });
+  it('does not remind when legacy step progress shows an actual delivery', async () => {
+    renderReminderPage({ sdlcId: '10', deliveryStarted: true });
 
     await userEvent.click(await screen.findByRole('button', { name: '再次交付' }));
 
@@ -2566,5 +2874,112 @@ describe('WorkitemDetailPage 标签编辑', () => {
     renderPage();
     expect(await screen.findByRole('heading', { name: '跨境支付重构' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '编辑标签' })).toBeInTheDocument();
+  });
+
+  it('closes the tag editor modal from its close control without saving', async () => {
+    let saveRequested = false;
+    server.use(
+      http.get('/api/workitems/1', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { ...mockWorkitem, tags: ['发布'] },
+      })),
+      http.get('/api/workitems/tag-options', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: ['发布', '线上'],
+      })),
+      http.put('/api/workitems/1/tags', () => {
+        saveRequested = true;
+        return HttpResponse.json({
+          success: true, code: '0', message: '', traceId: null,
+          data: { ...mockWorkitem, tags: ['发布'] },
+        });
+      }),
+      ...setupHandlers().filter((handler) => handler.info.path !== '/api/workitems/1'),
+    );
+
+    renderPage();
+    expect(await screen.findByRole('heading', { name: '跨境支付重构' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '编辑标签' }));
+    const dialog = await screen.findByRole('dialog', { name: '编辑标签' });
+    expect(await within(dialog).findByTestId('workitem-tags-editor')).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑标签' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByTestId('workitem-tags-editor')).not.toBeInTheDocument());
+    expect(saveRequested).toBe(false);
+  });
+});
+
+describe('WorkitemDetailPage QuickDecisionCard overview visibility', () => {
+  const quickCard = {
+    id: 41, revision: 1, kind: 'HANDOFF', state: 'READY', canAct: true,
+    question: '是否先验证副本？', receiver: { id: 6, name: 'RD' },
+    options: [{ label: '先验证副本', instruction: 'run', tradeoff: 'none' }],
+  };
+
+  beforeEach(() => {
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    localStorage.removeItem(displayModeStorageKey(null));
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  function renderDetail(options: { mobile?: boolean } = {}) {
+    server.use(
+      http.get('/api/workitems/1', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: {
+          ...mockWorkitem,
+          assigneeType: 'HUMAN', assigneeRef: '100', assigneeName: 'caihe', assigneeDisplayName: '蔡何',
+          statusCategory: 'IN_PROGRESS', progressAvailable: true,
+        },
+      })),
+      http.post('/api/workitems/1/quick-decision/prepare', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: quickCard,
+      })),
+      ...setupHandlers().filter((handler) => handler.info.path !== '/api/workitems/1'),
+      ...mockClarifyEndpoints(),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const content = (
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/workitems/1']}>
+          <Routes>
+            <Route path="/workitems/:id" element={<WorkitemDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    if (options.mobile) {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+      localStorage.setItem(displayModeStorageKey(null), 'mobile');
+    }
+    return render(options.mobile ? <DisplayModeProvider>{content}</DisplayModeProvider> : content);
+  }
+
+  it('keeps the quick decision card inside the desktop overview flow', async () => {
+    renderDetail();
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+    const trigger = await screen.findByRole('button', { name: '快速推进' });
+    const flow = trigger.closest('.aw-wi-flow');
+    expect(flow).not.toBeNull();
+    expect(flow).not.toHaveAttribute('hidden');
+  });
+
+  it('hides the quick decision card with the mobile overview section and restores it on overview', async () => {
+    renderDetail({ mobile: true });
+    await screen.findByRole('heading', { name: '跨境支付重构' });
+    const trigger = await screen.findByRole('button', { name: '快速推进' });
+    const flow = trigger.closest('.aw-wi-flow')!;
+    expect(flow).not.toHaveAttribute('hidden');
+    const nav = screen.getByRole('group', { name: '任务信息' });
+    await userEvent.click(within(nav).getByRole('button', { name: '动态' }));
+    await waitFor(() => expect(flow).toHaveAttribute('hidden'));
+    expect(flow.querySelector('button')).not.toBeNull();
+    await userEvent.click(within(nav).getByRole('button', { name: '概览' }));
+    await waitFor(() => expect(flow).not.toHaveAttribute('hidden'));
+    expect(await screen.findByRole('button', { name: '快速推进' })).toBeVisible();
   });
 });

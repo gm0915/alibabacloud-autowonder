@@ -8,9 +8,9 @@ html .aw-tag-filter .ant-input-affix-wrapper:focus-within { border-color: var(--
 
 /* 高级筛选入口按钮（原型 04d .btn.sm.ghost）：26px 高、透明底/边框、text-2 色；hover 灰底文字加深，不转主色（验收返修 04d-1） */
 html .aw-adv-filter-btn.ant-btn {
-  height: 26px;
+  height: var(--aw-control-height-sm);
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   border-radius: 4px;
   border-color: transparent;
   background: transparent;
@@ -39,13 +39,17 @@ html .aw-adv-filter-btn.ant-btn .aw-stroke-icon { width: 14px; height: 14px; }
 /* 高级筛选 Modal（原型 03c .modal/.f-row）：行式布局，60px 右对齐标签列 */
 html .aw-adv-filter-modal .ant-modal-header { border-bottom: 1px solid var(--aw-border); }
 .aw-af-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; row-gap: 8px; margin-top: 12px; }
+.aw-af-row > .ant-select { flex: 1 1 200px; min-width: 0; }
+.aw-af-row > .ant-picker { width: 140px; }
+.aw-af-cond > .ant-select-single { width: 150px; }
+.aw-af-cond > .ant-select-multiple { flex: 1; min-width: 120px; }
 .aw-af-row:first-child { margin-top: 0; }
-.aw-af-label { font-size: 12px; color: var(--aw-text-2); width: 60px; flex-shrink: 0; text-align: right; line-height: 20px; }
+.aw-af-label { font-size: var(--aw-fs-table); color: var(--aw-text-2); width: 60px; flex-shrink: 0; text-align: right; line-height: var(--aw-lh-body); }
 .aw-af-sep { color: var(--aw-text-3); flex-shrink: 0; }
-.aw-af-hint { font-size: 11px; color: var(--aw-text-3); line-height: 18px; }
+.aw-af-hint { font-size: var(--aw-fs-micro); color: var(--aw-text-3); line-height: var(--aw-lh-table); }
 
 /* 快捷段 chip（原型 .f-chip）：24px 主色描边胶囊 */
-html .aw-af-chip.ant-btn.ant-btn { height: 24px; padding: 0 10px; border-radius: 4px; font-size: 12px; line-height: 22px; border-color: var(--aw-primary); color: var(--aw-primary); background: var(--aw-panel); }
+html .aw-af-chip.ant-btn.ant-btn { height: calc(24px + var(--aw-height-boost)); padding: 0 10px; border-radius: 4px; font-size: var(--aw-fs-table); line-height: calc(22px + var(--aw-line-boost)); border-color: var(--aw-primary); color: var(--aw-primary); background: var(--aw-panel); }
 html .aw-af-chip.ant-btn.ant-btn:not(:disabled):hover { background: var(--aw-primary-weak); border-color: var(--aw-primary); color: var(--aw-primary); }
 
 /* 标签条件行（原型 .f-cond）：运算符 + 标签多选 + 删除 */
@@ -55,13 +59,100 @@ html .aw-af-del.ant-btn .aw-stroke-icon { width: 13px; height: 13px; }
 html .aw-af-del.ant-btn.ant-btn:not(:disabled):hover { background: var(--aw-error-bg); color: var(--aw-error-deep); }
 
 /* 添加条件（原型 .f-add）：主色文字链接按钮 */
-html .aw-af-add.ant-btn.ant-btn { border: none; background: none; padding: 0; height: 26px; color: var(--aw-primary); box-shadow: none; }
+html .aw-af-add.ant-btn.ant-btn { border: none; background: none; padding: 0; height: var(--aw-control-height-sm); color: var(--aw-primary); box-shadow: none; }
 html .aw-af-add.ant-btn.ant-btn:not(:disabled):hover { background: transparent; color: var(--aw-primary-hover); }
 html .aw-af-add.ant-btn .aw-stroke-icon { width: 12px; height: 12px; }
 
 /* 弹窗底部（原型 04d .modal-foot）：重置/取消/应用单行靠右、应用最右，26px 紧凑带边框（验收返修 04d-3） */
 .aw-af-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
-html .aw-af-foot .ant-btn { flex-shrink: 0; height: 26px; padding: 0 8px; font-size: 12px; border-radius: 4px; }
+html .aw-af-foot .ant-btn { flex-shrink: 0; height: var(--aw-control-height-sm); padding: 0 8px; font-size: var(--aw-fs-table); border-radius: 4px; }
 
 /* 校验错误：一行红字，左缘与条件内容区对齐（60px 标签 + 10px 间距 = 70px，验收返修 04d-3） */
-.aw-af-error { margin: 4px 0 0 70px; color: var(--aw-error); font-size: 12px; line-height: 20px; }
+.aw-af-error { margin: 4px 0 0 70px; color: var(--aw-error); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
+
+/* Grid keeps desktop flex bases on the horizontal layout only. */
+html[data-ui-layout='mobile'] .aw-af-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+html[data-ui-layout='mobile'] .aw-af-label { width: auto; text-align: start; }
+html[data-ui-layout='mobile'] .aw-af-label[aria-hidden] { display: none; }
+html[data-ui-layout='mobile'] .aw-af-row:has(> .aw-af-chip) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html[data-ui-layout='mobile'] .aw-af-row:has(> .aw-af-chip) .aw-af-label { grid-column: 1 / -1; }
+html[data-ui-layout='mobile'] .aw-af-row:has(> .aw-af-sep) { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+html[data-ui-layout='mobile'] .aw-af-row > .ant-picker { width: 100%; min-width: 0; }
+html[data-ui-layout='mobile'] .aw-af-sep { text-align: center; }
+html[data-ui-layout='mobile'] .aw-af-cond { display: grid; grid-template-columns: minmax(0, 1fr) 44px; }
+html[data-ui-layout='mobile'] .aw-af-cond > .ant-select-single { width: 100%; }
+html[data-ui-layout='mobile'] .aw-af-cond > .ant-select-multiple { grid-column: 1 / -1; min-width: 0; }
+html[data-ui-layout='mobile'] .aw-af-del { grid-area: 1 / 2; }
+@media (max-width: 369px) {
+  html[data-ui-layout='mobile'] .aw-af-row:has(> .aw-af-sep) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+html[data-ui-layout='mobile'] .aw-af-foot { flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .aw-af-error { margin-left: 0; }
+html[data-ui-layout='mobile'] .aw-af-chip.ant-btn.ant-btn,
+html[data-ui-layout='mobile'] .aw-af-add.ant-btn.ant-btn,
+html[data-ui-layout='mobile'] .aw-af-foot .ant-btn,
+html[data-ui-layout='mobile'] .aw-adv-filter-btn.ant-btn { min-height: 44px; height: auto; }
+html[data-ui-layout='mobile'] .aw-af-del.ant-btn.ant-btn { width: 44px; min-width: 44px; height: 44px; }
+
+/* Keep the badge compact and extend its touch area into the row padding. */
+html[data-ui-layout='mobile'] .aw-workitem-status {
+  position: relative; justify-content: center; height: auto !important; min-height: 24px;
+  max-width: 100%; white-space: normal !important; overflow-wrap: anywhere; box-sizing: border-box;
+}
+html[data-ui-layout='mobile'] .aw-workitem-status[role='button'] { min-width: 44px; }
+html[data-ui-layout='mobile'] .aw-workitem-status[role='button']::after { content: ''; position: absolute; inset: -10px 0; }
+html[data-ui-layout='mobile'] .aw-wi-list td[data-mobile-key=priority] .aw-mobile-cell::before,
+html[data-ui-layout='mobile'] .aw-wi-list td[data-mobile-key=assigneeName] .aw-mobile-cell::before {
+  content: ''; width: 3px; height: 3px; background: var(--aw-text-3); opacity: .6; border-radius: 50%;
+}
+html[data-ui-layout='mobile'] .aw-workitem-tags-cell .aw-workitem-tags-edit { opacity: 1; }
+html[data-ui-layout='mobile'] .aw-workitem-tags-cell .aw-workitem-tags-edit.ant-btn { width: 44px; min-width: 44px; height: 44px; }
+
+/* Only the lightweight workitem filter becomes a bottom sheet; its existing draft/apply/cancel
+   state remains owned by WorkitemAdvancedFilter. The body scrolls between stable header/footer. */
+html[data-ui-layout='mobile'] .ant-modal-wrap:has(> .aw-adv-filter-modal) { display: flex; align-items: flex-end; justify-content: center; overflow: hidden; }
+html[data-ui-layout='mobile'] .ant-modal-root .ant-modal.aw-adv-filter-modal { top: 0; margin: 0; padding-bottom: 0; width: 100% !important; max-width: 100%; }
+html[data-ui-layout='mobile'] .ant-modal.aw-adv-filter-modal .ant-modal-content { width: 100%; box-sizing: border-box; padding: 0; border-radius: 20px 20px 0 0; max-height: min(90dvh, calc(100dvh - env(safe-area-inset-top) - 12px)); overflow: hidden; }
+html[data-ui-layout='mobile'] .ant-modal.aw-adv-filter-modal .ant-modal-header { flex: none; margin: 0; padding: 16px 56px 16px 18px; }
+html[data-ui-layout='mobile'] .ant-modal.aw-adv-filter-modal .ant-modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+html[data-ui-layout='mobile'] .ant-modal.aw-adv-filter-modal .ant-modal-footer { flex: none; margin-top: 0; border-top: 1px solid var(--aw-border); padding-bottom: max(16px, env(safe-area-inset-bottom)) !important; }
+html[data-ui-layout='mobile'] .aw-adv-filter-modal .aw-af-foot { width: 100%; }
+
+/* The two short filter fields share a row. Ranges and multi-selects use the full sheet. */
+html[data-ui-layout=mobile] .aw-adv-filter-modal .ant-modal-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 10px;
+  align-content: start;
+}
+html[data-ui-layout=mobile] .aw-adv-filter-modal .ant-modal-body > * { grid-column: 1 / -1; min-width: 0; }
+html[data-ui-layout=mobile] .aw-adv-filter-modal .ant-modal-body > .aw-af-row:nth-child(-n+2) {
+  grid-column: auto;
+  margin-top: 0;
+}
+html[data-ui-layout=mobile] .aw-adv-filter-modal .aw-af-foot .ant-btn {
+  flex: 1;
+  border-radius: 10px;
+}
+.aw-wi-quick-tags { display: flex; flex-wrap: wrap; gap: 0 6px; }
+.aw-wi-quick-tags button {
+  background: none;
+  border: 0;
+  padding: 0;
+  max-width: 100%;
+  font: inherit;
+  color: var(--aw-text-2);
+  cursor: pointer;
+}
+.aw-wi-quick-tags span {
+  display: block;
+  padding: 6px 10px;
+  background: var(--aw-gray-bg);
+  border-radius: 8px;
+  font-size: var(--aw-fs-table);
+  overflow-wrap: anywhere;
+}
+.aw-wi-quick-tags button[aria-pressed=true] span {
+  color: var(--aw-accent-text);
+  background: var(--aw-primary-weak);
+}

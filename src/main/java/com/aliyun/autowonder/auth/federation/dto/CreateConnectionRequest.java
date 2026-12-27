@@ -14,7 +14,7 @@ public class CreateConnectionRequest {
     private String name;
     /** SAML2 或 OIDC。 */
     private String protocol;
-    /** null 默认启用。 */
+    /** 新连接默认禁用；真实协议测试通过后单独启用。 */
     private Integer enabled;
     private String issuer;
     private String samlSsoUrl;
@@ -24,6 +24,8 @@ public class CreateConnectionRequest {
     private String oidcJwksUrl;
     private String clientId;
     private String clientSecret;
+    /** Public protocol settings only. Credentials belong in clientSecret. */
+    private java.util.Map<String, String> protocolConfig;
     private String scopes;
     private String subjectClaim;
     private String nameClaim;

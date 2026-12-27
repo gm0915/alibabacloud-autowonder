@@ -5,6 +5,7 @@ import { i18n } from '@/shared/i18n';
 import { useTranslation } from 'react-i18next';
 import { getAgentRoleLabel } from '@/features/agent/constants';
 import { useEffect, useState } from 'react';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Alert,
   Button,
@@ -12,11 +13,10 @@ import {
   Form,
   Input,
   Modal,
-  Select,
   Space,
   Typography,
   message,
-} from 'antd';
+ } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { listAgents } from '@/features/agent/api';
 import {

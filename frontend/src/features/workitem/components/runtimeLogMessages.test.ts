@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { aggregateRuntimeMessages } from './runtimeLogMessages';
+import { aggregateRuntimeMessages, hasOmittedRuntimePayload } from './runtimeLogMessages';
 import type { RuntimeTraceEvent } from '@/shared/types/workitem';
 const message = (seq: number, text: string, spanId = 's'): RuntimeTraceEvent => ({ seq, eventType: 'agent.message', detail: { type: 'text', contentSummary: text, sessionId: 'session', turnId: 'turn', spanId } });
 describe('aggregateRuntimeMessages', () => {
@@ -21,4 +21,12 @@ describe('aggregateRuntimeMessages', () => {
     aggregateRuntimeMessages(events);
     expect(aggregateRuntimeMessages([...events, message(3, 'c')])[0].messageText).toBe('abc');
   });
+});
+
+it('shows an omitted payload only for a typed server marker', () => {
+  const marker = (truncated: unknown, originalPayloadBytes: unknown) =>
+    hasOmittedRuntimePayload({ eventType: 'agent.message', detail: { truncated, originalPayloadBytes } });
+  expect(marker(true, 1_100_000)).toBe(true);
+  expect(marker('true', 1_100_000)).toBe(false);
+  expect(marker(true, null)).toBe(false);
 });

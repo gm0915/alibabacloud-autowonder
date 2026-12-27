@@ -1,15 +1,25 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { useNavigate } from 'react-router-dom';
+import { MobileSettingsBack } from '@/shared/ui/MobileSettingsMenu';
+import { Pagination } from '@/shared/ui/Pagination';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
 import { Table } from '@/shared/theme/ThemedTable';
 import { useState, type CSSProperties } from 'react';
-import { Alert, Button, Empty, Input, Modal, Pagination, Spin, Tag, Tooltip, Typography, message } from 'antd';
+import { Alert, Button, Empty, Input, Modal, Spin, Tag, Tooltip, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { ApiError, ErrorCodes } from '@/shared/types/common';
 import type { RecycleBinItem } from '@/shared/types/common';
 import { useDebouncedValue } from '@/shared/hooks/useDebouncedValue';
 import { PageHeader } from '@/shared/ui/PageHeader';
+import { HelpCenterLink } from '@/shared/ui/HelpCenterLink';
+import { LanguageSwitch } from '@/shared/i18n/LanguageSwitch';
+import { AppearanceSwitch } from '@/shared/theme/AppearanceProvider';
+import { UserMenu } from '@/shared/ui/UserMenu';
+import { McpSkillEntryButton } from '@/app/McpSkillEntryButton';
+import { useAuthStore } from '@/shared/auth/store';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { useRestoreWorkspace, useRecycleBin } from './workspaceLifecycleApi';
 import './workspaceLifecycle.css';
@@ -21,6 +31,9 @@ const KEYWORD_DEBOUNCE_MS = 300;
 
 export function WorkspaceRecycleBinPage() {
   const { t } = useTranslation('auth');
+  const { isMobile } = useDisplayMode();
+  const navigate = useNavigate();
+  const user = useAuthStore((s) => s.user);
   const [keyword, setKeyword] = useState('');
   const [page, setPage] = useState(1);
   const [restoreTargetId, setRestoreTargetId] = useState<number | null>(null);
@@ -68,6 +81,7 @@ export function WorkspaceRecycleBinPage() {
     },
     {
       title: t('recycle.deletedAt'),
+      align: 'center',
       dataIndex: 'deletedAt',
       width: 180,
       // F4.4: the server already orders by deleted_at DESC; this only renders it.
@@ -82,6 +96,7 @@ export function WorkspaceRecycleBinPage() {
     },
     {
       title: t('recycle.status'),
+      align: 'center',
       dataIndex: 'restorable',
       width: 140,
       render: (restorable: boolean | null) => (restorable === false ? (
@@ -94,6 +109,7 @@ export function WorkspaceRecycleBinPage() {
     },
     {
       title: t('recycle.actions'),
+      align: 'center',
       key: 'action',
       width: 100,
       render: (_: unknown, record: RecycleBinItem) => (
@@ -109,21 +125,32 @@ export function WorkspaceRecycleBinPage() {
 
   return (
     <div style={pageShellStyle}>
-      <PageHeader brandTo="/workspaces" />
-      <div style={contentStyle}>
+      <PageHeader brandTo="/workspaces" actions={<>
+        {user && <McpSkillEntryButton />}
+        <HelpCenterLink />
+        <LanguageSwitch />
+        <AppearanceSwitch />
+        <UserMenu />
+      </>} />
+      <div style={isMobile ? { ...contentStyle, padding: 12, margin: 12 } : contentStyle}>
         <div style={headerStyle}>
           <div>
-            <Title level={3} style={{ margin: 0, color: 'var(--aw-text)' }}>{t('workspace.recycleBin')}</Title>
+            {isMobile
+              ? <MobileSettingsBack title={t('workspace.recycleBin')} onBack={() => navigate('/workspaces')} />
+              : <Title level={3} style={{ margin: 0, color: 'var(--aw-text)' }}>{t('workspace.recycleBin')}</Title>}
             <Text style={{ display: 'block', marginTop: 6, color: 'var(--aw-muted)' }}>{t('recycle.scope')}</Text>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <PageBackButton to="/workspaces" label={t('recycle.back')} compact={false} />
-          </div>
+          {!isMobile && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <PageBackButton to="/workspaces" label={t('recycle.back')} compact={false} />
+            </div>
+          )}
         </div>
 
         <div style={toolbarStyle}>
           <Input
             aria-label={t('recycle.search')}
+            className="aw-list-search"
             placeholder={t('recycle.searchPlaceholder')}
             allowClear
             value={keyword}

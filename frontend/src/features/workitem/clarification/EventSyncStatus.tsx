@@ -16,7 +16,7 @@ export function EventSyncStatus({ preparationStatus, error, onRetry }: {
   const { t } = useTranslation('workitem');
   if (error) {
     return (
-      <div role="status" style={{ fontSize: 12 }}>
+      <div role="status" style={{ fontSize: 'var(--aw-fs-table)' }}>
         <Typography.Text type="danger">{t('clarification.detailsFailed')}</Typography.Text>
         {onRetry && (
           <Button size="small" type="link" style={{ padding: '0 4px' }} onClick={onRetry}>
@@ -28,7 +28,7 @@ export function EventSyncStatus({ preparationStatus, error, onRetry }: {
   }
   if (preparationStatus === 'UNAVAILABLE') {
     return (
-      <Typography.Text type="warning" style={{ fontSize: 12, display: 'block' }}>
+      <Typography.Text type="warning" style={{ fontSize: 'var(--aw-fs-table)', display: 'block' }}>
         {t('clarification.eventsUnavailable')}
       </Typography.Text>
     );

@@ -1,13 +1,14 @@
 import { i18n } from '@/shared/i18n';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { message } from 'antd';
-import { createMemoryRouter, RouterProvider, MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { SdlcListPage } from './SdlcListPage';
 
 function sdlcPageResponse(body: { data: unknown[]; [key: string]: unknown }) {
@@ -67,15 +68,21 @@ function resetPageState() {
 describe('SdlcListPage', () => {
   beforeEach(resetPageState);
 
-  it('shows only the SDLC and squad workflow tabs', async () => {
+  it('shows only the renamed SDLC and squad workflow tabs', async () => {
     useSquadsAndSdlcs([sdlcRow(1, 'Example SDLC', [7], ['Squad A'])]);
     renderPage();
 
     expect(await screen.findByText('Example SDLC')).toBeInTheDocument();
     expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
-      i18n.t('sdlc:list.templates'),
-      i18n.t('sdlc:workflow.tab'),
+      '数字人工作SOP',
+      '小队SDLC工作流',
     ]);
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual([
+      'Digital Worker SOP',
+      'Squad SDLC Workflow',
+    ]);
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
   });
 
   it('keeps invalid create confirmation inline with the raw description and no POST', async () => {
@@ -124,7 +131,7 @@ describe('SdlcListPage', () => {
   it('opens the squad workflow tab without leaving the SDLC page', async () => {
     useSquadsAndSdlcs([]);
     renderPage();
-    await userEvent.click(await screen.findByRole('tab', { name: '小队工作流' }));
+    await userEvent.click(await screen.findByRole('tab', { name: '小队SDLC工作流' }));
 
     expect(await screen.findByTestId('squad-workflow-panel')).toBeInTheDocument();
     expect(screen.getByText('选择一个小队，查看由成员线上配置推导出的协作图。')).toBeInTheDocument();
@@ -207,7 +214,7 @@ describe('SdlcListPage', () => {
     renderPage();
 
     expect(await screen.findByText('全栈交付')).toBeInTheDocument();
-    expect(screen.getByText('所属小队')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '所属小队' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Squad A' })).toHaveAttribute('href', '/squads?squadId=7');
     expect(screen.getByRole('link', { name: 'Squad B' })).toHaveAttribute('href', '/squads?squadId=8');
     expect(screen.getByText('未分组')).toBeInTheDocument();
@@ -691,4 +698,165 @@ it.each([[0, '0 workflows total'], [1, '1 workflow total'], [3, '3 workflows tot
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(error).toHaveBeenCalledWith('Current access: Read-only access. New SDLC workflow requires Read and write access.');
   error.mockRestore();
+});
+
+describe('SdlcListPage version history', () => {
+  beforeEach(resetPageState);
+  afterEach(async () => { await i18n.changeLanguage('zh-CN'); });
+
+  it('opens the version drawer from the row history icon', async () => {
+    useSquadsAndSdlcs([sdlcRow(1, 'Example SDLC', [7], ['Squad A'])]);
+    server.use(http.get('/api/sdlcs/1/versions', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null,
+      data: {
+        list: [{
+          id: 1001, versionNo: 1, changeType: 'CREATE', changeSummary: '创建流程',
+          statusAtCapture: 'ENABLED', creatorId: 7, creatorName: 'yaofang',
+          gmtCreate: '2026-12-07T10:00:00.000Z', current: true,
+        }],
+        total: 1, pageNum: 1, pageSize: 10,
+      },
+    })));
+
+    renderPage();
+    await screen.findByText('Example SDLC');
+    await userEvent.click(screen.getByRole('button', { name: '历史版本' }));
+
+    expect(await screen.findByText('版本记录 · Example SDLC')).toBeInTheDocument();
+    expect((await screen.findAllByText('创建流程')).length).toBeGreaterThan(0);
+  });
+
+  it('imports an SDLC JSON payload from the toolbar dialog', async () => {
+    useSquadsAndSdlcs([sdlcRow(1, 'Example SDLC', [7], ['Squad A'])]);
+    let postedBody: unknown = null;
+    server.use(http.post('/api/sdlcs/import', async ({ request }) => {
+      postedBody = await request.json();
+      return HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: { ...sdlcRow(55, 'Imported SDLC'), status: 'DRAFT', contentVersionNo: 1 },
+      });
+    }));
+
+    renderPage();
+    await screen.findByText('Example SDLC');
+    await userEvent.click(screen.getByRole('button', { name: /导\s*入/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    const textarea = within(dialog).getByRole('textbox', { name: '导入 SDLC JSON' });
+    const payload = {
+      format: 'autowonder.sdlc.export', formatVersion: 1,
+      configuration: {
+        name: 'Imported SDLC', description: null, workType: 'REQ', stageTimingEnabled: false,
+        status: 'ENABLED', steps: [{ stepOrder: 1, name: '编码实现' }],
+      },
+    };
+    fireEvent.change(textarea, { target: { value: JSON.stringify(payload) } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /导\s*入/ }));
+
+    await waitFor(() => expect(postedBody).toEqual(payload));
+    expect(await screen.findByText('已导入流程「Imported SDLC」', {}, { timeout: 5000 })).toBeInTheDocument();
+  });
+
+  it('rejects malformed import JSON without posting', async () => {
+    useSquadsAndSdlcs([sdlcRow(1, 'Example SDLC', [7], ['Squad A'])]);
+    let posts = 0;
+    server.use(http.post('/api/sdlcs/import', () => {
+      posts += 1;
+      return HttpResponse.json({ success: true, data: {} });
+    }));
+
+    renderPage();
+    await screen.findByText('Example SDLC');
+    await userEvent.click(screen.getByRole('button', { name: /导\s*入/ }));
+    const dialog = await screen.findByRole('dialog');
+    const textarea = within(dialog).getByRole('textbox', { name: '导入 SDLC JSON' });
+    fireEvent.change(textarea, { target: { value: '{not-json' } });
+    await userEvent.click(within(dialog).getByRole('button', { name: /导\s*入/ }));
+
+    expect(await screen.findByText('JSON 解析失败，请检查内容')).toBeInTheDocument();
+    expect(posts).toBe(0);
+  });
+
+  it('closes the version drawer from its close control', async () => {
+    useSquadsAndSdlcs([sdlcRow(1, 'Example SDLC', [7], ['Squad A'])]);
+    server.use(http.get('/api/sdlcs/1/versions', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null,
+      data: { list: [], total: 0, pageNum: 1, pageSize: 10 },
+    })));
+
+    renderPage();
+    await screen.findByText('Example SDLC');
+    await userEvent.click(screen.getByRole('button', { name: '历史版本' }));
+    await screen.findByText('版本记录 · Example SDLC');
+
+    const closeButton = document.querySelector('.ant-drawer-close');
+    expect(closeButton).not.toBeNull();
+    await userEvent.click(closeButton as HTMLElement);
+
+    await waitFor(() => expect(screen.queryByText('版本记录 · Example SDLC')).not.toBeInTheDocument());
+  });
+});
+
+describe('SdlcListPage row navigation', () => {
+  function renderRoutes() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/sdlcs']}>
+            <Routes>
+              <Route path="/sdlcs" element={<SdlcListPage />} />
+              <Route path="/sdlcs/:id" element={<div>SDLC详情路由</div>} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    resetPageState();
+    message.destroy();
+  });
+
+  afterEach(() => {
+    message.destroy();
+    vi.restoreAllMocks();
+    delete document.documentElement.dataset.uiLayout;
+  });
+
+  it('navigates to the flow detail from the desktop name link', async () => {
+    window.localStorage.setItem('autowonder.sdlcs.view', 'list');
+    useSquadsAndSdlcs([sdlcRow(1, '桌面直达流程', null, null)]);
+
+    renderRoutes();
+    const name = await screen.findByText('桌面直达流程');
+    fireEvent.click(name);
+
+    expect(await screen.findByText('SDLC详情路由')).toBeInTheDocument();
+  });
+
+  it('opens a flow from a grouped mobile table row', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    window.localStorage.removeItem('autowonder.sdlcs.view');
+    useSquadsAndSdlcs([sdlcRow(1, '分组移动流程', [7], ['Squad A'])]);
+
+    renderRoutes();
+    expect(await screen.findByText('分组移动流程')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('已启用'));
+
+    expect(await screen.findByText('SDLC详情路由')).toBeInTheDocument();
+  });
+
+  it('opens a flow from a flat mobile table row', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    window.localStorage.setItem('autowonder.sdlcs.view', 'list');
+    useSquadsAndSdlcs([sdlcRow(2, '列表移动流程', null, null)]);
+
+    renderRoutes();
+    expect(await screen.findByText('列表移动流程')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('已启用'));
+
+    expect(await screen.findByText('SDLC详情路由')).toBeInTheDocument();
+  });
 });

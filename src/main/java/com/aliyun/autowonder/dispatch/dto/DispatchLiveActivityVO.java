@@ -33,14 +33,61 @@ public class DispatchLiveActivityVO {
     /** Newest actions first, already windowed to the requested limit. */
     private List<Action> actions = new ArrayList<>();
     /**
-     * Displayable actions in this response before windowing. A full read reports the whole dispatch;
-     * a delta read ({@code afterSeq} set) reports only the newly persisted actions.
+     * Displayable actions projected into this response. A first page only reads a bounded recent
+     * window, so this is not a full dispatch count; a delta read reports only newly persisted actions.
      */
     private int totalActions;
-    /** True when the window dropped older actions; the client must page or reload to see them. */
+    /** True when older events exist outside the returned window; the client must page for history. */
     private boolean truncated;
-    /** True when a full read found nothing displayable yet, including old runtimes without events. */
+    /**
+     * True when a bounded first page found nothing displayable and no older events exist, including
+     * old runtimes that never reported events.
+     */
     private boolean awaitingRuntime;
+    /**
+     * Terminal artifact delivery diagnostic for the current dispatch attempt, when the runtime
+     * reported {@code upload.delivery_failed}. Null for every other execution; it never rewrites
+     * {@code dispatchStatus}, {@code runtimeState} or the business result.
+     */
+    private Delivery delivery;
+    /**
+     * Model or credential failure of a terminal dispatch attempt. Null unless the persisted error
+     * carries a session/set_model or empty model-catalog signature, so the panel can show the real
+     * stage (and the full catalog suffix) instead of a stale repository-preparation action.
+     */
+    private Failure failure;
+
+    @Getter
+    @Setter
+    public static class Failure {
+        /** Always {@code FAILED}: this object describes a model/credential failure diagnosis. */
+        private String state;
+        private String category;
+        /** {@code MODEL_CATALOG_EMPTY} or {@code MODEL_UNAVAILABLE}. */
+        private String stage;
+        /** True when the session exposed no models; the cause is the credential/catalog fetch. */
+        private boolean catalogEmpty;
+        /** Model and credential failures are not retried on the business retry budget. */
+        private boolean retryable;
+        /** True when a human must fix the credential or model configuration before retrying. */
+        private boolean manualActionRequired;
+        /** Full sanitized runtime error, including the appended model-catalog suffix. */
+        private String message;
+        private String occurredAt;
+    }
+
+    @Getter
+    @Setter
+    public static class Delivery {
+        /** Always {@code FAILED}: this object describes artifact delivery, not task status. */
+        private String state;
+        private String code;
+        private String message;
+        private Integer attempts;
+        private Integer maxAttempts;
+        private String lastFailureAt;
+        private boolean autoRetryStopped;
+    }
 
     @Getter
     @Setter

@@ -8,6 +8,8 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class WsGuidanceTransport implements GuidanceTransport {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
     private final SessionRegistry sessionRegistry;
     private final RedisManager redisManager;
 
@@ -30,6 +32,11 @@ public class WsGuidanceTransport implements GuidanceTransport {
         frame.put("targetAgentId", guidance.getTargetAgentId());
         frame.put("content", contentMd);
         frame.put("mode", "SAFE_STEER");
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(guidance.getTenantId(),guidance.getExecutorId())) {
+            var proof=executionOwnership.currentGrant(guidance.getTenantId(),guidance.getExecutorId(),guidance.getDispatchId(),null);
+            frame.put("executionGrant",com.aliyun.autowonder.json.JSON.parseObject(com.aliyun.autowonder.runtimeinstance.ManagedProtocol.encode(
+                    com.aliyun.autowonder.runtimeinstance.ManagedProtocol.managed("executionGrant/v1",proof.grant()))).getJSONObject("payload"));
+        }
         String payload = frame.toJSONString();
         ExecutorSession session = sessionRegistry.findByExecutorId(guidance.getExecutorId());
         try {

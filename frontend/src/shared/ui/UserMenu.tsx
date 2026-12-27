@@ -6,6 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '@/shared/auth/store';
 import { logout } from '@/features/auth/api';
+import { beginSsoLogin, logoutFederatedSession } from '@/features/auth/ssoApi';
 /** Shared signed-in account control for workspace selection and app headers. */
 export function UserMenu() {
   const { t } = useTranslation('common');
@@ -16,12 +17,17 @@ export function UserMenu() {
   const clear = useAuthStore((s) => s.clear);
   const avatarText = Array.from(user?.nickname?.trim() || user?.username?.trim() || 'U')[0].toUpperCase();
   const handleLogout = async () => {
+    let destination = '/login';
+    let enterpriseLogoutIncomplete = false;
+    try { const result=await logoutFederatedSession();destination=result.redirectUrl;enterpriseLogoutIncomplete=result.remoteLogoutStatus==='unavailable'; }
+    catch { enterpriseLogoutIncomplete = true; }
     if (refreshToken) {
-      try { await logout(refreshToken); } catch { /* ignore */ }
+      try { await logout(refreshToken); } catch { /* 当前访问会话已由联动登出撤销，继续清理客户端。 */ }
     }
     clear();
     queryClient.clear();
-    navigate('/login');
+    if (enterpriseLogoutIncomplete || destination === '/login') navigate('/login?local=1',{state:{enterpriseLogoutIncomplete}});
+    else beginSsoLogin(destination);
   };
 
   const userMenuItems = [

@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { BRANDING_QUERY_KEY, getPublicBranding } from '@/features/platform/brandingApi';
 import { resolvePlatformBaseUrl } from '@/features/platform/platformBaseUrl';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
+import { useAuthStore } from '@/shared/auth/store';
 import { buildWorkitemShareText } from '../shareLink';
 
 /** ✓ 反馈停留时长；与 clarification/CopyMessageButton 保持一致 */
@@ -24,6 +25,7 @@ interface ShareWorkitemButtonProps {
  *  刻意不弹成功 message——✓ 加「已复制」本身就是反馈，失败才需要 message。 */
 export function ShareWorkitemButton({ workitemId, title }: ShareWorkitemButtonProps) {
   const { t } = useTranslation('workitem');
+  const workspaceId = useAuthStore((state) => state.currentWorkspace?.id ?? null);
   const { data: branding } = useQuery({
     queryKey: BRANDING_QUERY_KEY,
     queryFn: getPublicBranding,
@@ -43,7 +45,7 @@ export function ShareWorkitemButton({ workitemId, title }: ShareWorkitemButtonPr
   }, []);
 
   const handleShare = useCallback(async () => {
-    const text = buildWorkitemShareText(resolvePlatformBaseUrl(branding), workitemId, title);
+    const text = buildWorkitemShareText(resolvePlatformBaseUrl(branding), workitemId, title, workspaceId);
     const ok = await copyTextToClipboard(text);
     if (!ok) {
       message.error(i18n.t('workitem:share.copyFailed'));
@@ -56,7 +58,7 @@ export function ShareWorkitemButton({ workitemId, title }: ShareWorkitemButtonPr
     // 连续点击时重置计时，而不是让旧计时提前把 ✓ 收回
     if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => setCopied(false), SHARE_FEEDBACK_MS);
-  }, [branding, workitemId, title]);
+  }, [branding, workitemId, title, workspaceId]);
 
   const label = copied ? t('share.copied') : t('share.label');
 

@@ -123,6 +123,8 @@
     "noWorkflow": "未绑定 SDLC（直接接受调度指令）",
     "uploadFailed": "任务已保存为暂停，需求文档上传失败；请在任务详情重试上传后再启用。",
     "uploadFailedReason": "任务已保存为暂停，需求文档上传失败：{{reason}}；请在任务详情重试上传后再启用。",
+    "uploadFailedPartial": "任务已保存为暂停，已成功上传 {{uploaded}} 个需求文档，第 {{batch}}/{{total}} 批上传失败；请在任务详情重试上传后再启用。",
+    "uploadFailedPartialReason": "任务已保存为暂停，已成功上传 {{uploaded}} 个需求文档，第 {{batch}}/{{total}} 批上传失败：{{reason}}；请在任务详情重试上传后再启用。",
     "enableFailed": "需求文档已上传，但启用失败；任务仍为暂停状态，请在任务详情重试启用。",
     "enableFailedReason": "需求文档已上传，但启用失败：{{reason}}；任务仍为暂停状态，请在任务详情重试启用。",
     "enabled": "定时任务已创建并启用",
@@ -143,7 +145,7 @@
     "agentPlaceholder": "选择该小队中的首个数字员工",
     "timezone": "时区",
     "documents": "需求文档",
-    "documentsHelp": "任务创建成功后自动上传，并随每次运行冻结。",
+    "documentsHelp": "任务创建成功后自动上传，并随每次运行冻结；数量不限，单文件受平台限制 100 MB，超出自动分批上传。",
     "documentsAria": "需求文档上传区（支持点击、拖拽或粘贴）",
     "documentsPrompt": "点击或拖拽上传需求文档，也可 Ctrl/Cmd+V 粘贴截图",
     "removeDocument": "移除 {{name}}",
@@ -166,6 +168,7 @@
     "numberRequired": "请填写{{field}}"
   },
   "edit": {
+    "changes_other": "已修改 {{count}} 项",
     "title": "编辑调度任务",
     "scheduleValue": "{{type}} · {{tz}}",
     "readonlyNote": "以上字段创建后不可修改"

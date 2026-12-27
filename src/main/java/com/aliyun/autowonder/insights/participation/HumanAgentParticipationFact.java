@@ -10,6 +10,7 @@ public class HumanAgentParticipationFact {
     private final long totalDurationSeconds;
     private final long humanDurationSeconds;
     private final long agentDurationSeconds;
+    private final long excludedSeconds;
     private String workType;
     private Instant createdAt;
     private boolean agentParticipated;
@@ -20,14 +21,22 @@ public class HumanAgentParticipationFact {
     public HumanAgentParticipationFact(long workitemId, String title, Instant completedAt,
                                        long totalDurationSeconds, long humanDurationSeconds,
                                        long agentDurationSeconds) {
+        this(workitemId, title, completedAt, totalDurationSeconds, humanDurationSeconds,
+                agentDurationSeconds, 0L);
+    }
+
+    public HumanAgentParticipationFact(long workitemId, String title, Instant completedAt,
+                                       long totalDurationSeconds, long humanDurationSeconds,
+                                       long agentDurationSeconds, long excludedSeconds) {
         this.workitemId = workitemId;
         this.title = title;
         this.completedAt = completedAt;
-        this.totalDurationSeconds = totalDurationSeconds;
-        this.humanDurationSeconds = humanDurationSeconds;
-        this.agentDurationSeconds = agentDurationSeconds;
-        this.agentParticipated = agentDurationSeconds > 0;
-        this.createdAt = completedAt.minusSeconds(totalDurationSeconds);
+        this.totalDurationSeconds = Math.max(0L, totalDurationSeconds);
+        this.humanDurationSeconds = Math.max(0L, humanDurationSeconds);
+        this.agentDurationSeconds = Math.max(0L, agentDurationSeconds);
+        this.excludedSeconds = Math.max(0L, excludedSeconds);
+        this.agentParticipated = this.agentDurationSeconds > 0;
+        this.createdAt = completedAt.minusSeconds(this.totalDurationSeconds);
     }
 
     public Instant createdAt() { return createdAt; }
@@ -78,5 +87,9 @@ public class HumanAgentParticipationFact {
 
     public long agentDurationSeconds() {
         return agentDurationSeconds;
+    }
+
+    public long excludedSeconds() {
+        return excludedSeconds;
     }
 }

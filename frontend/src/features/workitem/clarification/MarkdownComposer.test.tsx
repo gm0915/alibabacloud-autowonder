@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MarkdownComposer } from './MarkdownComposer';
+import type { ComposerHistoryEntry } from './MarkdownComposer';
 
 describe('MarkdownComposer', () => {
   it('renders placeholder and mirrors value for tests', async () => {
@@ -283,5 +285,253 @@ describe('MarkdownComposer', () => {
     expect(onFiles).toHaveBeenLastCalledWith([], { containsDirectory: true });
 
     expect(invokeDrop(editor, { types: ['Files'], files: [dropped] }, true)).toBe(false);
+  });
+});
+
+describe('MarkdownComposer 历史召回', () => {
+  function HistoryHarness({ history, disabled = false, historyKey = null }: {
+    history: ComposerHistoryEntry[]; disabled?: boolean; historyKey?: string | number | null;
+  }) {
+    const [value, setValue] = useState('');
+    return (
+      <MarkdownComposer
+        value={value}
+        onChange={setValue}
+        onSendKey={() => {}}
+        history={history}
+        historyKey={historyKey}
+        sendMode="shift-enter"
+        height={null}
+        placeholder="输入消息..."
+        disabled={disabled}
+      />
+    );
+  }
+
+  function editorRoot() {
+    return screen.getByTestId('clarification-composer-input') as HTMLElement & {
+      __composerEditor?: import('@tiptap/core').Editor;
+    };
+  }
+
+  async function mount(history: Array<string | ComposerHistoryEntry>, disabled = false, historyKey: string | number | null = null) {
+    const entries = history.map((item) => (typeof item === 'string' ? { text: item } : item));
+    const view = render(<HistoryHarness history={entries} disabled={disabled} historyKey={historyKey} />);
+    await screen.findByPlaceholderText('输入消息...');
+    const pm = document.querySelector('.ProseMirror') as HTMLElement;
+    const mirror = screen.getByTestId('clarification-composer-mirror') as HTMLTextAreaElement;
+    return { view, pm, mirror };
+  }
+
+  function write(text: string) {
+    act(() => {
+      editorRoot().__composerEditor!.commands.setContent(text, true);
+    });
+  }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  }
+
+  // 不期望被召回拦截的按键派发到容器根节点：仍会经过 capture 守卫，
+  // 但不进入 ProseMirror 的 keymap（jsdom 没有布局，光标命令会抛错）。
+  function pressOnRoot(init: KeyboardEventInit) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    act(() => {
+      editorRoot().dispatchEvent(event);
+    });
+    return event;
+  }
+
+  it('空输入框连续 ↑ 逐条回溯，↓ 回退到空', async () => {
+    const { pm, mirror } = await mount(['第一条', '第二条']);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('第二条');
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('第一条');
+    // 已到最旧一条，继续 ↑ 保持不动
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('第一条');
+
+    fireEvent.keyDown(pm, { key: 'ArrowDown' });
+    expect(mirror).toHaveValue('第二条');
+    fireEvent.keyDown(pm, { key: 'ArrowDown' });
+    expect(mirror).toHaveValue('');
+    // 回到空后 ↓ 不再有历史可退
+    fireEvent.keyDown(pm, { key: 'ArrowDown' });
+    expect(mirror).toHaveValue('');
+  });
+
+  it('输入框已有手动内容时 ↑/↓ 不触发召回', async () => {
+    const { mirror } = await mount(['历史消息']);
+    write('草稿内容');
+
+    pressOnRoot({ key: 'ArrowUp' });
+    expect(mirror).toHaveValue('草稿内容');
+    pressOnRoot({ key: 'ArrowDown' });
+    expect(mirror).toHaveValue('草稿内容');
+  });
+
+  it('召回后继续编辑即退出召回态，↑ 不再覆盖手动修改', async () => {
+    const { pm, mirror } = await mount(['旧一', '旧二']);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('旧二');
+    write('旧二补充');
+    pressOnRoot({ key: 'ArrowUp' });
+    expect(mirror).toHaveValue('旧二补充');
+  });
+
+  it('历史为空时 ↑ 保持默认光标行为', async () => {
+    const { mirror } = await mount([]);
+
+    pressOnRoot({ key: 'ArrowUp' });
+    expect(mirror).toHaveValue('');
+  });
+
+  it('带修饰键或处于 IME 组合期时 ↑ 不召回', async () => {
+    const { mirror } = await mount(['历史消息']);
+
+    pressOnRoot({ key: 'ArrowUp', shiftKey: true });
+    expect(mirror).toHaveValue('');
+
+    // jsdom 的 KeyboardEvent 不带 isComposing，构造后手工补上再派发。
+    const composing = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true });
+    Object.defineProperty(composing, 'isComposing', { value: true });
+    act(() => {
+      editorRoot().dispatchEvent(composing);
+    });
+    expect(mirror).toHaveValue('');
+  });
+
+  it('禁用状态下 ↑ 不召回', async () => {
+    const { mirror } = await mount(['历史消息'], true);
+
+    pressOnRoot({ key: 'ArrowUp' });
+    expect(mirror).toHaveValue('');
+  });
+
+  it('召回的文本可继续按发送键正常发送', async () => {
+    const onSendKey = vi.fn();
+    function SendHarness() {
+      const [value, setValue] = useState('');
+      return (
+        <MarkdownComposer value={value} onChange={setValue} onSendKey={onSendKey}
+          history={[{ text: '待发送的历史' }]} sendMode="enter" height={null} placeholder="输入消息..." />
+      );
+    }
+    render(<SendHarness />);
+    await screen.findByPlaceholderText('输入消息...');
+    const pm = document.querySelector('.ProseMirror') as HTMLElement;
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(screen.getByTestId('clarification-composer-mirror')).toHaveValue('待发送的历史');
+    fireEvent.keyDown(pm, { key: 'Enter' });
+    expect(onSendKey).toHaveBeenCalledTimes(1);
+  });
+
+  it('长消息召回先清空，取到全文后才写入，截断预览不落盘', async () => {
+    const loaded = deferred<string>();
+    const load = vi.fn(() => loaded.promise);
+    const { pm, mirror } = await mount([{ text: '截断预览', load }]);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('');
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => { loaded.resolve('完整的很长消息'); await loaded.promise; });
+    await waitFor(() => expect(mirror).toHaveValue('完整的很长消息'));
+  });
+
+  it('连续导航时丢弃过期全文，只写入当前目标的全文', async () => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const { pm, mirror } = await mount([
+      { text: 'A预览', load: () => first.promise },
+      { text: 'B预览', load: () => second.promise },
+    ]);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('');
+
+    await act(async () => { second.resolve('B全文'); await second.promise; });
+    expect(mirror).not.toHaveValue('B全文');
+
+    await act(async () => { first.resolve('A全文'); await first.promise; });
+    await waitFor(() => expect(mirror).toHaveValue('A全文'));
+  });
+
+  it('过期请求失败不会清掉当前加载中的请求', async () => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const { pm, mirror } = await mount([
+      { text: 'A预览', load: () => first.promise },
+      { text: 'B预览', load: () => second.promise },
+    ]);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    await act(async () => {
+      second.reject(new Error('stale failure'));
+      await second.promise.catch(() => undefined);
+    });
+    await act(async () => { first.resolve('A全文'); await first.promise; });
+    await waitFor(() => expect(mirror).toHaveValue('A全文'));
+  });
+
+  it('全文加载失败时保持空输入，仍可继续向更早回溯', async () => {
+    let rejected = false;
+    const load = vi.fn(() => Promise.reject(new Error('load failed')).catch((error: unknown) => {
+      rejected = true;
+      throw error;
+    }));
+    const { pm, mirror } = await mount([{ text: '较早短文' }, { text: '长消息预览', load }]);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    await waitFor(() => expect(rejected).toBe(true));
+    expect(mirror).toHaveValue('');
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    expect(mirror).toHaveValue('较早短文');
+  });
+
+  it('全文加载期间编辑输入会丢弃在途结果，不覆盖手动内容', async () => {
+    const loaded = deferred<string>();
+    const { pm, mirror } = await mount([{ text: '长消息预览', load: () => loaded.promise }]);
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    write('手动补充');
+    await act(async () => { loaded.resolve('旧会话全文'); await loaded.promise; });
+    expect(mirror).toHaveValue('手动补充');
+  });
+
+  it('切换会话后丢弃上一会话的在途召回', async () => {
+    const loaded = deferred<string>();
+    function SwitchHarness() {
+      const [key, setKey] = useState<string | number>(1);
+      const [value, setValue] = useState('');
+      return (
+        <>
+          <button type="button" onClick={() => setKey(2)}>switch</button>
+          <MarkdownComposer value={value} onChange={setValue} onSendKey={() => {}}
+            history={[{ text: '长消息预览', load: () => loaded.promise }]} historyKey={key}
+            sendMode="shift-enter" height={null} placeholder="输入消息..." />
+        </>
+      );
+    }
+    render(<SwitchHarness />);
+    await screen.findByPlaceholderText('输入消息...');
+    const pm = document.querySelector('.ProseMirror') as HTMLElement;
+    const mirror = screen.getByTestId('clarification-composer-mirror') as HTMLTextAreaElement;
+
+    fireEvent.keyDown(pm, { key: 'ArrowUp' });
+    fireEvent.click(screen.getByText('switch'));
+    await act(async () => { loaded.resolve('旧会话全文'); await loaded.promise; });
+    expect(mirror).toHaveValue('');
   });
 });

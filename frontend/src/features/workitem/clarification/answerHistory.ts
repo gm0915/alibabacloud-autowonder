@@ -8,6 +8,23 @@ export interface QuestionHistoryEntry extends TimelineElicitation {
   rawAnswer?: string;
 }
 export const questionIdentity = (turnId: number, requestId: string) => `${turnId}:${requestId}`;
+/**
+ * 分页问题历史只在结算状态变化时重置窗口。pending 与 delivery 两个列表可能同时
+ * 列出同一张卡、甚至在两个轮询之间换序；直接拼接会让 key 随列表形状抖动，重置并
+ * 中止在途的分页读取，卡片因此一直加载不出来。这里按 requestId+status 去重排序，
+ * 只让真实的状态变化驱动刷新。
+ */
+export function questionRefreshSignature(
+  cards: readonly ClarificationElicitation[] | null | undefined, turnId: number | null | undefined,
+): string {
+  if (turnId == null) return '';
+  const statuses = new Set<string>();
+  for (const card of cards ?? []) {
+    if (card.turnId !== turnId) continue;
+    statuses.add(`${card.requestId}:${card.status ?? ''}`);
+  }
+  return [...statuses].sort().join('|');
+}
 export function parseHistoryJson(value: string | null | undefined): unknown {
   if (!value) return undefined;
   try { return JSON.parse(value); } catch { return value; }

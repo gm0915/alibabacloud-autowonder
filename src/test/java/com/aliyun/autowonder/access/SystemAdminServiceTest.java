@@ -26,6 +26,34 @@ import static org.mockito.Mockito.when;
 class SystemAdminServiceTest {
 
     @Test
+    void rosterAndCandidateSearchUseEnterpriseDisplayFieldsAndKeepLocalFields() {
+        var users = mock(UserDao.class);
+        var display = mock(com.aliyun.autowonder.user.EnterpriseUserDisplayService.class);
+        var account = user(10001L, "dir_internal", 0, 0);
+        account.setEmail("recovery@local.test");
+        when(users.listSystemAdmins()).thenReturn(List.of(account));
+        when(display.resolve(List.of(account))).thenReturn(java.util.Map.of(10001L,
+                new com.aliyun.autowonder.user.EnterpriseUserDisplayService.Display("alice", null, true)));
+        when(display.searchUserIds("alice")).thenReturn(List.of(10001L));
+        when(users.searchSystemAdminCandidates("alice", 20, List.of(10001L))).thenReturn(List.of(account));
+        var service = new SystemAdminService(users);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "enterpriseDisplay", display);
+
+        var admin = service.listPlatformAdmins(10000L).getAdmins().getFirst();
+        assertEquals("alice", admin.getDisplayUsername());
+        assertNull(admin.getDisplayEmail());
+        assertTrue(admin.isEnterpriseIdentity());
+        assertEquals("dir_internal", admin.getUsername());
+        assertEquals("recovery@local.test", admin.getEmail());
+        var candidate = service.searchPlatformAdminCandidates(" alice ").getFirst();
+        assertEquals("alice", candidate.getDisplayUsername());
+        assertNull(candidate.getDisplayEmail());
+        assertTrue(candidate.isEnterpriseIdentity());
+        assertEquals("dir_internal", candidate.getUsername());
+        assertEquals("recovery@local.test", candidate.getEmail());
+    }
+
+    @Test
     void aDemotedFirstUserNeverRegainsThePlatformAdminRole() {
         UserDao userDao = mock(UserDao.class);
         when(userDao.findById(10000L)).thenReturn(user(10000L, 0));

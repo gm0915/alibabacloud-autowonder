@@ -19,6 +19,44 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeTraceUsageFallbackTest {
+    @Test
+    void nativeRecoveryReconcilesDispatchCreditsWithoutAddingEventsAgainOrInventingTurnAttribution() {
+        DispatchAiUsageDao dao = mock(DispatchAiUsageDao.class);
+        when(dao.sumForDispatch(TENANT, DISPATCH)).thenReturn(usage("step", 0L, 0L, "2.0"));
+        RuntimeTraceVO trace = trace();
+        trace.getTokenUsage().setAvailable(true);
+        trace.getTokenUsage().setSource("QODER_NATIVE");
+        trace.getTokenUsage().setCredits(.5D);
+        trace.getTokenUsage().setInputTokens(7);
+        new RuntimeTraceUsageFallback(dao).apply(TENANT, DISPATCH, trace);
+        assertEquals(2D, trace.getTokenUsage().getCredits());
+        assertEquals("QODER_NATIVE", trace.getTokenUsage().getSource());
+        assertEquals(7, trace.getTokenUsage().getInputTokens());
+        assertFalse(trace.getSessions().getFirst().getTurns().getFirst().getTokenUsage().isAvailable());
+        when(dao.sumForDispatch(TENANT, DISPATCH)).thenReturn(usage("step", 0L, 0L, "0.25"));
+        new RuntimeTraceUsageFallback(dao).apply(TENANT, DISPATCH, trace);
+        assertEquals(2D, trace.getTokenUsage().getCredits(), "late accounting snapshot must not lower observed spend");
+    }
+
+    @Test
+    void nativeCreditReconciliationOnlyReturnsAFiniteRaiseOverObservedCredits() {
+        RuntimeTraceVO.TokenUsage observed = new RuntimeTraceVO.TokenUsage();
+        observed.setCredits(0.5D);
+        RuntimeTraceVO.TokenUsage recorded = new RuntimeTraceVO.TokenUsage();
+        assertNull(RuntimeTraceUsageFallback.reconciledNativeCredits(observed, null));
+        assertNull(RuntimeTraceUsageFallback.reconciledNativeCredits(observed, recorded));
+        recorded.setCredits(Double.NaN);
+        assertNull(RuntimeTraceUsageFallback.reconciledNativeCredits(observed, recorded));
+        recorded.setCredits(Double.POSITIVE_INFINITY);
+        assertNull(RuntimeTraceUsageFallback.reconciledNativeCredits(observed, recorded));
+        recorded.setCredits(0.5D);
+        assertNull(RuntimeTraceUsageFallback.reconciledNativeCredits(observed, recorded));
+        recorded.setCredits(2.0D);
+        assertEquals(2.0D, RuntimeTraceUsageFallback.reconciledNativeCredits(observed, recorded), 1e-9);
+        assertEquals(2.0D, RuntimeTraceUsageFallback.reconciledNativeCredits(null, recorded), 1e-9);
+        RuntimeTraceVO.TokenUsage uncredited = new RuntimeTraceVO.TokenUsage();
+        assertEquals(2.0D, RuntimeTraceUsageFallback.reconciledNativeCredits(uncredited, recorded), 1e-9);
+    }
 
     private static final long TENANT = 1L;
     private static final long DISPATCH = 44L;
@@ -180,6 +218,35 @@ class RuntimeTraceUsageFallbackTest {
         RuntimeTraceVO trace = new RuntimeTraceVO();
         trace.setTokenUsage(null);
         fallback.apply(TENANT, DISPATCH, trace);
+        verifyNoInteractions(usageDao);
+    }
+
+    @Test
+    void explicitRowsKeepTheSameGuardsAndTolerateNullEntries() {
+        DispatchAiUsageDao usageDao = mock(DispatchAiUsageDao.class);
+        RuntimeTraceUsageFallback fallback = new RuntimeTraceUsageFallback(usageDao);
+        DispatchAiUsageDO row = usage("400554", 10L, 5L, "0.5");
+
+        fallback.apply(null, List.of(row));
+
+        RuntimeTraceVO noContainer = new RuntimeTraceVO();
+        noContainer.setTokenUsage(null);
+        fallback.apply(noContainer, List.of(row));
+
+        RuntimeTraceVO provider = new RuntimeTraceVO();
+        provider.getTokenUsage().setAvailable(true);
+        fallback.apply(provider, List.of(row));
+
+        RuntimeTraceVO noRows = new RuntimeTraceVO();
+        fallback.apply(noRows, null);
+        fallback.apply(noRows, List.of());
+
+        RuntimeTraceVO nullEntries = new RuntimeTraceVO();
+        fallback.apply(nullEntries, Arrays.asList((DispatchAiUsageDO) null));
+        assertFalse(nullEntries.getTokenUsage().isAvailable());
+
+        assertTrue(fallback.usageByStep(null).isEmpty());
+        assertTrue(fallback.usageByStep(Arrays.asList((DispatchAiUsageDO) null)).isEmpty());
         verifyNoInteractions(usageDao);
     }
 

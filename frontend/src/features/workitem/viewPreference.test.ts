@@ -12,6 +12,16 @@ describe('workitem view preference', () => {
     expect(readWorkitemViewPreference()).toBe('kanban');
   });
 
+  it('uses the supplied first-visit view only without a valid saved preference', () => {
+    expect(readWorkitemViewPreference('table')).toBe('table');
+    window.localStorage.setItem('autowonder.workitems.view', 'gallery');
+    expect(readWorkitemViewPreference('table')).toBe('table');
+    writeWorkitemViewPreference('kanban');
+    expect(readWorkitemViewPreference('table')).toBe('kanban');
+    writeWorkitemViewPreference('table');
+    expect(readWorkitemViewPreference('kanban')).toBe('table');
+  });
+
   it('remembers the latest choice for both views', () => {
     writeWorkitemViewPreference('table');
     expect(window.localStorage.getItem('autowonder.workitems.view')).toBe('table');

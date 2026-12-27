@@ -175,4 +175,14 @@
         LIMIT #{limit}
     </select>
 
+
+    <select id="recoveryEvents" resultMap="BaseResultMap">
+        SELECT id, turn_id, dispatch_attempt, event_seq, chunk_index, chunk_count, event_type,
+               CASE WHEN OCTET_LENGTH(payload_fragment) &lt;= 131072 THEN payload_fragment END AS payload_fragment
+        FROM agent_conversation_turn_event
+        WHERE tenant_id = #{tenantId} AND conversation_id = #{conversationId}
+          AND turn_id BETWEEN #{startId} AND #{endId}
+          AND event_type IN ('text', 'tool_use')
+        ORDER BY id DESC LIMIT 256
+    </select>
 </mapper>

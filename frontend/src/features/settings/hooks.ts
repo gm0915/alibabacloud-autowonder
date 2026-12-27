@@ -147,8 +147,9 @@ export function useTransferOwner() {
   });
 }
 
-export function useAccessRequests(status: string) {
+export function useAccessRequests(status: string, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: accessRequestsQueryKey(status),
     queryFn: () => listAccessRequests(status),
   });

@@ -26,8 +26,8 @@ export function EmptyState({ description, icon, title, subtext, action }: EmptyS
           {icon}
         </div>
       ) : null}
-      <div style={{ fontSize: 13, color: 'var(--aw-text-2)' }}>{title ?? description ?? t('empty')}</div>
-      {subtext ? <div style={{ fontSize: 12, color: 'var(--aw-text-3)', marginTop: 2 }}>{subtext}</div> : null}
+      <div style={{ fontSize: 'var(--aw-fs-body)', color: 'var(--aw-text-2)' }}>{title ?? description ?? t('empty')}</div>
+      {subtext ? <div style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)', marginTop: 2 }}>{subtext}</div> : null}
       {action ? <div style={{ marginTop: 12 }}>{action}</div> : null}
     </div>
   );

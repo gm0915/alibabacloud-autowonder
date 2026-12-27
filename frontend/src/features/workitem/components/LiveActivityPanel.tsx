@@ -1,8 +1,8 @@
-import { liveActivitySummary } from '../runtimeLabels';
+import { liveActivityFailureTitle, liveActivitySummary } from '../runtimeLabels';
 import { i18n } from '@/shared/i18n';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Typography, Space, Tag, Collapse, Spin, Button } from 'antd';
+import { Typography, Space, Tag, Collapse, Spin, Button, Tooltip } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import type { LiveActivityAction } from '@/shared/types/workitem';
@@ -63,14 +63,14 @@ function ActionItem({ action }: { action: LiveActivityAction }) {
   const label = ACTION_TYPE_LABELS[action.actionType] ?? action.actionType;
   return (
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '3px 0' }}>
-      <Tag color={STATUS_COLOR[action.status] ?? 'default'} style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+      <Tag color={STATUS_COLOR[action.status] ?? 'default'} style={{ margin: 0, fontSize: 'var(--aw-fs-micro)', lineHeight: 'var(--aw-lh-table)' }}>
         {label}
       </Tag>
-      <Text style={{ fontSize: 12, flex: 1, minWidth: 0 }} ellipsis={{ tooltip: liveActivitySummary(action) }}>
+      <Text style={{ fontSize: 'var(--aw-fs-table)', flex: 1, minWidth: 0 }} ellipsis={{ tooltip: liveActivitySummary(action) }}>
         {liveActivitySummary(action) ?? label}
       </Text>
       {action.eventTime && (
-        <Text type="secondary" style={{ fontSize: 11, flexShrink: 0 }}>
+        <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', flexShrink: 0 }}>
           {formatRelativeTime(action.eventTime)}
         </Text>
       )}
@@ -82,12 +82,29 @@ function FeedItem({ action }: { action: LiveActivityAction }) {
   useTranslation('workitem');
   const label = ACTION_TYPE_LABELS[action.actionType] ?? action.actionType;
   const summary = liveActivitySummary(action);
+  const text = summary ?? label;
+  const [expanded, setExpanded] = useState(false);
+  const toggle = () => setExpanded((value) => !value);
   return (
-    <div className="live-activity-feed-row">
-      <time className="live-activity-feed-time" dateTime={action.eventTime ?? undefined}>{action.eventTime ? formatDateTime(action.eventTime, FEED_TIME_OPTIONS) : EMDASH}</time>
-      <Tag color={STATUS_COLOR[action.status] ?? 'default'}>{label}</Tag>
-      <Text className="live-activity-feed-text" ellipsis={{ tooltip: summary }}>{summary ?? label}</Text>
-    </div>
+    <Tooltip title={expanded ? undefined : text} trigger={['hover', 'focus']} mouseEnterDelay={0.3}>
+      <div
+        className={`live-activity-feed-row${expanded ? ' is-expanded' : ''}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        onClick={toggle}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            toggle();
+          }
+        }}
+      >
+        <time className="live-activity-feed-time" dateTime={action.eventTime ?? undefined}>{action.eventTime ? formatDateTime(action.eventTime, FEED_TIME_OPTIONS) : EMDASH}</time>
+        <Tag color={STATUS_COLOR[action.status] ?? 'default'}>{label}</Tag>
+        <Text className="live-activity-feed-text">{text}</Text>
+      </div>
+    </Tooltip>
   );
 }
 
@@ -96,8 +113,18 @@ export function LiveActivityPanel({ dispatchId, enabled = true, summaryOnly = fa
   const [logOpen, setLogOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [expandedStripKey, setExpandedStripKey] = useState<string | null>(null);
   const [, setTick] = useState(0);
-  const { actions, currentAction, lastUpdatedAt, loading, truncated, runtimeState } = useLiveActivity(dispatchId, enabled);
+  const { actions, currentAction, lastUpdatedAt, loading, truncated, runtimeState, delivery, failure } = useLiveActivity(dispatchId, enabled);
+  const spotlight = failure ? null : (currentAction ?? actions[actions.length - 1]);
+  const spotlightKey = spotlight ? String(spotlight.eventId ?? spotlight.seq ?? '') : '';
+  const healthState = enabled && (runtimeState === 'RECOVERING' || runtimeState === 'UNKNOWN') ? runtimeState : '';
+  const deliveryText = delivery?.state === 'FAILED' ? (delivery.message || t('live.deliveryFailed')) : null;
+  const failureTitle = failure ? liveActivityFailureTitle(failure) : null;
+  const failureText = failure ? [failureTitle, failure.message].filter(Boolean).join(' · ') : null;
+
+  // Collapse an expanded strip when its spotlight or the health state changes, so new text never inherits the old height.
+  useEffect(() => { setExpandedStripKey(null); }, [spotlightKey, healthState]);
 
   // Periodic re-render so "最近更新于" / relative timestamps keep advancing while the panel is open.
   useEffect(() => {
@@ -112,17 +139,17 @@ export function LiveActivityPanel({ dispatchId, enabled = true, summaryOnly = fa
     ? t('live.runtimeRecovering')
     : enabled && runtimeState === 'UNKNOWN' ? t('live.runtimeUnknown') : null;
   const healthNotice = healthMessage ? (
-    <Text type="warning" role="status" data-testid="live-activity-health" style={{ display: 'block', fontSize: summaryOnly ? 11 : 12, marginBottom: 4 }}>
+    <Text type="warning" role="status" data-testid="live-activity-health" style={{ display: 'block', fontSize: summaryOnly ? 'var(--aw-fs-micro)' : 'var(--aw-fs-table)', marginBottom: 4 }}>
       {healthMessage}
     </Text>
   ) : null;
 
   if (loading && actions.length === 0) {
     return (
-      <div style={{ padding: '6px 0' }}>
+      <span style={{ display: 'block', padding: '6px 0' }}>
         <Spin size="small" indicator={<LoadingOutlined aria-hidden="true" />} />
-        <Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>{t('live.loading')}</Text>
-      </div>
+        <Text type="secondary" style={{ marginLeft: 8, fontSize: 'var(--aw-fs-table)' }}>{t('live.loading')}</Text>
+      </span>
     );
   }
 
@@ -131,43 +158,79 @@ export function LiveActivityPanel({ dispatchId, enabled = true, summaryOnly = fa
     // persisted events must not be misreported as still waiting.
     const waiting = enabled;
     return (
-      <div style={{ padding: '6px 0' }} data-testid={waiting ? 'live-activity-awaiting' : 'live-activity-empty'}>
+      <span style={{ display: 'block', padding: '6px 0' }} data-testid={waiting ? 'live-activity-awaiting' : 'live-activity-empty'}>
         {healthNotice}
-        {!healthMessage && <Text type="secondary" style={{ fontSize: 12 }}>
+        {!healthMessage && <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>
           <span style={{ display: 'inline-flex', verticalAlign: '-2px', marginRight: 4 }}><AwStrokeIcon name="clock" /></span>
           {waiting ? t('live.awaiting') : t('live.empty')}
         </Text>}
-      </div>
+      </span>
     );
   }
 
   if (summaryOnly) {
-    const action = currentAction ?? actions[actions.length - 1];
-    const failed = action?.status === 'FAILED';
+    const action = failure ? null : (currentAction ?? actions[actions.length - 1]);
+    const failed = action?.status === 'FAILED' || Boolean(failureText);
     const toolAction = action && ['COMMAND', 'MCP_CALL', 'TOOL', 'SEARCH_READ', 'FILE_EDIT', 'SKILL'].includes(action.actionType);
-    const headline = toolAction ? [ACTION_TYPE_LABELS[action.actionType], action.summaryTarget].filter(Boolean).join(' · ') : action ? liveActivitySummary(action) : null;
-    return <div data-testid="live-activity-panel">
+    const headline = deliveryText ?? (toolAction ? [ACTION_TYPE_LABELS[action.actionType], action.summaryTarget].filter(Boolean).join(' · ') : action ? liveActivitySummary(action) : null);
+    return <span style={{ display: 'block' }} data-testid="live-activity-panel">
       {healthNotice}
-      {action && <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        {enabled && currentAction && <LoadingOutlined aria-hidden="true" style={{ color: 'var(--aw-accent-text)', flexShrink: 0 }} />}
-        <Text data-testid="live-activity-current" style={{ display: 'block', flex: 1, minWidth: 0, fontSize: 11 }} ellipsis={{ tooltip: liveActivitySummary(action) }}>{headline ?? ACTION_TYPE_LABELS[action.actionType] ?? action.actionType}</Text>
-        {failed && <Tag color="error">{t('delivery.failed')}</Tag>}
-      </div>}
-      {lastUpdatedAt && <Text type="secondary" data-testid="live-activity-updated" style={{ display: 'block', fontSize: 10 }}>{t('live.updated', { time: formatRelativeTime(lastUpdatedAt) })}</Text>}
-    </div>;
+      {failureText && (
+        <Text type="danger" role="status" data-testid="live-activity-failure" style={{ display: 'block', fontSize: 'var(--aw-fs-micro)' }} ellipsis={{ tooltip: failureText }} copyable={{ text: failureText }}>{failureText}</Text>
+      )}
+      {deliveryText && <Text type="danger" role="status" data-testid="live-activity-delivery" style={{ display: 'block', fontSize: 'var(--aw-fs-micro)' }} ellipsis={{ tooltip: deliveryText }}>{deliveryText}</Text>}
+      {action && <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+        {enabled && currentAction && !deliveryText && <LoadingOutlined aria-hidden="true" style={{ color: 'var(--aw-accent-text)', flexShrink: 0 }} />}
+        <Text data-testid="live-activity-current" style={{ display: 'block', flex: 1, minWidth: 0, fontSize: 'var(--aw-fs-micro)' }} ellipsis={{ tooltip: liveActivitySummary(action) }}>{headline ?? ACTION_TYPE_LABELS[action.actionType] ?? action.actionType}</Text>
+        {(failed || deliveryText) && <Tag color="error">{t('delivery.failed')}</Tag>}
+      </span>}
+      {lastUpdatedAt && <Text type="secondary" data-testid="live-activity-updated" style={{ display: 'block', fontSize: 'var(--aw-fs-chart)' }}>{t('live.updated', { time: formatRelativeTime(lastUpdatedAt) })}</Text>}
+    </span>;
   }
 
   if (feed) {
+    const actionText = spotlight
+      ? (liveActivitySummary(spotlight) || ACTION_TYPE_LABELS[spotlight.actionType] || spotlight.actionType)
+      : null;
+    const stripText = healthMessage || failureText || deliveryText || actionText;
+    const running = enabled && !healthMessage && !failureText && !deliveryText && !!currentAction;
+    const stripExpanded = expandedStripKey != null && expandedStripKey === spotlightKey;
+    const toggleStrip = () => setExpandedStripKey(stripExpanded ? null : spotlightKey);
     return (
       <div data-testid="live-activity-panel" className="live-activity-feed">
-        {healthNotice}
-        {enabled && !healthMessage && currentAction && (
-          <div className="live-activity-feed-current">
-            <LoadingOutlined aria-hidden="true" />
-            <Text strong data-testid="live-activity-current">
-              {liveActivitySummary(currentAction) ?? ACTION_TYPE_LABELS[currentAction.actionType] ?? currentAction.actionType}
-            </Text>
-          </div>
+        {stripText && (
+          <Tooltip title={stripExpanded ? undefined : stripText} trigger={['hover', 'focus']} mouseEnterDelay={0.3}>
+            <div
+              data-testid={failureText ? 'live-activity-failure' : deliveryText ? 'live-activity-delivery' : 'live-activity-strip'}
+              className={`live-activity-feed-current${healthMessage || failureText || deliveryText ? ' is-warn' : running ? '' : ' is-idle'}${stripExpanded ? ' is-expanded' : ''}`}
+              role={failureText || deliveryText ? 'status' : 'button'}
+              tabIndex={0}
+              aria-expanded={stripExpanded}
+              onClick={toggleStrip}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  toggleStrip();
+                }
+              }}
+            >
+              <span className="live-activity-feed-ic" aria-hidden="true">
+                {healthMessage || failureText || deliveryText
+                  ? <AwStrokeIcon name="alert-t" size={12} />
+                  : running
+                    ? <LoadingOutlined style={{ fontSize: 12 }} />
+                    : <span className="live-activity-feed-dot" />}
+              </span>
+              <Text
+                strong={running}
+                type={failureText || deliveryText ? 'danger' : undefined}
+                data-testid={healthMessage ? 'live-activity-health' : 'live-activity-current'}
+                role={healthMessage ? 'status' : undefined}
+              >
+                {stripText}
+              </Text>
+            </div>
+          </Tooltip>
         )}
         <div className="live-activity-feed-head">
           <span>{t('live.recentActions', { count: actions.length, trimmed: truncated ? t('live.trimmed') : '' })}</span>
@@ -188,18 +251,40 @@ export function LiveActivityPanel({ dispatchId, enabled = true, summaryOnly = fa
   return (
     <div data-testid="live-activity-panel" style={{ padding: '4px 0' }}>
       {healthNotice}
-      {enabled && !healthMessage && currentAction && (
+      {failureText && (
+        <div data-testid="live-activity-failure" role="status" style={{ marginBottom: 4, padding: '4px 8px', background: 'rgba(255,77,79,.10)', borderRadius: 4 }}>
+          <Space size={4} align="start">
+            <AwStrokeIcon name="alert-t" size={12} />
+            <Text type="danger" strong style={{ fontSize: 'var(--aw-fs-table)' }}>{failureTitle}</Text>
+          </Space>
+          <Text type="danger" style={{ display: 'block', fontSize: 'var(--aw-fs-table)' }} ellipsis={{ tooltip: failure?.message ?? undefined }} copyable={{ text: failure?.message ?? failureText }}>
+            {failure?.message}
+          </Text>
+          <Text type="secondary" style={{ display: 'block', fontSize: 'var(--aw-fs-micro)' }}>
+            {t('live.failure.manualAction')}
+          </Text>
+        </div>
+      )}
+      {deliveryText && (
+        <div data-testid="live-activity-delivery" role="status" style={{ marginBottom: 4, padding: '4px 8px', background: 'rgba(255,77,79,.10)', borderRadius: 4 }}>
+          <Space size={4}>
+            <AwStrokeIcon name="alert-t" size={12} />
+            <Text type="danger" style={{ fontSize: 'var(--aw-fs-table)' }}>{deliveryText}</Text>
+          </Space>
+        </div>
+      )}
+      {enabled && !healthMessage && !failureText && !deliveryText && currentAction && (
         <div style={{ marginBottom: 4, padding: '4px 8px', background: 'rgba(var(--aw-accent-rgb),.10)', borderRadius: 4 }}>
           <Space size={4}>
             <LoadingOutlined aria-hidden="true" style={{ color: 'var(--aw-accent-text)', fontSize: 12 }} />
-            <Text strong style={{ fontSize: 12 }} data-testid="live-activity-current">
+            <Text strong style={{ fontSize: 'var(--aw-fs-table)' }} data-testid="live-activity-current">
               {liveActivitySummary(currentAction) ?? ACTION_TYPE_LABELS[currentAction.actionType] ?? currentAction.actionType}
             </Text>
           </Space>
         </div>
       )}
       {lastUpdatedAt && (
-        <Text type="secondary" style={{ fontSize: 11, display: 'block', marginBottom: 4 }} data-testid="live-activity-updated">
+        <Text type="secondary" style={{ fontSize: 'var(--aw-fs-micro)', display: 'block', marginBottom: 4 }} data-testid="live-activity-updated">
           {t('live.updated', { time: formatRelativeTime(lastUpdatedAt) })}
         </Text>
       )}
@@ -215,7 +300,7 @@ export function LiveActivityPanel({ dispatchId, enabled = true, summaryOnly = fa
           extra: <Space size={0}><Button size="small" type="text" icon={<AwStrokeIcon name="fullscreen" />} onClick={e => { e.stopPropagation(); setLogOpen(true); }}>{t('live.expand')}</Button><Button size="small" type="text" icon={<AwStrokeIcon name="code" />} onClick={e => { e.stopPropagation(); setTerminalOpen(true); }}>{t('runtimeLog.terminal')}</Button></Space>,
           forceRender: true,
           label: (
-            <Text style={{ fontSize: 12 }}>
+            <Text style={{ fontSize: 'var(--aw-fs-table)' }}>
               {t('live.recentActions', { count: actions.length, trimmed: truncated ? t('live.trimmed') : '' })}
             </Text>
           ),

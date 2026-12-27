@@ -1,5 +1,7 @@
 package com.aliyun.autowonder.auth.federation;
 
+import com.aliyun.autowonder.auth.directory.DirectorySourceDO;
+import com.aliyun.autowonder.auth.directory.DirectorySourceDao;
 import com.aliyun.autowonder.auth.federation.dto.CreateConnectionRequest;
 import com.aliyun.autowonder.auth.federation.dto.CreateIdpRequest;
 import com.aliyun.autowonder.auth.federation.dto.FederationConnectionVO;
@@ -44,6 +46,7 @@ class FederationRegistryServiceTest {
     private FederationIdpDao idpDao;
     private FederationConnectionDao connectionDao;
     private FederatedIdentityDao identityDao;
+    private DirectorySourceDao directorySourceDao;
     private SecretCrypto secretCrypto;
     private FederationProtocolAdapter samlAdapter;
     private FederationProtocolAdapter oidcAdapter;
@@ -55,6 +58,7 @@ class FederationRegistryServiceTest {
         idpDao = mock(FederationIdpDao.class);
         connectionDao = mock(FederationConnectionDao.class);
         identityDao = mock(FederatedIdentityDao.class);
+        directorySourceDao = mock(DirectorySourceDao.class);
         secretCrypto = mock(SecretCrypto.class);
         samlAdapter = mock(FederationProtocolAdapter.class);
         oidcAdapter = mock(FederationProtocolAdapter.class);
@@ -67,8 +71,42 @@ class FederationRegistryServiceTest {
         });
         when(secretCrypto.mask(anyString())).thenReturn("********");
         authConfigService = mock(PlatformAuthConfigService.class);
-        service = new FederationRegistryService(idpDao, connectionDao, identityDao, secretCrypto,
-                List.of(samlAdapter, oidcAdapter), authConfigService);
+        service = new FederationRegistryService(idpDao, connectionDao, identityDao, directorySourceDao,
+                secretCrypto, List.of(samlAdapter, oidcAdapter), authConfigService);
+    }
+
+    @Test
+    void newAndReservedConnectionsCannotOptIntoLegacyIssuerValidation() {
+        stubIdp();
+        AtomicReference<FederationConnectionDO> inserted = new AtomicReference<>();
+        doAnswer(invocation -> {
+            FederationConnectionDO row = invocation.getArgument(0);
+            row.setId(PROVIDER_ID);
+            inserted.set(row);
+            return 1;
+        }).when(connectionDao).insert(any());
+        when(connectionDao.findById(PROVIDER_ID)).thenAnswer(invocation -> inserted.get());
+        CreateConnectionRequest create = oidcRequest("new source");
+        create.setProtocolConfig(java.util.Map.of("strictIssuer", "false"));
+        assertEquals("true", service.createConnection(create).getProtocolConfig().get("strictIssuer"));
+        assertEquals("true", service.reserveConnection(create).getProtocolConfig().get("strictIssuer"));
+    }
+
+    @Test
+    void strictConnectionsRejectDowngradesWhileUnchangedLegacyConnectionsKeepCompatibility() {
+        stubIdp();
+        FederationConnectionDO strict = connection(PROVIDER_ID, IDP_ID, "strict", "OIDC");
+        strict.setProtocolConfig("{\"strictIssuer\":\"true\"}");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(strict);
+        UpdateConnectionRequest downgrade = new UpdateConnectionRequest();
+        downgrade.setProtocolConfig(java.util.Map.of("strictIssuer", "false"));
+        assertConfigInvalid(() -> service.updateConnection(PROVIDER_ID, downgrade));
+        verify(connectionDao, never()).update(any());
+
+        FederationConnectionDO legacy = connection(PROVIDER_ID, IDP_ID, "legacy", "OIDC");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(legacy);
+        service.updateConnection(PROVIDER_ID, new UpdateConnectionRequest());
+        assertFalse(FederationProtocolSettings.read(legacy).containsKey("strictIssuer"));
     }
 
     @Test
@@ -210,7 +248,7 @@ class FederationRegistryServiceTest {
         assertEquals(PROVIDER_ID, created.getId());
         assertEquals(IDP_ID, created.getIdpId());
         assertEquals("OIDC", created.getProtocol());
-        assertEquals(1, created.getEnabled());
+        assertEquals(0, created.getEnabled());
         assertEquals("kc:v1:cipher", inserted.get().getClientSecret());
         assertTrue(created.getClientSecretConfigured());
         assertEquals("********", created.getClientSecretMasked());
@@ -222,7 +260,7 @@ class FederationRegistryServiceTest {
         assertIdpNotFound(() -> service.createConnection(unknownIdp));
 
         CreateConnectionRequest badProtocol = oidcRequest("协议不合法");
-        badProtocol.setProtocol("LDAP");
+        badProtocol.setProtocol("UNSUPPORTED");
         assertParamInvalidKey("federation.protocol_invalid", () -> service.createConnection(badProtocol));
 
         when(connectionDao.findByName("Entra 租户 A 登录"))
@@ -273,6 +311,7 @@ class FederationRegistryServiceTest {
 
         assertEquals("SAML2", created.getProtocol());
         assertNull(inserted.get().getClientSecret());
+        assertNull(service.requireConnectionForTest(PROVIDER_ID).getClientSecret());
         assertFalse(created.getClientSecretConfigured());
         assertNull(created.getClientSecretMasked());
     }
@@ -311,6 +350,12 @@ class FederationRegistryServiceTest {
         assertEquals(encrypted, inserted.get().getClientSecret());
         assertEquals("plain-secret", service.requireConnection(PROVIDER_ID).getClientSecret());
         inserted.get().setClientSecret(encrypted);
+        org.junit.jupiter.api.Assertions.assertThrows(BizException.class, () -> service.requireEnabledConnection(PROVIDER_ID));
+        inserted.get().setTestedVersion(inserted.get().getAuthenticationVersion());
+        UpdateConnectionRequest enable = new UpdateConnectionRequest();
+        enable.setEnabled(1);
+        service.updateConnection(PROVIDER_ID, enable);
+        assertEquals(encrypted, inserted.get().getClientSecret());
         assertEquals("plain-secret", service.requireEnabledConnection(PROVIDER_ID).getClientSecret());
     }
 
@@ -318,7 +363,7 @@ class FederationRegistryServiceTest {
         SecretCryptoProperties properties = new SecretCryptoProperties();
         properties.setMasterKey(Base64.getEncoder().encodeToString(new byte[32]));
         secretCrypto = new AesGcmSecretCrypto(properties);
-        service = new FederationRegistryService(idpDao, connectionDao, identityDao, secretCrypto,
+        service = new FederationRegistryService(idpDao, connectionDao, identityDao, directorySourceDao, secretCrypto,
                 List.of(samlAdapter, oidcAdapter), authConfigService);
     }
 
@@ -504,6 +549,49 @@ class FederationRegistryServiceTest {
     }
 
     @Test
+    void connectionDeleteIsRejectedWhileADirectorySourceStillLinksIt() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        DirectorySourceDO source = new DirectorySourceDO();
+        source.setId(202L);
+        source.setConnectionId(PROVIDER_ID);
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(identityDao.countByProvider(PROVIDER_ID)).thenReturn(0L);
+        when(directorySourceDao.findByConnectionId(PROVIDER_ID)).thenReturn(source);
+
+        assertBizCode("36028", () -> service.deleteConnection(PROVIDER_ID));
+        verify(connectionDao, never()).deleteById(anyLong());
+        verify(authConfigService, never()).clearDefaultProviderIfMatches(anyLong());
+
+        when(directorySourceDao.findByConnectionId(PROVIDER_ID)).thenReturn(null);
+        service.deleteConnection(PROVIDER_ID);
+        verify(connectionDao).deleteById(PROVIDER_ID);
+        verify(authConfigService).clearDefaultProviderIfMatches(PROVIDER_ID);
+    }
+
+    @Test
+    void snapshotConnectionToleratesMissingRowsAndNeverDecryptsTheSecret() {
+        assertNull(service.snapshotConnection(null));
+
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(null);
+        assertNull(service.snapshotConnection(PROVIDER_ID));
+
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        stored.setClientSecret("kc:v1:cipher");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(idpDao.findById(IDP_ID)).thenReturn(idp(IDP_ID, "Entra 租户 A", 1));
+        when(authConfigService.defaultProviderId()).thenReturn(PROVIDER_ID);
+
+        FederationConnectionVO snapshot = service.snapshotConnection(PROVIDER_ID);
+
+        assertEquals(PROVIDER_ID, snapshot.getId());
+        assertEquals("Entra 租户 A", snapshot.getIdpName());
+        assertEquals("OIDC", snapshot.getProtocol());
+        assertTrue(snapshot.getDefaultLogin());
+        assertTrue(snapshot.getClientSecretConfigured());
+        verify(secretCrypto, never()).decrypt(any());
+    }
+
+    @Test
     void createConnectionTrimsBlankOptionalFieldsToNull() {
         stubIdp();
         AtomicReference<FederationConnectionDO> inserted = new AtomicReference<>();
@@ -524,7 +612,7 @@ class FederationRegistryServiceTest {
 
         assertNull(inserted.get().getSubjectClaim());
         assertEquals(0, inserted.get().getSortOrder());
-        assertEquals(1, inserted.get().getEnabled());
+        assertEquals(0, inserted.get().getEnabled());
     }
 
     @Test
@@ -556,15 +644,23 @@ class FederationRegistryServiceTest {
         CreateConnectionRequest create = oidcRequest("Entra 租户 A 登录");
         create.setAutoProvision(1);
         create.setFeishuUserIdClaim("  feishu_user_id  ");
-        create.setDefaultLogin(true);
-        when(authConfigService.defaultProviderId()).thenReturn(PROVIDER_ID);
+        AtomicReference<Long> defaultProvider = new AtomicReference<>();
+        when(authConfigService.defaultProviderId()).thenAnswer(call -> defaultProvider.get());
+        doAnswer(call -> { defaultProvider.set(call.getArgument(0)); return null; })
+                .when(authConfigService).setDefaultProvider(anyLong());
 
         FederationConnectionVO created = service.createConnection(create);
 
         assertEquals(1, inserted.get().getAutoProvision());
         assertEquals("feishu_user_id", inserted.get().getFeishuUserIdClaim());
+        assertFalse(created.getDefaultLogin());
+        inserted.get().setTestedVersion(inserted.get().getAuthenticationVersion());
+        UpdateConnectionRequest enable = new UpdateConnectionRequest();
+        enable.setEnabled(1);
+        enable.setDefaultLogin(true);
+        FederationConnectionVO enabled = service.updateConnection(PROVIDER_ID, enable);
         verify(authConfigService).setDefaultProvider(PROVIDER_ID);
-        assertTrue(created.getDefaultLogin());
+        assertTrue(enabled.getDefaultLogin());
         assertTrue(created.getAutoProvision());
     }
 
@@ -731,6 +827,79 @@ class FederationRegistryServiceTest {
         verify(authConfigService).clearDefaultProviderIfMatches(PROVIDER_ID);
     }
 
+    @Test
+    void disablingTheLastUsableConnectionIsRejectedWhilePasswordLoginIsOff() {
+        stubIdp();
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(stored));
+        when(idpDao.listAll()).thenReturn(List.of(idp(IDP_ID, "Entra 租户 A", 1)));
+        UpdateConnectionRequest disable = new UpdateConnectionRequest();
+        disable.setEnabled(0);
+
+        assertBizCode("36023", () -> service.updateConnection(PROVIDER_ID, disable));
+        verify(connectionDao, never()).update(any());
+    }
+
+    @Test
+    void disablingAConnectionIsAllowedWhenAnotherUsableLoginPathRemains() {
+        stubIdp();
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        FederationConnectionDO other = connection(8L, IDP_ID, "备用登录", "OIDC");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(stored, other));
+        when(idpDao.listAll()).thenReturn(List.of(idp(IDP_ID, "Entra 租户 A", 1)));
+        UpdateConnectionRequest disable = new UpdateConnectionRequest();
+        disable.setEnabled(0);
+
+        service.updateConnection(PROVIDER_ID, disable);
+
+        assertEquals(0, stored.getEnabled());
+        verify(connectionDao).update(stored);
+    }
+
+    @Test
+    void disablingTheOnlyUsableIdpIsRejectedWhilePasswordLoginIsOff() {
+        FederationIdpDO idp = idp(IDP_ID, "Entra 租户 A", 1);
+        when(idpDao.findById(IDP_ID)).thenReturn(idp);
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(stored));
+        when(idpDao.listAll()).thenReturn(List.of(idp));
+        UpdateIdpRequest disable = new UpdateIdpRequest();
+        disable.setEnabled(0);
+
+        assertBizCode("36023", () -> service.updateIdp(IDP_ID, disable));
+        verify(idpDao, never()).update(any());
+    }
+
+    @Test
+    void deletingTheLastUsableConnectionIsRejectedWhilePasswordLoginIsOff() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(identityDao.countByProvider(PROVIDER_ID)).thenReturn(0L);
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+        when(connectionDao.listByEnabled(1)).thenReturn(List.of(stored));
+        when(idpDao.listAll()).thenReturn(List.of(idp(IDP_ID, "Entra 租户 A", 1)));
+
+        assertBizCode("36023", () -> service.deleteConnection(PROVIDER_ID));
+        verify(connectionDao, never()).deleteById(PROVIDER_ID);
+    }
+
+    @Test
+    void removingTheLastUsableConnectionIsAllowedWhenPasswordLoginIsEnabled() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "Entra 租户 A 登录", "OIDC");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(identityDao.countByProvider(PROVIDER_ID)).thenReturn(0L);
+        when(authConfigService.allowPasswordLogin()).thenReturn(true);
+
+        service.deleteConnection(PROVIDER_ID);
+
+        verify(connectionDao).deleteById(PROVIDER_ID);
+    }
+
     private void stubIdp() {
         when(idpDao.findById(IDP_ID)).thenReturn(idp(IDP_ID, "Entra 租户 A", 1));
     }
@@ -768,6 +937,46 @@ class FederationRegistryServiceTest {
         request.setClientId("client-1");
         request.setClientSecret("plain-secret");
         return request;
+    }
+
+    @Test
+    void staleConnectionVersionIsRejectedBeforeAnyWrite() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "existing", "OIDC");
+        stored.setVersion(2L);
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        UpdateConnectionRequest request = new UpdateConnectionRequest();
+        request.setExpectedVersion(1L);
+        request.setName("changed");
+        assertBizCode("10409", () -> service.updateConnection(PROVIDER_ID, request));
+        verify(connectionDao, never()).update(any());
+        verify(connectionDao, never()).updateVersioned(any());
+    }
+
+    @Test
+    void simultaneousConnectionWriteFailsAtomicVersionCompare() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "existing", "OIDC");
+        stored.setVersion(2L);
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(connectionDao.updateVersioned(any())).thenReturn(0);
+        UpdateConnectionRequest request = new UpdateConnectionRequest();
+        request.setExpectedVersion(2L);
+        assertBizCode("10409", () -> service.updateConnection(PROVIDER_ID, request));
+    }
+
+    @Test
+    void explicitSecretRevocationDisablesConnectionAndClearsDefault() {
+        FederationConnectionDO stored = connection(PROVIDER_ID, IDP_ID, "existing", "OIDC");
+        stored.setClientSecret("encrypted");
+        when(connectionDao.findById(PROVIDER_ID)).thenReturn(stored);
+        when(idpDao.findById(IDP_ID)).thenReturn(idp(IDP_ID, "existing", 1));
+        UpdateConnectionRequest request = new UpdateConnectionRequest();
+        request.setClearClientSecret(true);
+
+        service.updateConnection(PROVIDER_ID, request);
+
+        assertNull(stored.getClientSecret());
+        assertEquals(0, stored.getEnabled());
+        verify(authConfigService).clearDefaultProviderIfMatches(PROVIDER_ID);
     }
 
     private static FederationIdpDO idp(Long id, String name, int enabled) {

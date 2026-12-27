@@ -6,6 +6,7 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { BasicProfilePanel } from './BasicProfilePanel';
+import type { MyProfile } from './profileApi';
 import { i18n } from '@/shared/i18n';
 
 const successMock = vi.hoisted(() => vi.fn());
@@ -27,7 +28,7 @@ function profilePayload(data: unknown) {
   return { success: true, code: '0', message: '', traceId: null, data };
 }
 
-function profile(overrides: Record<string, unknown> = {}) {
+function profile(overrides: Partial<MyProfile> = {}): MyProfile {
   return {
     id: 1,
     username: 'alice',
@@ -75,6 +76,39 @@ describe('BasicProfilePanel', () => {
     expect(screen.getByLabelText('昵称')).toHaveValue('爱丽丝');
     expect(screen.getByLabelText('邮箱')).toHaveValue('alice@example.com');
     expect(screen.getByLabelText('联系方式')).toHaveValue('+86 138-0000-0000');
+  });
+
+  it.each(['corporate@example.com', null])('saves other profile fields while enterprise email %s stays read-only', async (enterpriseEmail) => {
+    const writes: Record<string, unknown>[] = [];
+    const current = profile({ emailManagedByEnterprise: true, enterpriseEmail, emailVerified: false });
+    let persisted = current;
+    server.use(
+      http.get('/api/users/me/profile', () => HttpResponse.json(profilePayload(persisted))),
+      http.put('/api/users/me/profile', async ({ request }) => {
+        const body = await request.json() as Record<string, unknown>;
+        writes.push(body);
+        persisted = { ...persisted, ...body };
+        return HttpResponse.json(profilePayload(persisted));
+      }),
+    );
+    renderPanel();
+    const email = await screen.findByTestId('profile-enterprise-email');
+    expect(email).toHaveValue(enterpriseEmail ?? '');
+    expect(email).toHaveAttribute('readonly');
+    await waitFor(() => expect(screen.getByLabelText('昵称')).toHaveValue('爱丽丝'));
+    await userEvent.type(screen.getByLabelText('昵称'), '更新');
+    await userEvent.click(screen.getByRole('button', { name: /保存修改/ }));
+    await waitFor(() => expect(errorMock.mock.calls.length + writes.length).toBeGreaterThan(0));
+    expect(errorMock.mock.calls).toEqual([]);
+    // 企业会话只提交可编辑字段；省略 email 后，已保存的本地邮箱仍须保留。
+    expect(writes).toEqual([{ nickname: '爱丽丝更新', phone: '+86 138-0000-0000' }]);
+    expect(persisted.email).toBe(current.email);
+    expect(persisted.enterpriseEmail).toBe(enterpriseEmail);
+    await waitFor(() => {
+      expect(successMock).toHaveBeenCalledWith('基本信息已保存');
+      expect(useAuthStore.getState().user?.email).toBe(current.email);
+    });
+    expect(email).toHaveValue(enterpriseEmail ?? '');
   });
 
   it('disables save until the form is dirty and keeps it disabled while loading', async () => {
@@ -291,5 +325,28 @@ describe('BasicProfilePanel', () => {
       expect(useAuthStore.getState().user?.email).toBe('alice@example.com');
       expect(useAuthStore.getState().user?.phone).toBeNull();
     });
+  });
+
+  it('signs out for email verification instead of showing a network error when the profile refresh is gated', async () => {
+    let profileCalls = 0;
+    let refreshes = 0;
+    server.use(
+      http.get('/api/users/me/profile', () => {
+        profileCalls += 1;
+        return HttpResponse.json({ success: false, code: '10401', message: 'expired' }, { status: 401 });
+      }),
+      http.post('/api/auth/refresh', () => {
+        refreshes += 1;
+        return HttpResponse.json({ success: false, code: '51001', message: '需要完成邮箱验证' });
+      }),
+    );
+
+    renderPanel();
+
+    await waitFor(() => expect(useAuthStore.getState().accessToken).toBeNull());
+    expect(refreshes).toBe(1);
+    expect(profileCalls).toBe(1);
+    expect(useAuthStore.getState().refreshToken).toBeNull();
+    expect(screen.queryByText('网络错误')).not.toBeInTheDocument();
   });
 });

@@ -8,6 +8,10 @@ history, not in the published community tree.
 
 ## Retained Documents
 
+- `docs/enterprise-identity-operations.md` covers identity providers and directory provisioning.
+- `docs/oss-presign-sts.md` covers optional short-lived OSS signing credentials.
+- `docs/mcp/workitem-reader.md` describes scoped work item access.
+
 - `docs/autowonder-schema.sql`: complete schema for a fresh installation.
 - `docs/migration/`: immutable, versioned SQL for incremental upgrades.
 - `docs/autowonder-community-templates.sql`: idempotent system squad-template seed.

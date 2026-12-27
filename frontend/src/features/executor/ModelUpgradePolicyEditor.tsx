@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { Alert, Button, Form, Input, InputNumber, Select, Switch, Tooltip, Typography, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Form, Input, InputNumber, Switch, Tooltip, Typography, message } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore } from '@/shared/auth/store';

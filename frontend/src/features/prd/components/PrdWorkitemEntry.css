@@ -53,8 +53,8 @@
 .workitem-design-entry__text { min-width: 0; }
 .workitem-design-entry__text strong {
   display: block;
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-table);
   font-weight: 600;
   color: var(--aw-text);
   white-space: nowrap;
@@ -64,8 +64,8 @@
 .workitem-design-entry__text small {
   display: block;
   margin-top: 2px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   color: var(--aw-text-3);
   white-space: nowrap;
   overflow: hidden;

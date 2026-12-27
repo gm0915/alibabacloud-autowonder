@@ -1,0 +1,58 @@
+/* List toolbars reserve one line for search. Desktop controls use inline widths. */
+html[data-ui-layout=mobile] :is(.aw-toolbar,.agent-toolbar-filters) > .ant-input-affix-wrapper,
+html[data-ui-layout=mobile] .aw-list-search {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
+
+/* A hidden 44px clear button must not consume placeholder space. Keep the
+   complete tap target when populated, without changing the field's height. */
+html[data-ui-layout=mobile] :is(.aw-toolbar,.aw-list-search) .ant-input-affix-wrapper,
+html[data-ui-layout=mobile] .aw-list-search.ant-input-affix-wrapper {
+  min-height: 44px;
+  height: auto;
+  padding-block: 0;
+  border-radius: 10px;
+  font-size: max(16px,var(--aw-fs-body));
+}
+html[data-ui-layout=mobile] :is(.aw-toolbar,.aw-list-search) .ant-input-prefix {
+  margin-inline-end: 8px;
+  color: var(--aw-text-3);
+}
+html[data-ui-layout=mobile] :is(.aw-toolbar,.aw-list-search) .ant-input-suffix:has(.ant-input-clear-icon) {
+  margin-inline-end: -10px;
+}
+html[data-ui-layout=mobile] :is(.aw-toolbar,.aw-list-search) .ant-input-suffix:has(.ant-input-clear-icon-hidden) {
+  display: none;
+}
+html[data-ui-layout=mobile] :is(.aw-toolbar,.aw-list-search) .ant-input-clear-icon {
+  margin-block: -1px;
+}
+
+html[data-ui-layout=mobile] .aw-toolbar:has(> .ant-input-affix-wrapper) > .ant-select,
+html[data-ui-layout=mobile] .aw-wb-bar .aw-wb-filter-select {
+  flex: 1 1 124px;
+  min-width: 0;
+}
+html[data-ui-layout=mobile] .aw-toolbar > .aw-tag-filter {
+  flex: 1 1 128px !important;
+  min-width: 0 !important;
+  height: auto;
+}
+html[data-ui-layout=mobile] .aw-toolbar > .aw-adv-filter-btn.ant-btn {
+  max-width: 48%;
+  height: auto;
+  border-radius: 9px;
+  background: var(--aw-gray-bg);
+  padding: 6px 10px;
+}
+html[data-ui-layout=mobile] .aw-recycle-bin-page .aw-toolbar > .ant-input-affix-wrapper { order: -1; }
+html[data-ui-layout=mobile] .squad-cp-search { flex-wrap: wrap; }
+html[data-ui-layout=mobile] .ant-space:has(> .ant-space-item > .aw-list-search),
+html[data-ui-layout=mobile] .ant-space-item:has(> .aw-list-search),
+html[data-ui-layout=mobile] .ant-card-extra:has(> .aw-list-search) {
+  width: 100%;
+  min-width: 0;
+}

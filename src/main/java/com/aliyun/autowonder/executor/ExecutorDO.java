@@ -7,6 +7,13 @@ import java.util.Date;
 @Getter
 @Setter
 public class ExecutorDO {
+    private Long runtimeInstanceId;
+    private String managementMode;
+    private String providerId;
+    private String providerIdentity;
+    private String desiredState;
+    private Long observedConfigVersion;
+    private Long workerGeneration;
     private Long id;
     private Long tenantId;
     private Long agentId;

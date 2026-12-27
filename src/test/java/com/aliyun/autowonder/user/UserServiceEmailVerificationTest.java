@@ -265,4 +265,35 @@ class UserServiceEmailVerificationTest {
         when(policy.isEmailVerified(verified)).thenReturn(false);
         assertFalse(service.getProfile(USER_ID).isEmailVerified());
     }
+
+    @Test
+    void enterpriseProfileEditPreservesLocalRecoveryEmailWithoutPlatformVerification() {
+        com.aliyun.autowonder.context.AutoWonderContext.get().setAuthMethod(
+                com.aliyun.autowonder.auth.session.AuthMethod.SSO);
+        try {
+            when(userDao.findById(USER_ID)).thenReturn(existing("local@example.com"));
+            when(policy.verificationEnabled()).thenReturn(true);
+            service.updateProfile(USER_ID, profileRequest(null, null));
+            verify(userDao).updateProfile(USER_ID, "Alice", "local@example.com", null);
+            verify(verificationService, never()).consumeProfileProof(anyLong(), any(), any());
+        } finally {
+            com.aliyun.autowonder.context.AutoWonderContext.destroy();
+        }
+    }
+
+    @Test
+    void enterpriseProfileCannotClearLocalRecoveryEmailOrConsumePlatformProof() {
+        com.aliyun.autowonder.context.AutoWonderContext.get().setAuthMethod(
+                com.aliyun.autowonder.auth.session.AuthMethod.SSO);
+        try {
+            when(userDao.findById(USER_ID)).thenReturn(existing("local@example.com"));
+            assertEquals(ErrorCode.FEDERATION_EMAIL_MANAGED_BY_IDP.getCode(),
+                    assertThrows(BizException.class, () -> service.updateProfile(USER_ID, profileRequest("", null))).getCode());
+            assertEquals(ErrorCode.FEDERATION_EMAIL_MANAGED_BY_IDP.getCode(),
+                    assertThrows(BizException.class, () -> service.updateProfile(USER_ID, profileRequest(null, "proof"))).getCode());
+            verify(userDao, never()).updateProfile(anyLong(), any(), any(), any());
+        } finally {
+            com.aliyun.autowonder.context.AutoWonderContext.destroy();
+        }
+    }
 }

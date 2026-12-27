@@ -197,4 +197,48 @@ describe('BasicProfilePanel email verification', () => {
 
     expect(await screen.findByRole('button', { name: '发送验证码' })).toBeInTheDocument();
   });
+
+  it('renders the IdP email read-only for enterprise sessions and hides verification controls', async () => {
+    server.use(
+      http.get('/api/auth/email-verification/policy', () => HttpResponse.json(ok(enabledPolicy()))),
+      http.get('/api/users/me/profile', () => HttpResponse.json(ok(profile({
+        emailManagedByEnterprise: true,
+        enterpriseEmail: 'alice@idp.example.com',
+      })))),
+    );
+
+    renderPanel();
+
+    const enterpriseEmail = await screen.findByTestId('profile-enterprise-email');
+    expect(enterpriseEmail).toHaveValue('alice@idp.example.com');
+    expect(enterpriseEmail).toHaveAttribute('readonly');
+    expect(screen.getByText('企业身份登录的邮箱由身份提供方维护，只读，不能在此补填或验证。')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-email-verification-status')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('邮箱验证码')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('新邮箱验证码')).not.toBeInTheDocument();
+  });
+
+  it('shows the not-provided placeholder when the IdP did not supply an email', async () => {
+    server.use(
+      http.get('/api/auth/email-verification/policy', () => HttpResponse.json(ok(enabledPolicy()))),
+      http.get('/api/users/me/profile', () => HttpResponse.json(ok(profile({
+        emailManagedByEnterprise: true,
+        enterpriseEmail: null,
+      })))),
+    );
+
+    renderPanel();
+
+    const enterpriseEmail = await screen.findByTestId('profile-enterprise-email');
+    expect(enterpriseEmail).toHaveValue('');
+    expect(enterpriseEmail).toHaveAttribute('placeholder', '未提供');
+  });
+  it('saves nickname and phone in an enterprise session without sending local email or verification proof',async()=>{
+    let body:Record<string,unknown>|null=null;let codeRequests=0;
+    server.use(http.get('/api/auth/email-verification/policy',()=>HttpResponse.json(ok(enabledPolicy()))),http.get('/api/users/me/profile',()=>HttpResponse.json(ok(profile({emailManagedByEnterprise:true,enterpriseEmail:'alice@idp.example.com'})))),http.put('/api/users/me/profile',async({request})=>{body=await request.json() as Record<string,unknown>;return HttpResponse.json(ok(profile({nickname:'新昵称',emailManagedByEnterprise:true,enterpriseEmail:'alice@idp.example.com'})));}),http.post('/api/auth/email-verification/codes',()=>{codeRequests++;return HttpResponse.json(ok({}));}),http.post('/api/auth/email-verification/verify',()=>{codeRequests++;return HttpResponse.json(ok({}));}));
+    renderPanel();await screen.findByTestId('profile-enterprise-email');
+    const nickname=screen.getByRole('textbox',{name:'昵称'});await userEvent.clear(nickname);await userEvent.type(nickname,'新昵称');await userEvent.click(screen.getByRole('button',{name:'保存修改'}));
+    await waitFor(()=>expect(body).not.toBeNull());expect(body).toEqual({nickname:'新昵称',phone:'+86 138-0000-0000'});expect(codeRequests).toBe(0);expect(screen.queryByText('待验证')).not.toBeInTheDocument();
+  });
+
 });

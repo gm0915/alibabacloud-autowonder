@@ -8,7 +8,7 @@ import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { RepoListPage } from './RepoListPage';
 import { RepoMapPage } from './RepoMapPage';
 import { createRepo } from './api';
-import { isValidRepoName, isValidRepoUrl, repoNameInvalidMessage } from './repoNameValidation';
+import { isValidRepoAccessToken, isValidRepoName, isValidRepoUrl, repoNameInvalidMessage } from './repoNameValidation';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { HubPageShell, resolveHubTab, useHubTabParam } from '@/shared/ui/HubPage';
 
@@ -47,7 +47,8 @@ export function ReposHubPage() {
       // 校验失败时 antd 已在表单项下方展示错误信息，这里吞掉拒绝避免未处理 Promise。
       const values = await form.validateFields().catch(() => null);
       if (values) {
-        createMutation.mutate(values);
+        const { accessToken, ...repoValues } = values;
+        createMutation.mutate(accessToken ? { ...repoValues, accessToken } : repoValues);
       }
     });
   };
@@ -69,8 +70,8 @@ export function ReposHubPage() {
         activeTab={activeTab}
         onTabChange={setTab}
         items={[
-          { key: 'list', label: t('hub.tabList'), children: <RepoListPage /> },
-          { key: 'map', label: t('hub.tabMap'), children: <RepoMapPage /> },
+          { key: 'list', icon: 'branch', label: t('hub.tabList'), children: <RepoListPage /> },
+          { key: 'map', icon: 'node', label: t('hub.tabMap'), children: <RepoMapPage /> },
         ]}
       />
       <Modal
@@ -110,7 +111,14 @@ export function ReposHubPage() {
           <Form.Item
             label={t('fields.repoUrl')}
             name="url"
+            dependencies={['accessToken']}
             rules={[
+              ({ getFieldValue }) => ({
+                validator: (_, value) => (
+                  !getFieldValue('accessToken') || /^https:\/\//i.test(value?.trim() || '')
+                    ? Promise.resolve() : Promise.reject(new Error(t('token.httpsRequired')))
+                ),
+              }),
               { required: true, message: t('validation.urlRequired') },
               {
                 validator: (_, value) => (
@@ -125,6 +133,11 @@ export function ReposHubPage() {
           </Form.Item>
           <Form.Item label={t('fields.branch')} name="defaultBranch">
             <Input placeholder={t('placeholders.branchOptional')} />
+          </Form.Item>
+          <Form.Item label={t('token.label')} name="accessToken" extra={t('token.help')}
+            rules={[{ validator: (_, value) => (isValidRepoAccessToken(value))
+              ? Promise.resolve() : Promise.reject(new Error(t('token.invalid'))) }]}>
+            <Input.Password autoComplete="new-password" placeholder={t('token.placeholder')} />
           </Form.Item>
           <Form.Item label={t('fields.description')} name="description">
             <Input placeholder={t('placeholders.repoDescription')} />

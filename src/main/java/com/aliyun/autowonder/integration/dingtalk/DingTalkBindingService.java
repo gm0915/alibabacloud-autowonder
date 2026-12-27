@@ -243,6 +243,7 @@ public class DingTalkBindingService {
             throw versionConflict();
         }
         existing.setVersion(existing.getVersion() + 1);
+        existing.setNeedsRebind(0);
         return existing;
     }
 

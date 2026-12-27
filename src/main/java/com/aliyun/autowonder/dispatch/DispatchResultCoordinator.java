@@ -10,6 +10,7 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +22,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class DispatchResultCoordinator {
     private static final Logger log = LoggerFactory.getLogger(DispatchResultCoordinator.class);
+    /**
+     * Model/credential failures are deterministic for one executor/account, so a single failover
+     * may try a different executor. Beyond it the dispatch must terminate with the model error
+     * instead of being requeued forever (the provider-unavailable marker only lasts seconds).
+     */
+    private static final long MAX_MODEL_CREDENTIAL_FAILOVERS = 1L;
     private final DispatchResultStore store;
     private final DispatchDao dao;
     private final DispatchService dispatches;
@@ -41,6 +48,12 @@ public class DispatchResultCoordinator {
         this.guidance = guidance; this.workflows = workflows; this.scheduled = scheduled;
     }
 
+    private ExecutionFenceVerifier executionFenceVerifier;
+    private ExecutionOwnershipService executionOwnership;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedResultAuthorizationService resultAuthorizations;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setExecutionFence(ExecutionFenceVerifier verifier,ExecutionOwnershipService ownership) { executionFenceVerifier=verifier; executionOwnership=ownership; }
     public Outcome handle(long tenantId, long executorId, JSONObject input) {
         boolean legacy = isLegacyResult(input);
         if (input.getLongValue("dispatchId") <= 0 || (!legacy
@@ -53,7 +66,18 @@ public class DispatchResultCoordinator {
             store.requireReady();
             String hash = payloadHash(decisionInput);
             DispatchResultStore.Decision previous = store.find(tenantId, decisionInput.getLongValue("dispatchId"), decisionInput.getString("resultId"));
-            if (previous != null) return replay(input, executorId, hash, previous);
+            if (previous != null && !managedResultContext()) {
+                Outcome replayed = replay(input, executorId, hash, previous);
+                if (replayed.ack() == previous.ack() && previous.ack() != null) {
+                    // The replay fast path is outside the result commit scope; defer non-DB effects
+                    // until the finalization transaction commits.
+                    try (ResultCommitActions actions = ResultCommitActions.open()) {
+                        finalizeExhaustedFailoverReplay(tenantId, executorId, decisionInput, previous);
+                        actions.committed();
+                    }
+                }
+                return replayed;
+            }
             DispatchDO subject = dao.findById(decisionInput.getLongValue("dispatchId"));
             if (subject == null || !Objects.equals(subject.getTenantId(), tenantId))
                 return retry(input, "RESULT_OWNER_MISMATCH");
@@ -67,6 +91,8 @@ public class DispatchResultCoordinator {
                         TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - committed));
                 return outcome;
             }
+        } catch (SecurityException denied) {
+            return retry(input,"RESULT_AUTHORIZATION_REJECTED");
         } catch (RuntimeException failure) {
             log.warn("result transaction retryable dispatchId={} resultId={}",
                     input.getLongValue("dispatchId"), decisionInput.getString("resultId"), failure);
@@ -79,19 +105,33 @@ public class DispatchResultCoordinator {
         String resultId = input.getString("resultId");
         if (subject.executionSourceType() == ExecutionSourceType.SCHEDULED_TASK_RUN) scheduled.requireAvailable("websocket");
         store.lockSubject(subject);
+        if(managedResultContext()) {
+            store.requireManagedReady();
+            resultAuthorizations.authorizeCurrent(tenantId,executorId,input,hash);
+        } else if(executionOwnership!=null && executionOwnership.isManagedBinding(tenantId,executorId)) {
+            throw new SecurityException("managed result origin required");
+        }
         store.lockDispatch(tenantId, id);
         DispatchResultStore.Decision previous = store.findLocked(tenantId, id, resultId);
-        if (previous != null) return replay(input, executorId, hash, previous);
+        if (previous != null) {
+            Outcome replayed = replay(input, executorId, hash, previous);
+            if (replayed.ack() == previous.ack() && previous.ack() != null) {
+                finalizeExhaustedFailoverReplay(tenantId, executorId, input, previous);
+            }
+            return replayed;
+        }
         if (legacy) {
             Outcome roundedReplay = replayRoundedLegacyCheckpoint(tenantId, executorId, input);
             if (roundedReplay != null) return roundedReplay;
         }
         DispatchDO row = dao.findById(id);
-        if (!Objects.equals(row.getExecutorId(), executorId))
+        if(managedResultContext() && !resultAuthorizations.ownsCurrent(row))
+            return persist(tenantId,executorId,input,hash,"REJECTED","STALE_EXECUTION_OWNER",null);
+        if (!managedResultContext() && !Objects.equals(row.getExecutorId(), executorId))
             return persist(tenantId, executorId, input, hash, "REJECTED", "STALE_EXECUTOR", null);
         // Cancellation must resolve before acknowledging the runtime's stopped execution.
         if (recovery.cancelRequested(tenantId, id)) {
-            if (!recovery.onStopped(tenantId, executorId, id)) return retry(input, "STOP_NOT_DURABLE");
+            if (!managedResultContext() && !recovery.onStopped(tenantId, executorId, id)) return retry(input, "STOP_NOT_DURABLE");
             return persist(tenantId, executorId, input, hash, "REJECTED", "DISPATCH_CANCELED", null);
         }
         if (DispatchStatus.isTerminal(row.getStatus())) {
@@ -121,16 +161,39 @@ public class DispatchResultCoordinator {
             if (paused == DispatchPauseService.CompletionDisposition.REJECTED)
                 return rejectActive(tenantId, executorId, input, hash, "COMPLETION_PAUSE_REJECTED");
         }
-        String category = input.getString("failureCategory");
-        boolean failover = !success && DispatchService.isExecutorFailureCategory(category);
+        String reportedCategory = input.getString("failureCategory");
+        // Older runtimes reported an unreadable provider transcript as a provider 5xx. The
+        // explicit structured signature recovers through the bounded session budget instead.
+        String failureCategory = success
+                ? reportedCategory
+                : DispatchService.effectiveFailureCategory(reportedCategory, input.getString("error"));
+        JSONObject decisionInput = input;
+        if (!Objects.equals(failureCategory, reportedCategory)) {
+            decisionInput = new JSONObject(input);
+            decisionInput.put("failureCategory", failureCategory);
+        }
+        boolean executorFailure = !success && DispatchService.isExecutorFailureCategory(failureCategory);
+        boolean modelCredentialFailure = !success
+                && DispatchFailureClassifier.isModelCredentialCategory(failureCategory);
+        boolean failoverBudgetExhausted = modelCredentialFailure
+                && store.countModelCredentialFailovers(tenantId, id) >= MAX_MODEL_CREDENTIAL_FAILOVERS;
+        // A deterministic model/credential failure terminates after the bounded failover budget;
+        // its error text stays on the dispatch so the live activity failure diagnosis is reachable.
+        boolean failover = executorFailure && !failoverBudgetExhausted;
+        if (failoverBudgetExhausted) {
+            log.info("dispatch model/credential failover budget exhausted dispatchId={} category={}",
+                    id, failureCategory);
+        }
         JSONObject handoff = input.getJSONObject("handoff");
         long resultStarted = System.nanoTime();
         boolean accepted = failover
-                ? dispatches.onExecutorUnavailableResult(tenantId, executorId, id, category, input.getString("error"),
-                        store.countSessionRecoveryDecisions(tenantId, id))
+                ? dispatches.onExecutorUnavailableResult(tenantId, executorId, id, failureCategory, input.getString("error"),
+                        store.countSessionRecoveryDecisions(tenantId, id),
+                        store.countProviderFailoverDecisions(tenantId, id))
                 : dispatches.onResult(tenantId, executorId, id, success, input.getString("resultSummary"),
                         input.getString("error"), Boolean.TRUE.equals(input.getBoolean("workflowChanged")),
-                        success && handoff != null, category);
+                        success && handoff != null,
+                        failoverBudgetExhausted ? failureCategory : reportedCategory);
         log.info("dispatch result applied dispatchId={} elapsedMs={}", id,
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - resultStarted));
         if (!accepted) return rejectActive(tenantId, executorId, input, hash, "RESULT_STATE_CONFLICT");
@@ -155,7 +218,10 @@ public class DispatchResultCoordinator {
                 // Optimistic conflicts are not permanent protocol decisions.
                 if ("RUN_VERSION_CONFLICT".equals(result.reasonCode()) || "INTERNAL_ERROR".equals(result.reasonCode()))
                     throw new IllegalStateException(result.reasonCode());
-                return rejectActive(tenantId, executorId, input, hash, "HANDOFF_" + result.reasonCode());
+                Outcome rejected = rejectActive(tenantId, executorId, input, hash, "HANDOFF_" + result.reasonCode());
+                if (result.failureDetail() != null)
+                    dispatches.recordHandoffRejection(tenantId, id, result.failureDetail());
+                return rejected;
             }
             handoffReply = new JSONObject();
             handoffReply.put("type", "TASK_HANDOFF_RESULT");
@@ -168,7 +234,7 @@ public class DispatchResultCoordinator {
             handoffReply.put("reasonCode", result.reasonCode());
             handoffReply.put("message", result.message());
         }
-        return persist(tenantId, executorId, input, hash, "ACCEPTED", null, handoffReply);
+        return persist(tenantId, executorId, decisionInput, hash, "ACCEPTED", null, handoffReply);
     }
 
     private Outcome rejectActive(long tenantId, long executorId, JSONObject input, String hash, String reason) {
@@ -195,14 +261,67 @@ public class DispatchResultCoordinator {
     private Outcome persist(long tenantId, long executorId, JSONObject input, String hash,
             String disposition, String reason, JSONObject handoff) {
         JSONObject ack = acknowledgement(input, disposition, reason);
-        store.insert(tenantId, executorId, input, hash, ack, handoff);
+        if(managedResultContext()) store.insert(tenantId, executorId, input, hash, ack, handoff,resultAuthorizations.currentOrigin());
+        else store.insert(tenantId, executorId, input, hash, ack, handoff);
         return new Outcome(ack, handoff);
     }
     private Outcome replay(JSONObject input, long executorId, String hash, DispatchResultStore.Decision decision) {
-        if (decision.executorId() != executorId) return retry(input, "RESULT_OWNER_MISMATCH");
+        if (managedResultContext() ? !resultAuthorizations.mayReplay(decision) : decision.executorId() != executorId || decision.managedOrigin()!=null) return retry(input, "RESULT_OWNER_MISMATCH");
         if (!decision.hash().equals(hash)) return retry(input, "RESULT_ID_CONFLICT");
         return new Outcome(decision.ack(), decision.handoff());
     }
+    /**
+     * A model/credential failover requeues the dispatch as PENDING and clears dispatch.error. When
+     * the same executor re-delivers the same frozen result (same resultId) after that requeue, the
+     * replay fast path returns the old ACK and leaves the dispatch PENDING forever, bypassing the
+     * failover budget (the capsule result never creates a second decision row). Once the budget is
+     * spent, finalize FAILED with the original error so the panel diagnosis is reachable and no
+     * successor dispatch is created by inventory recovery. Terminal or unrelated replays keep the
+     * historical replay-only behavior.
+     */
+    private void finalizeExhaustedFailoverReplay(long tenantId, long executorId, JSONObject input,
+            DispatchResultStore.Decision previous) {
+        if (previous == null || previous.ack() == null
+                || !"ACCEPTED".equals(previous.ack().getString("disposition"))) return;
+        if (Boolean.TRUE.equals(input.getBoolean("success"))) return;
+        String error = input.getString("error");
+        String category = DispatchService.effectiveFailureCategory(input.getString("failureCategory"), error);
+        if (!DispatchFailureClassifier.isModelCredentialCategory(category)) return;
+        long dispatchId = input.getLongValue("dispatchId");
+        store.transaction(() -> {
+            store.lockDispatch(tenantId, dispatchId);
+            if (store.countModelCredentialFailovers(tenantId, dispatchId) < MAX_MODEL_CREDENTIAL_FAILOVERS) {
+                return false;
+            }
+            DispatchDO row = dao.findById(dispatchId);
+            if (!canFinalizeExhaustedFailover(row, executorId)) return false;
+            // A requeued PENDING row has executor_id cleared, so the reporting executor cannot be
+            // re-checked there; pass null so the locked row's version CAS is the guard. The
+            // non-PENDING branch already verified the original executor still owns the attempt.
+            boolean accepted = dispatches.onResult(tenantId, null, dispatchId, false, null, error,
+                    Boolean.TRUE.equals(input.getBoolean("workflowChanged")), false, category);
+            if (accepted) {
+                guidance.failForDispatch(tenantId, dispatchId, error);
+                deferWaiterRelease(tenantId, dispatchId);
+            }
+            return accepted;
+        });
+    }
+
+    /**
+     * A failover replay may finalize while the row is still in the failover loop: PENDING (the
+     * requeue cleared executor_id) or re-dispatched to the SAME executor that reports the frozen
+     * result. A stale executor replaying into another executor's in-flight attempt, or a terminal
+     * or paused row, keeps the replay-only behavior.
+     */
+    private static boolean canFinalizeExhaustedFailover(DispatchDO row, long reportingExecutorId) {
+        if (row == null || row.getStatus() == null) return false;
+        if (DispatchStatus.PENDING.equals(row.getStatus())) return true;
+        if (!Set.of(DispatchStatus.PACKAGING, DispatchStatus.DISPATCHED,
+                DispatchStatus.ACKED, DispatchStatus.RUNNING).contains(row.getStatus())) return false;
+        return row.getExecutorId() != null && row.getExecutorId() == reportingExecutorId;
+    }
+
     private Outcome replayRoundedLegacyCheckpoint(long tenantId, long executorId, JSONObject input) {
         if (!(input.get("checkpointSeq") instanceof Number number)) return null;
         long sequence;
@@ -223,6 +342,8 @@ public class DispatchResultCoordinator {
         }
         return null;
     }
+    private boolean managedResultContext() { return resultAuthorizations!=null && resultAuthorizations.hasContext(); }
+
     public static Outcome retry(JSONObject input, String reason) {
         return new Outcome(acknowledgement(input, "RETRYABLE", reason), null);
     }

@@ -178,6 +178,27 @@ class HarnessInitializationServiceTest {
     }
 
     @Test
+    void onlySdlcInitializationUsesReadCommittedForItsOuterTransaction() {
+        var isolation = new java.util.concurrent.atomic.AtomicInteger();
+        var observed = new java.util.ArrayList<Integer>();
+        when(transactionManager.getTransaction(any())).thenAnswer(invocation -> {
+            var definition = invocation.getArgument(0, org.springframework.transaction.TransactionDefinition.class);
+            isolation.set(definition.getIsolationLevel());
+            observed.add(definition.getIsolationLevel());
+            return null;
+        });
+        when(sdlcService.addStep(anyLong(), any(), anyLong(), anyLong())).thenAnswer(invocation -> {
+            assertEquals(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED, isolation.get());
+            return new StepVO();
+        });
+        var run = service.initialize(9L, 90L,
+                Map.of("snapshotId", String.valueOf(snapshotId), "snapshotHash", snapshotHash));
+        assertEquals("SUCCEEDED", run.get("status"));
+        assertEquals(3, observed.stream().filter(value -> value == org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED).count());
+        assertTrue(observed.stream().anyMatch(value -> value == org.springframework.transaction.TransactionDefinition.ISOLATION_DEFAULT));
+    }
+
+    @Test
     void initializesAllObjectsInTemplateOrder() {
         Map<String, Object> run = service.initialize(9L, 90L,
                 Map.of("snapshotId", String.valueOf(snapshotId), "snapshotHash", snapshotHash));

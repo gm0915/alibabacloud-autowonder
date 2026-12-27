@@ -5,7 +5,7 @@ import { Alert, Button, Drawer, Input, Space, Switch, Typography } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { LoadingOutlined, InfoCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import { aggregateRuntimeMessages, type RuntimeLogRow } from './runtimeLogMessages';
+import { aggregateRuntimeMessages, hasOmittedRuntimePayload, type RuntimeLogRow } from './runtimeLogMessages';
 import { RuntimeTerminal } from './RuntimeTerminal';
 import { getRuntimeLog } from '../api';
 import { DispatchGuidanceInput } from './DispatchGuidanceInput';
@@ -40,7 +40,7 @@ export function RuntimeLogPanel({ dispatchId, terminal = false, enabled = true, 
     let busy = false;
     let seq: number | null = null;
     const controller = new AbortController();
-    setEvents([]); setError(null); setUpdated(null);
+    setEvents([]); setNextBeforeId(undefined); setError(null); setUpdated(null);
     const load = async () => {
       if (busy || disposed || !enabled) return;
       busy = true; setLoading(true);
@@ -68,10 +68,12 @@ export function RuntimeLogPanel({ dispatchId, terminal = false, enabled = true, 
 
   const rows: RuntimeLogRow[] = useMemo(() => !terminal && aggregate ? aggregateRuntimeMessages(events) : events, [events, aggregate, terminal]);
   const filtered = useMemo(() => rows.filter(event => !query || JSON.stringify(event).toLowerCase().includes(query.toLowerCase())), [rows, query]);
-  const searchInput = <Input aria-label={t('runtimeLog.search')} placeholder={t('runtimeLog.search')} prefix={<AwStrokeIcon name="search" />} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('runtimeLog.clearSearch')} /> }} value={query} onChange={e => setQuery(e.target.value)} size={embedded ? 'small' : undefined} style={{ width: embedded ? 220 : 'min(300px, 100%)' }} />;
+  const searchInput = <Input className="aw-list-search" aria-label={t('runtimeLog.search')} placeholder={t('runtimeLog.search')} prefix={<AwStrokeIcon name="search" />} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('runtimeLog.clearSearch')} /> }} value={query} onChange={e => setQuery(e.target.value)} size={embedded ? 'small' : undefined} style={{ width: embedded ? 220 : 'min(300px, 100%)' }} />;
   const summary = <>{t('runtimeLog.refreshSummary', { count: events.length })}{updated ? t('runtimeLog.updated', { time: formatDateTime(updated, { timeStyle: 'medium' }) }) : ''}</>;
   // 分窗分页：每次最多拉取一个窗口，搜索只作用于当前窗口。
   const windowPager = (compact: boolean) => <>
+    {events.some(hasOmittedRuntimePayload) &&
+      <Typography.Text type="secondary">{t('runtimeLog.oversizedEvent')}</Typography.Text>}
     {compact ? null : <Typography.Text type="secondary">{t('runtimeLog.windowHint')}</Typography.Text>}
     <Button size={compact ? 'small' : undefined} type={compact ? 'text' : undefined} disabled={!nextBeforeId || loading} onClick={() => setBeforeId(nextBeforeId)}>{t('runtimeLog.earlierWindow')}</Button>
     {beforeId != null && <Button size={compact ? 'small' : undefined} type={compact ? 'text' : undefined} onClick={() => setBeforeId(undefined)}>{t('runtimeLog.latestWindow')}</Button>}
@@ -98,9 +100,9 @@ export function RuntimeLogPanel({ dispatchId, terminal = false, enabled = true, 
       rowKey={event => event.eventId ?? `${event.seq}-${event.eventType}`}
       pagination={{ pageSize, showSizeChanger: true, pageSizeOptions: [20, 50, 100], onChange: (_p, ps) => setPageSize(ps), showTotal: total => t('runtimeLog.total', { count: total }) }}
       columns={[
-        { title: t('runtimeLog.sequence'), width: 110, render: (_, event) => event.fragments && event.fragments.length > 1 ? `${event.seq}–${event.endSeq}` : event.seq },
-        { title: t('runtimeLog.time'), dataIndex: 'eventTime', width: 190, render: (value: string) => value ? formatDateTime(value) : '—' },
-        { title: t('runtimeLog.event'), dataIndex: 'eventType', width: 190 },
+        { title: t('runtimeLog.sequence'), align: 'center', width: 110, render: (_, event) => event.fragments && event.fragments.length > 1 ? `${event.seq}–${event.endSeq}` : event.seq },
+        { title: t('runtimeLog.time'), align: 'center', dataIndex: 'eventTime', width: 190, render: (value: string) => value ? formatDateTime(value) : '—' },
+        { title: t('runtimeLog.event'), align: 'center', dataIndex: 'eventType', width: 190 },
         { title: t('runtimeLog.content'), align: 'left', render: (_, event) => <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 100, overflow: 'auto' }}>{event.messageText ?? String(event.detail.outputSummary || event.detail.inputSummary || event.detail.contentSummary || event.detail.message || event.eventType)}</div> },
       ]}
       expandable={{ expandedRowRender: event => <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '55vh', overflow: 'auto' }}>{JSON.stringify(event.fragments && event.fragments.length > 1 ? { message: event.messageText, fragmentCount: event.fragments.length, events: event.fragments } : event.detail, null, 2)}</pre> }} />}

@@ -17,6 +17,17 @@ const chapters = JSON.parse(readFileSync(resolve(process.cwd(), 'public/help/con
 }[];
 
 const englishChapters: typeof chapters = JSON.parse(readFileSync(resolve(process.cwd(), 'public/help/content.en-US.json'), 'utf8'));
+function expectBestPracticeLists(lists: Element[], copyCommand: string) {
+  expect(lists.map(list => list.children.length)).toEqual([4, 4, 1, 2, 3]);
+  const steps = lists[1].children;
+  expect(steps[0]).toHaveTextContent(/Executor|执行器/);
+  expect(steps[1]).toHaveTextContent(copyCommand);
+  expect(steps[1]).toHaveTextContent(/PowerShell.*WSL/);
+  expect(steps[1].querySelector('a')).toHaveAttribute('href', 'https://github.com/aliyun/alibabacloud-autowonder/blob/main/docs/runtime-usage.md');
+  expect(steps[2]).toHaveTextContent('Mac mini');
+  expect(steps[3]).toHaveTextContent(/JDK.*Maven.*Git/);
+}
+
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
 const execDescriptor = Object.getOwnPropertyDescriptor(document, 'execCommand');
 
@@ -210,7 +221,7 @@ describe('帮助中心静态文档', () => {
     renderHelp('/help?chapter=best-practices');
     await screen.findByRole('heading', { level: 1, name: '最佳实践' });
     const lists = [...document.querySelectorAll('.help-markdown ol')];
-    expect(lists).toHaveLength(5);
+    expectBestPracticeLists(lists, '复制启动命令');
     expect(lists.every(list => !list.hasAttribute('start') || list.getAttribute('start') === '1')).toBe(true);
   });
 
@@ -363,12 +374,11 @@ describe('complete bilingual help corpus', () => {
     await act(() => i18n.changeLanguage('en-US'));
     await screen.findByRole('heading', { level: 1, name: englishChapters[0].title });
     expect(sources()).toEqual(['/help/assets/02-en-US-dark.png']);
-    fireEvent.click(screen.getByRole('button', { name: 'Switch appearance' }));
+    // The appearance menu stays open, so locale changes update its labels in place.
     fireEvent.click(await screen.findByText('System'));
     expect(sources()).toEqual(['/help/assets/02-en-US-light.png']);
     act(() => { media.matches = true; systemListener?.(); });
     expect(sources()).toEqual(['/help/assets/02-en-US-dark.png']);
-    fireEvent.click(screen.getByRole('button', { name: 'Switch appearance' }));
     fireEvent.click(await screen.findByText('Light'));
     expect(sources()).toEqual(['/help/assets/02-en-US-light.png']);
   });
@@ -427,7 +437,7 @@ describe('complete bilingual help corpus', () => {
     if (chapter.id === 'im-integration') {
       expect([...article.querySelectorAll('img')].map(img => img.getAttribute('src'))).toEqual(['/help/assets/14-en-US-light.png']);
     }
-    if (chapter.id === 'best-practices') expect([...article.querySelectorAll('ol')].map(list => list.children.length)).toEqual([4, 3, 1, 2, 3]);
+    if (chapter.id === 'best-practices') expectBestPracticeLists([...article.querySelectorAll('ol')], 'Copy startup command');
     if (chapter.id === 'faq') {
       const cards = [...article.querySelectorAll('.help-faq')];
       expect(cards).toHaveLength(8);

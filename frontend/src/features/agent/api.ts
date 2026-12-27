@@ -1,5 +1,6 @@
 import { apiClient } from '@/shared/api/client';
 import { csvParam } from '@/shared/api/csvParam';
+import type { PageResult } from '@/shared/types/common';
 
 export type AgentStatus = 'DRAFT' | 'PENDING_REVIEW' | 'ONLINE' | 'OFFLINE';
 export type AgentKind = 'STANDARD' | 'PLATFORM';
@@ -18,6 +19,7 @@ export interface Agent {
     capabilities: Array<{ id: string; name: string; type: string }>;
   };
   onlineVersionId: number | null;
+  onlineVersionNo?: number | null;
   editingVersionId: number | null;
   latestVersionNo: number | null;
   version: number;
@@ -96,6 +98,12 @@ export interface UpdateAgentRequest {
   avatarUrl?: string | null;
 }
 
+export interface CreateRepoPermItem {
+  repoId: number;
+  permLevel?: string;
+  allowedBranchPatterns?: string[];
+}
+
 export interface CreateAgentRequest {
   name: string;
   avatarUrl?: string;
@@ -105,6 +113,14 @@ export interface CreateAgentRequest {
   responsibilities?: string;
   /** Optional SDLC workflow bound to the initial draft version; null or absent keeps it unbound. */
   sdlcId?: number | null;
+  /** Evolution mode written to the initial draft; the create page always sends the resolved default. */
+  evolutionMode?: EvolutionMode;
+  /** Optional repository permissions written to the initial draft; one entry per repository. */
+  repoPerms?: CreateRepoPermItem[];
+  /** Optional capability ids written to the initial draft. */
+  skillIds?: number[];
+  /** Optional active environment variable ids written to the initial draft. */
+  environmentVariableIds?: number[];
 }
 
 export interface RepoPermItem {
@@ -181,8 +197,13 @@ export async function updateAgent(id: number, payload: UpdateAgentRequest): Prom
   return resp.data;
 }
 
-export async function listVersions(agentId: number): Promise<AgentVersionSummary[]> {
-  const resp = await apiClient.get<AgentVersionSummary[]>(`/api/agents/${agentId}/versions`);
+export async function listVersions(
+  agentId: number,
+  params: { page: number; size: number },
+  signal?: AbortSignal,
+): Promise<PageResult<AgentVersionSummary>> {
+  const resp = await apiClient.get<PageResult<AgentVersionSummary>>(
+    `/api/agents/${agentId}/versions`, { params, signal });
   return resp.data;
 }
 

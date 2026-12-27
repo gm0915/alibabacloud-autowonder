@@ -1,0 +1,67 @@
+.execution-approval-page {
+  padding: 16px;
+  max-width: 960px;
+}
+
+.execution-approval-hint {
+  color: var(--aw-color-text-secondary, #8c8c8c);
+}
+
+.execution-approval-status {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+
+.execution-approval-json-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.execution-approval-json {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.execution-approval-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.execution-approval-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0;
+}
+
+.execution-approval-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.execution-approval-row .ant-input {
+  width: 180px;
+}
+
+.execution-approval-row .ant-select { min-width: 180px; max-width: 100%; }
+.execution-approval-row .ant-select-multiple { min-width: 220px; }
+
+.execution-approval-diff { overflow-x: auto; margin-top: 16px; }
+.execution-approval-diff table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.execution-approval-diff th, .execution-approval-diff td {
+  border: 1px solid var(--aw-color-border, #e5e5e5);
+  padding: 8px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.execution-approval-diff pre { white-space: pre-wrap; font: inherit; margin: 0; }

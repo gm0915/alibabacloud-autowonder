@@ -1,7 +1,8 @@
+import { Pagination } from '@/shared/ui/Pagination';
 import { i18n } from '@/shared/i18n';
 import { useTranslation } from 'react-i18next';
 import { useEffect, useRef, useState } from 'react';
-import { Button, Empty, Input, Modal, Pagination, Spin, Typography, message } from 'antd';
+import { Button, Empty, Input, Modal, Spin, Typography, message } from 'antd';
 import { LoadingOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
@@ -116,7 +117,7 @@ export function AllWorkspacesTab({ switchDestination = '/' }: AllWorkspacesTabPr
 
   return <div>
     <div className="ws-discovery-toolbar">
-      <Input aria-label={t('workspace.search')} placeholder={t('workspace.searchPlaceholder')} allowClear
+      <Input className="aw-list-search" aria-label={t('workspace.search')} placeholder={t('workspace.searchPlaceholder')} allowClear
         value={keyword} onChange={(event) => handleKeywordChange(event.target.value)} style={{ maxWidth: 320 }} />
       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
         <Text style={{ color: 'var(--aw-muted)' }}>{t('workspace.count', { count: total })}</Text>

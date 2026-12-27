@@ -49,12 +49,13 @@
     "manual": "Copy this content manually: #{key}"
   },
   "upload": {
-    "fileTooLarge": "Each attachment must be 5 MB or smaller.",
-    "totalTooLarge": "Requirement and design attachments must total 20 MB or less.",
+    "fileTooLarge": "Each attachment must be within the platform limit of 100 MB.",
+    "failed": "Upload failed.",
+    "progress": "Uploading batch {{batch}}/{{total}} · {{uploaded}}/{{totalCount}} uploaded",
+    "partialFailure": "{{uploaded}} uploaded successfully; batch {{batch}} failed: {{reason}}",
     "directory": "Folders cannot be uploaded. Drop files instead.",
     "noLocalFile": "No uploadable files found. Drop files from your device.",
     "unsupportedType": "Only these file types can be uploaded: {{extensions}}.",
-    "tooMany": "Upload up to {{max}} requirement and design attachments.",
     "duplicate": "An attachment named {{name}} already exists.",
     "extensionSeparator": ", "
   },
@@ -85,6 +86,7 @@
   "copy": {
     "title": "Copy content",
     "failed": "Could not copy. Check your browser's clipboard permissions.",
+    "linkCopied": "Link copied to clipboard",
     "plainCopied": "Plain text copied",
     "markdownCopied": "Original Markdown copied",
     "markdown": "Copy original Markdown",
@@ -240,6 +242,16 @@
     "retrying": "Retrying…"
   },
   "table": {
+    "pagination": "Pagination",
+    "previous": "Previous page",
+    "next": "Next page",
+    "sizeLabel": "Page size",
+    "perPage": "{{size}} / page",
+    "pageSuffix": " / {{pages}}",
+    "jumpLabel": "Page {{current}} of {{pages}}. Tap to enter a page or drag to navigate.",
+    "jumpTitle": "Go to page (1–{{pages}})",
+    "jump": "Go",
+    "selectAll": "Select all",
     "total_one": "{{count}} item",
     "total_other": "{{count}} items"
   }

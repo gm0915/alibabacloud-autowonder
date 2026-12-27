@@ -19,6 +19,8 @@ import java.util.Map;
 /** 一个冻结意图、一个父批次；业务写入仍由既有初始化和配置服务完成。 */
 @Service
 public class HarnessWorkspaceInitializationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     public static final String TYPE = "WORKSPACE_INITIALIZATION";
     private final HarnessPreviewService previewService;
     private final HarnessInitializationService initializationService;
@@ -80,7 +82,8 @@ public class HarnessWorkspaceInitializationService {
             snapshot.setContentSha256(HarnessPreviewService.sha256(snapshot.getContentJson()));
             snapshot.setExpiresAt(child.getExpiresAt());
             snapshot.setCreatorId(userId);
-            dao.insertSnapshot(snapshot);
+            if(managedWrites==null) dao.insertSnapshot(snapshot);
+            else managedWrites.commit(workspaceId,()->{dao.insertSnapshot(snapshot);return null;});
             Map<String, Object> summary = new LinkedHashMap<>();
             summary.put("initialization", initialization.get("summary"));
             summary.put("configurationChanges", normalized.get("changes"));

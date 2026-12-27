@@ -1,8 +1,13 @@
-import { describe, it, expect } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { i18n } from '@/shared/i18n';
 import { HubPageShell, resolveHubTab, useHubTabParam } from './HubPage';
+
+const display = vi.hoisted(() => ({ isMobile: false }));
+vi.mock('@/shared/layout/DisplayModeProvider', () => ({ useDisplayMode: () => display }));
+afterEach(() => { display.isMobile = false; });
 
 const KEYS = ['list', 'map'] as const;
 
@@ -129,5 +134,28 @@ describe('HubPageShell', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('hub-extra')).toBeInTheDocument();
+  });
+
+  it('returns to settings from the mobile hub menu back button', async () => {
+    display.isMobile = true;
+    render(
+      <MemoryRouter initialEntries={['/repos']}>
+        <HubPageShell
+          title="仓库"
+          description="管理托管仓库与访问配置"
+          activeTab="list"
+          onTabChange={() => {}}
+          items={[{ key: 'list', label: '仓库', mobileLabel: '仓库列表', children: <div data-testid="pane-list" /> }]}
+        />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('heading', { name: '仓库' })).toBeInTheDocument();
+    expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('pane-list')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('mobile:details.back') }));
+    await waitFor(() => expect(screen.getByTestId('hub-location')).toHaveTextContent('/settings(empty)'));
   });
 });

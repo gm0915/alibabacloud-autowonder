@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.workitem.dto;
 
 import com.fasterxml.jackson.annotation.JsonGetter;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import lombok.Getter;
 import lombok.Setter;
@@ -20,6 +21,10 @@ public class ParticipantVO {
     private String executorStatus;
     private String squadName;
     private boolean currentSquad;
+    @JsonIgnore
+    private String username;
+    @JsonIgnore
+    private String email;
 
     @JsonGetter("isAgent")
     public boolean isAgent() {

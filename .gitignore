@@ -85,6 +85,9 @@ docs/superpowers/
 .e2e-results/
 /.cursor
 
+# 本地自动登录产生的 Cookie、localStorage 与浏览器配置
+/.credentials/
+
 # Local community deployment state (docs/community/docker-compose.yml): secrets and database files
 /docs/community/.env
 /docs/community/.env.local-s3*

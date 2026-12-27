@@ -58,8 +58,29 @@ describe('buildExecutorAgentGroups', () => {
       executor({ id: 5, status: 'SOME_FUTURE_STATUS' }),
     ], plainLabel);
 
-    expect(group.statusSummary).toEqual({ online: 2, busy: 1, offline: 1 });
+    expect(group.statusSummary).toEqual({ online: 2, busy: 1, waiting: 0, offline: 1 });
     expect(group.executors).toHaveLength(5);
+  });
+
+  it('buckets managed online non-dispatchable executors as waiting instead of online', () => {
+    const [group] = buildExecutorAgentGroups([
+      executor({ id: 1, status: 'ONLINE', managementMode: 'managed', dispatchable: false }),
+      executor({ id: 2, status: 'ONLINE', managementMode: 'managed', dispatchable: true }),
+      executor({ id: 3, status: 'ONLINE', managementMode: 'legacy', dispatchable: false }),
+      executor({ id: 4, status: 'ONLINE' }),
+      executor({ id: 5, status: 'OFFLINE', managementMode: 'managed', dispatchable: false }),
+    ], plainLabel);
+
+    expect(group.statusSummary).toEqual({ online: 3, busy: 0, waiting: 1, offline: 1 });
+  });
+
+  it('does not move busy or legacy executors into the waiting bucket', () => {
+    const [group] = buildExecutorAgentGroups([
+      executor({ id: 1, status: 'BUSY', managementMode: 'managed', dispatchable: false }),
+      executor({ id: 2, status: 'BUSY', managementMode: 'managed', dispatchable: true }),
+    ], plainLabel);
+
+    expect(group.statusSummary).toEqual({ online: 0, busy: 2, waiting: 0, offline: 0 });
   });
 
   it('passes both agentId and agentName to the label resolver', () => {
@@ -115,7 +136,7 @@ describe('buildExecutorAgentGroups', () => {
     expect(unknown.key).toBe(UNKNOWN_AGENT_GROUP_KEY);
     expect(unknown.agentId).toBeNull();
     expect(unknown.executors.map((item) => item.name)).toEqual(['orphan-1', 'orphan-2']);
-    expect(unknown.statusSummary).toEqual({ online: 0, busy: 0, offline: 2 });
+    expect(unknown.statusSummary).toEqual({ online: 0, busy: 0, waiting: 0, offline: 2 });
   });
 
   it('treats a blank or whitespace-only resolved label as unknown', () => {
@@ -135,6 +156,6 @@ it('refreshes unknown-agent text and preserves group identity for prototype stat
   expect(unknownAgentLabel()).toBe('Unknown Agent');
   expect(group.label).toBe('Unknown Agent');
   expect(group.key).toBe('unknown-agent');
-  expect(group.statusSummary).toEqual({ online: 0, busy: 0, offline: 0 });
+  expect(group.statusSummary).toEqual({ online: 0, busy: 0, waiting: 0, offline: 0 });
   await i18n.changeLanguage('zh-CN');
 });

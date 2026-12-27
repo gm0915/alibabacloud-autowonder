@@ -5,7 +5,10 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
 
 class ArtifactDaoSourceContractTest {
 
@@ -40,7 +43,7 @@ class ArtifactDaoSourceContractTest {
     void externalShareStatementsAreTenantWorkitemAndExposureScoped() throws Exception {
         String xml = normalizedXml();
 
-        String mark = statement(xml, "update", "markExternalExposed");
+        String mark = statement(xml, "update", "markExternalExposedChecked");
         assertTrue(mark.contains("tenant_id = #{tenantId} AND workitem_id = #{workitemId} AND id = #{id}"));
         assertTrue(mark.contains("external_share_ref = #{externalShareRef}"));
         // 快照只在首次暴露写入，重复暴露不得覆盖既有快照
@@ -51,6 +54,42 @@ class ArtifactDaoSourceContractTest {
             assertTrue(query.contains("workitem_id = #{workitemId}"));
             assertTrue(query.contains("external_exposed = 1"), id + " must filter exposed artifacts only");
         }
+    }
+
+    @Test
+    void legacyShareEntryPointPreservesArgumentsAndUpdateCount() {
+        var checkedCalls = new java.util.ArrayList<java.util.List<Object>>();
+        ArtifactDao dao = shareDao(checkedCalls);
+        String legacyRef = "artifact-bucket/workitems/20001/report.pdf";
+
+        assertEquals(1, dao.markExternalExposed(10001L, 20001L, 30001L, legacyRef));
+        assertEquals(java.util.List.of(java.util.List.of(10001L, 20001L, 30001L, legacyRef)), checkedCalls);
+    }
+
+    @Test
+    void privateManagedRequirementCannotReachShareUpdate() {
+        var checkedCalls = new java.util.ArrayList<java.util.List<Object>>();
+        ArtifactDao dao = shareDao(checkedCalls);
+        String privateRef = "artifact-bucket/managed-requirements/v1/10001/private-input";
+
+        assertThrows(SecurityException.class,
+                () -> dao.markExternalExposed(10001L, 20001L, 30001L, privateRef));
+        assertTrue(checkedCalls.isEmpty(), "private reference must not reach mapped SQL");
+    }
+
+    private ArtifactDao shareDao(java.util.List<java.util.List<Object>> checkedCalls) {
+        return (ArtifactDao) java.lang.reflect.Proxy.newProxyInstance(
+                ArtifactDao.class.getClassLoader(), new Class<?>[]{ArtifactDao.class},
+                (proxy, method, args) -> {
+                    if (method.isDefault()) {
+                        return java.lang.reflect.InvocationHandler.invokeDefault(proxy, method, args);
+                    }
+                    if (method.getName().equals("markExternalExposedChecked")) {
+                        checkedCalls.add(java.util.List.of(args));
+                        return 1;
+                    }
+                    throw new AssertionError("Unexpected mapper call: " + method.getName());
+                });
     }
 
     private String normalizedXml() throws Exception {

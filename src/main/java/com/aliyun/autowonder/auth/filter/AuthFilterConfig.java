@@ -17,6 +17,9 @@ import com.aliyun.autowonder.common.i18n.SystemMessages;
 
 @Configuration
 public class AuthFilterConfig {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.auth.directory.DirectoryLifecycleService directoryLifecycleService;
+
 
     @Bean(name = "localeResolver")
     public LocaleResolver localeResolver() {
@@ -55,6 +58,7 @@ public class AuthFilterConfig {
                 emailVerificationPolicyService, emailVerificationTokenService));
         reg.addUrlPatterns("/api/*");
         reg.setOrder(1);
+        reg.getFilter().setDirectoryLifecycleService(directoryLifecycleService);
         return reg;
     }
 }

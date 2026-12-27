@@ -1,4 +1,57 @@
 {
+  "guide": {
+    "tab": "平台使用指南SKILL",
+    "notice": "如您有配置空间工作流SDLC的需求，平台使用指南SKILL结合MCP能够帮你更快速准确可靠的配置平台的工作流。",
+    "packageTitle": "AutoWonder 平台配置指南",
+    "archiveType": "ZIP",
+    "archiveMeta": "{{size}} KB · 1 个 SKILL · 7 篇参考指南",
+    "download": "下载 SKILL",
+    "downloadHint": "下载后安装到本地客户端",
+    "contentsSummary": "包含平台概念、数字人小队、SDLC 配置与完整示例",
+    "topics": {
+      "concepts": "平台概念与关系",
+      "squad": "最小可运行小队",
+      "roles": "角色职责与能力配置",
+      "contracts": "SDLC 契约与门禁",
+      "development": "开发与评审实践",
+      "preflight": "首次运行检查与故障清单",
+      "examples": "E2E、数据分析与运维示例"
+    },
+    "getStarted": "如何开始使用",
+    "stepsSummary": "下载 → 安装 → 连接 MCP",
+    "steps": {
+      "download": {
+        "title": "下载并解压",
+        "body": "下载 ZIP 压缩包并解压，保留完整的指南文件夹。",
+        "hint": "包含 SKILL.md 与 references/。"
+      },
+      "install": {
+        "title": "安装到本地客户端",
+        "body": "按客户端的 Skill 安装方式导入，或将完整文件夹放入其 Skills 目录。",
+        "hint": "安装后确认客户端已识别该 SKILL。"
+      },
+      "connect": {
+        "title": "连接平台 MCP",
+        "body": "新建 MCP 令牌，并按客户端安装指引完成连接，即可结合指南配置工作流。"
+      }
+    },
+    "openInstall": "查看客户端安装指引",
+    "tryPrompt": "安装完成后，试着这样说",
+    "copyPrompt": "复制完整示例",
+    "chooseScenario": "选择使用场景",
+    "scenarios": {
+      "review": "梳理现有工作流",
+      "create": "创建自己的小队工作流"
+    },
+    "expandPrompt": "展开完整示例",
+    "collapsePrompt": "收起示例",
+    "copied": "完整示例已复制，可粘贴到本地 AI 客户端",
+    "footnote": "SKILL 提供配置方法与示例，MCP 负责连接平台。安装目录以您使用的客户端说明为准。",
+    "prompts": {
+      "review": "请使用 autowonder-configuration-guide，结合已连接的 AutoWonder MCP，帮我梳理当前空间的数字人小队和 SDLC 工作流，并根据我的需求给出配置方案。",
+      "create": "请使用提供的 AutoWonder 配置指南 Skill，帮我在指定工作空间初始化一个四角色小队，用于持续开发企业内部设备借用系统。\n\n系统主要给员工借用电脑、显示器和测试设备使用。第一类需求是：员工查看可借设备并提交申请，管理员确认借出，归还后恢复可借状态。需要避免同一设备被重复借出，也要能查询借用记录。\n\n我希望按下面的分工协作：\n\n- PD：理解和澄清需求，整理范围与验收标准。涉及业务取舍时找我确认，不替我决定。\n\n- 开发：根据明确的需求实现功能，完成必要自测，处理评审和测试发现的问题。\n\n- CR：独立评审代码及开发提供的验证结果，指出需要修改的问题，不直接替开发改代码。\n\n- QA：按照需求验收功能，检查主要流程和异常情况，记录缺陷并推动开发修复。\n\n正常情况下按 PD → 开发 → CR → QA 推进，有问题就返回对应负责人处理，最终由我验收。需求不清楚或执行条件缺失时，要能够找真人协助。\n\n请实际创建所需配置，让角色之间能够拿到接手工作所需的材料，我也能在工单中看到关键进展和结果。仓库、执行环境、成员等信息请先检查当前空间，缺少的再问我。"
+    }
+  },
   "title": "MCP 令牌",
   "permissionHint": "MCP token 权限跟随你在目标工作空间中的权限；调用工作空间域工具时需要传入 workspaceId。",
   "revokedNotice": "令牌已撤销",
@@ -38,7 +91,7 @@
   "copyEndpoint": "复制 MCP 服务地址",
   "oneTimeUrl": "完整 URL 只会在新建令牌后展示一次；已有令牌只能看到前缀，不能反查密钥。",
   "tokens": "访问令牌",
-  "install": "安装",
+  "install": "客户端安装",
   "installHint": "先创建 MCP 令牌，再复制含 token 的 MCP URL 到客户端配置。已有令牌只显示前缀，不能反查完整密钥。",
   "newTitle": "新建 MCP 令牌",
   "done": "完成",

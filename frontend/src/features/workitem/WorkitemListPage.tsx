@@ -1,20 +1,25 @@
 import { workitemDeleteReason } from './runtimeLabels';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { Pagination } from '@/shared/ui/Pagination';
+import { relativeTime } from '@/features/scheduledTask/relativeTime';
+import { MobileWorkitemActions, MobileWorkitemScopes } from './components/MobileWorkitemControls';
+import './mobileWorkitemList.css';
 import { PageHead } from '@/shared/ui/PageHead';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { TableCard, TableFooter } from '@/shared/ui/TableCard';
 import { Trans, useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Tag, Space, Segmented, Popconfirm, Tooltip, Input, AutoComplete, Typography, Popover, Empty, Modal, Spin, message } from 'antd';
+import { Button, Drawer, Tag, Space, Segmented, Popconfirm, Tooltip, Input, AutoComplete, Typography, Popover, Empty, Modal, Spin, message } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
-import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
+import { StatusTag, STATUS_TAG_PALETTE, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { TimeCell } from '@/shared/ui/TimeCell';
 import { AiIdentity } from '@/shared/ui/AiIdentity';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { ExclamationCircleFilled, CloseCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useDeleteWorkitem, useWorkitemList, useWorkitemKanbanColumns, useToggleWatch, useWorkitemTagOptions, useTransitionWorkitem } from './hooks';
 import { WorkitemTagsCell } from './components/WorkitemTagsCell';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
@@ -59,6 +64,7 @@ type StatusCategory = WorkitemStatusCategory;
 
 /** 看板每列首屏加载条数，点「加载更多」按此步长递增 */
 const KANBAN_COLUMN_PAGE_SIZE = 50;
+const MOBILE_PAGE_SIZES = [5, 10, 20, 50, 100];
 const ALL_STATUS_KEYS = STATUS_COLUMNS.map(col => col.key as StatusCategory);
 
 const SCOPE_STORAGE_KEY = 'autowonder.workitems.scope';
@@ -119,7 +125,7 @@ function creatorCellText(record: Workitem): string {
   return displayNameWithoutId(record.creatorDisplayName, record.creatorName) || '-';
 }
 
-/** 表头单行显示，禁止逐字换行；对齐遵循原型默认左对齐。 */
+/** 表头单行显示，禁止逐字换行。 */
 function withNowrapHeader(columns: ColumnsType<Workitem>): ColumnsType<Workitem> {
   return columns.map(column => ({ ...column, onHeaderCell: () => ({ style: { whiteSpace: 'nowrap' } }) }));
 }
@@ -204,7 +210,59 @@ function DeleteWorkitemButton({
   );
 }
 
+// 输入草稿只更新搜索框，避免每次按键重新渲染整块看板。
+function WorkitemSearchInput({ keyword, isMobile, applyFilters }: {
+  keyword?: string;
+  isMobile: boolean;
+  applyFilters: (patch: WorkitemListFilterPatch) => void;
+}) {
+  const { t } = useTranslation('workitem');
+  const [composing, setComposing] = useState(false);
+  const [keywordInput, setKeywordInput] = useState(keyword ?? '');
+
+  useEffect(() => {
+    const next = keyword ?? '';
+    setKeywordInput((prev) => (prev === next ? prev : next));
+  }, [keyword]);
+
+  // Use the same URL-backed query for typing and Enter. Never submit partial IME text.
+  useEffect(() => {
+    if (!isMobile || composing || !keywordInput || keywordInput === keyword) return;
+    const timer = window.setTimeout(() => applyFilters({ keyword: keywordInput }), 300);
+    return () => window.clearTimeout(timer);
+  }, [isMobile, composing, keywordInput, keyword, applyFilters]);
+
+  return (
+    <Input
+      value={keywordInput}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={() => setComposing(false)}
+      enterKeyHint="search"
+      aria-label={t('list.searchWithExternalId')}
+      allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('list.clearSearch')} /> }}
+      prefix={<AwStrokeIcon name="search" />}
+      placeholder={t(isMobile ? 'list.mobileSearch' : 'list.searchWithExternalId')}
+      onChange={(event) => {
+        const next = event.target.value;
+        setKeywordInput(next);
+        // 清空输入框即撤销关键词条件，与回车提交保持同一语义
+        if (!next) {
+          applyFilters({ keyword: undefined });
+        }
+      }}
+      onPressEnter={(event) => {
+        if (event.nativeEvent.isComposing || composing) return;
+        const next = (event.target as HTMLInputElement).value;
+        setKeywordInput(next);
+        applyFilters({ keyword: next || undefined });
+      }}
+      style={{ width: 240, maxWidth: '100%', flex: '0 1 240px', minWidth: 160 }}
+    />
+  );
+}
+
 export function WorkitemListPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('workitem');
   const systemLabel = useSystemLabel();
   const scopeOptions: { value: Scope; label: string }[] = [
@@ -228,9 +286,11 @@ export function WorkitemListPage() {
   const { scope, workType, statusCategory, keyword, tag, advancedFilter } = filters;
   const filtersRef = useRef(filters);
   const [page, setPage] = useState(1);
-  const [size, setSize] = usePageSizePreference('autowonder.workitems.pageSize', [10, 20, 50, 100, 200], 10);
-  const [viewMode, setViewMode] = useState<ViewMode>(readWorkitemViewPreference);
-  const [keywordInput, setKeywordInput] = useState(keyword ?? '');
+  const desktopSize = usePageSizePreference('autowonder.workitems.pageSize', [10, 20, 50, 100, 200], 10);
+  const mobileSize = usePageSizePreference('autowonder.workitems.mobile.pageSize', MOBILE_PAGE_SIZES, 5);
+  const [size, setSize] = isMobile ? mobileSize : desktopSize;
+  const [searchReset, setSearchReset] = useState(0);
+  const [viewMode, setViewMode] = useState<ViewMode>(() => readWorkitemViewPreference(isMobile ? 'table' : 'kanban'));
   const [tagInput, setTagInput] = useState(tag ?? '');
   const [columnSizes, setColumnSizes] = useState<Record<string, number>>({});
   const [createOpen, setCreateOpen] = useState(false);
@@ -263,10 +323,6 @@ export function WorkitemListPage() {
 
   // 只在 URL 中对应值变化时回填输入框，避免覆盖用户尚未提交的输入；
   // 标签按去空白后比较，保留用户输入框里的原始文本（提交时才 trim）。
-  useEffect(() => {
-    const next = keyword ?? '';
-    setKeywordInput((prev) => (prev === next ? prev : next));
-  }, [keyword]);
   useEffect(() => {
     const next = tag ?? '';
     setTagInput((prev) => (prev.trim() === next ? prev : next));
@@ -314,11 +370,20 @@ export function WorkitemListPage() {
   };
 
   // 表格视图用全量分页查询；看板视图下只取 total 给页面标题用
-  const { data, isLoading } = useWorkitemList(
+  const { data, isLoading, isError, refetch } = useWorkitemList(
     { ...baseQuery, statusCategory, page: isKanban ? 1 : page, size: isKanban ? 1 : size },
   );
   const items = data?.list ?? [];
   const total = data?.total ?? 0;
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (isMobile && listRef.current) listRef.current.scrollTop = 0;
+  }, [isMobile, page, size, searchParams]);
+  useEffect(() => {
+    if (isKanban || !data) return;
+    const last = Math.max(1, Math.ceil(data.total / size));
+    if (page > last) setPage(last);
+  }, [data, isKanban, page, size]);
 
   // 看板每列各自带 statusCategory 去服务端查，列内容不再取决于全量列表的页码
   const visibleColumnKeys = statusCategory ? [statusCategory] : ALL_STATUS_KEYS;
@@ -350,6 +415,11 @@ export function WorkitemListPage() {
 
   const deleteMutation = useDeleteWorkitem();
   const watchMutation = useToggleWatch();
+  const toggleWatch = (item: Workitem) => accessCommand(
+    'READ_WRITE',
+    item.watched ? t('actions.unwatch') : t('actions.watch'),
+    () => watchMutation.mutate({ id: item.id, watched: !!item.watched }),
+  );
   const queryClient = useQueryClient();
   const transitionMutation = useTransitionWorkitem();
   // 只有在打开某一行的候选列表时才按需加载该行的模板，同一模板的工单共用 react-query 缓存
@@ -444,8 +514,20 @@ export function WorkitemListPage() {
   const renderStatusTag = (statusName: string | null, record: Workitem) => {
     const label = statusName ? systemLabel(record.statusLabelKey, statusName) : MISSING;
     const configured = record.templateId != null && record.statusNodeId != null;
+    if (isMobile) {
+      const colorKey = STATUS_CATEGORY_TAG_COLOR[statusCategoryOf(record)] ?? 'gray';
+      const color = STATUS_TAG_PALETTE[colorKey]?.color;
+      return configured ? (
+        <button type="button" className="aw-wi-status" style={{ color }} aria-haspopup="dialog"
+          data-testid={`workitem-status-${record.id}`} aria-label={t('list.transitionStatusAria', { name: label })}
+          onClick={() => openTransition(record)}>
+          <span>{label}</span><AwStrokeIcon name="chev-d" size={12} />
+        </button>
+      ) : <span style={{ color }}>{label}</span>;
+    }
     const tag = (
       <StatusTag
+        className="aw-workitem-status"
         label={label}
         colorKey={STATUS_CATEGORY_TAG_COLOR[statusCategoryOf(record)] ?? 'gray'}
         dot
@@ -484,18 +566,23 @@ export function WorkitemListPage() {
     );
   };
 
+  const commented = scope === 'COMMENTED';
   const columns: ColumnsType<Workitem> = withNowrapHeader([
     {
-      title: 'ID', dataIndex: 'id', className: 'aw-column-numeric', width: 80,
-      render: (id: number) => <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: 11, color: 'var(--aw-text-3)' }}>{id}</span>,
+      title: 'ID', dataIndex: 'id', className: 'aw-column-numeric', width: 80, align: 'center',
+      render: (id: number) => <span style={{ fontFamily: 'var(--aw-font-mono)', fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)' }}>{isMobile ? i18n.t('workbench:fields.idWithHash', { id }) : id}</span>,
     },
     {
-      title: t('fields.title'), dataIndex: 'title', className: 'aw-column-title',
+      title: t('fields.title'), dataIndex: 'title', align: 'left', className: 'aw-column-title',
       render: (text: string, record: Workitem) => (
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 4, minWidth: 0 }}>
-          <EllipsisText lines={2} tooltip={text} placement="topLeft" style={{ flex: '1 1 auto', wordBreak: 'break-all' }}>
-            <a onClick={() => navigate(`/workitems/${record.id}`)}>{text}</a>
-          </EllipsisText>
+          {isMobile ? (
+            <Link className="aw-wi-title" to={`/workitems/${record.id}`}>{text}</Link>
+          ) : (
+            <EllipsisText lines={2} tooltip={text} placement="topLeft" style={{ flex: '1 1 auto', wordBreak: 'break-all' }}>
+              <Link to={`/workitems/${record.id}`}>{text}</Link>
+            </EllipsisText>
+          )}
           <span style={{ display: 'inline-flex', alignItems: 'center', height: 18, flex: '0 0 auto' }}>
             <ScheduledExecutionBadge
               scheduledStartAt={record.scheduledStartAt}
@@ -508,16 +595,16 @@ export function WorkitemListPage() {
       ),
     },
     {
-      title: t('fields.type'), dataIndex: 'workType', width: 80,
+      title: t('fields.type'), dataIndex: 'workType', hidden: isMobile, width: 80, align: 'center',
       render: (type: string) => {
         const meta = workTypeMap[type];
         return <StatusTag label={meta?.label ?? type} colorKey={(meta?.color ?? 'gray') as StatusColorKey} />;
       },
     },
     {
-      title: t('fields.status'), dataIndex: 'statusName', width: 150,
+      title: t('fields.status'), dataIndex: 'statusName', width: 150, align: 'center',
       render: (s: string | null, record: Workitem) => (
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
           {renderStatusTag(s, record)}
           <HumanInterventionBadge item={record} />
           <WorkitemHealthBadge item={record} />
@@ -525,32 +612,40 @@ export function WorkitemListPage() {
       ),
     },
     {
-      title: t('fields.priority'), dataIndex: 'priority', width: 96,
+      title: t('fields.priority'), dataIndex: 'priority', width: 96, align: 'center',
       render: (p: number) => {
         const meta = getPriorityMeta(p);
         const colorKey = PRIORITY_TAG_COLOR[meta.color] ?? 'gray';
+        if (isMobile) return <span style={{ color: STATUS_TAG_PALETTE[colorKey]?.color }}>{meta.label}</span>;
         return <StatusTag label={meta.label} colorKey={colorKey} />;
       },
     },
     {
-      title: t('fields.tags'), dataIndex: 'tags', width: 160,
-      render: (_: unknown, record: Workitem) => <WorkitemTagsCell workitem={record} maxVisible={3} />,
+      title: t('fields.tags'), dataIndex: 'tags', hidden: isMobile && !isKanban, width: 160,
+      render: (_: unknown, record: Workitem) => isMobile ? (
+        <div className="aw-wi-board-tools">
+          <WorkitemTagsCell workitem={record} maxVisible={2} />
+          <WatchWorkitemButton record={record} loading={watchMutation.isPending && watchMutation.variables?.id === record.id}
+            onToggle={toggleWatch} />
+        </div>
+      ) : <WorkitemTagsCell workitem={record} maxVisible={3} />,
     },
     {
       title: t('fields.assignee'), dataIndex: 'assigneeName', width: 120,
       render: (_: string | null, record: Workitem) => {
         const text = displayNameWithoutId(record.assigneeDisplayName, record.assigneeName);
+        if (isMobile) return text || t('assignee.unassigned');
         if (!text) return <EllipsisText>{t('assignee.unassigned')}</EllipsisText>;
         if (record.assigneeType === 'AGENT') return (
           <Tooltip title={text} trigger={['hover', 'focus']}>
-            <span tabIndex={0} style={{ display: 'block', minWidth: 0 }}><AiIdentity name={text} aiBadge /></span>
+            <span tabIndex={0} style={{ display: 'inline-block', maxWidth: '100%' }}><AiIdentity name={text} aiBadge /></span>
           </Tooltip>
         );
         return <EllipsisText tooltip={text}>{text}</EllipsisText>;
       },
     },
     {
-      title: t('fields.creator'), dataIndex: 'creatorDisplayName', width: 120,
+      title: t('fields.creator'), dataIndex: 'creatorDisplayName', hidden: isMobile, width: 120,
       render: (_: string | null, record: Workitem) => {
         const text = creatorCellText(record);
         const hasCreator = record.sourceType === 'EXTERNAL'
@@ -560,18 +655,27 @@ export function WorkitemListPage() {
       },
     },
     {
-      title: t('fields.created'), dataIndex: 'gmtCreate', className: 'aw-column-numeric', width: 108,
+      title: t('fields.created'), dataIndex: 'gmtCreate', hidden: isMobile, className: 'aw-column-numeric', width: 108, align: 'center',
       render: (value: string) => <TimeCell value={value} />,
     },
-    ...(scope === 'COMMENTED'
+    ...(isMobile && !isKanban ? [{
+      title: commented ? t('fields.myLastCommentAt') : t('list.updated'),
+      key: 'mobileMeta',
+      render: (_: unknown, record: Workitem) => {
+        const time = commented ? record.myLastCommentAt : record.gmtModified;
+        return time ? <time dateTime={time}>{relativeTime(time) || MISSING}</time> : MISSING;
+      },
+    } as ColumnsType<Workitem>[number]] : []),
+    ...(commented && !isMobile
       ? [{
-        title: t('fields.myLastCommentAt'), dataIndex: 'myLastCommentAt', className: 'aw-column-numeric', width: 132,
+        title: t('fields.myLastCommentAt'), dataIndex: 'myLastCommentAt', className: 'aw-column-numeric', width: 132, align: 'center',
         render: (value: string | null | undefined) => <TimeCell value={value} />,
       } as ColumnsType<Workitem>[number]]
       : []),
     {
       title: t('fields.actions'),
-      dataIndex: 'operation',
+      dataIndex: 'operation', hidden: isMobile,
+      align: 'center',
       width: 112,
       render: (_: unknown, record: Workitem) => (
         <Space size={4}>
@@ -594,10 +698,21 @@ export function WorkitemListPage() {
     },
   ]);
 
+  const changeView = (next: ViewMode) => {
+    setViewMode(next);
+    writeWorkitemViewPreference(next);
+    setPage(1);
+  };
+  const createWorkitem = () => accessCommand('READ_WRITE', t('actions.new'), () => setCreateOpen(true));
+
   const handleScopeChange = (value: string | number) => {
     const next = value as Scope;
     writeScopePreference(next);
-    applyFilters({ scope: next });
+    applyFilters({
+      scope: next,
+      ...(isMobile && next !== 'ALL' && { advancedFilter: { ...advancedFilter, creatorIds: [] } }),
+      ...(isMobile && next === 'PENDING' && { statusCategory: undefined }),
+    });
   };
 
   const handlePageChange = (nextPage: number, nextSize: number) => {
@@ -608,11 +723,12 @@ export function WorkitemListPage() {
   // 类型、状态与其它高级条件在同一弹窗内应用：一次写回全部条件，
   // 应用创建者条件后顶部范围的「我的」类筛选不再有意义，统一回到「全部」。
   const handleAdvancedFilterApply = (next: WorkitemAdvancedFilterDraft) => {
-    const { workType: nextWorkType, statusCategory: nextStatusCategory, ...advancedFilterPatch } = next;
+    const { workType: nextWorkType, statusCategory: nextStatusCategory, tag: nextTag, ...advancedFilterPatch } = next;
     const patch: WorkitemListFilterPatch = {
       advancedFilter: advancedFilterPatch,
       workType: nextWorkType,
       statusCategory: nextStatusCategory,
+      ...(isMobile && { tag: nextTag?.trim() || undefined }),
     };
     if (advancedFilterPatch.creatorIds.length > 0 && scope !== 'ALL') {
       writeScopePreference('ALL');
@@ -622,15 +738,17 @@ export function WorkitemListPage() {
     applyFilters(patch);
   };
 
-  const hasActiveFilters = !!workType || !!statusCategory || !!keyword || !!tag
+  const hasActiveFilters = (isMobile && scope !== 'ALL') || !!workType || !!statusCategory || !!keyword || !!tag
     || !!tagConditionsQuery || Object.keys(createdQuery).length > 0
     || advancedFilter.creatorIds.length > 0 || advancedFilter.squadIds.length > 0
     || advancedFilter.unassignedSquad;
 
   const handleClearFilters = () => {
-    setKeywordInput('');
+    if (isMobile) writeScopePreference('ALL');
+    setSearchReset((value) => value + 1);
     setTagInput('');
     applyFilters({
+      ...(isMobile && { scope: 'ALL' as const }),
       workType: undefined,
       statusCategory: undefined,
       keyword: undefined,
@@ -639,7 +757,12 @@ export function WorkitemListPage() {
     });
   };
 
-  const tableEmpty = (
+  const tableEmpty = isMobile && isError ? (
+    <div role="alert" className="aw-wi-retry">
+      {t('list.loadFailed')}
+      <Button onClick={() => { void refetch(); }}>{t('list.retry')}</Button>
+    </div>
+  ) : (
     <EmptyState
       icon={hasActiveFilters ? <AwStrokeIcon name="filter" size={32} /> : <AwStrokeIcon name="file" size={32} />}
       title={hasActiveFilters ? t('list.emptyFilteredTitle') : t('list.emptyTitle')}
@@ -650,10 +773,25 @@ export function WorkitemListPage() {
         </Button>
       ) : (
         <Button type="primary" icon={<AwStrokeIcon name="plus" />}
-          onClick={() => accessCommand('READ_WRITE', t('actions.new'), () => setCreateOpen(true))}>
+          onClick={createWorkitem}>
           {t('list.emptyAction')}
         </Button>
       )}
+    />
+  );
+
+  const renderTable = (records: Workitem[]) => (
+    <Table
+      className={isMobile ? 'aw-wi-list' : undefined}
+      rowKey="id"
+      columns={columns}
+      mobileOpen={record => navigate(`/workitems/${record.id}`)}
+      dataSource={records}
+      loading={!isKanban && isLoading}
+      tableLayout="fixed"
+      scroll={{ x: 1200 }}
+      locale={{ emptyText: tableEmpty }}
+      pagination={false}
     />
   );
 
@@ -662,33 +800,32 @@ export function WorkitemListPage() {
     <section className="aw-workitems-page">
       <PageHead
         title={t('list.title')}
-        description={<Trans t={t} i18nKey="list.total" count={total} components={{ total: <span className="aw-heading-number">{total}</span> }} />}
-        actions={
+        description={isMobile ? undefined : <Trans t={t} i18nKey="list.total" count={total} components={{ total: <span className="aw-heading-number">{total}</span> }} />}
+        actions={isMobile ? (
+          <MobileWorkitemActions kanban={isKanban} onToggle={() => changeView(isKanban ? 'table' : 'kanban')} onCreate={createWorkitem} />
+        ) : (
           <Space>
             <Segmented
               value={viewMode}
-              onChange={(v) => {
-                const next = v as ViewMode;
-                setViewMode(next);
-                writeWorkitemViewPreference(next);
-                setPage(1);
-              }}
+              onChange={(v) => changeView(v as ViewMode)}
               options={[
                 { value: 'kanban', icon: <span role="img" aria-label={t('list.kanbanView')}><AwStrokeIcon name="kanban" /></span> },
                 { value: 'table', icon: <span role="img" aria-label={t('list.tableView')}><AwStrokeIcon name="table" /></span> },
               ]}
             />
             <Button type="primary" icon={<AwStrokeIcon name="plus" />}
-              onClick={() => accessCommand('READ_WRITE', t('actions.new'), () => setCreateOpen(true))}>
+              onClick={createWorkitem}>
               {t('actions.new')}
             </Button>
           </Space>
-        }
+        )}
       />
 
       {/* 工具行（验收返修 2/3）：快速范围 Segmented 左对齐；搜索与筛选控件右对齐，搜索框在筛选下拉之前 */}
       <Toolbar
-        left={
+        left={isMobile ? (
+          <MobileWorkitemScopes scope={scope} options={scopeOptions} onChange={handleScopeChange} />
+        ) : (
           <Segmented
             value={scope}
             onChange={handleScopeChange}
@@ -696,30 +833,10 @@ export function WorkitemListPage() {
             aria-label={t('scope.label')}
             style={{ maxWidth: '100%', overflowX: 'auto', flexShrink: 0 }}
           />
-        }
+        )}
         right={<>
-          <Input
-            value={keywordInput}
-            aria-label={t('list.searchWithExternalId')}
-            allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('list.clearSearch')} /> }}
-            prefix={<AwStrokeIcon name="search" />}
-            placeholder={t('list.searchWithExternalId')}
-            onChange={(event) => {
-              const next = event.target.value;
-              setKeywordInput(next);
-              // 清空输入框即撤销关键词条件，与回车提交保持同一语义
-              if (!next) {
-                applyFilters({ keyword: undefined });
-              }
-            }}
-            onPressEnter={(event) => {
-              const next = (event.target as HTMLInputElement).value;
-              setKeywordInput(next);
-              applyFilters({ keyword: next || undefined });
-            }}
-            style={{ width: 240, maxWidth: '100%', flex: '0 1 240px', minWidth: 160 }}
-          />
-          <AutoComplete
+          <WorkitemSearchInput key={searchReset} keyword={keyword} isMobile={isMobile} applyFilters={applyFilters} />
+          {!isMobile && <AutoComplete
             className="aw-tag-filter"
             value={tagInput}
             options={(tagOptions ?? []).map((value) => ({ value }))}
@@ -737,6 +854,7 @@ export function WorkitemListPage() {
           >
             <Input
               aria-label={t('list.tagFilter')}
+              enterKeyHint="search"
               allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('list.clearTag')} /> }}
               prefix={<AwStrokeIcon name="tag" />}
               placeholder={t('list.tagFilter')}
@@ -746,14 +864,15 @@ export function WorkitemListPage() {
                 applyFilters({ tag: value?.trim() || undefined });
               }}
             />
-          </AutoComplete>
-          {tagOptionsError ? (
+          </AutoComplete>}
+          {!isMobile && tagOptionsError ? (
             <Typography.Text type="warning" data-testid="workitem-tag-options-error">
               {t('tags.loadFailed')}
             </Typography.Text>
           ) : null}
           <WorkitemAdvancedFilter
             applied={advancedFilter}
+            tag={isMobile ? tag : undefined}
             workType={workType}
             statusCategory={statusCategory}
             onApply={handleAdvancedFilterApply}
@@ -761,6 +880,13 @@ export function WorkitemListPage() {
         </>}
       />
 
+      {isMobile && (
+        <Drawer rootClassName="aw-wi-drawer" placement="bottom" height="auto" title={t('list.changeStatus')} open={!!transitionTarget}
+          onClose={() => setTransitionTarget(null)} styles={{ body: { maxHeight: '65dvh' } }}>
+          {transitionTarget && <p className="aw-wi-target">{transitionTarget.title}</p>}
+          {renderTransitionCandidates()}
+        </Drawer>
+      )}
       {kanbanTransition.dialog}
       <NewWorkitemModal open={createOpen} onClose={() => setCreateOpen(false)} />
       <Modal
@@ -792,11 +918,8 @@ export function WorkitemListPage() {
         <WorkitemKanban
           onMove={kanbanTransition.move}
           transitionBusy={kanbanTransition.busy}
-          onToggleWatch={(item) => accessCommand(
-            'READ_WRITE',
-            item.watched ? t('actions.unwatch') : t('actions.watch'),
-            () => watchMutation.mutate({ id: item.id, watched: !!item.watched }),
-          )}
+          onToggleWatch={toggleWatch}
+          renderColumnItems={isMobile ? renderTable : undefined}
           watchBusyId={watchMutation.isPending && watchMutation.variables ? watchMutation.variables.id : null}
           items={kanbanItems}
           loading={kanbanLoading}
@@ -816,7 +939,12 @@ export function WorkitemListPage() {
         <TableCard
           flush
           className="aw-workitems"
-          footer={<TableFooter
+          footer={isMobile ? (
+            <div className="aw-table-footer">
+              <Pagination total={total} current={page} pageSize={size} showSizeChanger
+                pageSizeOptions={MOBILE_PAGE_SIZES} onChange={handlePageChange} />
+            </div>
+          ) : <TableFooter
             total={total}
             page={page}
             pageSize={size}
@@ -824,16 +952,7 @@ export function WorkitemListPage() {
             onPageSizeChange={setSize}
           />}
         >
-          <Table
-            rowKey="id"
-            columns={columns}
-            dataSource={items}
-            loading={isLoading}
-            tableLayout="fixed"
-            scroll={{ x: 1200 }}
-            locale={{ emptyText: tableEmpty }}
-            pagination={false}
-          />
+          <div ref={listRef} className="aw-wi-results">{renderTable(items)}</div>
         </TableCard>
       )}
     </section>

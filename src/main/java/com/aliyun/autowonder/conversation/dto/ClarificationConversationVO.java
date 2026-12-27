@@ -21,6 +21,7 @@ public class ClarificationConversationVO {
     private boolean acpInteractionSupported;
     private String cliSessionRef;
     private String processingStatus;
+    private Long recoverableTurnId;
     private Long processingTurnId;
     private Date lastTurnAt;
     private Date gmtCreate;

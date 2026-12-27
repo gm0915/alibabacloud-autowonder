@@ -61,11 +61,13 @@ public class SpaceDashboardVO {
         private long completedCount;
         /** 窗口内创建且当前未结束的工单数。 */
         private long inProgressCount;
+        /** 完成数 &gt; 0 的空间按完成数降序、同值按空间 ID 升序，最多 10 条。 */
         private List<CompletedRankItem> topCompleted;
-        /** 并列最多的空间总数；{@code topCompleted} 最多返回 10 条。 */
+        /** 窗口内完成数 &gt; 0 的空间总数，可能大于列表长度。 */
         private int topCompletedTotal;
+        /** 统计范围内全部空间按完成数升序、同值按空间 ID 升序，最多 10 条（含 0 单）。 */
         private List<CompletedRankItem> bottomCompleted;
-        /** 并列最少的空间总数；包含窗口内 0 完成的空间。 */
+        /** 统计范围内的全部空间总数（含 0 单），可能大于列表长度。 */
         private int bottomCompletedTotal;
     }
 
@@ -81,9 +83,13 @@ public class SpaceDashboardVO {
         private long completedWorkitemCount;
         /** 总消耗 / {@link #completedWorkitemCount}；分母为 0 时为 null。 */
         private BigDecimal perCompletedWorkitem;
+        /** Credits 消耗 &gt; 0 的空间按消耗降序、同值按空间 ID 升序，最多 10 条。 */
         private List<CreditsRankItem> topCredits;
+        /** 窗口内 Credits 消耗 &gt; 0 的空间总数，可能大于列表长度。 */
         private int topCreditsTotal;
+        /** Credits 消耗 &gt; 0 的空间按消耗升序、同值按空间 ID 升序，最多 10 条。 */
         private List<CreditsRankItem> bottomCredits;
+        /** 窗口内 Credits 消耗 &gt; 0 的空间总数，可能大于列表长度。 */
         private int bottomCreditsTotal;
     }
 }

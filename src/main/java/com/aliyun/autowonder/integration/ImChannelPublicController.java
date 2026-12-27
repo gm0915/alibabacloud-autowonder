@@ -29,7 +29,9 @@ public class ImChannelPublicController {
     @GetMapping("/group-config")
     public Result<GroupChatPublicConfigVO> groupConfig() {
         String provider = configService.selectedProvider();
-        PlatformImChannelConfigDO config = configService.findGroupChat(provider);
+        boolean wecom = "WECOM".equals(provider);
+        PlatformImChannelConfigDO config = wecom
+                ? configService.findNotify(provider) : configService.findGroupChat(provider);
         ImChannelRuntimeStatusService.RuntimeStatus status = statusService.status(provider);
 
         GroupChatPublicConfigVO vo = new GroupChatPublicConfigVO();

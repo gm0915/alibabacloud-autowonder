@@ -51,6 +51,8 @@ class FederationLoginServiceTest {
     @BeforeEach
     void setUp() {
         registryService = mock(FederationRegistryService.class);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID))
+                .thenReturn(connection(PROVIDER_ID, "source", "OIDC"));
         identityService = mock(FederatedIdentityService.class);
         stateStore = mock(FederationStateStore.class);
         userDao = mock(UserDao.class);
@@ -64,6 +66,9 @@ class FederationLoginServiceTest {
         service = new FederationLoginService(registryService, identityService, stateStore, userDao,
                 sessionIssuanceService, brandingService, new FederationProperties(),
                 provisioningService, attributeSyncService);
+        FederationAuthenticationTransaction transaction = mock(FederationAuthenticationTransaction.class);
+        when(transaction.execute(any())).thenAnswer(invocation -> ((java.util.function.Supplier<?>) invocation.getArgument(0)).get());
+        service.setAuthenticationTransaction(transaction);
     }
 
     @Test
@@ -235,7 +240,7 @@ class FederationLoginServiceTest {
         matched.setUserId(USER);
         when(provisioningService.provision(any(), any()))
                 .thenReturn(new SsoAccountProvisioningService.ProvisionOutcome(matched, false));
-        when(userDao.findById(USER)).thenReturn(user(USER, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, 0));
         when(registryService.requireConnection(PROVIDER_ID)).thenReturn(connection);
 
         String path = service.handleCallback(PROVIDER_ID, Map.of("state", "state-1"));
@@ -294,7 +299,7 @@ class FederationLoginServiceTest {
         binding.setId(5L);
         binding.setUserId(USER);
         when(identityService.findBinding(any())).thenReturn(binding);
-        when(userDao.findById(USER)).thenReturn(user(USER, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, 0));
         when(registryService.requireConnection(PROVIDER_ID))
                 .thenReturn(connection(PROVIDER_ID, "AD FS 生产", "SAML2"));
 
@@ -313,7 +318,7 @@ class FederationLoginServiceTest {
         callbackFixture(FederationLoginState.Purpose.LOGIN);
         when(identityService.findBinding(any())).thenReturn(binding(USER));
         // 逻辑删除后 findById 返回 null，但绑定记录仍残留。
-        when(userDao.findById(USER)).thenReturn(null);
+        when(userDao.lockById(USER)).thenReturn(null);
 
         assertBizCode("36007", () -> service.handleCallback(PROVIDER_ID, Map.of("state", "state-1")));
 
@@ -326,7 +331,7 @@ class FederationLoginServiceTest {
     void callbackRejectsDisabledAccountBeforeAnyLoginSideEffect() {
         callbackFixture(FederationLoginState.Purpose.LOGIN);
         when(identityService.findBinding(any())).thenReturn(binding(USER));
-        when(userDao.findById(USER)).thenReturn(user(USER, 1));
+        when(userDao.lockById(USER)).thenReturn(user(USER, 1));
 
         assertBizCode("36007", () -> service.handleCallback(PROVIDER_ID, Map.of("state", "state-1")));
 
@@ -375,7 +380,7 @@ class FederationLoginServiceTest {
         binding.setId(5L);
         binding.setUserId(USER);
         when(identityService.findBinding(any())).thenReturn(binding);
-        when(userDao.findById(USER)).thenReturn(user(USER, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, 0));
         when(registryService.requireConnection(PROVIDER_ID))
                 .thenReturn(connection(PROVIDER_ID, "AD FS 生产", "SAML2"));
 
@@ -424,7 +429,7 @@ class FederationLoginServiceTest {
         when(provisioningService.provision(any(), any()))
                 .thenThrow(new SsoAccountProvisioningService.ProvisionRaceException(new IllegalStateException()));
         // 竞争胜出方已建号，落库后仍需按普通账号校验并通过登录副作用。
-        when(userDao.findById(USER)).thenReturn(user(USER, 0));
+        when(userDao.lockById(USER)).thenReturn(user(USER, 0));
         when(registryService.requireConnection(PROVIDER_ID))
                 .thenReturn(autoProvisionConnection(PROVIDER_ID, "统一认证", "SAML2"));
 
@@ -487,13 +492,13 @@ class FederationLoginServiceTest {
 
         FederationTicket loginTicket = ticket(FederationTicket.Purpose.LOGIN, USER);
         when(stateStore.<FederationTicket>consumeTicket("ticket-1")).thenReturn(loginTicket);
-        when(userDao.findById(USER)).thenReturn(null);
+        when(userDao.lockById(USER)).thenReturn(null);
         assertBizCode("36007", () -> service.completeLogin("ticket-1"));
 
         UserDO disabled = new UserDO();
         disabled.setId(USER);
         disabled.setStatus(1);
-        when(userDao.findById(USER)).thenReturn(disabled);
+        when(userDao.lockById(USER)).thenReturn(disabled);
         assertBizCode("36007", () -> service.completeLogin("ticket-1"));
     }
 
@@ -517,13 +522,14 @@ class FederationLoginServiceTest {
         UserDO user = new UserDO();
         user.setId(USER);
         user.setStatus(0);
-        when(userDao.findById(USER)).thenReturn(user);
+        when(userDao.lockById(USER)).thenReturn(user);
         LoginResponse issued = new LoginResponse(USER, "access-1", "refresh-1", null);
-        when(sessionIssuanceService.issue(user)).thenReturn(issued);
+        when(sessionIssuanceService.issue(user, com.aliyun.autowonder.auth.session.AuthMethod.SSO))
+                .thenReturn(issued);
 
         assertSame(issued, service.completeLogin("ticket-1"));
         verify(registryService).requireEnabledConnectionState(PROVIDER_ID);
-        verify(sessionIssuanceService).issue(user);
+        verify(sessionIssuanceService).issue(user, com.aliyun.autowonder.auth.session.AuthMethod.SSO);
     }
 
     @Test
@@ -537,10 +543,182 @@ class FederationLoginServiceTest {
         assertEquals(OIDC_CALLBACK, samlService.callbackUrl(connection(PROVIDER_ID, "Entra", "OIDC")));
     }
 
+    @Test
+    void disabledConnectionTestCompletesOnlyAProofWithoutProvisioningBindingOrSession() {
+        FederationConnectionDO connection = connection(PROVIDER_ID, "Draft", "SAML2");
+        connection.setEnabled(0);
+        connection.setAuthenticationVersion(4L);
+        when(registryService.requireConnectionForTest(PROVIDER_ID)).thenReturn(connection);
+        when(adapter.buildAuthorizationRedirect(any(), any(), any())).thenReturn(
+                new AuthorizationRedirect("https://idp.test/sso", Map.of("requestId", "_test-request")));
+        assertEquals("https://idp.test/sso", service.beginLoginTest(PROVIDER_ID, USER));
+        ArgumentCaptor<String> token = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<FederationLoginState> saved = ArgumentCaptor.forClass(FederationLoginState.class);
+        verify(stateStore).saveLoginState(token.capture(), saved.capture(), anyInt());
+        assertEquals(FederationLoginState.Purpose.TEST_LOGIN, saved.getValue().getPurpose());
+        assertEquals(4L, saved.getValue().getConfigurationVersion());
+        assertEquals(USER, saved.getValue().getBindUserId());
+        when(stateStore.consumeLoginState(token.getValue())).thenReturn(saved.getValue());
+        when(adapter.verifyCallback(any(), any(), anyMap())).thenReturn(
+                new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null));
+        assertEquals("/workspaces/branding?tab=enterprise-sso&verified=7",
+                service.handleCallback(PROVIDER_ID, Map.of("state", token.getValue(), "SAMLResponse", "verified-by-adapter")));
+        verify(registryService).markLoginTested(PROVIDER_ID, 4L, USER);
+        org.mockito.Mockito.verifyNoInteractions(identityService, provisioningService, sessionIssuanceService, userDao);
+        verify(stateStore, never()).saveTicket(any(), any(), anyInt());
+        assertEquals(0, connection.getEnabled());
+    }
+
+    @Test
+    void changedAuthenticationConfigurationCannotReceiveAnOldTestProof() {
+        FederationConnectionDO connection = connection(PROVIDER_ID, "Draft", "OIDC");
+        connection.setAuthenticationVersion(5L);
+        when(registryService.requireConnectionForTest(PROVIDER_ID)).thenReturn(connection);
+        FederationLoginState state = loginState(PROVIDER_ID, OIDC_CALLBACK);
+        state.setPurpose(FederationLoginState.Purpose.TEST_LOGIN);
+        state.setConfigurationVersion(4L);
+        when(stateStore.consumeLoginState("test-state")).thenReturn(state);
+        assertBizCode("36005", () -> service.handleCallback(PROVIDER_ID, Map.of("state", "test-state", "code", "code")));
+        verify(registryService, never()).markLoginTested(any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(adapter, identityService, provisioningService, sessionIssuanceService);
+    }
+
+    @Test
+    void oldFederationTicketCannotCreateANewSessionAfterDirectoryReinstatement() {
+        FederationTicket data = ticket(FederationTicket.Purpose.LOGIN, USER);
+        data.setAuthenticatedAtMillis(1000L);
+        when(stateStore.consumeTicket("stale")).thenReturn(data);
+        UserDO user = user(USER, 0);
+        when(userDao.lockById(USER)).thenReturn(user);
+        var lifecycle = mock(com.aliyun.autowonder.auth.directory.DirectoryLifecycleService.class);
+        when(lifecycle.revoked(USER, new java.util.Date(1000L))).thenReturn(true);
+        service.setDirectoryLifecycle(lifecycle);
+        assertBizCode(ErrorCode.FEDERATION_ACCOUNT_DISABLED.getCode(), () -> service.completeLogin("stale"));
+        org.mockito.Mockito.verifyNoInteractions(sessionIssuanceService);
+    }
+
+    @Test
+    void ticketExchangeKeepsTheTrustedAuthenticationStartTimeInTheIssuedSession() {
+        FederationTicket data = ticket(FederationTicket.Purpose.LOGIN, USER);
+        data.setAuthenticatedAtMillis(1234L);
+        when(stateStore.consumeTicket("fresh")).thenReturn(data);
+        UserDO user = user(USER, 0);
+        when(userDao.lockById(USER)).thenReturn(user);
+        LoginResponse issued = new LoginResponse(USER, "access", "refresh", null);
+        when(sessionIssuanceService.issue(user, com.aliyun.autowonder.auth.session.AuthMethod.SSO,
+                new java.util.Date(1234L))).thenReturn(issued);
+        assertSame(issued, service.completeLogin("fresh"));
+    }
+
+    @Test
+    void ordinaryLoginAndBindingStatesCannotCrossAnAuthenticationVersionChange() {
+        FederationConnectionDO connection = connection(PROVIDER_ID, "source", "SAML2");
+        connection.setAuthenticationVersion(2L);
+        when(registryService.requireEnabledConnection(PROVIDER_ID)).thenReturn(connection);
+        when(registryService.requireConnection(PROVIDER_ID)).thenReturn(connection);
+        when(adapter.verifyCallback(any(), any(), anyMap())).thenReturn(new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null));
+        for (FederationLoginState.Purpose purpose : java.util.List.of(FederationLoginState.Purpose.LOGIN, FederationLoginState.Purpose.BINDING)) {
+            for (Long version : java.util.Arrays.asList(1L, null)) {
+                FederationLoginState state = loginState(PROVIDER_ID, SAML_CALLBACK);
+                state.setPurpose(purpose);
+                state.setBindUserId(USER);
+                state.setConfigurationVersion(version);
+                when(stateStore.consumeLoginState("old-state")).thenReturn(state);
+                assertBizCode("36005", () -> service.handleCallback(PROVIDER_ID, Map.of("state", "old-state")));
+            }
+        }
+        org.mockito.Mockito.verifyNoInteractions(adapter, provisioningService, identityService);
+    }
+
+    @Test
+    void rotatedOrVersionlessOldTicketsCannotBorrowAReverifiedConnectionVersion() {
+        FederationConnectionDO current = connection(PROVIDER_ID, "source", "OIDC");
+        current.setAuthenticationVersion(2L);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID)).thenReturn(current);
+        UserDO user = user(USER, 0);
+        when(userDao.lockById(USER)).thenReturn(user);
+        when(sessionIssuanceService.issue(user, com.aliyun.autowonder.auth.session.AuthMethod.SSO)).thenReturn(new LoginResponse(USER, "access", "refresh", null));
+        for (Long version : java.util.Arrays.asList(1L, null)) {
+            FederationTicket data = ticket(FederationTicket.Purpose.LOGIN, USER);
+            data.setAuthenticationVersion(version);
+            when(stateStore.consumeTicket("old-ticket")).thenReturn(data);
+            assertBizCode("36005", () -> service.completeLogin("old-ticket"));
+        }
+        org.mockito.Mockito.verifyNoInteractions(sessionIssuanceService);
+    }
+
+    @Test
+    void workbenchStateKeepsTheVersionOfTheConfigurationUsedToIssueItsCode() {
+        FederationConnectionDO connection = connection(PROVIDER_ID, "source", "DINGTALK");
+        connection.setClientId("app");
+        connection.setIssuer("corp");
+        connection.setAuthenticationVersion(3L);
+        when(registryService.requireEnabledConnection(PROVIDER_ID)).thenReturn(connection);
+        service.beginNativeLogin(PROVIDER_ID, null);
+        ArgumentCaptor<FederationLoginState> captured = ArgumentCaptor.forClass(FederationLoginState.class);
+        verify(stateStore).saveLoginState(anyString(), captured.capture(), anyInt());
+        assertEquals(3L, captured.getValue().getConfigurationVersion());
+    }
+
+    @Test
+    void configurationRotationDuringProtocolVerificationCannotIssueATicketOrBindAnIdentity() {
+        FederationConnectionDO verified = connection(PROVIDER_ID, "old", "SAML2");
+        verified.setAuthenticationVersion(1L);
+        FederationConnectionDO current = connection(PROVIDER_ID, "new", "SAML2");
+        current.setAuthenticationVersion(2L);
+        FederationLoginState state = loginState(PROVIDER_ID, SAML_CALLBACK);
+        state.setConfigurationVersion(1L);
+        when(stateStore.consumeLoginState("in-flight")).thenReturn(state);
+        when(registryService.requireEnabledConnection(PROVIDER_ID)).thenReturn(verified);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID)).thenReturn(current);
+        when(adapter.verifyCallback(any(), any(), anyMap())).thenReturn(
+                new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null));
+        assertBizCode("36005", () -> service.handleCallback(PROVIDER_ID, Map.of("state", "in-flight")));
+        verify(stateStore, never()).saveTicket(any(), any(), anyInt());
+        org.mockito.Mockito.verifyNoInteractions(identityService, provisioningService);
+    }
+
+    @Test
+    void newlyIssuedTicketsKeepTheVerifiedAuthenticationVersion() {
+        FederationConnectionDO current = connection(PROVIDER_ID, "source", "SAML2");
+        current.setAuthenticationVersion(5L);
+        FederationLoginState state = loginState(PROVIDER_ID, SAML_CALLBACK);
+        state.setConfigurationVersion(5L);
+        when(stateStore.consumeLoginState("versioned")).thenReturn(state);
+        when(registryService.requireEnabledConnection(PROVIDER_ID)).thenReturn(current);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID)).thenReturn(current);
+        when(registryService.requireConnection(PROVIDER_ID)).thenReturn(current);
+        when(adapter.verifyCallback(any(), any(), anyMap())).thenReturn(
+                new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null));
+        service.handleCallback(PROVIDER_ID, Map.of("state", "versioned"));
+        ArgumentCaptor<FederationTicket> saved = ArgumentCaptor.forClass(FederationTicket.class);
+        verify(stateStore).saveTicket(any(), saved.capture(), anyInt());
+        assertEquals(5L, saved.getValue().getAuthenticationVersion());
+    }
+
+    @Test
+    void idpInitiatedAuthenticationCannotUseAConfigurationRotatedDuringSignatureVerification() {
+        FederationConnectionDO verified = connection(PROVIDER_ID, "old", "SAML2");
+        verified.setAuthenticationVersion(1L);
+        verified.setProtocolConfig("{\"samlIdpInitiatedEnabled\":\"true\"}");
+        FederationConnectionDO current = connection(PROVIDER_ID, "new", "SAML2");
+        current.setAuthenticationVersion(2L);
+        when(registryService.requireEnabledConnection(PROVIDER_ID)).thenReturn(verified);
+        when(registryService.requireEnabledConnectionState(PROVIDER_ID)).thenReturn(current);
+        when(adapter.verifyCallback(any(), any(), anyMap())).thenReturn(
+                new ExternalIdentity(PROVIDER_ID, ISSUER, SUBJECT, "Alice", null));
+        assertBizCode("36005", () -> service.handleIdpInitiated(PROVIDER_ID, Map.of("SAMLResponse", "signed")));
+        verify(stateStore, never()).saveTicket(any(), any(), anyInt());
+        org.mockito.Mockito.verifyNoInteractions(identityService, provisioningService);
+    }
+
     private void callbackFixture(FederationLoginState.Purpose purpose) {
         FederationLoginState state = loginState(PROVIDER_ID, SAML_CALLBACK);
         state.setPurpose(purpose);
         state.setBindUserId(purpose == FederationLoginState.Purpose.BINDING ? USER : null);
+        if (purpose == FederationLoginState.Purpose.BINDING) {
+            when(userDao.lockById(USER)).thenReturn(user(USER, 0));
+        }
         state.setRequestId("_request-1");
         when(stateStore.consumeLoginState("state-1")).thenReturn(state);
         when(registryService.requireEnabledConnection(PROVIDER_ID))

@@ -146,6 +146,9 @@ public class FeishuChannelSink implements ConversationChannelSink {
         if (!STATUS_ENABLED.equals(binding.getStatus())) {
             return "飞书绑定已停用";
         }
+        if (isShared(binding) && Integer.valueOf(1).equals(binding.getNeedsRebind())) {
+            return "共享群聊绑定需重新确认";
+        }
         if (!Objects.equals(binding.getAgentId(), conv.getAgentId())) {
             return "飞书绑定数字人已变更";
         }

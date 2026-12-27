@@ -28,6 +28,9 @@ class ConversationCliCredentialTest {
         when(members.findByWorkspaceAndUser(20L,70L)).thenReturn(member);
         when(branding.effectivePublicBaseUrl()).thenReturn("https://example.test"); when(branding.recommendedRuntimeVersion()).thenReturn("0.3.33");
         when(origins.validateExecution(70L,20L,scope)).thenReturn(principal);
+        // Keep the real legacy-principal adapter: it must still delegate to the
+        // live scope checks stubbed above (including revocation/ceiling cases).
+        when(origins.validateExecution(any(McpAccessTokenService.Principal.class))).thenCallRealMethod();
     }
     @Test void uploadChildIsResourceAndTurnBoundAndCannotUseScheduledLegacyRoute() {
         var token=uploads.mint(principal,80L).getToken();

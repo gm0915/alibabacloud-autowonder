@@ -49,15 +49,15 @@
 
 .aw-wb-k-label {
   color: var(--aw-text-2);
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-micro);
   white-space: nowrap;
 }
 
 .aw-wb-kpi b {
   color: var(--aw-text);
-  font-size: 13px;
-  line-height: 18px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-table);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -76,9 +76,9 @@
 
 /* 原型 .btn.sm：26px 高紧凑按钮（刷新 ghost / 新建工单 primary）。 */
 html .aw-workbench .aw-wb-btn-sm.ant-btn {
-  height: 26px;
+  height: var(--aw-control-height-sm);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   border-radius: 6px;
   display: inline-flex;
   align-items: center;
@@ -123,14 +123,14 @@ html .aw-workbench .aw-wb-btn-sm.ant-btn .aw-stroke-icon {
 
 .aw-wb-card-h h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   color: var(--aw-text);
 }
 
 .aw-wb-cnt {
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   padding: 0 6px;
   border-radius: 8px;
   background: var(--aw-gray-bg);
@@ -141,12 +141,12 @@ html .aw-workbench .aw-wb-btn-sm.ant-btn .aw-stroke-icon {
 .aw-wb-sp { flex: 1; }
 
 .aw-wb-hint {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
 .aw-wb-link {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-link);
   text-decoration: none;
   cursor: pointer;
@@ -160,7 +160,7 @@ html .aw-workbench .aw-wb-btn-sm.ant-btn .aw-stroke-icon {
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
 }
 
@@ -173,9 +173,9 @@ html .aw-wb-card-f .ant-pagination.ant-pagination .ant-pagination-item,
 html .aw-wb-card-f .ant-pagination.ant-pagination .ant-pagination-prev,
 html .aw-wb-card-f .ant-pagination.ant-pagination .ant-pagination-next {
   min-width: 24px;
-  height: 24px;
-  line-height: 22px;
-  font-size: 11px;
+  height: calc(24px + var(--aw-height-boost));
+  line-height: calc(22px + var(--aw-line-boost));
+  font-size: var(--aw-fs-micro);
 }
 
 html .aw-wb-card-f .ant-pagination.ant-pagination .ant-pagination-item a {
@@ -220,8 +220,8 @@ html .aw-wb-card-f .ant-pagination.ant-pagination .ant-pagination-item-active:ho
   justify-content: center;
   min-width: 14px;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -272,11 +272,11 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
+  height: calc(20px + var(--aw-height-boost));
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   white-space: nowrap;
 }
 
@@ -301,8 +301,8 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
 }
 
 .aw-wb-act-title {
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -321,7 +321,7 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   min-width: 0;
   flex-wrap: wrap;
@@ -332,7 +332,7 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
 
 .aw-wb-act-go {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-primary);
   text-decoration: none;
   padding: 0 2px;
@@ -356,22 +356,22 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
 }
 
 .aw-wb-bar .aw-wb-search.ant-input-affix-wrapper {
-  height: 28px;
-  font-size: 12px;
+  height: calc(28px + var(--aw-height-boost));
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-bar .aw-wb-filter-select {
   width: 118px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-bar .aw-wb-filter-select .ant-select-selector {
-  height: 28px;
-  font-size: 12px;
+  height: calc(28px + var(--aw-height-boost));
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-bar .aw-wb-filter-select .ant-select-selection-item {
-  line-height: 26px;
+  line-height: calc(26px + var(--aw-line-boost));
 }
 
 /* 表格容器左右留 16px，行线随容器内缩；min-width 700 横向滚动。 */
@@ -382,7 +382,7 @@ html[data-appearance=light] .aw-wb-act + .aw-wb-act::before { background: #F0F0F
 
 html .aw-wb-tbl .ant-table-wrapper .ant-table.ant-table-small .ant-table-thead > tr > th {
   padding: 7px 10px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 500;
   color: var(--aw-text-3);
   white-space: nowrap;
@@ -390,7 +390,7 @@ html .aw-wb-tbl .ant-table-wrapper .ant-table.ant-table-small .ant-table-thead >
 
 html .aw-wb-tbl .ant-table-wrapper .ant-table.ant-table-small .ant-table-tbody > tr > td {
   padding: 9px 10px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-tbl .ant-table-tbody > tr:hover > td {
@@ -412,7 +412,7 @@ html .aw-wb-tbl .ant-table-wrapper .ant-table.ant-table-small .ant-table-tbody >
 
 .aw-workbench-workitem-meta {
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -450,10 +450,10 @@ html .aw-workbench-status-btn.ant-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: calc(24px + var(--aw-height-boost));
   padding: 0 6px;
   border-radius: 4px;
-  line-height: 22px;
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 html .aw-workbench-status-btn.ant-btn:hover {
@@ -482,9 +482,9 @@ html .aw-workbench-status-btn.ant-btn:focus-visible .aw-workbench-status-icon {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
 }
 
 .aw-wb-transition-context-meta {
@@ -493,7 +493,7 @@ html .aw-workbench-status-btn.ant-btn:focus-visible .aw-workbench-status-icon {
   gap: 4px;
   margin-top: 2px;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-transition-alert {
@@ -510,7 +510,7 @@ html .aw-workbench-status-btn.ant-btn:focus-visible .aw-workbench-status-icon {
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .aw-wb-transition-strip-name {
@@ -519,14 +519,14 @@ html .aw-workbench-status-btn.ant-btn:focus-visible .aw-workbench-status-icon {
   gap: 6px;
   margin-left: 6px;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .aw-wb-transition-strip-placeholder {
   margin-left: 6px;
   border-bottom: 1px dashed var(--aw-border);
   color: var(--aw-text-disabled);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
 }
 
 .aw-wb-transition-arrow {
@@ -555,7 +555,7 @@ html .aw-workbench-status-btn.ant-btn:focus-visible .aw-workbench-status-icon {
   gap: 6px;
   margin-bottom: 6px;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 /* ---------- 运行中的交付 ---------- */
@@ -609,7 +609,7 @@ html[data-appearance=light] .aw-wb-run + .aw-wb-run::before { background: #F0F0F
 }
 
 .aw-wb-run-name {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-weight: 600;
   color: var(--aw-text);
   overflow: hidden;
@@ -618,8 +618,8 @@ html[data-appearance=light] .aw-wb-run + .aw-wb-run::before { background: #F0F0F
 }
 
 .aw-wb-run-step {
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   padding: 0 5px;
   border-radius: 3px;
   background: var(--aw-gray-bg);
@@ -629,7 +629,7 @@ html[data-appearance=light] .aw-wb-run + .aw-wb-run::before { background: #F0F0F
 }
 
 .aw-wb-run-title {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -648,7 +648,7 @@ html[data-appearance=light] .aw-wb-run + .aw-wb-run::before { background: #F0F0F
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -684,8 +684,8 @@ html[data-appearance=light] .aw-wb-run + .aw-wb-run::before { background: #F0F0F
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-2);
   cursor: pointer;
 }
@@ -728,8 +728,8 @@ html[data-appearance=light] .aw-wb-feed-row + .aw-wb-feed-row::before { backgrou
 /* 时间右对齐、与标题同一行；不与正文争宽，超长正文由 EllipsisText 截断。 */
 .aw-wb-feed-time {
   flex: 0 0 auto;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
   white-space: nowrap;
 }
@@ -742,13 +742,13 @@ html[data-appearance=light] .aw-wb-feed-row + .aw-wb-feed-row::before { backgrou
 
 .aw-wb-empty b {
   display: block;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   color: var(--aw-text);
 }
 
 .aw-wb-empty p {
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
   margin: 4px 0 10px;
 }
@@ -775,7 +775,7 @@ html[data-appearance=light] .aw-wb-feed-row + .aw-wb-feed-row::before { backgrou
   align-items: center;
   gap: 8px;
   padding: 16px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-error-deep);
 }
 

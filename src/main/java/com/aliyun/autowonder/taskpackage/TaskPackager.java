@@ -11,8 +11,11 @@ import org.slf4j.LoggerFactory;
 import org.yaml.snakeyaml.Yaml;
 
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
@@ -29,6 +32,12 @@ public class TaskPackager {
 
     private static final Logger log = LoggerFactory.getLogger(TaskPackager.class);
     private static final int DOWNLOAD_TTL_SECONDS = 600;
+    /** Mirrors runtime/packageverifier defaults in both Legacy and Managed runtimes. */
+    private static final long MAX_ARCHIVE_BYTES = 512L << 20;
+    private static final int MAX_ARCHIVE_ENTRIES = 10_000;
+    private static final long MAX_ENTRY_BYTES = 128L << 20;
+    private static final long MAX_EXPANDED_BYTES = 1L << 30;
+    private static final long MAX_COMPRESSION_RATIO = 200L;
     private static final String CHECKPOINT_SOURCE_REVISION_SCHEMA = "autowonder.checkpointSourceRevision.v1";
     private static final String CHECKPOINT_FALLBACK = "checkpointFallback";
 
@@ -73,28 +82,89 @@ public class TaskPackager {
         TaskPackageSigner.Envelope envelope = signer == null
                 ? null
                 : signer.envelope(clock.instant().plus(Duration.ofHours(24)));
-        byte[] zip = assembleZip(ctx, envelope);
-        String sha256 = sha256Hex(zip);
-        log.info("taskpackage zip created dispatchId={} size={} sha256={}", ctx.getDispatchId(), zip.length, sha256);
-        String key = ctx.getTenantId() + "/" + ctx.getWorkitemId() + "/" + ctx.getDispatchId() + ".zip";
-        StoredObject stored = storage.put(taskPkgBucket, key, zip);
-        log.info("taskpackage uploaded dispatchId={} ossRef={}", ctx.getDispatchId(), stored.getOssRef());
-        String url = storage.presignGet(stored.getOssRef(), DOWNLOAD_TTL_SECONDS);
-        log.info("taskpackage download url ready dispatchId={} ossRef={} ttlSeconds={} downloadUrl={}",
-                ctx.getDispatchId(), stored.getOssRef(), DOWNLOAD_TTL_SECONDS, url);
-        TaskPackageResult result = new TaskPackageResult(stored.getOssRef(), stored.getMd5(), stored.getSize(), url, sha256,
-                sha256,
-                envelope == null ? null : envelope.issuer(),
-                envelope == null ? null : envelope.signatureRef(),
-                envelope == null ? null : signer.sign(envelope, packageId, sha256),
-                envelope == null ? null : TaskPackageSigner.ALGORITHM,
-                envelope == null ? null : signer.publicKeyBase64(),
-                envelope == null ? null : envelope.expiresAt(),
-                aggregateRepoPolicy(ctx, "allowCommit"), aggregateRepoPolicy(ctx, "allowPush"),
-                aggregateRepoPolicy(ctx, "allowNetwork"), hasCapabilityType(ctx, "HOOK"),
-                hasToolHookCapability(ctx));
-        result.setMcpSecretRefs(collectMcpSecretRefs(ctx));
-        return result;
+        Path tempZip = null;
+        try {
+            tempZip = Files.createTempFile("aw-taskpkg-", ".zip");
+            try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(tempZip))) {
+                assembleZip(zos, ctx, envelope);
+            }
+            long archiveSize = Files.size(tempZip);
+            validateArchiveLimits(tempZip, archiveSize);
+            String sha256 = sha256Hex(tempZip);
+            log.info("taskpackage zip created dispatchId={} size={} sha256={}", ctx.getDispatchId(), archiveSize, sha256);
+            String key = ctx.getTenantId() + "/" + ctx.getWorkitemId() + "/" + ctx.getDispatchId() + ".zip";
+            StoredObject stored = storage.putFile(taskPkgBucket, key, tempZip);
+            log.info("taskpackage uploaded dispatchId={} ossRef={}", ctx.getDispatchId(), stored.getOssRef());
+            String url = storage.presignGet(stored.getOssRef(), DOWNLOAD_TTL_SECONDS);
+            log.info("taskpackage download url ready dispatchId={} ossRef={} ttlSeconds={}",
+                    ctx.getDispatchId(), stored.getOssRef(), DOWNLOAD_TTL_SECONDS);
+            TaskPackageResult result = new TaskPackageResult(stored.getOssRef(), stored.getMd5(), stored.getSize(), url, sha256,
+                    sha256,
+                    envelope == null ? null : envelope.issuer(),
+                    envelope == null ? null : envelope.signatureRef(),
+                    envelope == null ? null : signer.sign(envelope, packageId, sha256),
+                    envelope == null ? null : TaskPackageSigner.ALGORITHM,
+                    envelope == null ? null : signer.publicKeyBase64(),
+                    envelope == null ? null : envelope.expiresAt(),
+                    aggregateRepoPolicy(ctx, "allowCommit"), aggregateRepoPolicy(ctx, "allowPush"),
+                    aggregateRepoPolicy(ctx, "allowNetwork"), hasCapabilityType(ctx, "HOOK"),
+                    hasToolHookCapability(ctx));
+            result.setMcpSecretRefs(collectMcpSecretRefs(ctx));
+            result.setRepoUrls(ctx.getRepos() == null ? Map.of() : ctx.getRepos().stream()
+                    .filter(repo -> repo.get("repoId") != null && repo.get("url") != null)
+                    .collect(java.util.stream.Collectors.toMap(repo -> repo.get("repoId").toString(),
+                            repo -> repo.get("url").toString(), (first, duplicate) -> first, java.util.LinkedHashMap::new)));
+            return result;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.PACKAGE_BUILD_FAILED, e);
+        } finally {
+            if (tempZip != null) {
+                try {
+                    Files.deleteIfExists(tempZip);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort cleanup of the temporary archive.
+                }
+            }
+        }
+    }
+
+    private static void validateArchiveLimits(Path tempZip, long archiveSize) throws Exception {
+        if (archiveSize > MAX_ARCHIVE_BYTES) {
+            throw new IllegalArgumentException("task package exceeds runtime archive limit " + MAX_ARCHIVE_BYTES + " bytes");
+        }
+        int entries = 0;
+        long expanded = 0;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(tempZip.toFile())) {
+            var enumeration = zip.entries();
+            while (enumeration.hasMoreElements()) {
+                ZipEntry entry = enumeration.nextElement();
+                if (++entries > MAX_ARCHIVE_ENTRIES) {
+                    throw new IllegalArgumentException("task package exceeds runtime entry count limit " + MAX_ARCHIVE_ENTRIES);
+                }
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                long uncompressed = entry.getSize();
+                long compressed = entry.getCompressedSize();
+                if (uncompressed < 0 || uncompressed > MAX_ENTRY_BYTES) {
+                    throw new IllegalArgumentException("task package entry exceeds runtime entry limit " + MAX_ENTRY_BYTES
+                            + " bytes: " + entry.getName());
+                }
+                expanded += uncompressed;
+                if (expanded > MAX_EXPANDED_BYTES) {
+                    throw new IllegalArgumentException("task package exceeds runtime expanded limit " + MAX_EXPANDED_BYTES + " bytes");
+                }
+                if (uncompressed > 0 && (compressed <= 0 || uncompressed / (double) compressed > MAX_COMPRESSION_RATIO)) {
+                    throw new IllegalArgumentException("task package entry exceeds runtime compression ratio limit "
+                            + MAX_COMPRESSION_RATIO + ": " + entry.getName());
+                }
+            }
+        }
+        if (entries == 0) {
+            throw new IllegalArgumentException("task package has no entries");
+        }
     }
 
     private boolean hasToolHookCapability(PackageContext ctx) {
@@ -179,6 +249,10 @@ public class TaskPackager {
         TaskPackageResult result = new TaskPackageResult(stored.getOssRef(), stored.getMd5(), stored.getSize(), url, sha256,
                 archive.contentHash());
         result.setMcpSecretRefs(collectMcpSecretRefs(ctx));
+        result.setRepoUrls(ctx.getRepos() == null ? Map.of() : ctx.getRepos().stream()
+                .filter(repo -> repo.get("repoId") != null && repo.get("url") != null)
+                .collect(java.util.stream.Collectors.toMap(repo -> repo.get("repoId").toString(),
+                        repo -> repo.get("url").toString(), (first, duplicate) -> first, java.util.LinkedHashMap::new)));
         return result;
     }
 
@@ -218,10 +292,9 @@ public class TaskPackager {
     private record ConversationCapabilityArchive(byte[] zip, String contentHash) {
     }
 
-    private byte[] assembleZip(PackageContext ctx, TaskPackageSigner.Envelope envelope) {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    private void assembleZip(ZipOutputStream zos, PackageContext ctx, TaskPackageSigner.Envelope envelope) {
         Map<String, String> fileDigests = new LinkedHashMap<>();
-        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+        try {
             List<Map<String, Object>> teammatesManifest = new ArrayList<>();
             writeTeammates(zos, ctx, teammatesManifest, fileDigests);
             List<Map<String, Object>> requirementDocumentsManifest = writeRequirementDocuments(zos, ctx, fileDigests);
@@ -321,7 +394,6 @@ public class TaskPackager {
         } catch (Exception e) {
             throw new BizException(ErrorCode.PACKAGE_BUILD_FAILED, e);
         }
-        return baos.toByteArray();
     }
 
     /** Additive v1 extension: old runtimes keep reading comments.md; new readers can
@@ -800,23 +872,41 @@ public class TaskPackager {
             if (!written.add(entryName)) {
                 throw new IllegalArgumentException("duplicate requirement document " + entryName);
             }
-            byte[] bytes = storage.get(ref.getOssRef());
-            if (bytes == null) {
-                log.error("requirement document missing dispatchId={} workitemId={} name={} ossRef={}",
-                        ctx.getDispatchId(), ctx.getWorkitemId(), ref.getName(), ref.getOssRef());
-                throw new IllegalArgumentException("requirement document is unavailable: " + ref.getName());
+            try (InputStream input = storage.openStream(ref.getOssRef())) {
+                if (input == null) {
+                    log.error("requirement document missing dispatchId={} workitemId={} name={} ossRef={}",
+                            ctx.getDispatchId(), ctx.getWorkitemId(), ref.getName(), ref.getOssRef());
+                    throw new IllegalArgumentException("requirement document is unavailable: " + ref.getName());
+                }
+                ZipEntry entry = new ZipEntry(entryName);
+                entry.setTime(0L);
+                zos.putNextEntry(entry);
+                java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] buffer = new byte[8192];
+                long total = 0;
+                int read;
+                while ((read = input.read(buffer)) != -1) {
+                    total += read;
+                    if (total > MAX_ENTRY_BYTES) {
+                        throw new IllegalArgumentException("requirement document exceeds runtime entry limit "
+                                + MAX_ENTRY_BYTES + " bytes: " + ref.getName());
+                    }
+                    digest.update(buffer, 0, read);
+                    zos.write(buffer, 0, read);
+                }
+                zos.closeEntry();
+                String actualSha256 = "sha256:" + hex(digest.digest());
+                if (ref.getExpectedSha256() != null
+                        && !ref.getExpectedSha256().equalsIgnoreCase(actualSha256)) {
+                    throw new IllegalArgumentException("requirement document digest mismatch: " + ref.getName());
+                }
+                digests.put(entryName, actualSha256);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("name", entryName);
+                item.put("size", total);
+                item.put("sha256", actualSha256);
+                manifest.add(item);
             }
-            String actualSha256 = sha256(bytes);
-            if (ref.getExpectedSha256() != null
-                    && !ref.getExpectedSha256().equalsIgnoreCase(actualSha256)) {
-                throw new IllegalArgumentException("requirement document digest mismatch: " + ref.getName());
-            }
-            putEntryBytes(zos, entryName, bytes, digests);
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("name", entryName);
-            item.put("size", bytes.length);
-            item.put("sha256", actualSha256);
-            manifest.add(item);
         }
         return manifest;
     }
@@ -1111,6 +1201,21 @@ public class TaskPackager {
             return sb.toString();
         } catch (Exception e) {
             throw new BizException(ErrorCode.PACKAGE_BUILD_FAILED);
+        }
+    }
+
+    private static String sha256Hex(Path file) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream input = new java.security.DigestInputStream(Files.newInputStream(file), md)) {
+                byte[] buffer = new byte[8192];
+                while (input.read(buffer) != -1) {
+                    // Stream the archive digest without loading it into heap.
+                }
+            }
+            return hex(md.digest());
+        } catch (Exception e) {
+            throw new BizException(ErrorCode.PACKAGE_BUILD_FAILED, e);
         }
     }
 

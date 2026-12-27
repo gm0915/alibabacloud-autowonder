@@ -82,6 +82,25 @@ class ExternalArtifactShareServiceTest {
     }
 
     @Test
+    void discussionAttachmentCannotBecomePublicEvenWithExistingShareSnapshot() {
+        ArtifactDO attachment = artifact(301L,"private-discussion.txt");
+        attachment.setType("DISCUSSION_ATTACHMENT");
+        attachment.setExternalShareRef("bucket/old-private-snapshot");
+        when(workitemDao.findById(WORKITEM_ID)).thenReturn(workitem(null));
+        when(artifactDao.findWorkitemByTenantAndId(WORKSPACE_ID,301L)).thenReturn(attachment);
+        when(artifactDao.findExternalExposed(WORKSPACE_ID,WORKITEM_ID,301L)).thenReturn(attachment);
+        when(artifactDao.listExternalExposed(WORKSPACE_ID,WORKITEM_ID)).thenReturn(List.of(attachment));
+        assertEquals("17010",assertThrows(BizException.class,
+                ()->service.expose(WORKSPACE_ID,WORKITEM_ID,null,301L,null)).getCode());
+        assertTrue(service.listExposed(WORKSPACE_ID,WORKITEM_ID).isEmpty());
+        assertNull(service.findExposedArtifact(WORKSPACE_ID,WORKITEM_ID,301L));
+        assertThrows(BizException.class,()->service.loadContent(attachment));
+        verifyNoInteractions(storage);
+        verify(workitemDao,never()).updateExternalShareTokenIfAbsent(anyLong(),anyLong(),anyString());
+        verify(artifactDao,never()).markExternalExposed(anyLong(),anyLong(),anyLong(),anyString());
+    }
+
+    @Test
     void exposeByArtifactIdMintsTokenOnceSnapshotsAndMarksExposed() {
         when(workitemDao.findById(WORKITEM_ID)).thenReturn(workitem(null));
         when(workitemDao.updateExternalShareTokenIfAbsent(eq(WORKITEM_ID), eq(WORKSPACE_ID), anyString()))

@@ -93,4 +93,23 @@ class WorkitemHealthEvaluatorTest {
         assertEquals(WorkitemHealthEvaluator.OK,
                 WorkitemHealthEvaluator.evaluate("IN_PROGRESS", d, NOW, THRESHOLD).health());
     }
+
+    @Test
+    void okWhenPendingDispatchQueuedBeyondThreshold() {
+        DispatchDO d = dispatch(DispatchStatus.PENDING, NOW - THRESHOLD - 60_000L);
+        WorkitemHealthEvaluator.Result r =
+                WorkitemHealthEvaluator.evaluate("IN_PROGRESS", d, NOW, THRESHOLD);
+        assertEquals(WorkitemHealthEvaluator.OK, r.health());
+        assertNull(r.reason());
+        assertNull(r.stalledMinutes());
+    }
+
+    @Test
+    void stuckWhenPackagingDispatchStalledBeyondThreshold() {
+        DispatchDO d = dispatch(DispatchStatus.PACKAGING, NOW - THRESHOLD - 60_000L);
+        WorkitemHealthEvaluator.Result r =
+                WorkitemHealthEvaluator.evaluate("IN_PROGRESS", d, NOW, THRESHOLD);
+        assertEquals(WorkitemHealthEvaluator.STUCK, r.health());
+        assertNotNull(r.reason());
+    }
 }

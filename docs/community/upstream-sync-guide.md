@@ -37,8 +37,10 @@ required for a community build and runtime.
      environment inventory is intentional and permanent; the configuration-key
      audit in step 4 must not report it as a missing key. Do not reintroduce them
      in a later sync;
-   - the community frontend supports creating Qoder CLI executors only; preserve
-     this restriction when syncing executor UI changes from master;
+   - keep traditional executor creation limited to Qoder CLI and Qoder CLI CN.
+     In Managed Runtime instances, preserve full upstream Qoder Cloud Agent
+     (QCA) creation and management alongside both local clients. Keep workspace
+     permissions, online readiness, credential protection and concurrency checks;
    - the supported release target remains Linux x86_64 until expanded explicitly.
    - all product Skills live under root `skills/` (not `docs/skills/`); sync
      upstream `docs/skills/` content into `skills/` during merge;

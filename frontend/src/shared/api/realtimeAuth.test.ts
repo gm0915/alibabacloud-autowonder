@@ -187,4 +187,33 @@ describe('realtime credentials', () => {
     await Promise.all([first, second]);
     expect(useAuthStore.getState().accessToken).toBe('workspace-10006');
   });
+
+  it('clears the session when a background refresh reports email verification required', async () => {
+    server.use(http.post('/api/auth/refresh', () => HttpResponse.json({
+      success: false,
+      code: ErrorCodes.EMAIL_VERIFICATION_REQUIRED,
+      message: '需要完成邮箱验证',
+    })));
+
+    await expect(getRealtimeAccessToken()).rejects.toMatchObject({
+      code: ErrorCodes.EMAIL_VERIFICATION_REQUIRED,
+    });
+
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(useAuthStore.getState().refreshToken).toBeNull();
+  });
+
+  it('keeps the session and reports a network error when the refresh transport fails', async () => {
+    server.use(
+      http.get('/api/expired-probe-network', () => HttpResponse.json(
+        { success: false, code: ErrorCodes.UNAUTHORIZED }, { status: 401 },
+      )),
+      http.post('/api/auth/refresh', () => HttpResponse.error()),
+    );
+
+    await expect(apiClient.get('/api/expired-probe-network')).rejects.toMatchObject({ code: '10000' });
+
+    expect(useAuthStore.getState().accessToken).toBe(expired);
+    expect(useAuthStore.getState().refreshToken).toBe('refresh');
+  });
 });

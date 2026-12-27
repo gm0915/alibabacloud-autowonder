@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { projectQuestionHistory, withoutCoveredQuestions } from './answerHistory';
+import { projectQuestionHistory, questionRefreshSignature, withoutCoveredQuestions } from './answerHistory';
 import { buildTimeline } from './timeline';
 import type { ClarificationElicitation } from './types';
 const row: ClarificationElicitation = { requestId: 'same', turnId: 1, mode: 'form', message: 'Same question', requestedSchema: null,
@@ -62,4 +62,25 @@ it('keeps server newest-first snapshot ties stable when a live tail becomes dura
   const nodes = buildTimeline([{ turnId: 1, eventSeq: 30, eventType: 'acp_elicitation_resolved', payload: { type: '', data: { requestId: 'a-new', action: 'accept' } } }]);
   expect(projectQuestionHistory(1, [saved2, saved1], nodes).map(entry => entry.requestId)).toEqual(['z-old', 'y-old', 'a-new']);
   expect(projectQuestionHistory(1, [saved3, saved2, saved1], nodes).map(entry => entry.requestId)).toEqual(['z-old', 'y-old', 'a-new']);
+});
+
+describe('paged question refresh signature', () => {
+  const pending = { ...row, requestId: 'b-pending', status: 'PENDING' };
+  const answered = { ...row, requestId: 'a-answered', status: 'ANSWERED' };
+  it('ignores list shape: duplicates across pending/delivery lists and reordering keep one signature', () => {
+    expect(questionRefreshSignature([pending, answered], 1))
+      .toBe(questionRefreshSignature([answered, pending, answered], 1));
+    expect(questionRefreshSignature([pending, answered], 1)).toBe('a-answered:ANSWERED|b-pending:PENDING');
+  });
+  it('changes only when a status for the same turn changes', () => {
+    const settled = { ...pending, status: 'EXPIRED' };
+    expect(questionRefreshSignature([settled], 1)).not.toBe(questionRefreshSignature([pending], 1));
+    expect(questionRefreshSignature([pending, { ...pending, turnId: 2 }], 1))
+      .toBe(questionRefreshSignature([pending], 1));
+  });
+  it('has an empty signature without a turn and tolerates missing status', () => {
+    expect(questionRefreshSignature([pending], null)).toBe('');
+    expect(questionRefreshSignature([pending], undefined)).toBe('');
+    expect(questionRefreshSignature([{ ...pending, status: null as unknown as string }], 1)).toBe('b-pending:');
+  });
 });

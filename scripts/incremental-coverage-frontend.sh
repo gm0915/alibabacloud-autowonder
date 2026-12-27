@@ -36,7 +36,7 @@ fi
 echo "== 前端增量覆盖度：${BASE_SHA}..${HEAD_SHA} =="
 rm -rf .cov-inc
 npx vitest run --coverage.enabled --coverage.reporter=json \
-  --coverage.reportsDirectory=.cov-inc \
+  --coverage.reportsDirectory=.cov-inc --testTimeout=30000 \
   src/features/auth/ src/features/platform/ src/features/profile/ src/features/settings/ src/shared/hooks/ src/shared/
 
 python3 - "${BASE_SHA}" "${HEAD_SHA}" "${MIN_LINE}" "${MIN_BRANCH}" <<'PY'

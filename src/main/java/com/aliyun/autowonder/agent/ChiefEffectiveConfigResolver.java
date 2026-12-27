@@ -26,7 +26,8 @@ public final class ChiefEffectiveConfigResolver {
     private static final Set<String> HISTORICAL_KEYS = HISTORICAL_DEFINITIONS.stream()
             .map(config -> (String) config.get("id")).collect(java.util.stream.Collectors.toUnmodifiableSet());
     private static final List<String> ALIASABLE_SKILL_KEYS = List.of(
-            PlatformSkillCatalog.OPTIMIZER_SKILL_ID, PlatformSkillCatalog.USER_DIRECTORY_SKILL_ID);
+            PlatformSkillCatalog.OPTIMIZER_SKILL_ID, PlatformSkillCatalog.USER_DIRECTORY_SKILL_ID,
+            PlatformSkillCatalog.CONFIGURATION_GUIDE_SKILL_ID);
     public record EffectiveConfig(String systemPrompt, String officialFingerprint,
                                   List<Map<String, Object>> capabilities) {}
 
@@ -153,9 +154,7 @@ public final class ChiefEffectiveConfigResolver {
                     && (officialByKey.containsKey(key) || HISTORICAL_KEYS.contains(key))) {
                 // Definition equality, not a display name or a caller-controlled key alone,
                 // proves this is an equivalent copy. Never discard a distinct uploaded package.
-                if (!extension.containsKey("packageOssRef")
-                        && (HISTORICAL_DEFINITIONS.contains(config)
-                            || (officialByKey.containsKey(key) && officialByKey.get(key).get("config").equals(config)))) {
+                if (isEquivalentOfficialCopy(extension, key)) {
                     continue;
                 }
                 if (!ALIASABLE_SKILL_KEYS.contains(key)) {
@@ -171,8 +170,10 @@ public final class ChiefEffectiveConfigResolver {
     }
 
     private boolean isEquivalentOfficialCopy(Map<String, Object> extension, String key) {
-        return !extension.containsKey("packageOssRef") && officialByKey.containsKey(key)
-                && officialByKey.get(key).get("config").equals(extension.get("config"));
+        Object config = extension.get("config");
+        return !extension.containsKey("packageOssRef")
+                && (HISTORICAL_DEFINITIONS.contains(config)
+                    || (officialByKey.containsKey(key) && officialByKey.get(key).get("config").equals(config)));
     }
 
     private static String requireText(Object value) {

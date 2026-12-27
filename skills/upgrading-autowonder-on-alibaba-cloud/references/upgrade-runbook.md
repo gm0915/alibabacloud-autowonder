@@ -425,6 +425,46 @@ Distribute and atomically install the candidate on all nodes before activating
 the target application. Do not remove an old variable merely because the target
 no longer reads it; removal is a separate confirmed cleanup after acceptance.
 
+### Login compatibility
+
+Use the updated staging command on both platforms. This also applies to rolling
+upgrades, same-version redeployments and plans without migrations. For a 1.4.1
+source, the new JAR checks the old identity tables before schema changes. The
+source version never exempts a new target. Only a validated target through 1.4.1
+without the checker can use the legacy path. Later or unknown targets missing
+the checker must be rebuilt from the correct release.
+
+Before the first configuration change, each ECS downloads a temporary copy of
+the sealed JAR and protected candidate from private OSS and verifies both hashes.
+Allow space for an additional JAR transfer per node. The transient systemd
+service runs as `autowonder` using the bundled JDK, the service working directory
+and the candidate EnvironmentFile. An unavailable JDK, unsupported systemd-run,
+unreadable candidate or missing positive result blocks staging. Custom systemd
+overrides, including observability drop-ins, are outside the probe. Check any
+changes to the effective data source, proxy, credentials or allowed hosts before
+proceeding. Keep identity settings stable until rollout finishes. Repeat staging
+if settings change or an old staging record lacks preflight evidence.
+
+Each node needs the MySQL client used for migrations and a single-host MySQL
+JDBC URL. The probe reads the server UUID and schema using that client and
+requires the target JVM to see the same pair. Resolve any datasource overrides
+or routing differences before retrying.
+
+- `CHECK_ADMIN_PASSWORD` means an eligible administrator exists. Verify that an
+  administrator knows the local password and can use the recovery entry, especially
+  with `PASSWORD_DISABLED` or `DEFAULT_REDIRECT`. Retain the original session.
+  A successful probe cannot demonstrate that a person can log in.
+- For `NO_RECOVERY_ADMIN`, recover an existing authorized administrator through
+  the reviewed recovery procedure. Never grant privileges or reset passwords
+  during the upgrade.
+- For endpoint, credential, provider or database errors, retain the old service
+  and review the target source's `docs/enterprise-identity-operations.md`. Use
+  only the sanitized reason, connection ID and field. Preserve the master key,
+  require HTTPS and verify each necessary host individually. Do not disable
+  validation or edit checkpoints. Replan if the approved candidate changes.
+- After activation, verify administrator and enterprise login separately from
+  ECS-local health acceptance. Do not report a health probe as a login test.
+
 ## Phase 4: Database Migration Gate
 
 Incremental migrations live in `docs/migration/` and use this immutable naming

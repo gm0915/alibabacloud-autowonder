@@ -1,0 +1,59 @@
+html[data-ui-layout=mobile] .aw-settings-section {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout=mobile] .aw-settings-name {
+  border: none;
+  color: var(--aw-text);
+  background: transparent;
+  padding: 0;
+  width: 100%;
+  text-align: start;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.aw-settings-section .ant-space-vertical > .ant-space-item,
+.aw-settings-section .ant-card,
+.aw-settings-section .ant-row > .ant-col { min-width: 0; max-width: 100%; }
+.aw-settings-section .ant-card-head-title { white-space: normal; }
+.aw-settings-section .aw-settings-editor > .ant-row { margin-inline: 0 !important; row-gap: 12px; }
+.aw-settings-section .aw-settings-editor > .ant-row > .ant-col { padding-inline: 0 !important; flex: 0 0 100%; }
+.aw-settings-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  gap: 10px;
+  background: var(--aw-panel);
+  padding-block: 10px;
+  border-top: 1px solid var(--aw-border);
+}
+.aw-settings-actions button { flex: 1; min-width: 0; white-space: normal; height: auto; }
+.aw-settings-actions .ant-btn-primary { flex: 2; }
+.aw-settings-metrics {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding-block: 8px;
+}
+.aw-settings-metrics + .aw-settings-metrics { border-top: 1px solid var(--aw-border); }
+.aw-settings-metrics > span { color: var(--aw-text-2); }
+.aw-settings-metrics > strong { text-align: end; }
+html[data-ui-layout=mobile] .aw-role-ops,
+html[data-ui-layout=mobile] .aw-perm-row,
+html[data-ui-layout=mobile] .aw-perm-control,
+html[data-ui-layout=mobile] .aw-perm-head,
+html[data-ui-layout=mobile] .aw-request-ops { flex-wrap: wrap; gap: 6px; }
+html[data-ui-layout=mobile] .aw-role-modal .ant-segmented-group,
+html[data-ui-layout=mobile] .aw-settings-section .ant-segmented-group { flex-wrap: wrap; }
+html[data-ui-layout=mobile] .aw-settings-section :is(.aw-request-name,.aw-request-reason) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.aw-settings-editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+html[data-ui-layout=mobile] .aw-perm-row { grid-template-columns: minmax(0, 1fr); }
+html[data-ui-layout=mobile] .aw-perm-row > .aw-perm-control { justify-content: flex-end; }
+html[data-ui-layout=mobile] .aw-drawer-record .ant-drawer-content-wrapper { max-height: 85dvh; }

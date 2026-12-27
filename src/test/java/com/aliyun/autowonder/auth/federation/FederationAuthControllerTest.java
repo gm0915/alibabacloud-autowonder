@@ -39,13 +39,20 @@ class FederationAuthControllerTest {
     }
 
     @Test
-    void loginConfigExposesOnlyTheRegistrationSwitchAndDefaultProvider() {
-        when(authConfigService.registrationEnabled()).thenReturn(false);
-        when(authConfigService.defaultProviderId()).thenReturn(7L);
+    void loginConfigExposesPolicySwitchesAndDefaultProvider() {
+        SsoLoginConfigVO publicConfig = new SsoLoginConfigVO();
+        publicConfig.setRegistrationEnabled(false);
+        publicConfig.setAllowPasswordLogin(false);
+        publicConfig.setAutoRedirectEnabled(true);
+        publicConfig.setDefaultProviderId(7L);
+        when(authConfigService.publicConfig()).thenReturn(publicConfig);
 
         SsoLoginConfigVO config = controller.loginConfig().getData();
 
+        assertSame(publicConfig, config);
         assertEquals(Boolean.FALSE, config.getRegistrationEnabled());
+        assertEquals(Boolean.FALSE, config.getAllowPasswordLogin());
+        assertEquals(Boolean.TRUE, config.getAutoRedirectEnabled());
         assertEquals(7L, config.getDefaultProviderId());
     }
 

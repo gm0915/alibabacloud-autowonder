@@ -8,6 +8,7 @@ import type { Notification, NotificationLink } from '@/shared/types/notification
 import { TYPE_TAG_COLOR, relatedText, typeLabel } from './notificationMeta';
 
 const WORKITEM_PATH_PREFIX = '/workitems/';
+const EXECUTION_ABNORMAL_TYPE = 'WORKITEM_EXECUTION_ABNORMAL';
 const DATE_FORMAT = { dateStyle: 'medium', timeStyle: 'medium' } as const;
 const DETAIL_SEPARATOR = '·';
 
@@ -84,7 +85,7 @@ export function NotificationDetailModal({ notification, open, onClose }: Props) 
       onCancel={onClose}
       footer={link ? (
         <Button type="primary" onClick={() => navigate(link)}>
-          {t('openRelated')}
+          {notification?.type === EXECUTION_ABNORMAL_TYPE ? t('openWorkitem') : t('openRelated')}
         </Button>
       ) : null}
       width={520}

@@ -23,6 +23,13 @@ public class EvolutionAssetRouterLiteService {
     }
 
     public EvolutionRunResult run(EvolutionRunCommand cmd, long tenantId, long userId) {
+        return runCommitted(cmd, tenantId, userId,null);
+    }
+    public EvolutionRunResult runCompletion(EvolutionRunCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return runCommitted(cmd, tenantId, userId,permit);
+    }
+    private EvolutionRunResult runCommitted(EvolutionRunCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
         if (cmd == null || blank(cmd.getAssetType()) || blank(cmd.getRootEvidenceJson())
                 || blank(cmd.getSuggestedPatchJson())) {
             throw new BizException(ErrorCode.PARAM_INVALID);
@@ -38,7 +45,7 @@ public class EvolutionAssetRouterLiteService {
         } else {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
-        EvolutionProposalDO proposal = proposalService.propose(proposalCommand, tenantId, userId);
+        EvolutionProposalDO proposal = (permit==null ? proposalService.propose(proposalCommand, tenantId, userId) : proposalService.proposeCompletion(proposalCommand, tenantId, userId,permit));
         EvolutionRunResult result = new EvolutionRunResult();
         result.setProposalId(proposal.getId());
         result.setStatus(proposal.getStatus());

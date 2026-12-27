@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Form, Modal, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Form, Modal } from 'antd';
 import { useMemberCandidates } from './hooks';
 import { workspaceRoleLabel } from './roles';
 import type { WorkspaceRoleVO } from './api';

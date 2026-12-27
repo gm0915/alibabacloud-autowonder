@@ -28,7 +28,8 @@ function Save-AutoWonderCloudInvocation {
     Update-JsonFileAtomic -Path $ManifestPath -Update {
         param($document)
         if (-not $document['upgrade']) { $document['upgrade'] = @{} }
-        $entries = @(Get-ObjectField $document['upgrade'] 'remoteInvocations')
+        # A missing field emits a single null in PowerShell. Start with an empty history.
+        $entries = @(Get-ObjectField $document['upgrade'] 'remoteInvocations' | Where-Object { $null -ne $_ })
         $matched = @($entries | Where-Object { $_['invocationId'] -eq $InvocationId })
         if ($matched.Count -eq 0) {
             $entry = @{invocationId=$InvocationId;instanceId=$InstanceId;operation=$Operation;submittedAt=[DateTime]::UtcNow.ToString('o')}

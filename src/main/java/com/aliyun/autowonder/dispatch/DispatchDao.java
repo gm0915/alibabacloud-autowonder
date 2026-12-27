@@ -52,6 +52,8 @@ public interface DispatchDao {
     List<DispatchDO> listByWorkitem(@Param("tenantId") Long tenantId,
                                     @Param("workitemId") Long workitemId);
 
+    List<DispatchDO> listByWorkitemForUpdate(@Param("tenantId") Long tenantId, @Param("workitemId") Long workitemId);
+
     List<DispatchDO> listBySource(@Param("tenantId") Long tenantId,
                                   @Param("sourceType") String sourceType,
                                   @Param("sourceId") Long sourceId);
@@ -182,4 +184,14 @@ public interface DispatchDao {
     int claimOwnedActive(@Param("id") Long id,
                          @Param("tenantId") Long tenantId,
                          @Param("executorId") Long executorId);
+
+    /** Managed-only persistence contract; call the local schema/protocol gate first. Legacy callers keep existing methods. */
+    DispatchDO findManagedById(@Param("tenantId") Long tenantId, @Param("id") Long id);
+    /** CAS storage only: P3/P4 must authenticate, hold the business transaction, and prove predecessor
+     * termination before transfer. A lease expiry alone is never permission to start duplicate work. */
+    int compareAndSetManagedOwner(@Param("row") DispatchDO row, @Param("expectedEpoch") Long expectedEpoch, @Param("expectedAttempt") int expectedAttempt, @Param("expectedStatus") String expectedStatus, @Param("expectedExecutorId") Long expectedExecutorId);
+    /** Already-owned execution inventory, not eligibility: intentionally includes soft-deleted rows
+     * because deletion is not stop evidence. Callers cannot admit from this result. Tenant/binding/status
+     * bounded scan; resume using BOTH the last leaseExpiresAt and id. */
+    List<DispatchDO> listManagedActive(@Param("tenantId") Long tenantId, @Param("executorId") Long executorId, @Param("status") String status, @Param("before") java.util.Date before, @Param("afterLease") java.util.Date afterLease, @Param("afterId") long afterId, @Param("limit") int limit);
 }

@@ -4,6 +4,8 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ConfigProvider } from 'antd';
 import { i18n } from '@/shared/i18n';
+import { AppearanceProvider } from '@/shared/theme/AppearanceProvider';
+import { FONT_SCALE_KEY } from '@/shared/theme/fontScale';
 import {
   edgeStroke,
   selectWorkflowElements,
@@ -213,6 +215,45 @@ describe('WorkflowGraphCanvas', () => {
         expect(overlaps(label, segment), `${label.id} is crossed by edge ${segment.id}`).toBe(false);
       });
     });
+  });
+
+  it('keeps xlarge cards, ports and arrow endpoints on the same rendered geometry', async () => {
+    localStorage.setItem(FONT_SCALE_KEY, 'xlarge');
+    const { container } = render(
+      <AppearanceProvider accent="#0064C8">
+        <WorkflowGraphCanvas graph={graph} mode="all" onSelect={vi.fn()} />
+      </AppearanceProvider>,
+    );
+    try {
+      const nodes = [...container.querySelectorAll<HTMLElement>('[data-workflow-node]')];
+      expect(nodes).toHaveLength(3);
+      const cards = nodes.map((node) => {
+        const width = Number.parseFloat(node.style.width);
+        const height = Number.parseFloat(node.style.height);
+        const left = Number.parseFloat(node.style.left);
+        const top = Number.parseFloat(node.style.top);
+        // xlarge: 118 + 2*4 wide and 76 + 4*2 tall.
+        expect(width).toBe(126);
+        expect(height).toBe(84);
+        return { left, top, right: left + width, bottom: top + height };
+      });
+      const EPS = 1;
+      const strictlyInside = (x: number, y: number, card: (typeof cards)[number]) =>
+        x > card.left + EPS && x < card.right - EPS && y > card.top + EPS && y < card.bottom - EPS;
+      const edges = [...container.querySelectorAll<SVGPathElement>('svg path[data-edge-id]')];
+      expect(edges).toHaveLength(3);
+      edges.forEach((edge) => {
+        const points = [...(edge.getAttribute('d') ?? '').matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)]
+          .map(([, x, y]) => [Number(x), Number(y)] as const);
+        expect(points.length).toBeGreaterThan(1);
+        const [endX, endY] = points[points.length - 1];
+        cards.forEach((card) => {
+          expect(strictlyInside(endX, endY, card), `${edge.dataset.edgeId} ends inside a card`).toBe(false);
+        });
+      });
+    } finally {
+      localStorage.clear();
+    }
   });
 
   it('marks the selected node for assistive technology', async () => {

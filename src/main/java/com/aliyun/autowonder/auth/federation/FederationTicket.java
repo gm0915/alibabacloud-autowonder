@@ -26,5 +26,10 @@ public class FederationTicket implements Serializable {
     private String feishuUserId;
     /** 已完成站内校验的回跳目标，供完成页恢复原页面。 */
     private String returnPath;
+    private String browserBinding;
+    private Long authenticatedAtMillis;
+    /** Authentication configuration that verified this identity; absent only for legacy version zero. */
+    private Long authenticationVersion;
+    private java.util.Map<String, String> sessionAttributes;
     private Long userId;
 }

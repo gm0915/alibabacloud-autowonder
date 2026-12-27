@@ -1,5 +1,6 @@
 {
   "actions": {
+    "more": "更多操作",
     "create": "创建数字员工",
     "backList": "返回列表",
     "cancel": "取消",
@@ -54,6 +55,7 @@
     "version": "版本",
     "variableName": "变量名",
     "description": "说明",
+    "bindingStatus": "绑定状态",
     "agentName": "员工名称",
     "sdlc": "SDLC流程",
     "evolution": "自进化模式",
@@ -104,6 +106,9 @@
     "libraryLoad": "环境变量库加载失败"
   },
   "edit": {
+    "identity": "{{type}} #{{id}}",
+    "changes_other": "已修改 {{count}} 项",
+    "reviewHint": "名称和头像保存后立即生效，角色配置提交审核后生效。",
     "mountPendingSave": "环境变量挂载变更处理中，请稍后保存",
     "nameConfigSaved": "名称与配置已保存",
     "configSaved": "配置已保存为草稿",
@@ -144,7 +149,15 @@
     "allMounted": "所有变量均已挂载",
     "confirmUnbind": "确认解绑 {{name}}?",
     "unbindLabel": "解绑 {{name}}",
-    "variableOption": "{{name}} — {{description}}"
+    "variableOption": "{{name}} — {{description}}",
+    "statusPublished": "已发布",
+    "statusPending": "待发布",
+    "savedToDraft": "已保存到草稿，发布后生效",
+    "removedToDraft": "已从草稿解绑，发布后生效",
+    "pendingPublishTitle": "存在未发布的环境变量绑定变更",
+    "pendingPublishDetail": "当前版本 v{{version}} 尚未发布：新增 {{added}} 个、解绑 {{removed}} 个绑定；提交审核并发布后才会在任务中生效。",
+    "pendingReviewDetail": "当前版本 v{{version}} 正在审核：新增 {{added}} 个、解绑 {{removed}} 个绑定；审核通过并发布后才会在任务中生效。",
+    "submitForPublish": "提交发布"
   },
   "evolutionDescription": {
     "MANUAL": "只保存 artifact，不自动沉淀记忆或候选",
@@ -388,6 +401,10 @@
     "draftAgentHint": "请先编辑配置，完成 SOUL.md 和 AGENT.md 后提交审核。",
     "unpublishedDraft": "存在未发布的草稿 v{{version}}",
     "unpublishedHint": "下方展示的是当前生效的配置；草稿里的修改要提交审核并通过后才会生效。",
+    "draftPending": "草稿待发布",
+    "draftPendingHint": "存在未发布的草稿变更；环境变量等绑定需提交审核并发布后才会生效。",
+    "reviewPending": "待发布",
+    "reviewPendingHint": "版本正在审核；环境变量等绑定在审核通过并发布后才会生效。",
     "hideDiff": "收起差异",
     "showDiff": "查看草稿差异",
     "editDraft": "编辑草稿",
@@ -483,5 +500,33 @@
       "REQ_CLARIFY": "需求澄清",
       "PROTOTYPE_DESIGN": "原型设计"
     }
+  },
+  "skillDeepLink": {
+    "targetTitle": "{{name}} · {{status}} v{{version}} · {{skill}}",
+    "statusPending": "待审核",
+    "statusDraft": "草稿",
+    "statusOnline": "在线",
+    "calloutConfirmRemoval": "请确认移除高亮的能力，完成后回原标签页刷新引用。",
+    "calloutDraftWithOnline": "移除只会更新草稿。提交审核并通过后，在线版本才会解除引用。",
+    "calloutWaitReview": "当前版本正在审核中，请等待审核结果，暂不可修改。",
+    "statusWaitReview": "请等待审核结果",
+    "removedInDraftSubmit": "草稿已解绑。请提交审核，审核通过后回原标签页刷新引用。",
+    "removalInReview": "解绑待审核，请等待审核结果。审核通过后回原标签页刷新引用。",
+    "alreadyRemoved": "目标能力已从当前配置中移除，请回原标签页刷新引用。",
+    "confirmRemovedFailed": "无法确认最新引用状态，请刷新重试。",
+    "retry": "重试",
+    "invalidSkillId": "能力定位链接无效，无法定位目标能力。请返回原页刷新后重试。",
+    "invalidWorkspace": "链接中的工作空间标识无效，已停止定位。请返回原页刷新后重试。",
+    "workspaceMismatch": "当前工作空间与链接不一致，请切换回原工作空间并刷新。",
+    "noValidVersion": "未找到可用的配置版本，无法定位目标能力。请返回原页刷新后重试。",
+    "versionMismatch": "版本信息与当前数字员工不一致，已停止定位。请返回原页刷新后重试。",
+    "agentDeleted": "该数字员工已被删除，无法继续配置。请返回原页刷新引用。",
+    "agentLoadFailed": "无法加载数字员工信息，请刷新重试。",
+    "versionLoadFailed": "版本信息加载失败，无法定位目标能力。请返回原页刷新后重试。",
+    "forbiddenReadOnly": "当前账号为只读权限，无法解绑能力。请返回原页刷新或联系有权限的成员。",
+    "agentDomainReadOnly": "当前角色对数字员工仅只读，无法解绑能力。请联系有权限的成员处理。",
+    "loadingVersion": "正在定位目标版本…",
+    "onlineStillReferenced": "在线版本仍在引用该能力，请回原标签页刷新后按提示处理。",
+    "stateChanged": "配置状态已变化，请刷新页面后重试。"
   }
 }

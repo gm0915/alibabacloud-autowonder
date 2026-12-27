@@ -371,6 +371,7 @@ class OidcFederationAdapterTest {
                 .setHeaderParam("kid", KID)
                 .setIssuer(ISSUER)
                 .setAudience(CLIENT_ID)
+                .setIssuedAt(new Date(System.currentTimeMillis() - 1000L))
                 .setSubject("subject-1")
                 .claim("nonce", NONCE)
                 .signWith(Keys.hmacShaKeyFor(new byte[32]), SignatureAlgorithm.HS256)
@@ -472,6 +473,35 @@ class OidcFederationAdapterTest {
         assertAssertionInvalid(() -> identify(validToken()));
     }
 
+    @Test
+    void rejectsMissingIssuedAtAndUntrustedMultipleAudienceOrAzp() throws Exception {
+        assertAssertionInvalid(() -> identify(claims().setIssuedAt(null).compact()));
+        String multi = claims().claim("aud", java.util.List.of(CLIENT_ID, "api"))
+                .claim("azp", CLIENT_ID).compact();
+        assertAssertionInvalid(() -> identify(multi));
+        connection.setProtocolConfig("{\"additionalAudiences\":\"api\"}");
+        assertEquals("subject-1", identify(multi).subject());
+        assertAssertionInvalid(() -> identify(claims().claim("aud", java.util.List.of(CLIENT_ID, "api"))
+                .claim("azp", "other-client").compact()));
+    }
+
+    @Test
+    void newStrictIssuerConfigurationRejectsSlashDifferenceWhileLegacyKeepsTheOriginalBindingKey() throws Exception {
+        connection.setProtocolConfig("{\"strictIssuer\":\"true\"}");
+        assertAssertionInvalid(() -> identify(claims().setIssuer(ISSUER + "/").compact()));
+    }
+
+    @Test
+    void legacyHttpEndpointsRemainCompatibleWhileNewConnectionsRequireHttps() {
+        adapter.setEndpointPolicy(new FederationEndpointPolicy(new FederationProperties()));
+        connection.setOidcAuthorizeUrl("http://127.0.0.1:29871/authorize");
+        connection.setOidcTokenUrl("http://127.0.0.1:29871/token");
+        connection.setOidcJwksUrl("http://127.0.0.1:29871/jwks");
+        assertTrue(adapter.buildAuthorizationRedirect(connection, CALLBACK, "legacy-state").url().startsWith("http://"));
+        connection.setProtocolConfig("{\"strictIssuer\":\"true\"}");
+        assertConfigInvalid(() -> adapter.buildAuthorizationRedirect(connection, CALLBACK, "new-state"));
+    }
+
     private ExternalIdentity identify(String idToken) throws Exception {
         when(transport.postForm(eq(TOKEN_URL), anyMap(), anyMap())).thenReturn(idTokenResponse(idToken));
         return exchange("code-1");
@@ -497,6 +527,7 @@ class OidcFederationAdapterTest {
                 .setHeaderParam("kid", KID)
                 .setIssuer(ISSUER)
                 .setAudience(CLIENT_ID)
+                .setIssuedAt(new Date(System.currentTimeMillis() - 1000L))
                 .setSubject("subject-1")
                 .claim("nonce", NONCE)
                 .signWith(keyPair.getPrivate(), SignatureAlgorithm.RS256);

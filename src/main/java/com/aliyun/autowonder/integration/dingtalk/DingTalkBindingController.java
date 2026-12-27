@@ -124,6 +124,7 @@ public class DingTalkBindingController {
         v.setBaseUrl(row.getBaseUrl());
         v.setRegionId(row.getRegionId());
         v.setStatus(row.getStatus());
+        v.setNeedsRebind(Integer.valueOf(1).equals(row.getNeedsRebind()));
         v.setLastSuccessAt(row.getLastSuccessAt());
         v.setLastError(row.getLastError());
         if (!shared) {

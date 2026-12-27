@@ -1,30 +1,34 @@
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
-import { PageBackButton } from '@/shared/ui/PageBackButton';
-import { PageHead } from '@/shared/ui/PageHead';
 import { PlatformShell } from '@/shared/ui/PlatformShell';
 import { useEffect, useRef, useState } from 'react';
-import { Button, Card, Form, Input, Modal, Radio, Switch, Tabs, Tag, Typography, Upload, message, type InputProps } from 'antd';
-import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Card, ColorPicker, Form, Input, Modal, Radio, Switch, Tabs, Tag, Typography, Upload, message, type InputProps } from 'antd';
+import { ArrowLeftOutlined, EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
-import type { UploadRequestOption } from 'rc-upload/lib/interface';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileSettingsBack, MobileSettingsMenu } from '@/shared/ui/MobileSettingsMenu';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   BRANDING_ADMIN_QUERY_KEY,
   BRANDING_QUERY_KEY,
   DEFAULT_BRANDING,
+  IM_PROVIDERS,
   IM_SELECTION_QUERY_KEY,
   PLATFORM_IM_CHANNELS_QUERY_KEY,
   THEME_PRESETS,
   getImSelection,
   getPlatformImChannels,
   getAdminBranding,
+  getImChannelConfiguration,
+  imChannelConfigurationQueryKey,
   selectImProvider,
   selectedImProvider,
   updateDingTalkImChannel,
   updateFeishuImChannel,
+  updateWecomImChannel,
   updateBranding,
   uploadBrandingLogo,
   type PlatformImChannel,
@@ -33,11 +37,13 @@ import {
   type UpdatePlatformBrandingParams,
 } from './brandingApi';
 import { GroupChatConfigPanel } from './GroupChatConfigPanel';
+import { ImChannelSettingsCard } from './ImChannelSettingsCard';
 import { ImIdentityConflictAlert } from '@/shared/ui/ImIdentityConflictAlert';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
 import './messageChannel.css';
 import { PlatformAdminPanel } from './PlatformAdminPanel';
 import { SsoConfigPanel } from './SsoConfigPanel';
+import { BrandingLogoCropDialog } from './BrandingLogoCropDialog';
 import { UserManagementPanel } from './UserManagementPanel';
 import { FeatureSwitchesPanel } from './FeatureSwitchesPanel';
 import { MailSettingsPanel } from './MailSettingsPanel';
@@ -54,34 +60,56 @@ type BrandingColorInputProps = Omit<InputProps, 'value' | 'onChange'> & {
   onChange?: (value: string) => void;
 };
 
-/** Both controls edit the same Form field; the native picker never receives an invalid draft. */
-function BrandingColorInput({ value = '', onChange, disabled, id, ...inputProps }: BrandingColorInputProps) {
+function BrandingColorInput({ value = '', onChange, children, disabled, id, ...inputProps }: BrandingColorInputProps) {
   const { t } = useTranslation('platform');
   const [lastValidColor, setLastValidColor] = useState(DEFAULT_BRANDING.primaryColor);
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const isValid = HEX_COLOR_PATTERN.test(value);
   useEffect(() => {
     if (isValid) setLastValidColor(value);
   }, [isValid, value]);
 
+  useEffect(() => {
+    if (!open || disabled) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [open, disabled]);
+
+  const color = isValid ? value : lastValidColor;
+  const [red, green, blue] = [1, 3, 5].map((start) => parseInt(color.slice(start, start + 2), 16));
   return (
-    <div className="aw-branding-color-row">
-      <Input
-        type="color"
-        aria-label={t('chooseColor')}
-        disabled={disabled}
-        value={(isValid ? value : lastValidColor).toLowerCase()}
-        onChange={(event) => onChange?.(event.target.value)}
-      />
-      <Input
-        {...inputProps}
-        id={id}
-        className="aw-branding-color-hex"
-        aria-label={t('primaryColorHex')}
-        disabled={disabled}
-        value={value}
-        onChange={(event) => onChange?.(event.target.value)}
-      />
-    </div>
+    <>
+      <div className="aw-branding-color-options">
+        <ColorPicker value={color} disabledAlpha disabled={disabled} open={open} onOpenChange={setOpen}
+          placement="bottomLeft" onChange={(picked) => onChange?.(picked.toHexString())}>
+          <button type="button" ref={trigger} className="aw-branding-custom-color" disabled={disabled}
+            aria-expanded={open && !disabled}>
+            <span aria-hidden="true" className="aw-branding-spectrum-dot" />
+            {t('customColor')}
+          </button>
+        </ColorPicker>
+        {children}
+      </div>
+      <div className="aw-branding-color-row">
+        <div className="aw-branding-color-field">
+          <label htmlFor={id}>{t('hex')}</label>
+          <Input {...inputProps} id={id} aria-label={t('primaryColorHex')}
+            prefix={<span className="aw-branding-selected-dot" aria-hidden="true" style={{ backgroundColor: color }} />}
+            disabled={disabled} value={value} onChange={(event) => onChange?.(event.target.value)} />
+        </div>
+        <label className="aw-branding-color-field">
+          <span>{t('rgb')}</span>
+          <output aria-label={t('rgb')}>{t('rgbValue', { red, green, blue })}</output>
+        </label>
+      </div>
+    </>
   );
 }
 
@@ -126,7 +154,20 @@ const EMPTY_IM_CHANNEL: PlatformImChannel = {
 };
 
 const FEISHU_DEFAULT_BASE_URL = 'https://open.feishu.cn/open-apis';
-const FEISHU_PROVIDER = 'FEISHU';
+const FEISHU_PROVIDER = IM_PROVIDERS.FEISHU;
+
+const WECOM_CONNECTION_KEYS = {
+  CONNECTING: 'groupChatConnectionConnecting',
+  CONNECTED: 'groupChatConnectionConnected',
+  FAILED: 'groupChatConnectionFailed',
+  NOT_CONNECTED: 'groupChatConnectionNotConnected',
+} as const;
+
+function nextSwitchTarget(current: string): string {
+  if (current === IM_PROVIDERS.FEISHU) return IM_PROVIDERS.DINGTALK;
+  if (current === IM_PROVIDERS.DINGTALK) return IM_PROVIDERS.FEISHU;
+  return IM_PROVIDERS.DINGTALK;
+}
 
 export function BrandingConfigPage() {
   const { t } = useTranslation('platform');
@@ -158,8 +199,11 @@ export function BrandingConfigPage() {
   });
 
   const [activeTab, setActiveTab] = useState(readPlatformConfigTab);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
   // 通知深链携带的合法查询参数优先于标签页记忆（例如 status=PENDING_REVIEW / userId）。
-  const [searchParams] = useSearchParams();
+  const { isMobile } = useDisplayMode();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const urlTab = searchParams.get('tab');
   useEffect(() => {
     if (urlTab && PLATFORM_CONFIG_TAB_KEYS.has(urlTab)) {
@@ -183,12 +227,32 @@ export function BrandingConfigPage() {
     : activeTab;
   useLocalizedValidation(form, !error && resolvedActiveTab === BRANDING_TAB_KEY);
   useLocalizedValidation(imForm, isPlatformAdmin && !error && !imChannelsError && !selectionError);
-  const provider = imSelection?.provider ?? (imChannels ? selectedImProvider(imChannels) : 'DINGTALK');
-  const selectionKnown = !selectionError && (provider === FEISHU_PROVIDER || provider === 'DINGTALK');
-  const providerLabel = selectionKnown ? provider === FEISHU_PROVIDER ? t('feishu') : t('dingtalk') : t('groupChatStatusUnknown');
+  const provider = imSelection?.provider ?? (imChannels ? selectedImProvider(imChannels) : IM_PROVIDERS.DINGTALK);
+  const isWecom = provider === IM_PROVIDERS.WECOM;
+  const selectionKnown = !selectionError
+    && (provider === FEISHU_PROVIDER || provider === IM_PROVIDERS.DINGTALK || isWecom);
+  const providerLabel = selectionKnown
+    ? isWecom ? t('wecom') : provider === FEISHU_PROVIDER ? t('feishu') : t('dingtalk')
+    : t('groupChatStatusUnknown');
+  const wecomConnectionStatus = isWecom
+    ? imChannels?.find((item) => item.provider === provider)?.connectionStatus ?? null
+    : null;
+  const wecomConnectionKey = wecomConnectionStatus
+    && wecomConnectionStatus in WECOM_CONNECTION_KEYS
+    ? WECOM_CONNECTION_KEYS[wecomConnectionStatus as keyof typeof WECOM_CONNECTION_KEYS]
+    : undefined;
   const messageWritesAvailable = isPlatformAdmin && selectionKnown && imChannels != null && !imChannelsError;
   const messageWritesAvailableRef = useRef(messageWritesAvailable);
   messageWritesAvailableRef.current = messageWritesAvailable;
+  // The whole-channel configuration API drives the unified/split experience. When it is not
+  // available (older backend or tests), the page keeps the legacy notification + group cards.
+  const { data: channelConfiguration } = useQuery({
+    queryKey: imChannelConfigurationQueryKey(provider ?? ''),
+    queryFn: () => getImChannelConfiguration(provider),
+    enabled: isPlatformAdmin && selectionKnown && Boolean(provider) && !imChannelsError,
+    retry: false,
+  });
+  const useWholeChannelConfiguration = Boolean(channelConfiguration);
   const channelBusy = notificationSubmitting || groupChatSubmitting || switchSubmitting;
   const notificationDisabled = !messageWritesAvailable || channelBusy;
   const current = data || DEFAULT_BRANDING;
@@ -198,6 +262,7 @@ export function BrandingConfigPage() {
   const hasImSecret = imChannel.secretConfigured || Boolean(imAppSecret);
   const imReady = Boolean(imChannel.ready);
   const themeKey = Form.useWatch('themeKey', form) ?? current.themeKey;
+  const platformName = Form.useWatch('platformName', form) ?? current.platformName;
   const primaryColor = Form.useWatch('primaryColor', form) ?? current.primaryColor;
   // Keep a supported themeKey in the payload, but never highlight a preset for a different color.
   const selectedTheme = THEME_PRESETS.find((theme) =>
@@ -244,7 +309,11 @@ export function BrandingConfigPage() {
   });
 
   const imMutation = useMutation({
-    mutationFn: ({ targetProvider, params }: { targetProvider: string; params: UpdateDingTalkImChannelParams }) => targetProvider === 'FEISHU' ? updateFeishuImChannel(params) : updateDingTalkImChannel(params),
+    mutationFn: ({ targetProvider, params }: { targetProvider: string; params: UpdateDingTalkImChannelParams }) => targetProvider === IM_PROVIDERS.WECOM
+      ? updateWecomImChannel(params)
+      : targetProvider === IM_PROVIDERS.FEISHU
+        ? updateFeishuImChannel(params)
+        : updateDingTalkImChannel(params),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: PLATFORM_IM_CHANNELS_QUERY_KEY }),
@@ -300,15 +369,6 @@ export function BrandingConfigPage() {
     onError: (error: Error) => message.error(error.message || i18n.t('platform:logoUploadFailed')),
   });
 
-  const handleUpload = async (options: UploadRequestOption) => {
-    try {
-      await logoMutation.mutateAsync(options.file as File);
-      options.onSuccess?.({}, new XMLHttpRequest());
-    } catch (error) {
-      options.onError?.(error as Error);
-    }
-  };
-
   const handleImSubmit = async () => {
     if (!messageWritesAvailable || !provider || channelWriteLock.current) return;
     channelWriteLock.current = true;
@@ -324,8 +384,9 @@ export function BrandingConfigPage() {
           enabled: values.enabled,
           appKey: values.appKey || '',
           appSecret: values.appSecret || '',
-          robotCode: values.robotCode || '',
           ...(targetProvider === FEISHU_PROVIDER ? { baseUrl: values.baseUrl || '' } : {}),
+          ...(targetProvider === IM_PROVIDERS.DINGTALK || targetProvider === FEISHU_PROVIDER
+            ? { robotCode: values.robotCode || '' } : {}),
         },
       });
     } catch {
@@ -386,8 +447,6 @@ export function BrandingConfigPage() {
 
   const brandingPane = (
     <>
-      <NoticeTip kind="info" className="aw-branding-hint" title={t('brandingHint')} />
-
       <Form
         form={form}
         layout="vertical"
@@ -396,6 +455,12 @@ export function BrandingConfigPage() {
         initialValues={DEFAULT_BRANDING}
       >
         <Form.Item name="themeKey" hidden><Input /></Form.Item>
+        {isMobile && (
+          <div className="aw-branding-preview" style={{ backgroundColor: HEX_COLOR_PATTERN.test(primaryColor) ? primaryColor : current.primaryColor }}>
+            <img alt="" src={current.logoUrl || '/logo.svg'} />
+            <strong>{platformName}</strong>
+          </div>
+        )}
         <div className="aw-branding-grid">
           <Card title={t('basicInfo')}>
             <div className="aw-branding-basic-fields">
@@ -429,11 +494,11 @@ export function BrandingConfigPage() {
                   beforeUpload={(file) => {
                     if (file.size > 512 * 1024) {
                       message.error(t('logoTooLarge'));
-                      return Upload.LIST_IGNORE;
+                    } else {
+                      setLogoFile(file);
                     }
-                    return true;
+                    return Upload.LIST_IGNORE;
                   }}
-                  customRequest={handleUpload}
                 >
                   <Button
                     icon={<AwStrokeIcon name="upload" />}
@@ -449,41 +514,40 @@ export function BrandingConfigPage() {
             </div>
           </Card>
 
-          <Card title={t('themeColors')}>
+          <Card className="aw-branding-theme-card" title={t('themeColors')}>
             <Typography.Paragraph type="secondary" className="aw-branding-accent-hint">{t('accentHint')}</Typography.Paragraph>
             <div className="aw-branding-theme-fields">
-              <Form.Item label={t('presetColors')}>
-                <Radio.Group
-                  value={selectedTheme ?? null}
-                  className="aw-branding-presets"
-                  onChange={(event) => {
-                    const preset = THEME_PRESETS.find((item) => item.key === event.target.value);
-                    if (preset) {
-                      form.setFieldsValue({ themeKey: preset.key, primaryColor: preset.primaryColor });
-                    }
-                  }}
-                >
-                  {THEME_PRESETS.map((theme) => (
-                    <Radio.Button
-                      key={theme.key}
-                      value={theme.key}
-                      style={{ borderColor: selectedTheme === theme.key ? primaryColor : 'var(--aw-border)' }}
-                    >
-                      <span className="aw-branding-preset-label">
-                        <span aria-hidden="true" className="aw-branding-preset-dot" style={{ background: theme.primaryColor }} />
-                        <span>{t(`themes.${theme.key}`)}</span>
-                      </span>
-                    </Radio.Button>
-                  ))}
-                </Radio.Group>
-              </Form.Item>
               <Form.Item
                 label={t('primaryColor')}
                 name="primaryColor"
-                extra={t('primaryColorHint')}
                 rules={[{ required: true, pattern: HEX_COLOR_PATTERN, message: t('colorRequired') }]}
               >
-                <BrandingColorInput disabled={brandingDisabled} />
+                <BrandingColorInput disabled={brandingDisabled}>
+                  <Radio.Group
+                    aria-label={t('presetColors')}
+                    value={selectedTheme ?? null}
+                    className="aw-branding-presets"
+                    onChange={(event) => {
+                      const preset = THEME_PRESETS.find((item) => item.key === event.target.value);
+                      if (preset) {
+                        form.setFieldsValue({ themeKey: preset.key, primaryColor: preset.primaryColor });
+                      }
+                    }}
+                  >
+                    {THEME_PRESETS.map((theme) => (
+                      <Radio.Button
+                        key={theme.key}
+                        value={theme.key}
+                        style={{ borderColor: selectedTheme === theme.key ? primaryColor : 'var(--aw-border)' }}
+                      >
+                        <span className="aw-branding-preset-label">
+                          <span aria-hidden="true" className="aw-branding-preset-dot" style={{ background: theme.primaryColor }} />
+                          <span>{t(`themes.${theme.key}`)}</span>
+                        </span>
+                      </Radio.Button>
+                    ))}
+                  </Radio.Group>
+                </BrandingColorInput>
               </Form.Item>
             </div>
           </Card>
@@ -501,10 +565,22 @@ export function BrandingConfigPage() {
           </Button>
         </div>
       </Form>
+      {logoFile && isPlatformAdmin && (
+        <BrandingLogoCropDialog
+          file={logoFile}
+          onCancel={() => setLogoFile(null)}
+          onUpload={async (file) => {
+            await logoMutation.mutateAsync(file);
+            setLogoFile(null);
+          }}
+        />
+      )}
     </>
   );
 
-  const switchTargetLabel = switchTarget === 'FEISHU' ? t('feishu') : t('dingtalk');
+  const switchTargetLabel = switchTarget === IM_PROVIDERS.FEISHU
+    ? t('feishu')
+    : switchTarget === IM_PROVIDERS.WECOM ? t('wecom') : t('dingtalk');
   const imDirty = notificationDirty || groupChatDirty;
   const notificationPane = (
     <div className="aw-platform-message-panels">
@@ -519,21 +595,20 @@ export function BrandingConfigPage() {
           <div>
             <Text strong>{t('currentChannel', { provider: providerLabel })}</Text>
             <div>
-              <Text type="secondary" style={{ fontSize: 12 }}>{t('currentChannelHint')}</Text>
+              <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('currentChannelHint')}</Text>
             </div>
           </div>
           <Button
+            autoInsertSpace={false}
             onClick={() => {
               if (channelWriteLock.current || !messageWritesAvailable) return;
-              setSwitchTarget(provider === 'FEISHU' ? 'DINGTALK' : 'FEISHU');
+              setSwitchTarget(nextSwitchTarget(provider));
               setSwitchError(null);
               setSwitchOpen(true);
             }}
             disabled={notificationDisabled}
           >
-            {selectionKnown
-              ? t('switchChannel', { provider: provider === 'FEISHU' ? t('dingtalk') : t('feishu') })
-              : t('switchChannelPending')}
+            {t('switchChannel')}
           </Button>
         </div>
       </Card>
@@ -547,6 +622,14 @@ export function BrandingConfigPage() {
             action={<Button onClick={() => { void refetchImChannels(); }}>{t('ssoRetry')}</Button>}
           />
         </Card>
+      ) : useWholeChannelConfiguration && channelConfiguration ? (
+        <ImChannelSettingsCard
+          provider={provider}
+          config={channelConfiguration}
+          branding={data}
+          disabled={notificationDisabled}
+          onDirtyChange={setNotificationDirty}
+        />
       ) : (
         <Card
           title={
@@ -558,6 +641,11 @@ export function BrandingConfigPage() {
                     <Tag color={imChannel.enabled ? 'green' : undefined} className={imChannel.enabled ? undefined : 'aw-tag-gray'}>{imChannel.enabled ? t('savedEnabled') : t('savedDisabled')}</Tag>
                     <Tag color={hasImSecret ? 'green' : undefined} className={hasImSecret ? undefined : 'aw-tag-gray'}>{hasImSecret ? t('secretConfigured') : t('secretMissing')}</Tag>
                     <Tag color={imReady ? 'green' : 'orange'}>{imReady ? t('ready') : t('notReady')}</Tag>
+                    {isWecom && (
+                      <Tag color={wecomConnectionStatus === 'CONNECTED' ? 'green' : wecomConnectionStatus === 'FAILED' ? 'red' : 'default'}>
+                        {wecomConnectionKey ? t(wecomConnectionKey) : t('groupChatConnectionUnknown')}
+                      </Tag>
+                    )}
                   </>
                 ) : <Tag className="aw-tag-gray">{t('groupChatStatusUnknown')}</Tag>}
               </div>
@@ -611,12 +699,20 @@ export function BrandingConfigPage() {
               </div>
 
               <div className="aw-platform-message-fields">
-                <Form.Item label={provider === 'FEISHU' ? t('notificationAppIdLabel') : t('notificationAppKeyLabel')} name="appKey" validateTrigger={[]} rules={[({ getFieldValue }) => ({ validator: (_, value) => !getFieldValue('enabled') || value ? Promise.resolve() : Promise.reject(new Error(t('appKeyRequired'))) })]}>
-                  <Input placeholder={provider === 'FEISHU' ? 'cli_xxxxxx' : 'dingxxxxxx'} />
+                <Form.Item label={provider === FEISHU_PROVIDER ? t('notificationAppIdLabel') : isWecom ? t('wecomBotIdLabel') : t('notificationAppKeyLabel')} name="appKey" validateTrigger={[]} rules={[({ getFieldValue }) => ({ validator: (_, value) => !getFieldValue('enabled') || value ? Promise.resolve() : Promise.reject(new Error(t('appKeyRequired'))) })]}>
+                  <Input placeholder={isWecom ? undefined : provider === FEISHU_PROVIDER ? 'cli_xxxxxx' : 'dingxxxxxx'} />
                 </Form.Item>
                 {provider === 'DINGTALK' && <Form.Item label={t('notificationRobotCodeLabel')} name="robotCode" validateTrigger={[]} rules={[({ getFieldValue }) => ({ validator: (_, value) => !getFieldValue('enabled') || value ? Promise.resolve() : Promise.reject(new Error(t('robotCodeRequired'))) })]}>
                   <Input placeholder="robot_xxxxxx" />
                 </Form.Item>}
+                {isWecom && (
+                  <div className="aw-channel-section" style={{ gridColumn: '1 / -1' }}>
+                    <Typography.Text type="secondary">{t('wecomSharedCredentialHint')}</Typography.Text>
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('wecomLongConnectionHint')}</Typography.Text>
+                    </div>
+                  </div>
+                )}
                 {provider === FEISHU_PROVIDER && <Form.Item label={t('feishuBaseUrlLabel')} name="baseUrl" extra={t('feishuBaseUrlHint')}>
                   <Input placeholder={FEISHU_DEFAULT_BASE_URL} />
                 </Form.Item>}
@@ -636,7 +732,7 @@ export function BrandingConfigPage() {
           </Form>
         </Card>
       )}
-      {isPlatformAdmin && selectionKnown && provider && <GroupChatConfigPanel
+      {isPlatformAdmin && selectionKnown && provider && !isWecom && !useWholeChannelConfiguration && <GroupChatConfigPanel
         key={provider}
         provider={provider}
         disabled={!messageWritesAvailable || notificationSubmitting || switchSubmitting}
@@ -662,6 +758,20 @@ export function BrandingConfigPage() {
         onCancel={() => { if (!channelWriteLock.current) setSwitchOpen(false); }}
         destroyOnClose
       >
+        <div style={{ display: 'grid', gap: 6, marginBottom: 12 }}>
+          <span>{t('switchChannelSelectLabel')}</span>
+          <Select
+            aria-label={t('switchChannelSelectLabel')}
+            value={switchTarget}
+            onChange={setSwitchTarget}
+            disabled={switchSubmitting}
+            options={[
+              { value: IM_PROVIDERS.DINGTALK, label: t('dingtalk') },
+              { value: IM_PROVIDERS.FEISHU, label: t('feishu') },
+              { value: IM_PROVIDERS.WECOM, label: t('wecom') },
+            ]}
+          />
+        </div>
         <p>{t('switchChannelBody')}</p>
         {imDirty && <NoticeTip kind="warning" title={t('switchChannelDirty')} />}
         {switchError != null && <p className="aw-channel-switch-error" role="alert">{switchError}</p>}
@@ -669,17 +779,87 @@ export function BrandingConfigPage() {
     </div>
   );
 
+  const ssoItems = [
+    { key: 'idps', label: t('ssoIdpSection'), icon: 'shield', description: t('mobile.idps') },
+    { key: 'connections', label: t('mobile.connections'), icon: 'link', description: t('mobile.loginHint') },
+    { key: 'directories', label: t('mobile.directories'), icon: 'team', description: t('mobile.directoryHint') },
+  ] as const;
+  const ssoSection = isMobile && urlTab === ENTERPRISE_SSO_TAB_KEY
+    ? ssoItems.find(item => item.key === searchParams.get('section'))
+    : undefined;
+  const sections = [
+    { key: BRANDING_TAB_KEY, mobileIcon: 'palette', description: t('mobile.brand'), label: t('brandingTab'), children: brandingPane },
+    ...(isPlatformAdmin ? [{
+      key: NOTIFICATION_TAB_KEY, mobileIcon: 'send', description: t('mobile.channels'),
+      label: t('notificationTab'),
+      // imForm is seeded by an effect in this component and read through useWatch here,
+      // so the pane must stay mounted; a lazily mounted pane would leave the form instance
+      // disconnected from any rendered Form element.
+      forceRender: true,
+      children: notificationPane,
+    }] : []),
+    ...(isPlatformAdmin ? [{
+      key: EMAIL_VERIFICATION_TAB_KEY, mobileIcon: 'bell', description: t('mobile.email'),
+      label: t('emailVerificationTab'),
+      children: <MailSettingsPanel />,
+    }] : []),
+    {
+      key: FEATURE_SWITCH_TAB_KEY, mobileIcon: 'sliders', description: t('mobile.switches'),
+      label: t('featureSwitchTab'),
+      children: <FeatureSwitchesPanel canManage={isPlatformAdmin} />,
+    },
+    { key: PLATFORM_ADMIN_TAB_KEY, mobileIcon: 'crown', description: t('mobile.admins'), label: t('adminTab'), children: <PlatformAdminPanel /> },
+    ...(isPlatformAdmin
+      ? [{ key: ENTERPRISE_SSO_TAB_KEY, mobileIcon: 'shield', description: t('mobile.sso'), label: t('ssoTab'), children: <SsoConfigPanel branding={data} section={ssoSection?.key} /> }]
+      : []),
+    ...(isPlatformAdmin
+      ? [{ key: USER_MANAGEMENT_TAB_KEY, mobileIcon: 'user', description: t('mobile.users'), label: t('userTab'), children: <UserManagementPanel /> }]
+      : []),
+  ];
+  const tabs = sections.map(section => ({
+    key: section.key,
+    label: section.label,
+    children: section.children,
+    ...('forceRender' in section ? { forceRender: section.forceRender } : {}),
+  }));
+  const mobileTab = tabs.find(tab => tab.key === urlTab);
+  const inSsoMenu = mobileTab?.key === ENTERPRISE_SSO_TAB_KEY && !ssoSection;
+  const menu = sections.map(({ key, label, mobileIcon, description }) => ({ key, label, icon: mobileIcon, description }));
+  const showMenu = isMobile && (!mobileTab || inSsoMenu);
+  const openTab = (tab?: string, section?: string) => {
+    const next = new URLSearchParams(searchParams);
+    for (const key of ['tab', 'section', 'status', 'userId']) next.delete(key);
+    if (tab) next.set('tab', tab);
+    if (section) next.set('section', section);
+    setSearchParams(next);
+  };
+
   return (
     <PlatformShell topbar={<WorkspacePageHeader />}>
       <div className="aw-branding-config">
-        <PageHead
-          title={t('configuration')}
-          description={t('configurationDescription')}
-          actions={<PageBackButton to="/workspaces" label={t('backWorkspaces')} compact={false} />}
-        />
-
+        {isMobile && (showMenu ? (
+          <MobileSettingsMenu
+            title={inSsoMenu ? t('ssoTab') : t('mobile.title')}
+            items={inSsoMenu ? [...ssoItems] : menu}
+            onSelect={key => inSsoMenu ? openTab(ENTERPRISE_SSO_TAB_KEY, key) : openTab(key)}
+            onBack={() => inSsoMenu ? openTab() : navigate('/settings')}
+          />
+        ) : (
+          <MobileSettingsBack
+            title={ssoSection?.label ?? mobileTab?.label ?? t('mobile.title')}
+            onBack={() => openTab(ssoSection ? ENTERPRISE_SSO_TAB_KEY : undefined)}
+          />
+        ))}
         <Tabs
-          activeKey={resolvedActiveTab}
+          style={showMenu ? { display: 'none' } : undefined}
+          renderTabBar={isMobile ? () => <></> : undefined}
+          tabBarExtraContent={{ right: (
+            <Link className="aw-platform-back" to="/workspaces" aria-label={t('backWorkspaces')}>
+              <ArrowLeftOutlined aria-hidden="true" />
+              {t('backShort')}
+            </Link>
+          ) }}
+          activeKey={showMenu ? BRANDING_TAB_KEY : mobileTab && isMobile ? mobileTab.key : resolvedActiveTab}
           onChange={(key) => {
             setActiveTab(key);
             try {
@@ -688,35 +868,7 @@ export function BrandingConfigPage() {
               // Browser policy may deny persistence; current-page switching still works.
             }
           }}
-          items={[
-            { key: BRANDING_TAB_KEY, label: t('brandingTab'), children: brandingPane },
-            ...(isPlatformAdmin ? [{
-              key: NOTIFICATION_TAB_KEY,
-              label: t('notificationTab'),
-              // imForm is seeded by an effect in this component and read through useWatch here,
-              // so the pane must stay mounted; a lazily mounted pane would leave the form instance
-              // disconnected from any rendered Form element.
-              forceRender: true,
-              children: notificationPane,
-            }] : []),
-            ...(isPlatformAdmin ? [{
-              key: EMAIL_VERIFICATION_TAB_KEY,
-              label: t('emailVerificationTab'),
-              children: <MailSettingsPanel />,
-            }] : []),
-            {
-              key: FEATURE_SWITCH_TAB_KEY,
-              label: t('featureSwitchTab'),
-              children: <FeatureSwitchesPanel canManage={isPlatformAdmin} />,
-            },
-            { key: PLATFORM_ADMIN_TAB_KEY, label: t('adminTab'), children: <PlatformAdminPanel /> },
-            ...(isPlatformAdmin
-              ? [{ key: ENTERPRISE_SSO_TAB_KEY, label: t('ssoTab'), children: <SsoConfigPanel branding={data} /> }]
-              : []),
-            ...(isPlatformAdmin
-              ? [{ key: USER_MANAGEMENT_TAB_KEY, label: t('userTab'), children: <UserManagementPanel /> }]
-              : []),
-          ]}
+          items={tabs}
         />
       </div>
     </PlatformShell>

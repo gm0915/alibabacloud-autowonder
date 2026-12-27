@@ -4,6 +4,7 @@ import com.aliyun.autowonder.access.WorkspaceAccessLevel;
 import com.aliyun.autowonder.auth.jwt.JwtProperties;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.jwt.TokenPayload;
+import com.aliyun.autowonder.auth.session.AuthMethod;
 import com.aliyun.autowonder.auth.session.SessionService;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.email.EmailVerificationPolicyService;
@@ -24,6 +25,7 @@ import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import java.util.Date;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
@@ -35,6 +37,46 @@ class AuthFilterTest {
     @AfterEach
     void tearDown() {
         AutoWonderContext.destroy();
+    }
+
+    @Test
+    void directorySuspensionRejectsExistingAccessToken() throws Exception {
+        JwtService jwt = newJwtService();
+        AuthFilter filter = new AuthFilter(jwt, mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), mock(WorkspaceDao.class), activeUserDao());
+        var lifecycle = mock(com.aliyun.autowonder.auth.directory.DirectoryLifecycleService.class);
+        when(lifecycle.isSuspended(42L)).thenReturn(true);
+        filter.setDirectoryLifecycleService(lifecycle);
+        var request = new MockHttpServletRequest("GET", "/api/users/me/profile");
+        request.addHeader("Authorization", "Bearer " + jwt.signAccess(new TokenPayload(42L, null, "old")));
+        var response = new MockHttpServletResponse();
+        var chain = new MockFilterChain();
+        filter.doFilter(request, response, chain);
+        assertEquals(401, response.getStatus());
+        assertNull(chain.getRequest());
+    }
+
+    @Test
+    void runtime_management_does_not_inherit_workspace_discovery_exception() throws Exception {
+        var jwt = newJwtService();
+        var spaces = usableWorkspaceDao();
+        var users = activeUserDao();
+        var members = mock(WorkspaceMemberDao.class);
+        var filter = new AuthFilter(jwt, mock(SessionService.class), members, spaces, users);
+        var request = new MockHttpServletRequest("GET", "/api/runtime-instances");
+        request.addHeader(
+                "Authorization",
+                "Bearer " + jwt.signAccess(new TokenPayload(42L, 7L, "runtime-management")));
+        when(spaces.countUsable(7L)).thenReturn(0L);
+        var response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (r, s) -> fail("unusable workspace"));
+        assertEquals(403, response.getStatus());
+        var pending = user(42L, 0);
+        pending.setStatus(2);
+        when(users.findById(42L)).thenReturn(pending);
+        response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (r, s) -> fail("pending review"));
+        assertEquals(401, response.getStatus());
     }
 
     private JwtService newJwtService() {
@@ -67,6 +109,12 @@ class AuthFilterTest {
     static Stream<Arguments> globalAndMixedRoutes() {
         return Stream.of(Arguments.of("GET", "/api/platform/users"),
                 Arguments.of("GET", "/api/platform/users/7"),
+                Arguments.of("GET", "/api/platform/users/by-origin/registered"),
+                Arguments.of("GET", "/api/platform/directory/sources"),
+                Arguments.of("GET", "/api/platform/directory/sources/7/snapshot"),
+                Arguments.of("POST", "/api/platform/directory/sources"),
+                Arguments.of("PUT", "/api/platform/directory/sources/7/configuration"),
+                Arguments.of("DELETE", "/api/platform/directory/sources/7/credentials"),
                 Arguments.of("PUT", "/api/platform/users/7/profile"),
                 Arguments.of("POST", "/api/platform/users/7/password"),
                 Arguments.of("GET", "/api/notifications"),
@@ -329,11 +377,19 @@ class AuthFilterTest {
     }
 
     @Test
-    void feishuOnlyExactPostCallbackBypassesPlatformJwt() throws Exception {
+    void onlyExactCallbackMethodsBypassPlatformJwt() throws Exception {
         AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
                 mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
         String[][] routes = {{"POST", "/api/integrations/feishu/callback", "200"},
+                {"GET", "/api/integrations/wecom/callback", "200"},
+                {"POST", "/api/integrations/wecom/callback", "200"},
+                {"PUT", "/api/integrations/wecom/callback", "401"},
+                {"POST", "/api/integrations/wecom/callback/extra", "401"},
+                {"GET", "/api/integrations/wecom/bindings", "401"},
+                {"POST", "/api/integrations/feishu/group-callback", "200"},
+                {"POST", "/api/integrations/feishu/notify-callback", "200"},
                 {"GET", "/api/integrations/feishu/callback", "401"},
+                {"GET", "/api/integrations/feishu/notify-callback", "401"},
                 {"POST", "/api/integrations/feishu/callback/extra", "401"},
                 {"POST", "/api/integrations/feishu/bindings", "401"},
                 {"GET", "/api/integrations/feishu/bindings", "401"}};
@@ -492,6 +548,69 @@ class AuthFilterTest {
     }
 
     @Test
+    void cli_skill_package_upload_post_passes_without_session_token() throws Exception {
+        AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
+
+        MockHttpServletRequest req = new MockHttpServletRequest("POST",
+                "/api/cli/workspaces/100/skill-packages");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(req, resp, chain);
+
+        assertEquals(200, resp.getStatus());
+        assertNotNull(chain.getRequest());
+    }
+
+    @Test
+    void cli_skill_package_upload_other_methods_or_paths_still_require_session_token() throws Exception {
+        AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
+
+        for (String method : new String[]{"GET", "PUT", "DELETE"}) {
+            MockHttpServletRequest req = new MockHttpServletRequest(method,
+                    "/api/cli/workspaces/100/skill-packages");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+
+            filter.doFilter(req, resp, chain);
+
+            assertEquals(401, resp.getStatus(), method);
+            assertNull(chain.getRequest(), method);
+        }
+        for (String path : new String[]{
+                "/api/cli/workspaces/abc/skill-packages",
+                "/api/cli/workspaces/100/skill-packages/extra",
+                "/api/cli/workspaces/100/skill-package"}) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", path);
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+
+            filter.doFilter(req, resp, chain);
+
+            assertEquals(401, resp.getStatus(), path);
+            assertNull(chain.getRequest(), path);
+        }
+    }
+
+    @Test
+    void localDiscussionBearerOnlyReplacesSessionForExactMessageRoutes() throws Exception {
+        AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
+        String path = "/api/cli/discussions/" + "a".repeat(32) + "/messages";
+        for (String method : java.util.List.of("GET", "POST", "DELETE", "PUT")) {
+            for (String route : java.util.List.of(path, path + "/extra", path + "/", path.replace("/cli/", "/"),
+                    path.replace("messages", "chief"), path.replace("aaaa", "zzzz"))) {
+                var chain = new MockFilterChain();
+                filter.doFilter(new MockHttpServletRequest(method, route), new MockHttpServletResponse(), chain);
+                assertEquals(route.equals(path) && ("GET".equals(method) || "POST".equals(method)),
+                        chain.getRequest() != null, method + " " + route);
+            }
+        }
+    }
+
+    @Test
     void cli_workitem_download_get_passes_without_session_token() throws Exception {
         AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
                 mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
@@ -528,6 +647,55 @@ class AuthFilterTest {
                 assertEquals(401, resp.getStatus(), method + " " + path);
                 assertNull(chain.getRequest(), method + " " + path);
             }
+        }
+    }
+
+    @Test
+    void cli_skill_package_download_get_passes_without_session_token() throws Exception {
+        AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
+
+        String path = "/api/cli/workspaces/100/skills/77/package";
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", path);
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(req, resp, chain);
+
+        assertEquals(200, resp.getStatus());
+        assertNotNull(chain.getRequest());
+    }
+
+    @Test
+    void cli_skill_package_download_non_get_or_malformed_paths_still_require_session_token() throws Exception {
+        AuthFilter filter = new AuthFilter(newJwtService(), mock(SessionService.class),
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), mock(UserDao.class));
+
+        for (String method : new String[]{"POST", "PUT", "DELETE"}) {
+            MockHttpServletRequest req = new MockHttpServletRequest(method,
+                    "/api/cli/workspaces/100/skills/77/package");
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+
+            filter.doFilter(req, resp, chain);
+
+            assertEquals(401, resp.getStatus(), method);
+            assertNull(chain.getRequest(), method);
+        }
+        for (String path : new String[]{
+                "/api/cli/workspaces/abc/skills/77/package",
+                "/api/cli/workspaces/100/skills/abc/package",
+                "/api/cli/workspaces/100/skills/77/package/extra",
+                "/api/cli/workspaces/100/skills/77",
+                "/api/cli/workspaces/100/skill-packages/77/package"}) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", path);
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+
+            filter.doFilter(req, resp, chain);
+
+            assertEquals(401, resp.getStatus(), path);
+            assertNull(chain.getRequest(), path);
         }
     }
 
@@ -625,6 +793,78 @@ class AuthFilterTest {
         assertNull(AutoWonderContext.get().getCurrentWorkspaceId());
         assertNull(AutoWonderContext.get().getWorkspaceAccessLevel());
         assertNull(AutoWonderContext.get().getTraceId());
+    }
+
+    @Test
+    void validTokenCarriesFederatedSessionIdentityIntoContextAndClearsItAfterward()
+            throws Exception {
+        JwtService jwtService = newJwtService();
+        SessionService sessionService = mock(SessionService.class);
+        WorkspaceMemberDao workspaceMemberDao = mock(WorkspaceMemberDao.class);
+        when(sessionService.isFederatedSessionRevoked("sid-a")).thenReturn(false);
+        when(workspaceMemberDao.findByWorkspaceAndUser(100L, 42L))
+                .thenReturn(member(0, 0, WorkspaceAccessLevel.READ_WRITE.name()));
+        AuthFilter filter = new AuthFilter(jwtService, sessionService, workspaceMemberDao,
+                usableWorkspaceDao(), activeUserDao());
+        Date sessionIssuedAt = new Date(1_700_000_000_000L);
+        TokenPayload payload = new TokenPayload(42L, 100L, "jti-federated", AuthMethod.SSO);
+        payload.setSessionId("sid-a");
+        payload.setSessionIssuedAt(sessionIssuedAt);
+        String token = jwtService.signAccess(payload);
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/workspaces/current");
+        req.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        AtomicReference<String> seenSid = new AtomicReference<>();
+        AtomicReference<Date> seenIssuedAt = new AtomicReference<>();
+        MockFilterChain chain = new MockFilterChain(new javax.servlet.http.HttpServlet() {
+            @Override
+            protected void service(javax.servlet.http.HttpServletRequest r,
+                                   javax.servlet.http.HttpServletResponse s) {
+                seenSid.set(AutoWonderContext.get().getSessionId());
+                seenIssuedAt.set(AutoWonderContext.get().getSessionIssuedAt());
+            }
+        });
+
+        filter.doFilter(req, resp, chain);
+
+        assertEquals(200, resp.getStatus());
+        assertEquals("sid-a", seenSid.get());
+        assertEquals(sessionIssuedAt, seenIssuedAt.get());
+        assertNull(AutoWonderContext.get().getSessionId());
+        assertNull(AutoWonderContext.get().getSessionIssuedAt());
+    }
+
+    @Test
+    void revokedFederatedSessionOrDirectoryWatermarkRejectsTokenWithSessionIdentity()
+            throws Exception {
+        JwtService jwtService = newJwtService();
+        SessionService sessionService = mock(SessionService.class);
+        Date sessionIssuedAt = new Date(1_700_000_000_000L);
+        TokenPayload payload = new TokenPayload(42L, null, "jti-federated", AuthMethod.SSO);
+        payload.setSessionId("sid-revoked");
+        payload.setSessionIssuedAt(sessionIssuedAt);
+        String token = jwtService.signAccess(payload);
+
+        when(sessionService.isFederatedSessionRevoked("sid-revoked")).thenReturn(true);
+        AuthFilter revoked = new AuthFilter(jwtService, sessionService,
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), activeUserDao());
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/users/me/profile");
+        req.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        revoked.doFilter(req, resp, new MockFilterChain());
+        assertEquals(401, resp.getStatus());
+
+        SessionService activeSessions = mock(SessionService.class);
+        AuthFilter watermarked = new AuthFilter(jwtService, activeSessions,
+                mock(WorkspaceMemberDao.class), usableWorkspaceDao(), activeUserDao());
+        var lifecycle = mock(com.aliyun.autowonder.auth.directory.DirectoryLifecycleService.class);
+        when(lifecycle.revoked(42L, sessionIssuedAt)).thenReturn(true);
+        watermarked.setDirectoryLifecycleService(lifecycle);
+        MockHttpServletRequest second = new MockHttpServletRequest("GET", "/api/users/me/profile");
+        second.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse secondResp = new MockHttpServletResponse();
+        watermarked.doFilter(second, secondResp, new MockFilterChain());
+        assertEquals(401, secondResp.getStatus());
     }
 
     @Test
@@ -1308,6 +1548,31 @@ class AuthFilterTest {
         assertEquals(403, resp.getStatus());
         assertNull(chain.getRequest());
         assertTrue(resp.getContentAsString().contains("51001"));
+    }
+
+    @Test
+    void enterpriseSsoSessionSkipsTheEmailGateAndExposesItsAuthMethod() throws Exception {
+        EmailVerificationPolicyService policy = mock(EmailVerificationPolicyService.class);
+        UserDO user = user(42L, 0);
+        UserDao userDao = mock(UserDao.class);
+        when(userDao.findById(42L)).thenReturn(user);
+        when(policy.requiresVerification(user)).thenReturn(true);
+        AuthFilter filter = verificationFilter(policy, mock(EmailVerificationTokenService.class), userDao);
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/api/workitems");
+        req.addHeader("Authorization", "Bearer " + newJwtService().signAccess(
+                new TokenPayload(42L, null, "jti-sso-gate",
+                        com.aliyun.autowonder.auth.session.AuthMethod.SSO)));
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        java.util.concurrent.atomic.AtomicBoolean reached = new java.util.concurrent.atomic.AtomicBoolean();
+        filter.doFilter(req, resp, (request, response) -> {
+            reached.set(true);
+            assertEquals(com.aliyun.autowonder.auth.session.AuthMethod.SSO,
+                    AutoWonderContext.get().getAuthMethod());
+        });
+
+        assertEquals(200, resp.getStatus());
+        assertTrue(reached.get());
+        verify(policy, never()).requiresVerification(user);
     }
 
     @Test

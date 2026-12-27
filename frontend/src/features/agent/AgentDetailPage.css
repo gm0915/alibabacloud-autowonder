@@ -1,15 +1,20 @@
 .aw-agent-head-name .aw-robot-head { font-size: 16px; }
+.aw-agent-head-actions { margin-left: auto; }
 
 .aw-agent-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 24px; padding: 10px 0; border-radius: 6px; background: var(--aw-header-bg); }
 .aw-agent-stat { min-width: 0; padding: 0 16px; }
-.aw-agent-stat-k { font-size: 11px; color: var(--aw-text-3); }
-.aw-agent-stat-v { margin-top: 2px; font-size: 16px; font-weight: 600; color: var(--aw-text); }
+.aw-agent-stat-k { font-size: var(--aw-fs-micro); color: var(--aw-text-3); }
+.aw-agent-stat-v { margin-top: 2px; font-size: var(--aw-fs-page); font-weight: 600; color: var(--aw-text); }
 .aw-agent-stat-v--warn { color: var(--aw-warning-deep); }
 
 .aw-agent-detail-diff { margin-bottom: 24px; }
-.aw-agent-sec-count { font-size: 11px; font-weight: 400; color: var(--aw-text-3); }
-.aw-agent-sub-title { margin: 16px 0 6px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--aw-text); }
+.aw-agent-sec-count { font-size: var(--aw-fs-micro); font-weight: 400; color: var(--aw-text-3); }
+.aw-agent-sub-title { margin: 16px 0 6px; font-size: var(--aw-fs-body); font-weight: 600; line-height: var(--aw-lh-body); color: var(--aw-text); }
 .aw-agent-detail-tabs { margin-top: 24px; }
+/* Allow the last page-size control to scroll clear of the floating Chief launcher. */
+html[data-ui-layout='desktop'] .aw-agent-detail-tabs:has(.ant-tabs-tabpane-active .aw-table-footer) {
+  padding-block-end: 32px;
+}
 .aw-agent-tab-table .aw-toolbar-in-card { padding: 0 0 12px; }
 
 /* Read-only tags row under the identity grid. */
@@ -26,3 +31,26 @@
   flex: 0 0 64px;
   padding-top: 3px;
 }
+
+html[data-ui-layout='mobile'] .aw-agent-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 0; }
+html[data-ui-layout='mobile'] .aw-agent-detail-diff { max-width: 100%; overflow-x: auto; }
+html[data-ui-layout='mobile'] .aw-agent-tags-row { flex-wrap: wrap; gap: 8px; }
+
+html[data-ui-layout='mobile'] .aw-agent-head { flex-wrap: wrap; align-items: center; }
+html[data-ui-layout='mobile'] .aw-agent-head .aw-agent-head-name { order: 1; flex-basis: 100%; max-width: 100%; }
+html[data-ui-layout='mobile'] .aw-agent-head-name > span { width: 100%; align-items: flex-start !important; }
+/* AiIdentity uses inline truncation for compact lists. The heading needs the complete name. */
+html[data-ui-layout='mobile'] .aw-agent-head-name > span > span:last-child { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-agent-head-actions { flex: 1 1 0; margin: 0; min-width: 0; }
+html[data-ui-layout='mobile'] .aw-agent-head-actions .ant-btn { width: 100%; min-height: 44px; white-space: normal; word-break: normal; }
+/* Give the primary edit action 2:1 dock width so en-US labels such as "Edit configuration" no longer break mid-word. */
+html[data-ui-layout='mobile'] .aw-detail-dock > .ant-btn.aw-agent-workitems { flex: 1 1 0; }
+html[data-ui-layout='mobile'] .aw-detail-dock > .aw-agent-head-actions { flex: 2 1 0; }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-id-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-desc-item { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr); align-items: baseline; gap: 12px; padding-block: 10px; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-desc-item + .aw-desc-item { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-desc-item .aw-dv { text-align: end; }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-agent-sec { padding: 14px; border-radius: 14px; border: 1px solid var(--aw-border); background: var(--aw-panel); overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] .aw-agent-detail .aw-agent-sec + .aw-agent-sec { margin-top: 12px; }
+html[data-ui-layout='mobile'] .aw-agent-tab-anchor { scroll-margin-top: 72px; }
+html[data-ui-layout='mobile'] .aw-agent-detail-tabs { margin-top: 12px; }

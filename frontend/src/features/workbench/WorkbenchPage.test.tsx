@@ -223,6 +223,15 @@ function queueCard(container: HTMLElement): HTMLElement {
   return container.querySelector('#aw-workbench-queue') as HTMLElement;
 }
 
+/** 取队列筛选区「异常」角标的计数文本；未渲染该角标时返回 undefined。 */
+function alertFilterCount(scope: HTMLElement): string | undefined {
+  const qbar = scope.querySelector('.aw-wb-qbar');
+  if (!qbar) return undefined;
+  const label = Array.from(qbar.querySelectorAll('.aw-wb-seg-label'))
+    .find((el) => el.textContent?.startsWith('异常')) as HTMLElement | undefined;
+  return label?.querySelector('.aw-wb-filter-count')?.textContent ?? undefined;
+}
+
 function followingCard(container: HTMLElement): HTMLElement {
   return container.querySelector('#aw-workbench-following') as HTMLElement;
 }
@@ -724,15 +733,37 @@ describe('WorkbenchPage', () => {
       id === 5 ? scheduledRun({ status: 'FAILED' }) : scheduledRun({ id: 61, scheduledTaskId: 6, status: 'SUCCEEDED' }),
     ]));
 
-    renderPageWithRoutes();
+    const { container } = renderPageWithRoutes();
 
     expect(await screen.findByText('定时任务「每日对账巡检」需要关注')).toBeInTheDocument();
     expect(screen.queryByText('定时任务「正常任务」需要关注')).not.toBeInTheDocument();
     expect(screen.getByText('需要关注最近一次运行')).toBeInTheDocument();
     expect(listScheduledTasksMock).toHaveBeenCalledWith({ size: 50, offset: 0 });
     expect(listScheduledTaskRunsMock).toHaveBeenCalledWith(5, 1, 0);
+    expect(alertFilterCount(container)).toBe('1');
     await userEvent.click(screen.getByText('去查看'));
     expect(await screen.findByTestId('route-path')).toHaveTextContent('/scheduled-tasks/5');
+  });
+
+  it('keeps the alert badge in sync with the visible rows when the latest run has recovered', async () => {
+    // 后端 attention 按「历史任一次失败」计数，任务恢复后仍可能为 1；角标必须与列表同源。
+    getScheduledTaskSummaryMock.mockResolvedValue({ running: 0, today: 0, success30d: 0, completed30d: 0, attention: 1 });
+    listScheduledTasksMock.mockResolvedValue({
+      list: [scheduledTask({ id: 5 })],
+      total: 1, offset: 0, size: 50,
+    });
+    listScheduledTaskRunsMock.mockResolvedValue([scheduledRun({ status: 'SUCCEEDED' })]);
+
+    const { container } = renderPage();
+    const card = queueCard(container);
+
+    await within(card).findByText('待我处理事项');
+    await waitFor(() => expect(listScheduledTaskRunsMock).toHaveBeenCalledWith(5, 1, 0));
+
+    expect(within(card).queryByText('定时任务「每日对账巡检」需要关注')).not.toBeInTheDocument();
+    // 异常无对应行，角标归零；全部 = 待决策 1 + 异常 0，与可展示行数一致。
+    await waitFor(() => expect(alertFilterCount(card)).toBe('0'));
+    expect(card.querySelector('.aw-wb-cnt')?.textContent).toBe('1');
   });
 
   it('takes filter counts from server totals and filters only the visible list', async () => {
@@ -877,15 +908,20 @@ describe('WorkbenchPage inline status change', () => {
     renderPage();
     await openStatusChange();
 
-    expect(await screen.findByText('选择目标状态')).toBeInTheDocument();
-    expect(screen.getByText('推荐流转')).toBeInTheDocument();
+    expect(await screen.findByText('推荐流转')).toBeInTheDocument();
     expect(screen.getByText('其他状态')).toBeInTheDocument();
     expect(screen.getByText('流转「开始执行」')).toBeInTheDocument();
     expect(screen.getByText('不在模板推荐范围')).toBeInTheDocument();
     const dialog = document.querySelector('.aw-wb-transition') as HTMLElement;
     const radios = within(dialog).getAllByRole('radio');
     expect(radios.map(radio => radio.getAttribute('aria-label'))).toEqual(['执行中', '已完成']);
-    expect(radios.every(radio => radio.getAttribute('aria-checked') === 'false')).toBe(true);
+    // 打开即选中首个推荐项，推荐角标与推荐描边同时可见。
+    expect(radios[0]).toHaveAttribute('aria-checked', 'true');
+    expect(radios[1]).toHaveAttribute('aria-checked', 'false');
+    expect(radios[0]).toHaveClass('is-rec', 'is-on');
+    expect(radios[1]).not.toHaveClass('is-rec');
+    expect(within(dialog).getByText('推荐')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '确认流转' })).toBeEnabled();
     expect(getWorkitemMock).toHaveBeenCalledWith(2);
     expect(getTemplateDetailMock).toHaveBeenCalledWith(TEMPLATE_ID);
 
@@ -905,7 +941,8 @@ describe('WorkbenchPage inline status change', () => {
   it('keeps the confirm action disabled until a target status is selected', async () => {
     mockFollowingRows([followingRow()]);
     getWorkitemMock.mockResolvedValue(workitemDetail());
-    getTemplateDetailMock.mockResolvedValue(statusTemplate());
+    // 无推荐边时不默认选中，确认仍需要用户显式选择目标。
+    getTemplateDetailMock.mockResolvedValue(statusTemplate({ transitions: [] }));
 
     renderPage();
     await openStatusChange();
@@ -1007,7 +1044,7 @@ describe('WorkbenchPage inline status change', () => {
 
     await userEvent.click(within(row).getByRole('button', { name: '改状态' }));
 
-    expect(await screen.findByText('选择目标状态')).toBeInTheDocument();
+    expect(await screen.findByText('推荐流转')).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: '执行中' })).toBeInTheDocument();
   });
 
@@ -1083,7 +1120,7 @@ describe('WorkbenchPage inline status change', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '重新加载' }));
     await waitFor(() => expect(getWorkitemMock).toHaveBeenCalledTimes(2));
-    expect(await screen.findByText('选择目标状态')).toBeInTheDocument();
+    expect(await screen.findByText('推荐流转')).toBeInTheDocument();
   });
 
   it('closes the dialog without submitting', async () => {
@@ -1093,7 +1130,7 @@ describe('WorkbenchPage inline status change', () => {
 
     renderPage();
     await openStatusChange();
-    expect(await screen.findByText('选择目标状态')).toBeInTheDocument();
+    expect(await screen.findByText('推荐流转')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '关闭' }));
 
@@ -1117,7 +1154,7 @@ describe('WorkbenchPage inline status change', () => {
     expect(getWorkitemMock).toHaveBeenCalledTimes(1);
 
     resolveDetail(workitemDetail());
-    expect(await screen.findByText('选择目标状态')).toBeInTheDocument();
+    expect(await screen.findByText('推荐流转')).toBeInTheDocument();
   });
 
   it('denies the change for read-only access without fetching', async () => {

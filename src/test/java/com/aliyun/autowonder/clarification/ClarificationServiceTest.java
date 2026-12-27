@@ -12,11 +12,13 @@ class ClarificationServiceTest {
 
     ClarificationDao dao;
     ClarificationService service;
+    com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors;
 
     @BeforeEach
     void setUp() {
         dao = mock(ClarificationDao.class);
-        service = new ClarificationService(dao);
+        inputAuthors = mock(com.aliyun.autowonder.approval.ExecutionInputAuthorService.class);
+        service = new ClarificationService(dao, inputAuthors);
     }
 
     @Test
@@ -45,6 +47,7 @@ class ClarificationServiceTest {
         verify(dao, never()).update(anyLong(), anyLong(), any());
         assertEquals("body", vo.getContentMd());
         assertEquals(0, vo.getVersion());
+        verify(inputAuthors).recordClarificationAuthors(100L, 5L, "body", 7L);
     }
 
     @Test
@@ -68,5 +71,6 @@ class ClarificationServiceTest {
         verify(dao, never()).insert(any());
         assertEquals("new", vo.getContentMd());
         assertEquals(2, vo.getVersion());
+        verify(inputAuthors).recordClarificationAuthors(100L, 5L, "new", 7L);
     }
 }

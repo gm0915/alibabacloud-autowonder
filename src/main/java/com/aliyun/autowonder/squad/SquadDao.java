@@ -8,6 +8,10 @@ import java.util.List;
 @Mapper
 public interface SquadDao {
     void insert(SquadDO squad);
+    String readInitialPlan(@Param("id") long id, @Param("tenantId") long tenantId, @Param("creatorId") long creatorId);
+    String lockInitialPlan(@Param("id") long id, @Param("tenantId") long tenantId, @Param("creatorId") long creatorId);
+    int saveInitialPlan(@Param("id") long id, @Param("tenantId") long tenantId, @Param("plan") String plan);
+    int closeInitialPlan(@Param("id") long id, @Param("tenantId") long tenantId);
     SquadDO findById(@Param("id") Long id);
     List<SquadDO> listByTenant(@Param("tenantId") long tenantId);
     List<SquadDO> listByIds(@Param("ids") Collection<Long> ids);

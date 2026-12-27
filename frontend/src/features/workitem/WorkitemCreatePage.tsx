@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCreateWorkitem } from './hooks';
 import { uploadRequirementDocuments } from './api';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+import { PartialDocumentUploadError, documentUploadFailureReason, uploadDocumentsInBatches } from '@/shared/lib/documentUpload';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
@@ -48,10 +49,17 @@ export function WorkitemCreatePage() {
         });
         if (attachments.length > 0) {
           try {
-            await uploadRequirementDocuments(wi.id, attachments);
-          } catch {
-            // 工单已创建，不能留在创建页重复提交；附件可在详情页重新上传。
-            message.error(i18n.t('workitem:create.attachmentsUploadFailed'));
+            await uploadDocumentsInBatches(attachments, (batch) => uploadRequirementDocuments(wi.id, batch));
+          } catch (error) {
+            // 工单已创建，不能留在创建页重复提交；已成功批次已落库，剩余附件可在详情页继续上传。
+            message.error(error instanceof PartialDocumentUploadError
+              ? i18n.t('workitem:create.attachmentsPartialUploadFailed', {
+                  uploaded: error.uploaded.length,
+                  batch: error.failedBatchIndex,
+                  total: error.totalBatches,
+                  reason: documentUploadFailureReason(error.cause),
+                })
+              : i18n.t('workitem:create.attachmentsUploadFailed'));
             navigate(`/workitems/${wi.id}`);
             return;
           }

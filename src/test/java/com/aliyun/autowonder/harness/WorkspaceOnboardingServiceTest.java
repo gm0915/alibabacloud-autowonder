@@ -117,9 +117,11 @@ class WorkspaceOnboardingServiceTest {
         BizException foreign = assertThrows(BizException.class,
                 () -> service.require(1L, 99L, created.id()));
         assertEquals(ErrorCode.HARNESS_ONBOARDING_NOT_FOUND.getCode(), foreign.getCode());
-        BizException noOnboarding = assertThrows(BizException.class,
-                () -> service.get(2L, 10L, Map.of()));
-        assertEquals(ErrorCode.HARNESS_ONBOARDING_NOT_FOUND.getCode(), noOnboarding.getCode());
+        assertEquals(Map.of("onboardings", List.of()), service.get(2L, 10L, Map.of()));
+        assertEquals(Map.of("onboardings", List.of()), service.get(1L, 99L, Map.of()));
+        BizException missing = assertThrows(BizException.class,
+                () -> service.get(2L, 10L, Map.of("onboardingId", created.id())));
+        assertEquals(ErrorCode.HARNESS_ONBOARDING_NOT_FOUND.getCode(), missing.getCode());
     }
 
     @Test

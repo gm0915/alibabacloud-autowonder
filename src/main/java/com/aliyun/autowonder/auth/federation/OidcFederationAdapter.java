@@ -41,6 +41,13 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
     private final FederationHttpTransport transport;
     private final OidcJwksKeyResolver keyResolver;
     private final FederationProperties properties;
+    private FederationEndpointPolicy endpointPolicy;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setEndpointPolicy(FederationEndpointPolicy endpointPolicy) {
+        this.endpointPolicy = endpointPolicy;
+    }
+
     private final SecureRandom random = new SecureRandom();
 
     public OidcFederationAdapter(FederationHttpTransport transport, OidcJwksKeyResolver keyResolver,
@@ -62,6 +69,11 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
         requireConfigured(connection, connection.getOidcTokenUrl(), "oidcTokenUrl");
         requireConfigured(connection, connection.getClientId(), "clientId");
         requireConfigured(connection, connection.getIssuer(), "issuer");
+        if (endpointPolicy != null && "true".equals(FederationProtocolSettings.get(connection, "strictIssuer", "false"))) {
+            endpointPolicy.requireHttps(connection.getOidcAuthorizeUrl());
+            endpointPolicy.requireHttps(connection.getOidcTokenUrl());
+            endpointPolicy.requireHttps(connection.getOidcJwksUrl());
+        }
         String nonce = randomToken();
         String codeVerifier = randomToken();
         String scopes = connection.getScopes() == null || connection.getScopes().isBlank()
@@ -101,6 +113,9 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
         verifyAudience(connection, claims);
         verifyNonce(connection, claims, stateAttributes);
         verifyAllowedTenant(connection, claims);
+        if (claims.getSubject() == null || claims.getSubject().isBlank()) {
+            throw invalid(connection, "id_token carries no sub", null);
+        }
         String subject = resolveSubject(connection, claims);
         return new ExternalIdentity(connection.getId(),
                 issuer,
@@ -108,7 +123,50 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
                 stringClaim(claims, connection.getNameClaim(), "name"),
                 stringClaim(claims, connection.getEmailClaim(), "email", "preferred_username"),
                 optionalStringClaim(connection, claims, connection.getFeishuUserIdClaim()),
-                optionalStringClaim(connection, claims, connection.getUsernameClaim()));
+                optionalStringClaim(connection, claims, connection.getUsernameClaim()),
+                sessionAttributes(claims, idToken));
+    }
+
+    private Map<String, String> sessionAttributes(Claims claims, String idToken) {
+        Map<String, String> result = new LinkedHashMap<>();
+        result.put("upstreamSubject", claims.getSubject());
+        result.put("authIssuedAt", Long.toString(claims.getIssuedAt().getTime()));
+        result.put("idToken", idToken);
+        String sid = claims.get("sid", String.class);
+        if (sid != null && !sid.isBlank()) result.put("sessionIndex", sid);
+        return result;
+    }
+
+    public Claims verifyLogoutToken(FederationConnectionDO connection, String token) {
+        try {
+            if (token == null || token.length() > 65536) throw new IllegalArgumentException();
+            return verifyLogoutClaims(connection, token);
+        } catch (BizException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw invalid(connection, "invalid OIDC logout token", null);
+        }
+    }
+
+    private Claims verifyLogoutClaims(FederationConnectionDO connection, String token) {
+        Claims claims = verifyIdToken(connection, token, false);
+        verifyIssuer(connection, claims);
+        Object rawAudience = claims.get("aud");
+        boolean addressed = connection.getClientId().equals(rawAudience)
+                || rawAudience instanceof java.util.Collection<?> values && values.contains(connection.getClientId());
+        if (!addressed) throw invalid(connection, "logout token audience mismatch", null);
+        Object events = claims.get("events");
+        if (!(events instanceof Map<?, ?> map)
+                || !map.containsKey("http://schemas.openid.net/event/backchannel-logout")
+                || !(map.get("http://schemas.openid.net/event/backchannel-logout") instanceof Map<?, ?>)
+                || claims.containsKey("nonce") || claims.getId() == null
+                || (claims.get("sid") == null && claims.getSubject() == null)) {
+            throw invalid(connection, "invalid OIDC logout token claims", null);
+        }
+        if (claims.getIssuedAt().toInstant().isBefore(Instant.now().minusSeconds(300))) {
+            throw invalid(connection, "OIDC logout token is too old", null);
+        }
+        return claims;
     }
 
     private String exchangeCode(FederationConnectionDO connection, String code,
@@ -117,14 +175,14 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
         form.put("grant_type", "authorization_code");
         form.put("code", code);
         form.put("redirect_uri", stateAttribute(stateAttributes, "redirectUri"));
-        form.put("client_id", connection.getClientId());
-        if (connection.getClientSecret() != null && !connection.getClientSecret().isBlank()) {
-            form.put("client_secret", connection.getClientSecret());
-        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Accept", "application/json");
+        OAuth2FederationAdapter.addClientAuthentication(connection, form, headers);
         form.put("code_verifier", stateAttribute(stateAttributes, "codeVerifier"));
         String body;
         try {
-            body = transport.postForm(connection.getOidcTokenUrl(), form, Map.of("Accept", "application/json"));
+            if (endpointPolicy != null && "true".equals(FederationProtocolSettings.get(connection, "strictIssuer", "false"))) endpointPolicy.requireHttps(connection.getOidcTokenUrl());
+            body = transport.postForm(connection.getOidcTokenUrl(), form, headers);
         } catch (IOException e) {
             throw invalid(connection, "token endpoint call failed", e);
         }
@@ -142,6 +200,10 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
     }
 
     private Claims verifyIdToken(FederationConnectionDO connection, String idToken) {
+        return verifyIdToken(connection, idToken, true);
+    }
+
+    private Claims verifyIdToken(FederationConnectionDO connection, String idToken, boolean requireExpiration) {
         JSONObject header = jwtHeader(connection, idToken);
         String algorithm = header.getString("alg");
         if (algorithm == null || !ALLOWED_ALGORITHMS.contains(algorithm)) {
@@ -167,7 +229,7 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
         } catch (JwtException | IllegalArgumentException e) {
             throw invalid(connection, "id_token verification failed", e);
         }
-        requireFreshness(connection, claims);
+        requireFreshness(connection, claims, requireExpiration);
         return claims;
     }
 
@@ -175,7 +237,7 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
      * JJWT 只在 exp 存在时校验，缺失 exp 的令牌会被当作永不过期；必须显式拒绝。
      * iat 不在未来是 OIDC 的推荐约束，同样显式校验（含时钟偏移容忍）。
      */
-    private void requireFreshness(FederationConnectionDO connection, Claims claims) {
+    private void requireFreshness(FederationConnectionDO connection, Claims claims, boolean requireExpiration) {
         Date expiration;
         Date issuedAt;
         try {
@@ -184,12 +246,15 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
         } catch (RuntimeException e) {
             throw invalid(connection, "id_token time claims are not valid timestamps", e);
         }
-        if (expiration == null) {
+        if (issuedAt == null) {
+            throw invalid(connection, "id_token carries no iat", null);
+        }
+        if (expiration == null && requireExpiration) {
             throw invalid(connection, "id_token carries no exp", null);
         }
         Instant now = Instant.now();
         long skew = properties.getClockSkewSeconds();
-        if (!expiration.toInstant().isAfter(now.minusSeconds(skew))) {
+        if (expiration != null && !expiration.toInstant().isAfter(now.minusSeconds(skew))) {
             throw invalid(connection, "id_token has expired", null);
         }
         if (issuedAt != null && issuedAt.toInstant().isAfter(now.plusSeconds(skew))) {
@@ -233,16 +298,41 @@ public class OidcFederationAdapter implements FederationProtocolAdapter {
             }
             expected = expected.replace("{tid}", tenant);
         }
-        if (!normalize(expected).equals(normalize(actual))) {
+        if (!FederationProtocolSettings.identifierEquals(connection, expected, actual)) {
             throw invalid(connection, "issuer mismatch", null);
         }
         return expected;
     }
 
     private void verifyAudience(FederationConnectionDO connection, Claims claims) {
-        String audience = claims.getAudience();
-        if (audience == null || !audience.equals(connection.getClientId())) {
+        Object rawAudience = claims.get("aud");
+        java.util.List<String> audiences = new ArrayList<>();
+        if (rawAudience instanceof String value) {
+            audiences.add(value);
+        } else if (rawAudience instanceof java.util.Collection<?> values) {
+            for (Object value : values) {
+                if (!(value instanceof String text) || text.isBlank()) {
+                    throw invalid(connection, "id_token audience is invalid", null);
+                }
+                audiences.add(text);
+            }
+        }
+        if (!audiences.contains(connection.getClientId())) {
             throw invalid(connection, "audience does not include the configured client id", null);
+        }
+        String azp = claims.get("azp", String.class);
+        if (audiences.size() > 1) {
+            java.util.Set<String> trusted = new java.util.HashSet<>();
+            trusted.add(connection.getClientId());
+            String configured = FederationProtocolSettings.get(connection, "additionalAudiences", "");
+            for (String value : configured.split(",")) {
+                if (!value.isBlank()) trusted.add(value.trim());
+            }
+            if (!trusted.containsAll(audiences) || !connection.getClientId().equals(azp)) {
+                throw invalid(connection, "additional audiences or authorized party are not trusted", null);
+            }
+        } else if (azp != null && !connection.getClientId().equals(azp)) {
+            throw invalid(connection, "authorized party does not match the client id", null);
         }
     }
 

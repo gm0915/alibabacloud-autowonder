@@ -228,6 +228,148 @@ class EnvironmentVariableDaoTest {
         assertTrue(dao.countMounts(OTHER_TENANT, 13L).isEmpty());
     }
 
+    @Test
+    void insertPersistsStorageTypeWithOnlyOneValueRepresentation() {
+        EnvironmentVariableDO plain = new EnvironmentVariableDO();
+        plain.setTenantId(TENANT);
+        plain.setName("THEME");
+        plain.setValueType("PLAIN");
+        plain.setCredentialRef("");
+        plain.setPlainValue("dark");
+        plain.setVersion(0);
+        dao.insert(plain);
+        EnvironmentVariableDO secret = new EnvironmentVariableDO();
+        secret.setTenantId(TENANT);
+        secret.setName("TOKEN");
+        secret.setValueType("SECRET");
+        secret.setCredentialRef("kc:v1:opaque");
+        secret.setVersion(0);
+        dao.insert(secret);
+
+        EnvironmentVariableDO storedPlain = dao.findActiveById(TENANT, plain.getId());
+        assertEquals("PLAIN", storedPlain.getValueType());
+        assertEquals("dark", storedPlain.getPlainValue());
+        assertEquals("", storedPlain.getCredentialRef());
+        EnvironmentVariableDO storedSecret = dao.findActiveById(TENANT, secret.getId());
+        assertEquals("SECRET", storedSecret.getValueType());
+        assertNull(storedSecret.getPlainValue());
+    }
+
+    @Test
+    void listProjectionExposesPlainValueOnlyForPlainRows() throws Exception {
+        execute("INSERT INTO environment_variable"
+                + " (id, tenant_id, name, value_type, credential_ref, plain_value, is_deleted, version) VALUES"
+                + " (30, 41, 'THEME', 'PLAIN', '', 'dark', 0, 0),"
+                + " (31, 41, 'TOKEN', 'SECRET', 'kc:v1:opaque', 'must-not-leak', 0, 0),"
+                + " (32, 41, 'LEGACY', 'SECRET', 'kc:v1:legacy', NULL, 0, 0)");
+
+        Map<String, EnvironmentVariableDO> rows = dao.listActive(TENANT).stream()
+                .collect(Collectors.toMap(EnvironmentVariableDO::getName, row -> row));
+
+        assertEquals("PLAIN", rows.get("THEME").getValueType());
+        assertEquals("dark", rows.get("THEME").getPlainValue());
+        assertEquals("SECRET", rows.get("TOKEN").getValueType());
+        assertNull(rows.get("TOKEN").getPlainValue());
+        assertEquals("SECRET", rows.get("LEGACY").getValueType());
+        assertNull(rows.get("LEGACY").getCredentialRef());
+    }
+
+    @Test
+    void updateValueSwitchesRepresentationAndUsesOptimisticVersion() throws Exception {
+        execute("INSERT INTO environment_variable"
+                + " (id, tenant_id, name, value_type, credential_ref, plain_value, is_deleted, version)"
+                + " VALUES (30, 41, 'THEME', 'PLAIN', '', 'dark', 0, 0)");
+
+        assertEquals(1, dao.updateValue(TENANT, 30L, "THEME", null, "SECRET",
+                "kc:v1:opaque", null, 7L, 0));
+
+        EnvironmentVariableDO stored = dao.findActiveById(TENANT, 30L);
+        assertEquals("SECRET", stored.getValueType());
+        assertEquals("kc:v1:opaque", stored.getCredentialRef());
+        assertNull(stored.getPlainValue());
+        assertEquals(1, stored.getVersion());
+        assertEquals(0, dao.updateValue(TENANT, 30L, "THEME", null, "PLAIN", "", "dark", 7L, 0));
+    }
+
+    @Test
+    void resolutionSnapshotCarriesStorageTypeAndPlainValue() throws Exception {
+        execute("INSERT INTO environment_variable"
+                        + " (id, tenant_id, name, value_type, credential_ref, plain_value, is_deleted, version)"
+                        + " VALUES (9, 41, 'THEME', 'PLAIN', '', 'dark', 0, 0),"
+                        + " (10, 41, 'TOKEN', 'SECRET', 'kc:v1:opaque', NULL, 0, 0)",
+                "INSERT INTO agent_environment_variable_ref"
+                        + " (tenant_id, agent_version_id, environment_variable_id) VALUES"
+                        + " (41, 100, 9), (41, 100, 10)");
+
+        List<AgentEnvironmentVariableSnapshotRow> rows = refDao.listResolutionSnapshot(TENANT, 100L);
+
+        assertEquals(2, rows.size());
+        assertEquals("PLAIN", rows.get(0).getValueType());
+        assertEquals("dark", rows.get(0).getPlainValue());
+        assertTrue(rows.get(0).isPlainValue());
+        assertEquals("SECRET", rows.get(1).getValueType());
+        assertNull(rows.get(1).getPlainValue());
+        assertFalse(rows.get(1).isPlainValue());
+    }
+
+    @Test
+    void legacyRowsWithoutStorageTypeReadBackAsSecret() throws Exception {
+        execute("INSERT INTO environment_variable"
+                + " (id, tenant_id, name, credential_ref, is_deleted, version)"
+                + " VALUES (40, 41, 'LEGACY', 'kc:v1:old', 0, 0)");
+
+        EnvironmentVariableDO row = dao.findActiveById(TENANT, 40L);
+
+        assertEquals("SECRET", row.getValueType());
+        assertNull(row.getPlainValue());
+        assertEquals("kc:v1:old", row.getCredentialRef());
+    }
+
+    @Test
+    void squadCopyInsertPersistsBothStorageTypesWithSingleValueRepresentation() {
+        EnvironmentVariableDO plainCopy = new EnvironmentVariableDO();
+        plainCopy.setTenantId(TENANT);
+        plainCopy.setName("PUBLIC_URL_COPY");
+        plainCopy.setValueType("PLAIN");
+        plainCopy.setCredentialRef("");
+        plainCopy.setPlainValue("https://example.test");
+        plainCopy.setVersion(0);
+        EnvironmentVariableDO secretCopy = new EnvironmentVariableDO();
+        secretCopy.setTenantId(TENANT);
+        secretCopy.setName("API_TOKEN_COPY");
+        secretCopy.setValueType("SECRET");
+        secretCopy.setCredentialRef("kc:v1:reencrypted");
+        secretCopy.setVersion(0);
+
+        assertEquals(1, dao.insert(plainCopy));
+        assertEquals(1, dao.insert(secretCopy));
+
+        EnvironmentVariableDO storedPlain = dao.findActiveById(TENANT, plainCopy.getId());
+        assertEquals("PLAIN", storedPlain.getValueType());
+        assertEquals("https://example.test", storedPlain.getPlainValue());
+        assertEquals("", storedPlain.getCredentialRef());
+        EnvironmentVariableDO storedSecret = dao.findActiveById(TENANT, secretCopy.getId());
+        assertEquals("SECRET", storedSecret.getValueType());
+        assertNull(storedSecret.getPlainValue());
+        assertEquals("kc:v1:reencrypted", storedSecret.getCredentialRef());
+        assertEquals("https://example.test", dao.listActive(TENANT).stream()
+                .filter(row -> "PUBLIC_URL_COPY".equals(row.getName()))
+                .findFirst().orElseThrow().getPlainValue());
+    }
+
+    @Test
+    void listProjectionTreatsLowercasePlainTypeAsPlain() throws Exception {
+        execute("INSERT INTO environment_variable"
+                + " (id, tenant_id, name, value_type, credential_ref, plain_value, is_deleted, version)"
+                + " VALUES (33, 41, 'LOWER', 'plain', '', 'visible', 0, 0)");
+
+        List<EnvironmentVariableDO> rows = dao.listActive(TENANT);
+
+        assertEquals(1, rows.size());
+        assertEquals("LOWER", rows.get(0).getName());
+        assertEquals("visible", rows.get(0).getPlainValue());
+    }
+
     private static void assertCounts(EnvironmentVariableDO row, int online, int draft) {
         assertNotNull(row);
         assertEquals(online, row.getOnlineMountCount().intValue());

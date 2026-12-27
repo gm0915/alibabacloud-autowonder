@@ -69,6 +69,21 @@ class DeliveryRestartOrchestratorTest {
     }
 
     @Test
+    void approvalRejectedBeforeOldExecutionIsStoppedAndAsyncStateExplainsTheRefusal() {
+        var guard = mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        orchestrator.setExecutionApprovalGuard(guard);
+        org.mockito.Mockito.doThrow(com.aliyun.autowonder.common.error.BizException.keyed(
+                com.aliyun.autowonder.common.error.ErrorCode.CONFLICT, "approval.error.execution_blocked",
+                new Object[0], "APPROVAL_MISSING")).when(guard).requireExecutionStart(100L, 500L);
+
+        orchestrator.onDeliveryRestarted(new WorkitemDeliveryRestartedEvent(100L, 500L, 300031L, 40013L, 7L, KEY, null));
+
+        verifyNoInteractions(recoveryService);
+        verify(progressStore).markFailed(eq(100L), eq(500L), eq(KEY), anyString());
+        verify(dispatchService, never()).enqueueRestartAssignment(anyLong(), anyLong(), anyLong(), anyLong(), anyString(), anyLong());
+    }
+
+    @Test
     void idempotentHitReturnsWithoutStoppingOrEnqueueing() {
         when(dispatchService.findByIdempotencyKey(100L, KEY)).thenReturn(dispatch(88L, "PENDING"));
 
@@ -149,6 +164,18 @@ class DeliveryRestartOrchestratorTest {
         verifyNoInteractions(recoveryService);
         verify(dispatchService).enqueueRestartAssignment(100L, 500L, 300031L, 40013L, KEY, 7L);
         verify(dispatchService).runPending(88L);
+    }
+
+    @Test
+    void linksTheStartedRoundToTheLatestAssignmentEvent() {
+        enqueueReturns(88L);
+        com.aliyun.autowonder.workitem.AssignDispatchLinkService linkService =
+                mock(com.aliyun.autowonder.workitem.AssignDispatchLinkService.class);
+        orchestrator.setAssignDispatchLinkService(linkService);
+
+        orchestrator.restart(100L, 500L, 300031L, 40013L, 7L, KEY);
+
+        verify(linkService).linkLatest(100L, 500L, 40013L, 88L);
     }
 
     @Test

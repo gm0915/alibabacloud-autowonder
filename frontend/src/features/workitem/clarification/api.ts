@@ -179,6 +179,14 @@ export async function downloadClarificationAttachment(
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
+export async function continueClarificationTurn(
+  workitemId: number | string,
+  conversationId: number,
+  turnId: number,
+): Promise<void> {
+  await apiClient.post(`${base(workitemId)}/${conversationId}/turns/${turnId}/continue`);
+}
+
 export async function cancelClarificationTurn(
   workitemId: number | string,
   conversationId: number,

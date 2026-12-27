@@ -10,9 +10,11 @@ export interface SsoProvider {
   idpName: string;
 }
 
-/** 登录页公开配置：注册开关与平台唯一默认连接；不含端点、证书等管理面信息。 */
+/** 登录页公开配置：注册开关、密码登录开关、自动跳转开关与平台唯一默认连接；不含端点、证书等管理面信息。 */
 export interface SsoLoginConfig {
   registrationEnabled: boolean;
+  allowPasswordLogin: boolean;
+  autoRedirectEnabled: boolean;
   defaultProviderId: number | null;
 }
 
@@ -43,6 +45,12 @@ export function ssoStartUrl(providerId: number, next?: string | null): string {
   return safe && !isAuthEntryPath(safe) ? `${base}?next=${encodeURIComponent(safe)}` : base;
 }
 
+/** 企业微信工作台沿用同一连接，使用服务端授权的免二维码入口。 */
+export function ssoProviderStartUrl(provider:SsoProvider,next?:string|null):string {
+  const standard=ssoStartUrl(provider.providerId,next);
+  return provider.protocol==='WECOM' && /MicroMessenger/i.test(navigator.userAgent) && /wxwork/i.test(navigator.userAgent) ? standard.replace('/start','/start/workbench') : standard;
+}
+
 /** 浏览器整页跳转到 IdP；单独成函数便于测试替换，不改变任何鉴权语义。 */
 export function beginSsoLogin(url: string): void {
   window.location.assign(url);
@@ -58,4 +66,26 @@ export async function exchangeSsoTicket(ticket: string): Promise<LoginResponse> 
 export async function bindSsoIdentity(params: SsoBindParams): Promise<LoginResponse> {
   const resp = await apiClient.post<LoginResponse>('/api/auth/sso/bind', params);
   return resp.data;
+}
+
+/** 企业目录凭据不经过本地密码登录接口；保留服务端校验后的完成页。 */
+export async function loginWithDirectoryCredentials(providerId: number, params: { username: string; password: string; next?: string | null }): Promise<{ redirectUrl: string }> {
+  const safe = sanitizeReturnPath(params.next);
+  const resp = await apiClient.post<{ redirectUrl: string }>(`/api/auth/sso/${providerId}/credentials`, { username: params.username, password: params.password, ...(safe && !isAuthEntryPath(safe) ? {next: safe} : {}) });
+  const destination = sanitizeReturnPath(resp.data.redirectUrl);
+  if (!destination?.startsWith('/sso/complete')) throw new Error('Invalid SSO completion URL');
+  return { redirectUrl: destination };
+}
+export function isDirectoryCredentialProvider(provider: SsoProvider): boolean { return provider.protocol === 'LDAP' || provider.protocol === 'AD'; }
+
+export interface FederatedLogoutResult {redirectUrl:string;remoteLogoutStatus?:'requested'|'local_only'|'unavailable';remoteLogoutMessage?:string}
+/** 服务端依据当前会话的认证来源执行联动登出。 */
+export async function logoutFederatedSession(): Promise<FederatedLogoutResult> {
+  const resp = await apiClient.post<FederatedLogoutResult>('/api/auth/sso/logout');
+  const raw = resp.data.redirectUrl;
+  const local = sanitizeReturnPath(raw);
+  if (local) return {...resp.data,redirectUrl:local};
+  const url = new URL(raw);
+  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid federated logout URL');
+  return {...resp.data,redirectUrl:url.href};
 }

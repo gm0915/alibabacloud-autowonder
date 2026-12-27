@@ -2,12 +2,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { useEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
+import { apiClient } from '@/shared/api/client';
 import { useAuthStore } from '@/shared/auth/store';
 import { WorkspaceGuideHost } from './WorkspaceGuideHost';
 import { GuideStrip } from './GuideStrip';
 import type { WorkspaceGuide, UpdateWorkspaceGuideBody } from './api';
+import { workspaceGuideQueryKey } from './api';
 import {
   emitGuideEvent,
   publishChiefPanelOpen,
@@ -96,6 +99,40 @@ function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   clients.push(client);
   return render(<QueryClientProvider client={client}><WorkspaceGuideHost /><GuideSurface /></QueryClientProvider>);
+}
+
+const emptyGuide = (overrides: Partial<WorkspaceGuide> = {}) => guide({
+  eligible: false,
+  status: null,
+  stage: null,
+  substep: null,
+  conversationId: null,
+  clientMessageId: null,
+  version: null,
+  ...overrides,
+});
+
+function activeClient(): QueryClient {
+  return clients[clients.length - 1];
+}
+
+async function waitForQueryStatus(client: QueryClient, key: readonly unknown[], status: 'success' | 'error') {
+  await waitFor(() => {
+    const state = client.getQueryState(key);
+    expect(state?.status).toBe(status);
+    expect(state?.fetchStatus).toBe('idle');
+  });
+}
+
+function expectSilentGuideUi() {
+  expect(screen.queryByText('无法加载新空间引导。')).not.toBeInTheDocument();
+  expect(screen.queryByText('无法读取新空间引导偏好，引导未展示。')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(document.querySelector('.aw-guide-card')).toBeNull();
+  expect(document.querySelector('.aw-guide-mask')).toBeNull();
+  expect(document.body.classList.contains('aw-guide-lock')).toBe(false);
+  expect(opens).toHaveLength(0);
 }
 
 const stageSend = (overrides: Partial<WorkspaceGuide> = {}) => guide({
@@ -299,28 +336,173 @@ describe('WorkspaceGuideHost', () => {
     expect(await screen.findByText('接入执行器')).toBeInTheDocument();
   });
 
-  it('does not blame the preference when the guide read fails for another reason', async () => {
-    server.use(http.get('/api/workspace-guide', () =>
-      HttpResponse.json({ success: false, code: '50000', message: 'guide table missing', traceId: 'trace-1' }, { status: 500 })));
-    mount();
-    expect(await screen.findByText('无法加载新空间引导。')).toBeInTheDocument();
-    expect(screen.queryByText('无法读取新空间引导偏好，引导未展示。')).not.toBeInTheDocument();
+  for (const [failure, label] of [
+    ['500', 'service failure'],
+    ['network', 'network failure'],
+    ['403', 'access denied'],
+  ] as const) {
+    it(`stays silent when the first guide read fails with unknown eligibility (${label})`, async () => {
+      let calls = 0;
+      server.use(http.get('/api/workspace-guide', () => {
+        calls += 1;
+        if (failure === '500') {
+          return HttpResponse.json({ success: false, code: '50000', message: 'guide table missing', traceId: 'trace-1' }, { status: 500 });
+        }
+        if (failure === '403') {
+          return HttpResponse.json({ success: false, code: '12008', message: 'denied', traceId: null }, { status: 403 });
+        }
+        return HttpResponse.error();
+      }));
+      mount();
+      const client = activeClient();
+      const key = workspaceGuideQueryKey(1, 7);
+      await waitForQueryStatus(client, key, 'error');
+      expect(calls).toBe(1);
+      expectSilentGuideUi();
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(calls).toBe(1);
+      expect(putBodies).toHaveLength(0);
+      expect(skipCalls).toHaveLength(0);
+    });
+  }
+
+  it('stays silent when the first guide read times out with unknown eligibility', async () => {
+    const spy = vi.spyOn(apiClient, 'get').mockRejectedValueOnce(
+      new AxiosError('timeout of 30000ms exceeded', AxiosError.ECONNABORTED),
+    );
+    try {
+      mount();
+      const client = activeClient();
+      const key = workspaceGuideQueryKey(1, 7);
+      await waitForQueryStatus(client, key, 'error');
+      expect(spy).toHaveBeenCalledTimes(1);
+      expectSilentGuideUi();
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(putBodies).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
-  it('does not blame the preference when the request cannot reach the server', async () => {
-    server.use(http.get('/api/workspace-guide', () => HttpResponse.error()));
+  it('prefers the cached ineligible result over a later preference failure', async () => {
+    let calls = 0;
+    server.use(http.get('/api/workspace-guide', () => {
+      calls += 1;
+      if (calls === 1) {
+        return HttpResponse.json(envelope(emptyGuide()));
+      }
+      return HttpResponse.json({ success: false, code: '40005', message: 'preference unavailable', traceId: 'trace-pref' });
+    }));
     mount();
-    expect(await screen.findByText('无法加载新空间引导。')).toBeInTheDocument();
-    expect(screen.queryByText('无法读取新空间引导偏好，引导未展示。')).not.toBeInTheDocument();
+    const client = activeClient();
+    const key = workspaceGuideQueryKey(1, 7);
+    await waitForQueryStatus(client, key, 'success');
+    expectSilentGuideUi();
+
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
+    await waitFor(() => {
+      expect(client.getQueryState(key)?.error).toBeTruthy();
+      expect(client.getQueryState(key)?.fetchStatus).toBe('idle');
+    });
+    expect(client.getQueryData<WorkspaceGuide>(key)).toMatchObject({ eligible: false });
+    expectSilentGuideUi();
   });
 
-  it('does not blame the preference when workspace access is denied', async () => {
-    server.use(http.get('/api/workspace-guide', () =>
-      HttpResponse.json({ success: false, code: '12008', message: 'denied', traceId: null }, { status: 403 })));
+  it('stays silent when an ineligible workspace refresh fails repeatedly and shows the guide on a later eligible read', async () => {
+    let calls = 0;
+    let failure = false;
+    let payload = emptyGuide();
+    server.use(http.get('/api/workspace-guide', () => {
+      calls += 1;
+      if (failure) {
+        return HttpResponse.error();
+      }
+      return HttpResponse.json(envelope(payload));
+    }));
     mount();
+    const client = activeClient();
+    const key = workspaceGuideQueryKey(1, 7);
+    await waitForQueryStatus(client, key, 'success');
+    expect(client.getQueryData<WorkspaceGuide>(key)).toMatchObject({
+      eligible: false, status: null, stage: null, substep: null, version: null,
+    });
+    expectSilentGuideUi();
+    expect(calls).toBe(1);
+
+    failure = true;
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
+    await waitFor(() => {
+      expect(calls).toBe(2);
+      expect(client.getQueryState(key)?.error).toBeTruthy();
+      expect(client.getQueryState(key)?.fetchStatus).toBe('idle');
+    });
+    expect(client.getQueryData<WorkspaceGuide>(key)?.eligible).toBe(false);
+    expectSilentGuideUi();
+
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
+    await waitFor(() => {
+      expect(calls).toBe(3);
+      expect(client.getQueryState(key)?.fetchStatus).toBe('idle');
+    });
+    expect(client.getQueryData<WorkspaceGuide>(key)?.eligible).toBe(false);
+    expectSilentGuideUi();
+
+    failure = false;
+    payload = guide({ status: 'PENDING', stage: 1, substep: 0, version: 0 });
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
+    expect(await screen.findByRole('button', { name: '开始配置 Chief' })).toBeInTheDocument();
+    expect(screen.queryByText('无法加载新空间引导。')).not.toBeInTheDocument();
+  });
+
+  it('keeps the error notice and manual retry when an eligible workspace refresh fails', async () => {
+    let mode: 'fail' | 'pending' | 'fail-after-eligible' | 'recovered' = 'fail';
+    server.use(http.get('/api/workspace-guide', () => {
+      if (mode === 'fail' || mode === 'fail-after-eligible') {
+        return HttpResponse.error();
+      }
+      return HttpResponse.json(envelope(guide({
+        status: 'PENDING', stage: 1, substep: 0, version: mode === 'pending' ? 0 : 1,
+      })));
+    }));
+    mount();
+    const client = activeClient();
+    const key = workspaceGuideQueryKey(1, 7);
+    await waitForQueryStatus(client, key, 'error');
+    expectSilentGuideUi();
+
+    mode = 'pending';
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
+    expect(await screen.findByRole('button', { name: '开始配置 Chief' })).toBeInTheDocument();
+
+    mode = 'fail-after-eligible';
+    await act(async () => { await client.invalidateQueries({ queryKey: key, exact: true }); });
     expect(await screen.findByText('无法加载新空间引导。')).toBeInTheDocument();
     expect(screen.queryByText('无法读取新空间引导偏好，引导未展示。')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /重\s*试/ })).toBeInTheDocument();
+
+    mode = 'recovered';
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    await waitFor(() => expect(screen.queryByText('无法加载新空间引导。')).not.toBeInTheDocument());
+    expect(await screen.findByRole('button', { name: '开始配置 Chief' })).toBeInTheDocument();
   });
+
+  const silentSuccessCases: Array<[string, WorkspaceGuide]> = [
+    ['ineligible', emptyGuide()],
+    ['skipped', guide({ status: 'SKIPPED' })],
+    ['completed', guide({ status: 'COMPLETED', stage: 4 })],
+    ['disabled', guide({ globallyDisabled: true })],
+  ];
+  for (const [label, payload] of silentSuccessCases) {
+    it(`stays silent for a successful ${label} read`, async () => {
+      serveGuide(payload);
+      mount();
+      const client = activeClient();
+      const key = workspaceGuideQueryKey(1, 7);
+      await waitForQueryStatus(client, key, 'success');
+      expectSilentGuideUi();
+    });
+  }
 
   it('clears a failed guide read after switching workspaces', async () => {
     let calls = 0;
@@ -332,7 +514,9 @@ describe('WorkspaceGuideHost', () => {
       return HttpResponse.json(envelope(guide({ stage: 1, version: 4 })));
     }));
     mount();
-    expect(await screen.findByText('无法加载新空间引导。')).toBeInTheDocument();
+    const client = activeClient();
+    await waitForQueryStatus(client, workspaceGuideQueryKey(1, 7), 'error');
+    expectSilentGuideUi();
 
     act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '另一个空间', description: '' }, 'ADMIN'));
 
@@ -360,16 +544,144 @@ describe('WorkspaceGuideHost', () => {
         await firstGate;
         return HttpResponse.json(envelope(guide({ stage: 1, version: 9 })));
       }
-      return HttpResponse.json(envelope(guide({ eligible: false, status: null, stage: null, substep: null, version: null })));
+      return HttpResponse.json(envelope(emptyGuide()));
     }));
     mount();
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(2, 7);
     await waitFor(() => expect(calls).toBe(1));
-    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '另一个空间', description: '' }, 'ADMIN'));
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '历史空间', description: '' }, 'ADMIN'));
     await waitFor(() => expect(calls).toBe(2));
-    await waitFor(() => expect(screen.queryByTestId('guide-strip')).not.toBeInTheDocument());
+    await waitForQueryStatus(client, keyNew, 'success');
     act(() => { releaseFirst?.(); });
-    await new Promise(resolve => setTimeout(resolve, 20));
-    expect(screen.queryByTestId('guide-strip')).not.toBeInTheDocument();
+    await waitForQueryStatus(client, keyOld, 'success');
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
+    expectSilentGuideUi();
+  });
+
+  it('does not carry an eligible workspace guide over when the user changes', async () => {
+    let currentUser = 7;
+    server.use(http.get('/api/workspace-guide', () => HttpResponse.json(envelope(
+      currentUser === 7
+        ? guide({ status: 'PENDING', stage: 1, substep: 0, version: 0 })
+        : emptyGuide(),
+    ))));
+    mount();
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(1, 8);
+    await waitForQueryStatus(client, keyOld, 'success');
+    expect(await screen.findByRole('button', { name: '开始配置 Chief' })).toBeInTheDocument();
+
+    currentUser = 8;
+    act(() => useAuthStore.getState().setUser({ id: 8, username: 'member', nickname: 'Member', email: '' }));
+    await waitForQueryStatus(client, keyNew, 'success');
+    await waitFor(() => expect(screen.queryByRole('button', { name: '开始配置 Chief' })).not.toBeInTheDocument());
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
+    expectSilentGuideUi();
+  });
+
+  it('does not write a late advance response into the historical workspace that replaced it', async () => {
+    let workspace = 1;
+    let gateRelease: (() => void) | null = null;
+    const gate = new Promise<void>(resolve => { gateRelease = resolve; });
+    server.use(http.get('/api/workspace-guide', () => HttpResponse.json(envelope(
+      workspace === 1
+        ? guide({ status: 'PENDING', stage: 1, substep: 0, version: 0 })
+        : emptyGuide(),
+    ))));
+    server.use(http.put('/api/workspace-guide', async ({ request }) => {
+      const body = await request.json() as UpdateWorkspaceGuideBody;
+      putBodies.push(body);
+      await gate;
+      return HttpResponse.json(envelope(guide({
+        status: 'IN_PROGRESS', stage: 1, substep: 0, conversationId: 77, version: 1,
+      })));
+    }));
+    mount();
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(2, 7);
+    await waitForQueryStatus(client, keyOld, 'success');
+    fireEvent.click(await screen.findByRole('button', { name: '开始配置 Chief' }));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+
+    workspace = 2;
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '历史空间', description: '' }, 'ADMIN'));
+    await waitForQueryStatus(client, keyNew, 'success');
+    act(() => { gateRelease?.(); });
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
+    expect(client.getQueryData<WorkspaceGuide>(keyOld)).toMatchObject({ eligible: true, status: 'PENDING', version: 0 });
+    expectSilentGuideUi();
+  });
+
+  it('does not show a late advance failure notice after switching to a historical workspace', async () => {
+    let workspace = 1;
+    let gateRelease: (() => void) | null = null;
+    const gate = new Promise<void>(resolve => { gateRelease = resolve; });
+    server.use(http.get('/api/workspace-guide', () => HttpResponse.json(envelope(
+      workspace === 1 ? guide({ stage: 1, substep: 0, version: 2 }) : emptyGuide(),
+    ))));
+    server.use(http.put('/api/workspace-guide', async ({ request }) => {
+      const body = await request.json() as UpdateWorkspaceGuideBody;
+      putBodies.push(body);
+      await gate;
+      return HttpResponse.json({ success: false, code: '50000', message: 'down', traceId: null }, { status: 500 });
+    }));
+    mount();
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(2, 7);
+    await waitForQueryStatus(client, keyOld, 'success');
+    await waitFor(() => expect(opens.length).toBeGreaterThan(0));
+    act(() => emitGuideEvent({ type: 'substep-completed' }));
+    await waitFor(() => expect(putBodies).toHaveLength(1));
+
+    workspace = 2;
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '历史空间', description: '' }, 'ADMIN'));
+    await waitForQueryStatus(client, keyNew, 'success');
+    act(() => { gateRelease?.(); });
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
+    expect(screen.queryByText('引导进度保存失败，请刷新后重试。')).not.toBeInTheDocument();
+    expect(screen.queryByText('无法加载新空间引导。')).not.toBeInTheDocument();
+    expect(document.querySelector('.aw-guide-card')).toBeNull();
+    expect(document.querySelector('.aw-guide-mask')).toBeNull();
+  });
+
+  it('drops a late initialization preparation after switching to a historical workspace', async () => {
+    let workspace = 1;
+    const gate: { resolve?: (value: { conversationId: number; clientMessageId: string }) => void } = {};
+    const deferred = new Promise<{ conversationId: number; clientMessageId: string }>(resolve => { gate.resolve = resolve; });
+    const prepare = vi.fn().mockReturnValue(deferred);
+    registerGuideSendPreparation(prepare);
+    server.use(http.get('/api/workspace-guide', () => HttpResponse.json(envelope(
+      workspace === 1
+        ? guide({ status: 'PENDING', stage: 1, substep: 0, version: 0 })
+        : emptyGuide(),
+    ))));
+    mount();
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(2, 7);
+    await waitForQueryStatus(client, keyOld, 'success');
+
+    act(() => emitGuideEvent({ type: 'setup-ready' }));
+    await waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+
+    workspace = 2;
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '历史空间', description: '' }, 'ADMIN'));
+    await waitForQueryStatus(client, keyNew, 'success');
+    act(() => { gate.resolve?.({ conversationId: 88, clientMessageId: 'message-1' }); });
+    await new Promise(resolve => setTimeout(resolve, 30));
+
+    expect(putBodies).toHaveLength(0);
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
+    expectSilentGuideUi();
   });
 
   it('reports a failed conversation preparation and stays on the initialization phase', async () => {
@@ -413,27 +725,38 @@ describe('WorkspaceGuideHost', () => {
   });
 
   it('drops a progress response that arrives after the workspace changed', async () => {
-    serveGuide(guide({ stage: 1, substep: 0, version: 2 }));
-    const gateHolder: { release?: () => void } = {};
-    const putGate = new Promise<void>(resolve => { gateHolder.release = resolve; });
+    let workspace = 1;
+    let gateRelease: (() => void) | null = null;
+    const gate = new Promise<void>(resolve => { gateRelease = resolve; });
+    server.use(http.get('/api/workspace-guide', () => HttpResponse.json(envelope(
+      workspace === 1 ? guide({ stage: 1, substep: 0, version: 2 }) : emptyGuide(),
+    ))));
     server.use(http.put('/api/workspace-guide', async ({ request }) => {
       const body = await request.json() as UpdateWorkspaceGuideBody;
       putBodies.push(body);
-      await putGate;
-      return HttpResponse.json(envelope({ ...currentGuide, stage: 1, substep: 1, version: 3 }));
+      await gate;
+      return HttpResponse.json(envelope(guide({ stage: 1, substep: 1, version: 3 })));
     }));
     mount();
-    await screen.findByTestId('guide-strip');
+    const client = activeClient();
+    const keyOld = workspaceGuideQueryKey(1, 7);
+    const keyNew = workspaceGuideQueryKey(2, 7);
+    await waitForQueryStatus(client, keyOld, 'success');
+    await waitFor(() => expect(opens.length).toBeGreaterThan(0));
     act(() => emitGuideEvent({ type: 'substep-completed' }));
     await waitFor(() => expect(putBodies).toHaveLength(1));
 
-    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '另一个空间', description: '' }, 'ADMIN'));
-    serveGuide(guide({ eligible: false, status: null, stage: null, substep: null, version: null }));
-    act(() => { gateHolder.release?.(); });
-    await new Promise(resolve => setTimeout(resolve, 20));
+    workspace = 2;
+    act(() => useAuthStore.getState().setCurrentWorkspace({ id: 2, name: '历史空间', description: '' }, 'ADMIN'));
+    await waitForQueryStatus(client, keyNew, 'success');
+    act(() => { gateRelease?.(); });
+    await new Promise(resolve => setTimeout(resolve, 30));
 
+    expect(client.getQueryData<WorkspaceGuide>(keyNew)).toMatchObject({ eligible: false, status: null });
     expect(screen.queryByText('引导进度保存失败，请刷新后重试。')).not.toBeInTheDocument();
     expect(screen.queryByTestId('guide-strip')).not.toBeInTheDocument();
+    expect(document.querySelector('.aw-guide-card')).toBeNull();
+    expect(document.querySelector('.aw-guide-mask')).toBeNull();
   });
 
   it('clamps a legacy substep and ignores events for another stage', async () => {

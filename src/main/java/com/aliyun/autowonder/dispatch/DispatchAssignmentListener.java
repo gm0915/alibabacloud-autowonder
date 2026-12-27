@@ -17,9 +17,17 @@ public class DispatchAssignmentListener {
 
     private static final Logger log = LoggerFactory.getLogger(DispatchAssignmentListener.class);
     private final DispatchService dispatchService;
+    private final com.aliyun.autowonder.workitem.AssignDispatchLinkService assignDispatchLinkService;
 
     public DispatchAssignmentListener(DispatchService dispatchService) {
+        this(dispatchService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DispatchAssignmentListener(DispatchService dispatchService,
+            com.aliyun.autowonder.workitem.AssignDispatchLinkService assignDispatchLinkService) {
         this.dispatchService = dispatchService;
+        this.assignDispatchLinkService = assignDispatchLinkService;
     }
 
     // Do not reuse the just-committed transaction's connection for recovery state writes.
@@ -31,8 +39,21 @@ public class DispatchAssignmentListener {
             return;
         }
         log.info("workitem assigned workitemId={} agentId={} sdlcStepId={}", e.getWorkitemId(), e.getAgentId(), e.getSdlcStepId());
-        DispatchDO d = dispatchService.enqueueAssignment(e.getTenantId(), e.getWorkitemId(),
-                e.getSdlcStepId(), e.getAgentId(), e.getAssignmentVersion(), e.getUserId(), e.getActor());
-        dispatchService.runPending(d.getId());
+        try {
+            DispatchDO d = dispatchService.enqueueAssignment(e.getTenantId(), e.getWorkitemId(),
+                    e.getSdlcStepId(), e.getAgentId(), e.getAssignmentVersion(), e.getUserId(), e.getActor());
+            if (assignDispatchLinkService != null) {
+                if (e.getAssignEventId() != null) {
+                    assignDispatchLinkService.link(e.getTenantId(), e.getWorkitemId(), e.getAssignEventId(), d.getId());
+                } else {
+                    assignDispatchLinkService.linkLatest(e.getTenantId(), e.getWorkitemId(), e.getAgentId(), d.getId());
+                }
+            }
+            dispatchService.runPending(d.getId());
+        } catch (com.aliyun.autowonder.common.error.BizException failure) {
+            if (!com.aliyun.autowonder.approval.ApprovalAdmissionGuard.isExecutionBlocked(failure)) throw failure;
+            log.info("workitem assignment awaits execution approval workitemId={} messageKey={}",
+                    e.getWorkitemId(), failure.getMessageKey());
+        }
     }
 }

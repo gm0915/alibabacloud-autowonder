@@ -9,13 +9,13 @@
             (idp_id, name, protocol, enabled, issuer, saml_sso_url, saml_cert,
              oidc_authorize_url, oidc_token_url, oidc_jwks_url, client_id, client_secret,
              scopes, subject_claim, name_claim, email_claim, username_claim, auto_provision,
-             feishu_user_id_claim, bind_existing_by_username, allowed_tenants, sort_order)
+             feishu_user_id_claim, bind_existing_by_username, allowed_tenants, sort_order, protocol_config, authentication_version, tested_version, verification_required)
         VALUES
             (#{idpId}, #{name}, #{protocol}, #{enabled}, #{issuer}, #{samlSsoUrl}, #{samlCert},
              #{oidcAuthorizeUrl}, #{oidcTokenUrl}, #{oidcJwksUrl}, #{clientId}, #{clientSecret},
              #{scopes}, #{subjectClaim}, #{nameClaim}, #{emailClaim}, #{usernameClaim},
              COALESCE(#{autoProvision,jdbcType=TINYINT}, 0), #{feishuUserIdClaim},
-             COALESCE(#{bindExistingByUsername,jdbcType=TINYINT}, 0), #{allowedTenants}, #{sortOrder})
+             COALESCE(#{bindExistingByUsername,jdbcType=TINYINT}, 0), #{allowedTenants}, #{sortOrder}, #{protocolConfig,jdbcType=LONGVARCHAR}, COALESCE(#{authenticationVersion,jdbcType=BIGINT}, 0), COALESCE(#{testedVersion,jdbcType=BIGINT}, 0), COALESCE(#{verificationRequired,jdbcType=TINYINT}, 0))
     </insert>
 
     <!-- idp_id 与 protocol 不可改：改动会让已建立的绑定记录指向另一条连接语义。 -->
@@ -31,6 +31,7 @@
             oidc_jwks_url = #{oidcJwksUrl},
             client_id = #{clientId},
             client_secret = #{clientSecret},
+            protocol_config = #{protocolConfig,jdbcType=LONGVARCHAR},
             scopes = #{scopes},
             subject_claim = #{subjectClaim},
             name_claim = #{nameClaim},
@@ -41,8 +42,48 @@
             bind_existing_by_username = COALESCE(#{bindExistingByUsername,jdbcType=TINYINT}, 0),
             allowed_tenants = #{allowedTenants},
             sort_order = #{sortOrder},
+            authentication_version = COALESCE(#{authenticationVersion,jdbcType=BIGINT}, 0),
+            tested_version = #{testedVersion,jdbcType=BIGINT},
+            verification_required = COALESCE(#{verificationRequired,jdbcType=TINYINT}, 0),
+            version = version + 1,
             gmt_modified = NOW()
         WHERE id = #{id}
+    </update>
+
+    <update id="updateVersioned" parameterType="com.aliyun.autowonder.auth.federation.FederationConnectionDO">
+        UPDATE federation_connection
+        SET name = #{name},
+            enabled = #{enabled},
+            issuer = #{issuer},
+            saml_sso_url = #{samlSsoUrl},
+            saml_cert = #{samlCert},
+            oidc_authorize_url = #{oidcAuthorizeUrl},
+            oidc_token_url = #{oidcTokenUrl},
+            oidc_jwks_url = #{oidcJwksUrl},
+            client_id = #{clientId},
+            client_secret = #{clientSecret},
+            protocol_config = #{protocolConfig,jdbcType=LONGVARCHAR},
+            scopes = #{scopes},
+            subject_claim = #{subjectClaim},
+            name_claim = #{nameClaim},
+            email_claim = #{emailClaim},
+            username_claim = #{usernameClaim},
+            auto_provision = COALESCE(#{autoProvision,jdbcType=TINYINT}, 0),
+            feishu_user_id_claim = #{feishuUserIdClaim},
+            bind_existing_by_username = COALESCE(#{bindExistingByUsername,jdbcType=TINYINT}, 0),
+            allowed_tenants = #{allowedTenants},
+            sort_order = #{sortOrder},
+            authentication_version = COALESCE(#{authenticationVersion,jdbcType=BIGINT}, 0),
+            tested_version = #{testedVersion,jdbcType=BIGINT},
+            verification_required = COALESCE(#{verificationRequired,jdbcType=TINYINT}, 0),
+            version = version + 1,
+            gmt_modified = NOW()
+        WHERE id = #{id} AND version = #{version}
+    </update>
+
+    <update id="markLoginTested">
+        UPDATE federation_connection SET tested_version = #{authenticationVersion}
+        WHERE id = #{id} AND authentication_version = #{authenticationVersion}
     </update>
 
     <select id="findById" resultType="com.aliyun.autowonder.auth.federation.FederationConnectionDO">

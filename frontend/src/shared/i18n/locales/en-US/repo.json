@@ -1,5 +1,7 @@
 {
   "fields": {
+    "designBase": "Interaction design base branch",
+    "designBaseHint": "Set a branch to enable this repository for interaction design. Each work item gets its own branch.",
     "id": "ID",
     "name": "Name",
     "url": "URL",
@@ -24,6 +26,7 @@
     "back": "Back",
     "edit": "Edit",
     "backList": "Back to list",
+    "viewRelations": "View relations",
     "addRelation": "New relationship",
     "deleteRelation": "Delete relationship",
     "close": "Close",
@@ -214,6 +217,27 @@
       "service": "{{source}} calls the service provided by {{target}}",
       "other": "Other relationship between {{source}} and {{target}}"
     }
+  },
+  "token": {
+    "configureAction": "Configure access token",
+    "manageAction": "Manage access token",
+    "label": "Access token (optional)",
+    "detailLabel": "Cloud access token",
+    "placeholder": "Git PAT / Access Token",
+    "replacementPlaceholder": "Enter a new access token",
+    "help": "Used only by Qoder Cloud Agents to clone and push this repository in the cloud. Local executors keep using their host Git credentials. The token is injected into the cloud execution environment; restrict it to the required repositories with minimal permissions. It cannot be viewed after saving. For intranet Git, use an HTTPS clone URL with the domain username, such as https://user@gitlab.example/team/repo.git, and enter the token separately.",
+    "httpsRequired": "An access token requires an HTTPS repository URL (SSH URLs cannot use a token).",
+    "invalid": "The token must not contain leading or trailing whitespace or control characters, and must be at most 4096 characters long.",
+    "configured": "Configured",
+    "notConfigured": "Not configured",
+    "updated": "Updated {{time}}",
+    "publicOnly": "Cloud executors can access only public repositories",
+    "replace": "Replace token",
+    "clear": "Clear token",
+    "cancelReplacement": "Cancel replacement",
+    "pendingClear": "Clear when saved",
+    "clearHelp": "After clearing, cloud executors can access only public repositories",
+    "undo": "Undo"
   },
   "list": {
     "total_one": "{{count}} repository in total",

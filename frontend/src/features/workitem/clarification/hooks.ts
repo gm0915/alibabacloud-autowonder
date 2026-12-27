@@ -1,6 +1,6 @@
 import { useAuthStore } from '@/shared/auth/store';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, useIsMutating } from '@tanstack/react-query';
 import { useRealtime } from '@/shared/realtime/useRealtime';
 import { ApiError, ErrorCodes } from '@/shared/types/common';
 import * as api from './api';
@@ -160,6 +160,30 @@ export function useDeleteClarificationAttachment(
   });
 }
 
+export function useContinueClarificationTurn(workitemId: number | string, conversationId: number | null) {
+  const client = useQueryClient();
+  const mutationKey = ['workitem', workitemId, 'clarification-conversation', conversationId, 'continue'];
+  const pending = useIsMutating({ mutationKey }) > 0;
+  const mutation = useMutation({
+    mutationKey,
+    retry: false,
+    // Never queue a user action for a future reconnect. Reconcile even if its response was lost.
+    networkMode: 'always',
+    mutationFn: (turnId: number) => api.continueClarificationTurn(workitemId, conversationId!, turnId),
+    onSettled: () => client.invalidateQueries({
+      queryKey: ['workitem', workitemId, 'clarification-conversation', conversationId],
+    }),
+  });
+  return {
+    pending,
+    resume(turnId: number, onError: () => void) {
+      // Also guard same-tick clicks, before the observer has re-rendered.
+      if (!conversationId || client.isMutating({ mutationKey })) return;
+      mutation.mutate(turnId, { onError });
+    },
+  };
+}
+
 export function useCancelClarificationTurn(workitemId: number | string, conversationId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
@@ -249,9 +273,20 @@ export function useClarificationEvents(
   }, [feedTurnId, summaryFeed.receive]);
   recoverRef.current = summaryFeed.resume;
 
+  const [reconnecting, setReconnecting] = useState(false);
+  const refreshConversation = useCallback(() => {
+    void queryClient.invalidateQueries({
+      queryKey: ['workitem', workitemId, 'clarification-conversation', conversationId],
+    });
+  }, [workitemId, conversationId, queryClient]);
   useRealtime(channel, {
     enabled: !!conversationId,
-    onReconnect: () => recoverRef.current(),
+    onDisconnect: () => setReconnecting(true),
+    onReconnect: () => {
+      setReconnecting(false);
+      recoverRef.current();
+      refreshConversation();
+    },
     onEvent: useCallback((event) => {
       if (event.type !== 'CONVERSATION_TURN_EVENT') return;
       const payload = event.payload as ConversationRealtimeEvent | null;
@@ -296,6 +331,8 @@ export function useClarificationEvents(
         },
       ]);
 
+      // Opening frames are hints only. The detail authorizes the current question.
+      if (payload.eventType.startsWith('acp_elicitation')) refreshConversation();
       if (payload.eventType === 'status' || payload.eventType === 'error') {
         const queryKey = ['workitem', workitemId, 'clarification-conversation', conversationId];
         clearTimeout(invalidationTimerRef.current);
@@ -311,7 +348,7 @@ export function useClarificationEvents(
           queryClient.invalidateQueries({ queryKey });
         }, 7000);
       }
-    }, [conversationId, workitemId, queryClient, feedTurnId, summaryFeed.receive]),
+    }, [conversationId, workitemId, queryClient, feedTurnId, summaryFeed.receive, refreshConversation]),
   });
 
   useEffect(() => {
@@ -428,6 +465,7 @@ export function useClarificationEvents(
   }, []);
 
   return {
+    reconnecting,
     streamedEvents: visibleEvents,
     timeline,
     availableCommands,
@@ -591,15 +629,16 @@ export interface ElicitationReplyVariables {
 export function useReplyElicitation(workitemId: number | string, conversationId: number | null) {
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: ['workitem', workitemId, 'clarification-conversation', conversationId, 'reply'],
+    retry: false,
+    networkMode: 'always',
     mutationFn: (vars: ElicitationReplyVariables) =>
       api.replyClarificationElicitation(
         workitemId, conversationId!, vars.requestId, vars.action, vars.content,
       ),
-    onSuccess: () => {
-      // 回答会唤醒挂起的 Agent 继续本轮，轮次状态随即变化，必须重新拉会话。
-      queryClient.invalidateQueries({
-        queryKey: ['workitem', workitemId, 'clarification-conversation', conversationId],
-      });
-    },
+    // The server may have saved the answer even if the HTTP response never arrived.
+    onSettled: () => queryClient.invalidateQueries({
+      queryKey: ['workitem', workitemId, 'clarification-conversation', conversationId],
+    }),
   });
 }

@@ -311,11 +311,23 @@ class FrontendProjectProbeServiceTest {
         @Override public List<RepoDO> list(Long tenantId, int offset, int limit) {
             return listAllByTenant(tenantId).stream().skip(offset).limit(limit).toList();
         }
+        @Override public long countByTenant(Long tenantId) { return listAllByTenant(tenantId).size(); }
         @Override public List<RepoDO> listAllByTenant(Long tenantId) {
             return rows.values().stream().filter(r -> r.getTenantId().equals(tenantId)).toList();
         }
         @Override public int update(Long id, Long tenantId, String name, String url, String defaultBranch,
                                     String description, Integer version, Long modifierId) { return 1; }
+        @Override public int updateAccessToken(Long id, Long tenantId, String ref, Date updatedAt, Integer version) {
+            var repo = rows.get(id);
+            if (repo == null || !repo.getTenantId().equals(tenantId) || !repo.getVersion().equals(version)) return 0;
+            repo.setAccessTokenRef(ref);
+            repo.setAccessTokenUpdatedAt(updatedAt);
+            return 1;
+        }
+        @Override public void updateDesignBaseBranch(long id, long tenantId, String branch) {
+            RepoDO repo = findById(id);
+            if (repo != null && repo.getTenantId() == tenantId) repo.setDesignBaseBranch(branch);
+        }
         @Override public int updateScanStatus(Long id, Long tenantId, String scanStatus,
                                               Integer version, Long modifierId) { return 1; }
         @Override public int softDelete(Long id, Long tenantId, Integer version, Long modifierId) {

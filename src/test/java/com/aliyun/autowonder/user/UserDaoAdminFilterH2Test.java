@@ -76,6 +76,38 @@ class UserDaoAdminFilterH2Test {
     }
 
     @Test
+    void enterpriseEmailProjectionNeverTouchesTheLocalRecoveryEmailOrItsVerificationSnapshot() throws Exception {
+        execute("UPDATE `user` SET email = 'local@example.com', verified_email = 'local@example.com',"
+                + " verification_invalidated = 0 WHERE id = " + NORMAL);
+
+        userDao.updateEnterpriseEmail(NORMAL, "alice@idp.example.com");
+
+        UserDO row = userDao.findById(NORMAL);
+        assertEquals("alice@idp.example.com", row.getEnterpriseEmail());
+        assertEquals("local@example.com", row.getEmail());
+        assertEquals("local@example.com", row.getVerifiedEmail());
+        assertEquals(Integer.valueOf(0), row.getVerificationInvalidated());
+    }
+
+    @Test
+    void enterpriseSearchIdsParticipateInTheSameFilteredPageAndCount() throws Exception {
+        execute("UPDATE `user` SET nickname = 'unrelated' WHERE id = " + NORMAL);
+        List<Long> enterpriseIds = List.of(NORMAL, PENDING, DELETED, ADMIN);
+        assertEquals(Set.of(NORMAL, ADMIN), ids(userDao.searchUsersForAdmin(
+                "external-alice", "NORMAL", null, null, false, 0, 100, enterpriseIds)));
+        assertEquals(2L, userDao.countUsersForAdmin(
+                "external-alice", "NORMAL", null, null, false, enterpriseIds));
+        assertEquals(List.of(NORMAL), userDao.searchSystemAdminCandidates("external-alice", 30, enterpriseIds)
+                .stream().map(UserDO::getId).toList());
+        assertEquals(List.of(ADMIN), userDao.searchUsersForAdmin(
+                "external-alice", "NORMAL", null, null, false, 0, 1, enterpriseIds)
+                .stream().map(UserDO::getId).toList());
+        assertEquals(List.of(NORMAL), userDao.searchUsersForAdmin(
+                "external-alice", "NORMAL", null, null, false, 1, 1, enterpriseIds)
+                .stream().map(UserDO::getId).toList());
+    }
+
+    @Test
     void theTwoPermissionFiltersPartitionEveryAccountEvenWithoutAPassword() {
         assertPartition(false,
                 Set.of(NORMAL, LEGACY_SSO_ACTIVE, DISABLED_NO_PASSWORD, DISABLED_SENTINEL,

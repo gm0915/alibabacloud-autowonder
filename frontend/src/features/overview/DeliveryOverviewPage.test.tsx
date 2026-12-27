@@ -660,10 +660,10 @@ describe('DeliveryOverviewPage', () => {
   });
 
   it('locks the prototype column styling and ghost refresh button in the stylesheet', () => {
-    expect(overviewStyles).toMatch(/td\.overview-title-cell\s*\{[^}]*font-size: 13px;/);
+    expect(overviewStyles).toMatch(/td\.overview-title-cell\s*\{[^}]*font-size: var\(--aw-fs-body\);/);
     expect(overviewStyles).toMatch(/td\.overview-time-cell\s*\{[^}]*color: var\(--aw-text-3\);/);
     expect(overviewStyles).toMatch(/\.overview-table-card \.overview-reason\s*\{[^}]*color: var\(--aw-text-3\);/);
-    expect(overviewStyles).toMatch(/\.overview-meta-strip \.overview-refresh-btn\.ant-btn\s*\{[^}]*height: 26px;[^}]*border-color: transparent;[^}]*background: transparent;/);
+    expect(overviewStyles).toMatch(/\.overview-meta-strip \.overview-refresh-btn\.ant-btn\s*\{[^}]*height: var\(--aw-control-height-sm\);[^}]*border-color: transparent;[^}]*background: transparent;/);
     expect(overviewStyles).toMatch(/\.overview-meta-strip \.overview-refresh-btn\.ant-btn:not\(:disabled\):hover\s*\{[^}]*background: var\(--aw-gray-bg\);/);
   });
 });

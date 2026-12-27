@@ -30,6 +30,46 @@ import static org.mockito.Mockito.when;
 class AliyunOssObjectStorageTest {
 
     @Test
+    void explicitContentTypeIsSignedButThreeArgumentUploadKeepsOriginalSemantics() throws Exception {
+        OSS client = mock(OSS.class);
+        when(client.generatePresignedUrl(any())).thenReturn(new URL("https://example.com/object"));
+        try (var storage = new AliyunOssObjectStorage(mock(OSS.class), client)) {
+            storage.presignPut("bucket", "key", Duration.ofMinutes(20), "application/gzip");
+            storage.presignPut("bucket", "key", Duration.ofMinutes(20));
+            var requests = ArgumentCaptor.forClass(GeneratePresignedUrlRequest.class);
+            org.mockito.Mockito.verify(client, org.mockito.Mockito.times(2)).generatePresignedUrl(requests.capture());
+            assertEquals("application/gzip", requests.getAllValues().get(0).getContentType());
+            assertNull(requests.getAllValues().get(1).getContentType());
+        }
+    }
+
+    @Test
+    void openStreamReturnsContentAndNullForMissingObject() throws Exception {
+        OSS client = mock(OSS.class);
+        OSSObject object = new OSSObject();
+        byte[] data = {1, 2, 3};
+        object.setObjectContent(new ByteArrayInputStream(data));
+        when(client.getObject("bucket", "key")).thenReturn(object);
+        when(client.getObject("bucket", "missing"))
+                .thenThrow(new OSSException("NoSuchKey", "NoSuchKey", null, null, null, null, null));
+        when(client.getObject("bucket", "gone"))
+                .thenThrow(new OSSException("NotFound", "404", null, null, null, null, null));
+        when(client.getObject("bucket", "broken"))
+                .thenThrow(new OSSException("InternalError", "InternalError", null, null, null, null, null));
+        when(client.getObject("bucket", "runtime"))
+                .thenThrow(new IllegalStateException("boom"));
+        var storage = new AliyunOssObjectStorage(client, mock(OSS.class));
+
+        try (InputStream stream = storage.openStream("bucket/key")) {
+            assertArrayEquals(data, stream.readAllBytes());
+        }
+        assertNull(storage.openStream("bucket/missing"));
+        assertNull(storage.openStream("bucket/gone"));
+        assertThrows(ObjectStorageException.class, () -> storage.openStream("bucket/broken"));
+        assertThrows(ObjectStorageException.class, () -> storage.openStream("bucket/runtime"));
+    }
+
+    @Test
     void putFileStreamsOriginalContentWithExplicitLength() throws Exception {
         var file=java.nio.file.Files.createTempFile("oss-stream-", ".log");
         try {
@@ -123,6 +163,19 @@ class AliyunOssObjectStorageTest {
         assertEquals("https://bucket.oss-cn-beijing.aliyuncs.com/object?Expires=1&Signature=test", url);
         verify(publicClient).generatePresignedUrl(any());
         verifyNoInteractions(serviceClient);
+    }
+
+    @Test
+    void presignedUploadUsesHttpsWithASchemeLessPublicEndpoint() {
+        var storage = new AliyunOssObjectStorage(
+                "oss-cn-beijing-internal.aliyuncs.com", "oss-cn-beijing.aliyuncs.com",
+                "test-access-key-id", "test-access-key-secret");
+
+        URI upload = URI.create(storage.presignPut("bucket", "staging/test.zip", Duration.ofMinutes(5)));
+
+        assertEquals("https", upload.getScheme());
+        assertEquals("bucket.oss-cn-beijing.aliyuncs.com", upload.getHost());
+        assertEquals("/staging/test.zip", upload.getPath());
     }
 
     @Test

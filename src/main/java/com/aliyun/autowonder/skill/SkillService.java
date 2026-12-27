@@ -3,12 +3,16 @@ package com.aliyun.autowonder.skill;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.json.JSONObject;
 import com.aliyun.autowonder.agent.AgentSkillDao;
+import com.aliyun.autowonder.agent.AgentSkillRefDO;
 import com.aliyun.autowonder.category.CategoryService;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.skill.dto.CreateSkillRequest;
+import com.aliyun.autowonder.skill.dto.SkillReferencesVO;
 import com.aliyun.autowonder.skill.dto.SkillVO;
+import com.aliyun.autowonder.skill.dto.SkillWebVO;
+import com.aliyun.autowonder.skill.dto.UpdateSkillDisplayRequest;
 import com.aliyun.autowonder.skill.dto.UpdateSkillRequest;
 import com.aliyun.autowonder.user.UserAccountStates;
 import com.aliyun.autowonder.user.UserDO;
@@ -24,6 +28,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,6 +37,9 @@ import java.util.regex.Pattern;
 
 @Service
 public class SkillService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
 
     private static final Logger log = LoggerFactory.getLogger(SkillService.class);
     private static final Pattern MISSING_CATEGORY_TABLE = Pattern.compile("(?i)Table ['`]([^'`]*\\.)?asset_category(?:_ref)?['`] doesn't exist");
@@ -63,7 +72,9 @@ public class SkillService {
         this.categoryService = categoryService;
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public SkillVO create(CreateSkillRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (req.getName() == null || req.getName().isBlank()) {
             throw new BizException(ErrorCode.SKILL_NAME_REQUIRED);
         }
@@ -75,7 +86,7 @@ public class SkillService {
         if (skillDao.findByTypeAndName(tenantId, req.getType(), name) != null) {
             throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
         }
-        skillDao.releaseSoftDeletedName(tenantId, req.getType(), name);
+        releaseSoftDeletedNameIfPresent(tenantId, req.getType(), name);
         SkillDO s = new SkillDO();
         s.setTenantId(tenantId);
         s.setType(req.getType());
@@ -89,15 +100,109 @@ public class SkillService {
         return toVO(s);
     }
 
+    /** 无软删除占位时不执行释放 UPDATE，避免 RR 下空匹配 UPDATE 持有 uk_type_name 间隙锁。 */
+    private void releaseSoftDeletedNameIfPresent(long tenantId, String type, String name) {
+        if (skillDao.countSoftDeletedName(tenantId, type, name) > 0) {
+            skillDao.releaseSoftDeletedName(tenantId, type, name);
+        }
+    }
+
     public SkillVO get(long id) {
         SkillDO s = skillDao.findById(id);
         if (s == null) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND);
         }
+        return toVOWithCategory(s);
+    }
+
+    /** Web 端详情：附带展示字段，通用 SkillVO/MCP/自进化快照保持原契约。 */
+    public SkillWebVO getWeb(long id) {
+        SkillDO s = skillDao.findById(id);
+        if (s == null) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        SkillWebVO vo = toWebVO(s);
+        if (categoryService != null && s.getTenantId() != null) {
+            List<SkillVO> wrapper = new ArrayList<>(1);
+            wrapper.add(vo);
+            enrichCategory(wrapper, s.getTenantId());
+        }
+        return vo;
+    }
+
+    /** CLI 下载端点使用：按空间校验收录归属，跨空间按无权限拒绝，避免仅凭令牌 subjectId 读取他空间包。 */
+    public SkillVO getInTenant(long id, long tenantId) {
+        SkillDO s = skillDao.findById(id);
+        if (s == null) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        if (!Long.valueOf(tenantId).equals(s.getTenantId())) {
+            throw new BizException(ErrorCode.NO_PERMISSION);
+        }
+        return toVOWithCategory(s);
+    }
+
+    private SkillVO toVOWithCategory(SkillDO s) {
         SkillVO vo = toVO(s);
         if (categoryService != null && s.getTenantId() != null) {
             enrichCategory(List.of(vo), s.getTenantId());
         }
+        return vo;
+    }
+
+    /**
+     * 只读查询引用指定能力的数字员工及其版本来源。按员工合并、按版本去重；
+     * 若既有的引用计数仍会阻断删除，但有效引用明细少于计数，说明存在跨空间/已删除等脏引用，
+     * 此时返回冲突错误而不是误报“无引用”。
+     */
+    public SkillReferencesVO listReferences(long id, long tenantId) {
+        SkillDO skill = skillDao.findById(id);
+        if (skill == null || skill.getTenantId() == null || skill.getTenantId() != tenantId) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        int blockingCount = agentSkillDao.countBySkillId(id, tenantId);
+        List<AgentSkillRefDO> rows = agentSkillDao.listActiveRefsBySkillId(id, tenantId);
+        if (rows == null) {
+            rows = List.of();
+        }
+        if (blockingCount > rows.size()) {
+            throw new BizException(ErrorCode.CONFLICT);
+        }
+        Map<Long, SkillReferencesVO.AgentReference> grouped = new LinkedHashMap<>();
+        Map<Long, Set<Long>> seenVersions = new HashMap<>();
+        for (AgentSkillRefDO row : rows) {
+            if (row.getAgentId() == null) {
+                throw new BizException(ErrorCode.CONFLICT);
+            }
+            String source = row.getRefSource();
+            if (!AgentSkillRefDO.SOURCE_ONLINE.equals(source)
+                    && !AgentSkillRefDO.SOURCE_DRAFT.equals(source)
+                    && !AgentSkillRefDO.SOURCE_PENDING_REVIEW.equals(source)) {
+                throw new BizException(ErrorCode.CONFLICT);
+            }
+            SkillReferencesVO.AgentReference agent = grouped.computeIfAbsent(row.getAgentId(), key -> {
+                SkillReferencesVO.AgentReference created = new SkillReferencesVO.AgentReference();
+                created.setAgentId(String.valueOf(key));
+                created.setAgentName(row.getAgentName());
+                created.setEditingStatus(row.getEditingStatus());
+                return created;
+            });
+            if (agent.getEditingStatus() == null && row.getEditingStatus() != null) {
+                agent.setEditingStatus(row.getEditingStatus());
+            }
+            Set<Long> versions = seenVersions.computeIfAbsent(row.getAgentId(), key -> new HashSet<>());
+            if (row.getAgentVersionId() != null && !versions.add(row.getAgentVersionId())) {
+                continue;
+            }
+            SkillReferencesVO.VersionReference reference = new SkillReferencesVO.VersionReference();
+            reference.setSource(source);
+            reference.setVersionNo(row.getVersionNo());
+            agent.getReferences().add(reference);
+        }
+        SkillReferencesVO vo = new SkillReferencesVO();
+        vo.setSkillId(String.valueOf(id));
+        vo.setAgents(new ArrayList<>(grouped.values()));
+        vo.setAgentCount(grouped.size());
         return vo;
     }
 
@@ -145,6 +250,67 @@ public class SkillService {
         return new PageResult<>(list, total, p, sz);
     }
 
+    /** Web 端分页列表：一次查询回收展示字段，避免逐行额外查库。 */
+    public PageResult<SkillWebVO> listPageWeb(long tenantId, String type, Long categoryId, boolean includeDescendants,
+                                              boolean uncategorized, int page, int size) {
+        int p = Math.max(page, 1);
+        int sz = Math.min(Math.max(size, 1), 100);
+        List<Long> categoryIds = resolveCategoryFilter(tenantId, categoryId, includeDescendants, uncategorized);
+        int offset = (p - 1) * sz;
+        List<SkillWebVO> result = new ArrayList<>();
+        Map<Long, UserDisplayName> userNameCache = new HashMap<>();
+        for (SkillDO s : skillDao.list(tenantId, type, categoryIds, uncategorized, offset, sz)) {
+            SkillWebVO vo = new SkillWebVO();
+            fillVO(vo, s, userNameCache);
+            applyDisplay(vo, s);
+            result.add(vo);
+        }
+        List<SkillVO> enrichTarget = new ArrayList<>(result);
+        enrichCategory(enrichTarget, tenantId);
+        long total = skillDao.count(tenantId, type, categoryIds, uncategorized);
+        return new PageResult<>(result, total, p, sz);
+    }
+
+    /**
+     * 仅修改展示字段。锁定当前记录并校验归属、类型与双版本；与默认值相同写 NULL，等值不落库。
+     * 不修改技术标识、description、包信息、内容版本、modifier_id 与 gmt_modified。
+     */
+    @Transactional
+    public SkillWebVO updateDisplay(long id, UpdateSkillDisplayRequest req, long tenantId, long userId) {
+        if (managedWrites != null) managedWrites.verifyForCommit(tenantId);
+        if (req == null || req.getVersion() == null || req.getDisplayVersion() == null) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.display_fields_required", new Object[]{},
+                    "缺少 displayName、displayDescription、version 或 displayVersion 参数");
+        }
+        String normalizedName = SkillDisplaySupport.requireDisplayName(req.getDisplayName());
+        String rawDescription = SkillDisplaySupport.requireDisplayDescription(req.getDisplayDescription());
+        SkillDO current = skillDao.findByIdForUpdate(id);
+        if (current == null || current.getTenantId() == null || current.getTenantId() != tenantId) {
+            throw new BizException(ErrorCode.SKILL_NOT_FOUND);
+        }
+        if (!"SKILL".equals(current.getType()) || !"OSS_ZIP".equals(current.getSourceType())) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "skill.display_unsupported", new Object[]{},
+                    "仅上传包形式的 SKILL 能力支持自定义展示信息");
+        }
+        int expectedDisplayVersion = SkillDisplaySupport.displayVersionOf(current);
+        if (current.getVersion() == null || !current.getVersion().equals(req.getVersion())
+                || expectedDisplayVersion != req.getDisplayVersion()) {
+            throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+        }
+        String storedName = SkillDisplaySupport.storedDisplayName(normalizedName, current.getName());
+        String storedDescription = SkillDisplaySupport.storedDisplayDescription(rawDescription, current.getDescription());
+        if (java.util.Objects.equals(storedName, current.getDisplayName())
+                && java.util.Objects.equals(storedDescription, current.getDisplayDescription())) {
+            return getWeb(id);
+        }
+        int rows = skillDao.updateDisplay(id, tenantId, storedName, storedDescription,
+                req.getVersion(), req.getDisplayVersion());
+        if (rows == 0) {
+            throw new BizException(ErrorCode.SKILL_VERSION_CONFLICT);
+        }
+        return getWeb(id);
+    }
+
     private List<SkillVO> listByCategoryIds(long tenantId, String type, List<Long> categoryIds,
                                             boolean uncategorized, int page, int size) {
         int p = Math.max(page, 1);
@@ -175,7 +341,7 @@ public class SkillService {
                 : List.of(categoryId);
     }
 
-    private void enrichCategory(List<SkillVO> vos, long tenantId) {
+    private void enrichCategory(List<? extends SkillVO> vos, long tenantId) {
         if (categoryService == null || vos.isEmpty()) {
             return;
         }
@@ -210,7 +376,9 @@ public class SkillService {
         }
     }
 
+    @org.springframework.transaction.annotation.Transactional
     public SkillVO update(long id, UpdateSkillRequest req, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         SkillDO s = skillDao.findById(id);
         if (s == null) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND);
@@ -227,8 +395,10 @@ public class SkillService {
         return get(id);
     }
 
+	@org.springframework.transaction.annotation.Transactional
 	public SkillVO createFromPackageReference(CreateSkillRequest req, PackageReference packageReference,
 											 long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
 		requirePackageReference(packageReference);
 		if (req.getName() == null || req.getName().isBlank()) {
 			throw new BizException(ErrorCode.SKILL_NAME_REQUIRED);
@@ -241,7 +411,7 @@ public class SkillService {
 		if (skillDao.findByTypeAndName(tenantId, req.getType(), name) != null) {
 			throw new BizException(ErrorCode.SKILL_DUPLICATE_NAME);
 		}
-		skillDao.releaseSoftDeletedName(tenantId, req.getType(), name);
+		releaseSoftDeletedNameIfPresent(tenantId, req.getType(), name);
 		SkillDO skill = new SkillDO();
 		skill.setTenantId(tenantId);
 		skill.setType(req.getType());
@@ -259,8 +429,10 @@ public class SkillService {
 		return toVO(skill);
 	}
 
+	@org.springframework.transaction.annotation.Transactional
 	public SkillVO updateFromPackageReference(long id, UpdateSkillRequest req, PackageReference packageReference,
 											 long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
 		requirePackageReference(packageReference);
 		SkillDO current = skillDao.findById(id);
 		if (current == null || current.getTenantId() == null || current.getTenantId() != tenantId) {
@@ -292,6 +464,7 @@ public class SkillService {
 
     @Transactional
     public void delete(long id, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         SkillDO s = skillDao.findByIdForUpdate(id);
         if (s == null || s.getTenantId() == null || s.getTenantId() != tenantId) {
             throw new BizException(ErrorCode.SKILL_NOT_FOUND);
@@ -314,6 +487,25 @@ public class SkillService {
 
     private SkillVO toVO(SkillDO s, Map<Long, UserDisplayName> userNameCache) {
         SkillVO vo = new SkillVO();
+        fillVO(vo, s, userNameCache);
+        return vo;
+    }
+
+    private SkillWebVO toWebVO(SkillDO s) {
+        SkillWebVO vo = new SkillWebVO();
+        fillVO(vo, s, new HashMap<>());
+        applyDisplay(vo, s);
+        return vo;
+    }
+
+    private void applyDisplay(SkillWebVO vo, SkillDO s) {
+        vo.setDisplayName(s.getDisplayName() != null ? s.getDisplayName() : s.getName());
+        vo.setDisplayDescription(s.getDisplayDescription() != null
+                ? s.getDisplayDescription() : SkillDisplaySupport.defaultDescription(s.getDescription()));
+        vo.setDisplayVersion(SkillDisplaySupport.displayVersionOf(s));
+    }
+
+    private void fillVO(SkillVO vo, SkillDO s, Map<Long, UserDisplayName> userNameCache) {
         vo.setId(s.getId());
         vo.setType(s.getType());
         vo.setName(s.getName());
@@ -332,7 +524,6 @@ public class SkillService {
         UserDisplayName modifier = displayUserName(modifierId, userNameCache);
         vo.setModifierName(modifier == null ? null : modifier.name());
         if (modifier != null && modifier.fallback()) vo.setModifierNameKind("USER_ID_FALLBACK");
-        return vo;
     }
 
     private record UserDisplayName(String name, boolean fallback) {}

@@ -1,0 +1,141 @@
+/* Keep navigation and actions outside the scrolling region and above the keyboard. */
+.aw-detail-screen {
+  min-height: 0;
+  /* Long titles must follow the actual text size, including enlarged browser text. */
+  --aw-lh-page: 1.45;
+  line-height: 1.5;
+  background: var(--aw-canvas);
+}
+.aw-detail-bar, .aw-detail-dock {
+  display: flex;
+  flex: none;
+  align-items: center;
+  background: var(--aw-panel);
+  color: var(--aw-text);
+  min-width: 0;
+}
+.aw-detail-bar {
+  justify-content: space-between;
+  gap: 4px;
+  padding: calc(env(safe-area-inset-top, 0px) + 5px) 8px 5px;
+  border-bottom: 1px solid var(--aw-border);
+}
+.aw-detail-return {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 1 29%;
+  min-width: 0;
+  color: var(--aw-accent-text);
+  background: none;
+  font: inherit;
+  font-size: var(--aw-fs-table);
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  border-radius: 9px;
+}
+.aw-detail-return svg { flex: none; }
+.aw-detail-return span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.aw-detail-bar-title {
+  flex: 1 1 38%;
+  min-width: 0;
+  text-align: center;
+  font-size: var(--aw-fs-body);
+  font-weight: 600;
+  line-height: 1.35;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.aw-detail-bar-actions {
+  flex: 0 0 29%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: max-content;
+}
+.aw-detail-top-slot:empty, .aw-detail-dock:empty { display: none; }
+.aw-detail-top-slot { min-width: 44px; max-width: min(31vw, 124px); }
+.aw-detail-screen .aw-detail-bar-actions .ant-btn:not(.ant-btn-icon-only) {
+  max-width: 100%;
+  white-space: normal;
+  font-size: var(--aw-fs-table);
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+}
+.aw-detail-screen .aw-detail-bar-actions .ant-btn span { min-width: 0; }
+.aw-detail-dock {
+  gap: 9px;
+  flex-wrap: wrap;
+  justify-content: center;
+  border-top: 1px solid var(--aw-border);
+  padding: 10px max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  max-height: 36%;
+  overflow-y: auto;
+}
+.aw-detail-dock > :not(.ant-btn-icon-only) { min-width: 0; flex: 1 1 auto; }
+.aw-detail-dock > .ant-btn-primary { flex-grow: 2; }
+.aw-detail-dock .ant-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.aw-detail-dock .ant-btn > span { min-width: 0; }
+.aw-detail-screen .aw-detail-dock .ant-btn-default:not(.ant-btn-dangerous):not(:disabled) {
+  border-color: transparent;
+  background: var(--aw-primary-faint);
+  color: var(--aw-accent-text);
+}
+html[data-ui-layout=mobile] .aw-shell:not(.help-layout) .aw-detail-screen > .aw-content {
+  padding: 12px;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: 14px;
+  min-width: 0;
+}
+.aw-detail-screen .aw-content-frame, .aw-detail-screen .aw-detail-head-card {
+  border-radius: 14px;
+  padding: 14px;
+  min-width: 0;
+}
+.aw-detail-screen :is(.aw-form-title,.aw-page-title,.aw-detail-title,.aw-detail-title h5) {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-height: 1.45;
+}
+.aw-detail-screen :is(.aw-form-title,.aw-page-title,.aw-detail-title h5) { font-size: var(--aw-fs-page); }
+.aw-detail-screen .aw-form-head { align-items: flex-start; }
+.aw-detail-screen .aw-form-head:empty { display: none; }
+.aw-detail-screen .ant-form-item-label > label { white-space: normal; height: auto; line-height: 1.5; }
+.aw-detail-screen .ant-form-item { min-width: 0; }
+.aw-detail-screen .ant-form-item-control { min-width: 0; }
+
+/* Editors opened by a detail page keep Ant's focus trap, escape and validation. */
+html[data-ui-layout=mobile] .ant-modal-root .ant-modal.aw-mobile-edit-modal {
+  top: 0;
+  margin: 0;
+  padding: 0;
+  width: 100% !important;
+  max-width: none;
+}
+html[data-ui-layout=mobile] .ant-modal.aw-mobile-edit-modal .ant-modal-content {
+  height: var(--aw-mobile-viewport-height, 100dvh);
+  max-height: none;
+  border-radius: 0;
+  padding: 0;
+  background: var(--aw-canvas);
+}
+html[data-ui-layout=mobile] .aw-mobile-edit-modal .ant-modal-content .ant-modal-header {
+  padding: calc(15px + env(safe-area-inset-top, 0px)) 54px 15px 16px;
+  margin: 0;
+  border-bottom: 1px solid var(--aw-border);
+  background: var(--aw-panel);
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout=mobile] .ant-modal.aw-mobile-edit-modal .ant-modal-close { top: calc(5px + env(safe-area-inset-top, 0px)); }
+html[data-ui-layout=mobile] .ant-modal.aw-mobile-edit-modal .ant-modal-body { margin: 12px; padding: 14px; background: var(--aw-panel); border-radius: 14px; flex: 1; }
+html[data-ui-layout=mobile] .aw-mobile-edit-modal .ant-modal-content .ant-modal-footer {
+  margin-top: 0;
+  background: var(--aw-panel);
+  padding: 10px 16px max(10px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--aw-border);
+}
+html[data-ui-layout=mobile] .aw-mobile-edit-modal .ant-modal-footer .ant-btn { flex: 1; }

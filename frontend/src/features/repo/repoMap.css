@@ -1,0 +1,4 @@
+html[data-ui-layout='mobile'] .repo-map-toolbar { flex-wrap: wrap; gap: 8px; }
+html[data-ui-layout='mobile'] .repo-map-toolbar > span:first-child { flex-basis: 100%; overflow-wrap: anywhere; }
+html[data-ui-layout='mobile'] [data-testid='repo-map-frame'] { min-width: 0; }
+html[data-ui-layout='mobile'] [data-testid='repo-map-frame'] .ant-btn { min-width: 44px; min-height: 44px; }

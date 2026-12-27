@@ -57,8 +57,8 @@ public class DaemonTaskPackageController {
             return ResponseEntity.status(409).body(Map.of("error", "package URL is not refreshable"));
         }
         String downloadUrl = storage.presignGet(dispatch.getPackageOssRef(), DOWNLOAD_TTL_SECONDS);
-        log.info("taskpackage download url refreshed dispatchId={} ossRef={} ttlSeconds={} downloadUrl={}",
-                dispatchId, dispatch.getPackageOssRef(), DOWNLOAD_TTL_SECONDS, downloadUrl);
+        log.info("taskpackage download url refreshed dispatchId={} ossRef={} ttlSeconds={}",
+                dispatchId, dispatch.getPackageOssRef(), DOWNLOAD_TTL_SECONDS);
         return ResponseEntity.ok(Map.of(
                 "downloadUrl", downloadUrl,
                 "expiresInSeconds", DOWNLOAD_TTL_SECONDS

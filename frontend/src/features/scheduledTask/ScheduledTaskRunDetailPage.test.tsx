@@ -7,12 +7,15 @@ import { createAppRoutes } from '@/app/router';
 import { i18n } from '@/shared/i18n';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { ScheduledTaskRunDetailPage } from './ScheduledTaskRunDetailPage';
 
+const display = vi.hoisted(() => ({ isMobile: false }));
+vi.mock('@/shared/layout/DisplayModeProvider', () => ({ useDisplayMode: () => display }));
 vi.mock('@/shared/realtime/useRealtime', () => ({ useRealtime: () => undefined }));
 beforeEach(() => useAuthStore.setState({ accessLevel: 'READ_WRITE' }));
 
@@ -280,6 +283,58 @@ describe('ScheduledTaskRunDetailPage', () => {
       targetAgentIds: [12],
       targetHumanIds: [],
     }));
+  });
+
+  it('resumes a paused run from the resume action', async () => {
+    let resumeSearch = '';
+    server.use(
+      http.get('/api/scheduled-task-runs/10482', () => HttpResponse.json({ success: true, code: '0', message: '', data: { id: 10482, scheduledTaskId: 901, status: 'PAUSED', version: 2 } })),
+      ...['comments', 'artifacts', 'derived-workitems', 'participants'].map(resource => http.get(`/api/scheduled-task-runs/10482/${resource}`, () => HttpResponse.json({ success: true, code: '0', message: '', data: [] }))),
+      http.get('/api/scheduled-task-runs/10482/delivery-progress', () => HttpResponse.json({ success: true, code: '0', message: '', data: { steps: [] } })),
+      http.post('/api/scheduled-task-runs/10482/resume', ({ request }) => {
+        resumeSearch = new URL(request.url).search;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: { id: 10482, scheduledTaskId: 901, status: 'RUNNING', version: 3 } });
+      }),
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /^恢\s*复$/ }));
+    await waitFor(() => expect(resumeSearch).toContain('version=2'));
+  });
+
+  it('cancels an active run from the cancel action', async () => {
+    let cancelSearch = '';
+    server.use(
+      http.get('/api/scheduled-task-runs/10482', () => HttpResponse.json({ success: true, code: '0', message: '', data: { id: 10482, scheduledTaskId: 901, status: 'RUNNING', version: 2 } })),
+      ...['comments', 'artifacts', 'derived-workitems', 'participants'].map(resource => http.get(`/api/scheduled-task-runs/10482/${resource}`, () => HttpResponse.json({ success: true, code: '0', message: '', data: [] }))),
+      http.get('/api/scheduled-task-runs/10482/delivery-progress', () => HttpResponse.json({ success: true, code: '0', message: '', data: { steps: [] } })),
+      http.post('/api/scheduled-task-runs/10482/cancel', ({ request }) => {
+        cancelSearch = new URL(request.url).search;
+        return HttpResponse.json({ success: true, code: '0', message: '', data: { id: 10482, scheduledTaskId: 901, status: 'CANCELED', version: 3 } });
+      }),
+    );
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /^取\s*消$/ }));
+    await waitFor(() => expect(cancelSearch).toContain('version=2'));
+    expect(cancelSearch).not.toContain('force=true');
+  });
+
+  it('opens the force-cancel confirmation from the mobile more menu', async () => {
+    display.isMobile = true;
+    try {
+      const user = userEvent.setup();
+      server.use(
+        http.get('/api/scheduled-task-runs/10482', () => HttpResponse.json({ success: true, code: '0', message: '', data: { id: 10482, scheduledTaskId: 901, status: 'RUNNING', version: 2 } })),
+        ...['comments', 'artifacts', 'derived-workitems', 'participants'].map(resource => http.get(`/api/scheduled-task-runs/10482/${resource}`, () => HttpResponse.json({ success: true, code: '0', message: '', data: [] }))),
+        http.get('/api/scheduled-task-runs/10482/delivery-progress', () => HttpResponse.json({ success: true, code: '0', message: '', data: { steps: [] } })),
+      );
+      renderPage();
+      await user.click(await screen.findByRole('button', { name: '更多操作' }));
+      await user.click(await screen.findByRole('menuitem', { name: /强制取消/ }));
+      expect(await screen.findByText('强制取消本次运行？')).toBeInTheDocument();
+      expect(screen.getByText('执行器可能已离线，强制取消将直接终结本轮运行且不可恢复。')).toBeInTheDocument();
+    } finally {
+      display.isMobile = false;
+    }
   });
 });
 

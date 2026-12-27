@@ -1,12 +1,15 @@
 import { i18n } from '@/shared/i18n';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { Modal, Form, Select, message } from 'antd';
 import { getMentionCandidates } from '../api';
 import type { Participant } from '@/shared/types/workitem';
 import { useAssignWorkitem } from '../hooks';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+
+const ASSIGN_CANDIDATE_DEBOUNCE_MS = 200;
 
 interface AssignHumanModalProps {
   open: boolean;
@@ -20,15 +23,28 @@ export function AssignHumanModal({ open, workitemId, onClose }: AssignHumanModal
   useLocalizedValidation(form, open);
   const assignMut = useAssignWorkitem();
   const accessCommand = useAccessCommand();
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(searchQuery), ASSIGN_CANDIDATE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
 
   const { data: candidates = [], isFetching: candidatesLoading } = useQuery({
-    queryKey: ['workitem', workitemId, 'human-assign-candidates'],
-    queryFn: () => getMentionCandidates(workitemId, undefined, 100),
+    queryKey: ['workitem', workitemId, 'human-assign-candidates', debouncedQuery],
+    queryFn: () => getMentionCandidates(workitemId, debouncedQuery || undefined, 100),
     enabled: open,
+    placeholderData: keepPreviousData,
   });
   const humans = candidates.filter(
     (candidate: Participant) => candidate.targetType === 'HUMAN' || !candidate.isAgent,
   );
+
+  const resetSearch = () => {
+    setSearchQuery('');
+    setDebouncedQuery('');
+  };
 
   const handleOk = async () => {
     let values;
@@ -47,6 +63,7 @@ export function AssignHumanModal({ open, workitemId, onClose }: AssignHumanModal
         });
         message.success(i18n.t('workitem:assignment.success'));
         form.resetFields();
+        resetSearch();
         onClose();
       } catch {
         // ApiError already surfaced by interceptor
@@ -61,6 +78,7 @@ export function AssignHumanModal({ open, workitemId, onClose }: AssignHumanModal
       onOk={handleOk}
       onCancel={() => {
         form.resetFields();
+        resetSearch();
         onClose();
       }}
       confirmLoading={assignMut.isPending}
@@ -77,13 +95,14 @@ export function AssignHumanModal({ open, workitemId, onClose }: AssignHumanModal
           <Select
             placeholder={t('assignment.placeholder')}
             showSearch
+            filterOption={false}
+            onSearch={setSearchQuery}
             loading={candidatesLoading}
-            optionFilterProp="label"
             options={humans.map((user: Participant) => ({
               value: user.userId,
               label: user.displayId ? `${user.name} (${user.displayId})` : user.name,
             }))}
-            notFoundContent={candidatesLoading ? t('assignment.loading') : t('assignment.empty')}
+            notFoundContent={candidatesLoading && candidates.length === 0 ? t('assignment.loading') : t('assignment.empty')}
           />
         </Form.Item>
       </Form>

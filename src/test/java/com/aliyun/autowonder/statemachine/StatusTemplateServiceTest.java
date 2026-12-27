@@ -180,6 +180,73 @@ class StatusTemplateServiceTest {
         verify(nodeDao).update(11L, "new", "新建", SystemLabelKeys.STATUS_NODE_REQ_NEW, "DONE", 4);
     }
 
+
+    @Test
+    void categoryChangeWakesConsumersImmediatelyWithoutTransaction() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob wake =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+        when(nodeDao.findById(11L)).thenReturn(node("new", "新建", null));
+
+        service.updateNode(11L, nodeUpdate(null, null, "DONE", null));
+
+        verify(wake).wake();
+    }
+
+    @Test
+    void categoryChangeWakesOnlyAfterTheOutermostCommit() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob wake =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+        when(nodeDao.findById(11L)).thenReturn(node("new", "新建", null));
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.updateNode(11L, nodeUpdate(null, null, "DONE", null));
+
+            verify(wake, org.mockito.Mockito.never()).wake();
+            for (org.springframework.transaction.support.TransactionSynchronization synchronization
+                    : org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+                synchronization.afterCommit();
+            }
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(wake).wake();
+    }
+
+    @Test
+    void categoryChangeCapturesAnImmutableAlertFact() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+        when(nodeDao.findById(11L)).thenReturn(node("new", "新建", SystemLabelKeys.STATUS_NODE_REQ_NEW));
+
+        service.updateNode(11L, nodeUpdate(null, null, "DONE", null));
+
+        verify(alerts).captureCategoryChange(9L, 11L, "IN_PROGRESS", "DONE");
+    }
+
+    @Test
+    void nameOnlyUpdateDoesNotCaptureACategoryFact() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+        when(nodeDao.findById(11L)).thenReturn(node("new", "新建", null));
+
+        service.updateNode(11L, nodeUpdate(null, "新名称", null, null));
+
+        verify(alerts, org.mockito.Mockito.never())
+                .captureCategoryChange(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.anyLong(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+    }
+
     @Test
     void userCreatedNodeHasNoSystemLabelKey() {
         when(templateDao.findById(1L)).thenReturn(template("自定义流程", null));

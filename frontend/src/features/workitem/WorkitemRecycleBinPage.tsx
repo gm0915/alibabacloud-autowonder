@@ -1,3 +1,4 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useState } from 'react';
 import { Button, Input, Popconfirm, Select } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -23,6 +24,7 @@ const PAGE_SIZE = 20;
 /** 工单回收站：只展示软删除工单；恢复仅还原可见性，不自动恢复执行。 */
 export function WorkitemRecycleBinPage() {
   const { t } = useTranslation('workitem');
+  const { isMobile } = useDisplayMode();
   const systemLabel = useSystemLabel();
   const accessCommand = useAccessCommand();
   const [page, setPage] = useState(1);
@@ -39,18 +41,20 @@ export function WorkitemRecycleBinPage() {
     {
       title: t('recycleBin.id'),
       dataIndex: 'id',
+      align: 'center',
       width: 90,
       render: (id: number) => <span className="aw-recycle-bin-id">{id}</span>,
     },
     {
       title: t('fields.title'),
-      dataIndex: 'title',
+      dataIndex: 'title', align: 'left',
       ellipsis: { showTitle: false },
       render: (title: string) => <EllipsisText>{title}</EllipsisText>,
     },
     {
       title: t('fields.type'),
       dataIndex: 'workType',
+      align: 'center',
       width: 100,
       render: (type: string) => {
         const meta = workTypeMap[type];
@@ -60,6 +64,7 @@ export function WorkitemRecycleBinPage() {
     {
       title: t('recycleBin.previousStatus'),
       dataIndex: 'statusName',
+      align: 'center',
       width: 140,
       render: (statusName: string | null, record: Workitem) => (statusName
         ? <StatusTag
@@ -71,7 +76,7 @@ export function WorkitemRecycleBinPage() {
     },
     {
       title: t('fields.creator'),
-      dataIndex: 'creatorDisplayName',
+      dataIndex: 'creatorDisplayName', hidden: isMobile,
       width: 150,
       ellipsis: { showTitle: false },
       render: (creatorDisplayName: string | null, record: Workitem) => (
@@ -81,12 +86,14 @@ export function WorkitemRecycleBinPage() {
     {
       title: t('recycleBin.deletedAt'),
       dataIndex: 'deletedAt',
+      align: 'center',
       width: 190,
       render: (deletedAt: string | null) => (deletedAt ? <TimeCell value={deletedAt} /> : t('recycleBin.unknownDeletedAt')),
     },
     {
       title: t('fields.actions'),
       key: 'actions',
+      align: 'center',
       width: 110,
       render: (_: unknown, record: Workitem) => (
         <Popconfirm
@@ -142,6 +149,7 @@ export function WorkitemRecycleBinPage() {
         />
         <Input
           aria-label={t('list.search')}
+          enterKeyHint="search"
           allowClear
           prefix={<AwStrokeIcon name="search" />}
           placeholder={t('list.search')}

@@ -26,4 +26,9 @@ describe('buildWorkitemShareText', () => {
     expect(text).not.toContain('\n');
     expect(text.startsWith('https://aw.example.com/workitems/7 ')).toBe(true);
   });
+
+  it('carries the owning workspace so the recipient switches to it before the workitem loads', () => {
+    expect(buildWorkitemShareText('https://aw.example.com', 54863, '标题', 10019))
+      .toBe('https://aw.example.com/workitems/54863?workspaceId=10019 《标题》');
+  });
 });

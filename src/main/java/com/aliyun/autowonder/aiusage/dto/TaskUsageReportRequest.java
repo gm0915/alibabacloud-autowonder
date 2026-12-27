@@ -10,6 +10,8 @@ import java.util.List;
 @Setter
 public class TaskUsageReportRequest {
     private List<TaskUsageEntry> usage;
+    private String resultOriginCapsule;
+    private List<com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingNativeUsage> nativeUsageScopes;
 
     @Getter
     @Setter

@@ -15,7 +15,7 @@ import java.util.Set;
 final class ExecutorLaunchCommandParser {
     private static final Set<String> VALUE_FLAGS = Set.of("ws-url", "token", "executor-id", "provider", "name",
             "max-tasks", "model", "reasoning-effort", "context-window", "memory-mode", "workspace-root");
-    private static final Set<String> BOOLEAN_FLAGS = Set.of("debug", "token-aware-enable");
+    private static final Set<String> BOOLEAN_FLAGS = Set.of("debug");
 
     private ExecutorLaunchCommandParser() { }
 
@@ -24,10 +24,10 @@ final class ExecutorLaunchCommandParser {
         Map<String, String> flags = flags(argv);
         List<String> baselineArgv = words(baseline);
         Map<String, String> expected = flags(baselineArgv);
-        for (String key : List.of("ws-url", "token", "executor-id", "provider", "token-aware-enable")) {
+        for (String key : List.of("ws-url", "token", "executor-id", "provider")) {
             if (!Objects.equals(flags.get(key), expected.get(key))) {
                 throw BizException.keyed(ErrorCode.PARAM_INVALID, "executor.command.identity_changed", null,
-                        "连接地址、Token、执行器 ID、客户端类型和 Token 代理参数不允许通过在线命令修改");
+                        "连接地址、Token、执行器 ID 和客户端类型不允许通过在线命令修改");
             }
         }
         for (String key : List.of("memory-mode", "max-tasks", "model", "reasoning-effort", "context-window")) {
@@ -118,6 +118,7 @@ final class ExecutorLaunchCommandParser {
         }
         if (quote != 0) throw invalid();
         if (started) result.add(word.toString());
+        if (!result.isEmpty() && "NODE_USE_SYSTEM_CA=1".equals(result.get(0))) result.remove(0);
         return result;
     }
 

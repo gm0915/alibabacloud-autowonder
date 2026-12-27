@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.auth.directory.DirectoryObjectDao">
+
+    <!-- 快照一次性读取整个来源的对象，层级与成员关系在服务层还原。 -->
+    <select id="listBySource" resultType="com.aliyun.autowonder.auth.directory.DirectoryObjectDO">
+        SELECT * FROM directory_object
+        WHERE source_id = #{sourceId}
+        ORDER BY object_type ASC, external_id ASC
+    </select>
+
+</mapper>

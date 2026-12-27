@@ -21,7 +21,7 @@ export function KeyInsights({ cards, workerLabel }: KeyInsightsProps) {
     <div style={{ background: 'var(--aw-panel)', border: '1px solid var(--aw-border)', borderRadius: 10, padding: '18px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
         <span style={{ color: 'var(--aw-info)', display: 'inline-flex' }}><AwStrokeIcon name="chart" /></span>
-        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--aw-text)' }}>{t('panels.keyInsights')}</span>
+        <span style={{ fontSize: 'var(--aw-fs-card)', fontWeight: 700, color: 'var(--aw-text)' }}>{t('panels.keyInsights')}</span>
         <Tag style={{ marginLeft: 'auto', borderRadius: 4 }}>{workerLabel}</Tag>
       </div>
       <div style={{ display: 'grid', gap: 10 }}>
@@ -30,10 +30,10 @@ export function KeyInsights({ cards, workerLabel }: KeyInsightsProps) {
           return (
             <div key={index} style={{ border: `1px solid ${style.border}`, background: style.bg, borderRadius: 8, padding: '12px 14px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
-                <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--aw-text)' }}>{card.title}</span>
-                <span style={{ marginLeft: 'auto', fontSize: 13, fontWeight: 700, color: style.color }}>{card.value}</span>
+                <span style={{ fontSize: 'var(--aw-fs-body)', fontWeight: 700, color: 'var(--aw-text)' }}>{card.title}</span>
+                <span style={{ marginLeft: 'auto', fontSize: 'var(--aw-fs-body)', fontWeight: 700, color: style.color }}>{card.value}</span>
               </div>
-              <div style={{ fontSize: 12, lineHeight: '18px', color: 'var(--aw-muted)' }}>{card.body}</div>
+              <div style={{ fontSize: 'var(--aw-fs-table)', lineHeight: 'var(--aw-lh-table)', color: 'var(--aw-muted)' }}>{card.body}</div>
             </div>
           );
         })}

@@ -1,5 +1,39 @@
 # Community runtime configuration
 
+## Runtime and integration changes in 1.5.0
+
+Deployment and upgrade resolve the Legacy version from the source release
+before activation. Managed instances use the separate YAML recommendation
+under `autowonder.runtime.new-runtime-recommended-version`. Check overrides
+before upgrade and verify both effective versions after restart. See
+[runtime operations](../runtime-usage.md) for registry and catalog precedence.
+Execution signing and verification settings reference protected files on the
+server. Retain prior keys while outstanding results may require verification.
+
+Set `AUTOWONDER_RUNTIME_MANAGED_ENABLED=false` to disable Managed admission.
+Review automatic upgrades separately for Legacy and Managed. Feishu and
+WeCom long connections require configured bot credentials. Disable either
+client with its `AUTOWONDER_FEISHU_LONG_CONNECTION_ENABLED` or
+`AUTOWONDER_WECOM_LONG_CONNECTION_ENABLED` flag. Check callback routing
+and outbound delivery before changing a live subscription. Execution alerts
+are off by default. Review thresholds and batch settings under
+`autowonder.workitem` before enabling them.
+
+Production deployments still require OSS. [STS signing](../oss-presign-sts.md)
+is optional and requires an authorized role. For development on a trusted
+host only, explicitly add the `local-storage-dev` profile alongside `local`,
+set `LOCAL_OBJECT_STORAGE_ENABLED=true`, and disable both OSS and S3.
+Never expose this development endpoint outside the trusted host. Community
+acceptance uses the lifecycle's isolated S3-compatible backend.
+
+For private identity infrastructure, explicitly list trusted endpoint hosts in
+AUTOWONDER_FEDERATION_ALLOWED_ENDPOINT_HOSTS and directory hosts in
+AUTOWONDER_FEDERATION_DIRECTORY_ALLOWED_HOSTS. Both lists are empty by
+default. Supply comma-separated exact hostnames, without schemes or paths.
+Review the two allowlists independently before enabling a connection.
+
+## Configuration sources
+
 The runtime configuration contract is the union of `application*.yml` and
 `application.env.example`. The optional settings below already have working
 defaults in YAML and Java; deployment does not require new input. Set overrides
@@ -82,6 +116,15 @@ exclusive durable backends; the S3 backend also uses these `oss.*` bucket names.
 
 The existing Aone integration remains optional and disabled by default. New
 Aone deployment and comment-poller configuration is excluded from Community.
+New bindings use the Community master key to encrypt credentials before writing
+them to the database. The encrypted value must fit the 65,535-byte TEXT column.
+Creating the same project binding again reuses it without replacing its
+credential. If this optional integration was enabled before 1.5.0, check for
+legacy rows outside the encrypted format without printing their values. Rotate
+any affected credential and replace the binding under controlled maintenance
+before re-enabling it. The upgrade leaves existing rows unchanged and never
+falls back to reading plaintext. Restrict access to older project exports and
+backups, which may contain the original unencrypted values.
 
 ## v0.10.0 memory document store
 
@@ -121,7 +164,7 @@ The properties preserve upstream defaults and validation behavior. Do not reduce
 clock or expiry protections to work around an incorrect IdP configuration. No
 new mandatory deployment secret is required when federation is unused.
 
-Runtime recommendation now defaults to 0.3.22 in `application.yml`. Deployment
+The historical runtime default for this release was 0.3.22. Deployment
 and upgrade scripts continue deriving it from that exact release and writing the
 resolved override before application activation; do not pin a second value in a
 manifest template. Community `application-local.yml` already provides multipart
@@ -129,7 +172,7 @@ limits of 100 MB per file and 200 MB per request, including clarification upload
 
 ## 1.1.0 optional tuning
 
-Recommended runtime is 0.3.30, still derived from the exact release YAML.
+The 1.1.0 runtime recommendation was 0.3.30. Use the exact release YAML for current versions.
 New optional YAML placeholders preserve upstream defaults; deployment and upgrade
 inventory discovers them automatically. No new required secret or external service
 is introduced. Keep scheduled intervals positive and change them only with an

@@ -34,6 +34,115 @@ import static org.mockito.Mockito.*;
 
 class AgentConversationServiceTest {
 
+    @ParameterizedTest
+    @ValueSource(strings = {"PROCESSING", "SUCCESS", "FAILED", "CANCELED"})
+    void reliableUsageUpdatesOnlyUsageForCurrentOrHistoricalAttempt(String status) {
+        var conv = existingConversationWithSession();
+        var turn = processingInboundTurn(77L);
+        turn.setStatus(status); turn.setDispatchAttempt(2);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.findByConversationTurnForUpdate(1L, 77L, 55L)).thenReturn(turn);
+        var usageService = mock(com.aliyun.autowonder.aiusage.AgentConversationUsageService.class);
+        svc.setConversationUsageService(usageService);
+        var usage = com.aliyun.autowonder.aiusage.dto.ConversationTurnUsage.fromJson(
+                com.aliyun.autowonder.json.JSON.parseObject("{\"provider\":\"qoder\",\"credits\":1.25}"));
+        svc.recordTurnUsage(1L, 9L, 77L, 55L, usage, 2);
+        assertDoesNotThrow(() -> svc.recordTurnUsage(1L, 9L, 77L, 55L, usage, 1),
+                "persisted usage can arrive after the turn advances to another attempt");
+        verify(usageService, times(2)).recordTurnUsageReliable(1L, conv, 55L, usage);
+        assertEquals(status, turn.getStatus());
+        assertEquals("sess-123", conv.getCliSessionRef());
+        verify(convDao, times(2)).findById(1L, 77L);
+        verifyNoMoreInteractions(convDao);
+        verify(turnDao, never()).insert(any());
+        verify(turnDao, never()).updateInboundStatusIfProcessingAttempt(any(), any(), any(), any(), any(), anyInt());
+        verifyNoInteractions(transport, sinkRegistry);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tenant", "turnTenant", "owner", "nullOwner", "nullExecutor", "conversation", "turn", "direction", "futureAttempt", "nullAttempt", "missingTurn", "missingConversation"})
+    void reliableUsageRejectsUnprovenTarget(String invalid) {
+        var conv = existingConversationWithSession();
+        var turn = processingInboundTurn(77L); turn.setDispatchAttempt(2);
+        switch (invalid) {
+            case "tenant" -> conv.setTenantId(99L);
+            case "turnTenant" -> turn.setTenantId(99L);
+            case "owner" -> conv.setExecutorId(10L);
+            case "nullOwner" -> conv.setExecutorId(null);
+            case "conversation" -> turn.setConversationId(78L);
+            case "turn" -> turn.setId(56L);
+            case "direction" -> turn.setDirection("OUT");
+            case "futureAttempt" -> turn.setDispatchAttempt(1);
+            case "nullAttempt" -> turn.setDispatchAttempt(null);
+        }
+        when(convDao.findById(1L, 77L)).thenReturn("missingConversation".equals(invalid) ? null : conv);
+        when(turnDao.findByConversationTurnForUpdate(1L, 77L, 55L)).thenReturn("missingTurn".equals(invalid) ? null : turn);
+        var usageService = mock(com.aliyun.autowonder.aiusage.AgentConversationUsageService.class);
+        svc.setConversationUsageService(usageService);
+        var usage = com.aliyun.autowonder.aiusage.dto.ConversationTurnUsage.fromJson(
+                com.aliyun.autowonder.json.JSON.parseObject("{\"credits\":1.25}"));
+        assertThrows(SecurityException.class, () -> svc.recordTurnUsage(1L,
+                "nullExecutor".equals(invalid) ? null : 9L, 77L, 55L, usage, 2));
+        verifyNoInteractions(usageService, transport, sinkRegistry);
+    }
+
+    @Test
+    void managedRuntimePrdQueuedContinuationKeepsOriginalOwner() {
+        var conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_PRD");
+        var queued = processingInboundTurn(77L);
+        queued.setStatus("QUEUED"); queued.setContent("review feedback");
+        when(turnDao.listQueuedInboundAfter(0L, 100)).thenReturn(java.util.List.of(queued));
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(queued);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(9L);
+        when(turnDao.updateStatusIfCurrent(1L, 55L, "QUEUED", "PROCESSING", null)).thenReturn(1);
+        svc.recoverQueuedTurns(); commitTransactionSynchronizations();
+        verify(transport).send(eq(conv), eq(55L), eq("review feedback"), any(), eq(1));
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), any());
+        verify(convDao, never()).updateExecutor(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test void managedExistingConversationNeverFallsBackToLatestExecutor() {
+        var conv=existingConversationWithSession();
+        when(convDao.findByKey(1L,"DINGTALK","conv-x",3L)).thenReturn(conv);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv,false)).thenReturn(null);
+        when(executorSelector.select(3L,9L)).thenReturn(10L);
+        assertThrows(IllegalStateException.class,()->svc.submitTurn(1L,3L,"DINGTALK","conv-x","next","next"));
+        verify(executorSelector,never()).select(anyLong(),nullable(Long.class));
+        verify(convDao,never()).updateExecutor(anyLong(),anyLong(),anyLong());
+        verifyNoInteractions(transport);
+    }
+    @Test void managedQueuedContinuationRetainsOwner() {
+        var conv=existingConversationWithSession();
+        var queued=processingInboundTurn(77L); queued.setStatus("QUEUED"); queued.setContent("waiting");
+        when(turnDao.listQueuedInboundAfter(0L,100)).thenReturn(java.util.List.of(queued));
+        when(convDao.findById(1L,77L)).thenReturn(conv);
+        when(turnDao.findNextQueuedInbound(1L,77L)).thenReturn(queued);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv,false)).thenReturn(9L);
+        when(turnDao.updateStatusIfCurrent(1L,55L,"QUEUED","PROCESSING",null)).thenReturn(1);
+        svc.recoverQueuedTurns(); commitTransactionSynchronizations();
+        verify(transport).send(eq(conv),eq(55L),eq("waiting"),any(),eq(1));
+        verify(executorSelector,never()).select(anyLong(),nullable(Long.class));
+    }
+
+    @Test void managedInventoryAbsenceDoesNotAuthorizeAnotherTurnExecution() {
+        var authority=mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        svc.setManagedExecution(mock(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.class),authority);
+        when(authority.isManagedBinding(1,9)).thenReturn(true);
+        var conv=existingConversationWithSession(); var stale=processingInboundTurn(77L);
+        var cutoff=new Date(1000L);
+        when(turnDao.listStaleProcessingInboundByExecutor(1L,9L,cutoff,100)).thenReturn(java.util.List.of(stale));
+        when(convDao.findById(1L,77L)).thenReturn(conv);
+        svc.recoverStaleTurnsForExecutor(1L,9L,java.util.Set.of(),true,cutoff,100);
+        commitTransactionSynchronizations();
+        verify(turnDao,never()).claimStaleDispatchAttemptIfProcessing(anyLong(),anyLong(),anyLong(),any());
+        verifyNoInteractions(transport);
+    }
+
     @ParameterizedTest @ValueSource(strings = {"SUCCESS", "FAILED", "CANCELED"})
     void exactTerminalReplayIsDebugAndHasNoBusinessEffects(String status) {
         var conv = existingConversationWithSession();
@@ -175,6 +284,7 @@ class AgentConversationServiceTest {
     void setUp() {
         // svc 是类级单例，逐一清掉用例注入的可选协作者，避免跨用例串味。
         svc.setConversationUsageService(null);
+        svc.setTurnEventService(null);
         svc.setUserDao(null);
         TransactionSynchronizationManager.initSynchronization();
         TransactionSynchronizationManager.setActualTransactionActive(true);
@@ -238,6 +348,92 @@ class AgentConversationServiceTest {
         svc.submitTurn(1L, 3L, "DINGTALK", "conv-x", "B", "b", null, 42L);
         verify(turnDao).insert(argThat(t -> "A".equals(t.getContent()) && Long.valueOf(41).equals(t.getSubmittedUserId())));
         verify(turnDao).insert(argThat(t -> "B".equals(t.getContent()) && Long.valueOf(42).equals(t.getSubmittedUserId())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION})
+    void restrictedChiefWaitsForCompatibleBusyOwnerAndResumesExactTurn(String channel) {
+        var conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        String source = "{\"lifecycleVersion\":4,\"sourceContentHash\":\"current-input\"}";
+        when(convDao.findByKey(1L, channel, "conv-x", 3L)).thenReturn(conv);
+        when(executorRouter.selectPlatform(1L, 3L, 50L, 9L)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, true)).thenReturn(true);
+        when(turnDao.insert(any())).thenAnswer(invocation -> {
+            AgentConversationTurnDO turn = invocation.getArgument(0);
+            turn.setId(55L);
+            return 1;
+        });
+
+        svc.submitTurn(1L, 3L, channel, "conv-x", "current Chief request", "chief-current", source, 41L);
+        ArgumentCaptor<AgentConversationTurnDO> saved = ArgumentCaptor.forClass(AgentConversationTurnDO.class);
+        verify(turnDao).insert(saved.capture());
+        AgentConversationTurnDO queued = saved.getValue();
+        assertEquals("QUEUED", queued.getStatus());
+        assertEquals(41L, queued.getSubmittedUserId());
+        assertEquals(source, queued.getSourceContext());
+        assertEquals("chief-current", queued.getExternalMsgId());
+        verify(transport, never()).send(any(), anyLong(), any(), any(), any());
+        verify(turnDao, never()).recordDispatchAttemptIfProcessing(anyLong(), anyLong(), anyLong());
+        commitTransactionSynchronizations();
+
+        when(turnDao.listQueuedInboundAfter(0L, 100)).thenReturn(java.util.List.of(queued));
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(queued);
+        when(executorRouter.selectPlatform(1L, 3L, 50L, 9L)).thenReturn(9L);
+        when(turnDao.updateStatusIfCurrent(1L, 55L, "QUEUED", "PROCESSING", null)).thenReturn(1);
+        svc.recoverQueuedTurns();
+        commitTransactionSynchronizations();
+
+        verify(transport).send(eq(conv), eq(55L), eq("current Chief request"), any(), eq(1));
+        assertEquals(41L, queued.getSubmittedUserId());
+        assertEquals(source, queued.getSourceContext());
+        verify(executorRouter, atLeastOnce()).selectPlatform(1L, 3L, 50L, 9L);
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION})
+    void restrictedChiefCannotQueueOnOfflineOrInvalidOwner(String channel) {
+        var conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        when(convDao.findByKey(1L, channel, "conv-x", 3L)).thenReturn(conv);
+        when(executorRouter.selectPlatform(1L, 3L, 50L, 9L)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, true)).thenReturn(false);
+        assertThrows(IllegalStateException.class, () -> svc.submitTurn(
+                1L, 3L, channel, "conv-x", "unavailable", "chief-offline", null, 41L));
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 50L, 9L, true);
+        verify(turnDao, never()).insert(any());
+        verifyNoInteractions(transport);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION})
+    void restrictedChiefQueueDoesNotSuppressRequiredWireFeatureRejection(String channel) {
+        var conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        when(convDao.findByKey(1L, channel, "conv-x", 3L)).thenReturn(conv);
+        when(executorRouter.selectPlatform(1L, 3L, 50L, 9L))
+                .thenThrow(new ExecutorProtocolCompatibilityException(ConversationProtocolFeatures.TURN_EVENT));
+        assertThrows(ExecutorProtocolCompatibilityException.class, () -> svc.submitTurn(
+                1L, 3L, channel, "conv-x", "incompatible", "chief-incompatible", null, 41L));
+        verify(executorRouter, never()).canQueueOnOwner(anyLong(), anyLong(), anyLong(), any(), anyBoolean());
+        verify(turnDao, never()).insert(any());
+        verifyNoInteractions(transport);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION})
+    void restrictedChiefQueueStillRequiresAnAuthenticatedActor(String channel) {
+        var conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        when(convDao.findByKey(1L, channel, "conv-x", 3L)).thenReturn(conv);
+        when(executorRouter.selectPlatform(1L, 3L, 50L, 9L)).thenReturn(null);
+        assertThrows(IllegalStateException.class, () -> svc.submitTurn(
+                1L, 3L, channel, "conv-x", "anonymous", "chief-no-actor"));
+        verify(executorRouter, never()).canQueueOnOwner(anyLong(), anyLong(), anyLong(), any(), anyBoolean());
+        verify(turnDao, never()).insert(any());
+        verifyNoInteractions(transport);
     }
 
     @Test
@@ -638,6 +834,27 @@ class AgentConversationServiceTest {
     }
 
     @Test
+    void deletedExecutorCannotQueueNewConversationInputBehindAnActiveTurn() {
+        var conv=existingConversationWithSession();
+        when(convDao.findByKey(1L,"DINGTALK","conv-x",3L)).thenReturn(conv);
+        when(turnDao.findProcessingInbound(1L,77L)).thenReturn(processingInboundTurn(77L));
+        var executors=mock(com.aliyun.autowonder.executor.ExecutorDao.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc,"executors",executors);
+        assertThrows(BizException.class,()->svc.submitTurn(1L,3L,"DINGTALK","conv-x","new","new-msg"));
+        verify(turnDao,never()).insert(any());verifyNoInteractions(transport);
+    }
+
+    @Test
+    void queueAdmissionUsesCurrentLockedExecutorAfterDeletionWins() {
+        var conv=existingConversationWithSession();when(convDao.findByKey(1L,"DINGTALK","conv-x",3L)).thenReturn(conv);
+        when(turnDao.findProcessingInbound(1L,77L)).thenReturn(processingInboundTurn(77L));
+        var executors=mock(com.aliyun.autowonder.executor.ExecutorDao.class);var row=new com.aliyun.autowonder.executor.ExecutorDO();row.setId(9L);row.setTenantId(1L);row.setAgentId(3L);row.setIsDeleted(0);
+        when(executors.findById(9L)).thenReturn(row);when(executors.lockById(1L,9L)).thenReturn(null);
+        org.springframework.test.util.ReflectionTestUtils.setField(svc,"executors",executors);
+        assertThrows(BizException.class,()->svc.submitTurn(1L,3L,"DINGTALK","conv-x","new","new-msg"));
+        verify(turnDao,never()).insert(any());verifyNoInteractions(transport);
+    }
+    @Test
     void submitTurnQueuesWhenConversationAlreadyProcessing() {
         when(turnDao.findByExternalMsgId(1L, "msg-q")).thenReturn(null);
         AgentConversationDO conv = existingConversationWithSession();
@@ -891,6 +1108,49 @@ class AgentConversationServiceTest {
         verify(sinkRegistry).find("WORKITEM_CLARIFICATION");
         verify(turnDao).updateInboundStatusIfProcessing(1L, 77L, 55L, "SUCCESS", null);
         verify(turnDao).insert(any());
+    }
+
+    static java.util.stream.Stream<Arguments> restrictedChiefReplies() {
+        return java.util.stream.Stream.of(WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION)
+                .flatMap(channel -> java.util.stream.Stream.of("SUCCESS", "FAILED", "CANCELED")
+                        .map(status -> Arguments.of(channel, status)));
+    }
+
+    @ParameterizedTest
+    @MethodSource("restrictedChiefReplies")
+    void restrictedChiefReplyPersistsItsExactInboundWithoutCreatingAnImDelivery(String channel, String status) {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.findByConversationTurn(1L, 77L, 55L)).thenReturn(processingInboundTurn(77L));
+        when(turnDao.updateInboundStatusIfProcessing(1L, 77L, 55L, status, null)).thenReturn(1);
+
+        svc.acknowledgeTurn(1L, 9L, 77L, 55L, status, null, "current-request-only", null);
+        commitTransactionSynchronizations();
+
+        ArgumentCaptor<AgentConversationTurnDO> captor = ArgumentCaptor.forClass(AgentConversationTurnDO.class);
+        verify(turnDao).insert(captor.capture());
+        AgentConversationTurnDO reply = captor.getValue();
+        assertEquals("OUT", reply.getDirection());
+        assertEquals(status, reply.getStatus());
+        assertEquals(55L, reply.getSourceInboundTurnId());
+        assertNull(reply.getDeliveryStatus());
+        assertNull(reply.getDeliveryAttempt());
+        assertEquals(77L, reply.getConversationId());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {WorkitemChiefChannel.DISCUSSION, WorkitemChiefChannel.APPROVAL_CLASSIFICATION})
+    void aForeignExecutorCannotCreateASourcedChiefReply(String channel) {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel(channel);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.findByConversationTurn(1L, 77L, 55L)).thenReturn(processingInboundTurn(77L));
+
+        svc.acknowledgeTurn(1L, 8L, 77L, 55L, "SUCCESS", null, "foreign", null);
+        commitTransactionSynchronizations();
+
+        verify(turnDao, never()).insert(any());
     }
 
     @Test
@@ -1856,6 +2116,32 @@ class AgentConversationServiceTest {
     }
 
     @Test
+    void acknowledgeCanceledTurnRecoversTheReplyAlreadyStreamedToTheBrowser() {
+        ConversationBrowserEventPublisher eventPublisher = mock(ConversationBrowserEventPublisher.class);
+        ConversationTurnEventService eventService = mock(ConversationTurnEventService.class);
+        svc.setBrowserEventPublisher(eventPublisher);
+        svc.setTurnEventService(eventService);
+        AgentConversationDO conv = existingConversationWithSession();
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        AgentConversationTurnDO inTurn = processingInboundTurn(77L);
+        when(turnDao.findByConversationTurn(1L, 77L, 55L)).thenReturn(inTurn);
+        when(turnDao.updateInboundStatusIfProcessing(1L, 77L, 55L, "CANCELED", null))
+                .thenReturn(1);
+        when(eventService.streamedReplyText(1L, 77L, 55L, inTurn.getDispatchAttempt()))
+                .thenReturn("停止前已产生的回复");
+        when(turnDao.insert(any())).thenReturn(1);
+
+        svc.acknowledgeTurn(1L, 9L, 77L, 55L, "CANCELED", null, null, null);
+        commitTransactionSynchronizations();
+
+        verify(turnDao).insert(argThat(t -> "OUT".equals(t.getDirection())
+                && "CANCELED".equals(t.getStatus())
+                && "停止前已产生的回复".equals(t.getContent())
+                && t.getSourceContext() == null));
+        verify(eventPublisher).publishStatusEvent(1L, 77L, 55L, "canceled");
+    }
+
+    @Test
     void acknowledgeSuccessfulTurnPublishesCompletedStatusEvent() {
         ConversationBrowserEventPublisher eventService = mock(ConversationBrowserEventPublisher.class);
         svc.setBrowserEventPublisher(eventService);
@@ -2207,6 +2493,21 @@ class AgentConversationServiceTest {
         commitTransactionSynchronizations();
         verify(transport, never()).send(any(), anyLong(), any(), any(), anyInt());
         verify(turnDao, never()).claimStaleDispatchAttemptIfProcessing(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void discussionChiefUsesEachTurnsSenderEvenWhenTheConversationOwnerIsUnchanged() {
+        svc.setUserDao(userDao);
+        when(userDao.findByIdIncludingDeleted(41L)).thenReturn(user(41L, "甲", "first", 0, null));
+        when(userDao.findByIdIncludingDeleted(42L)).thenReturn(user(42L, "乙", "second", 0, null));
+
+        String first = captureRuntimeContent(77L, WorkitemChiefChannel.DISCUSSION, 7L, 41L, "问题一", 771L);
+        String second = captureRuntimeContent(77L, WorkitemChiefChannel.DISCUSSION, 7L, 42L, "问题二", 772L);
+
+        assertTrue(first.contains("userId=41,") && first.contains("userName=甲") && first.endsWith("问题一"));
+        assertTrue(second.contains("userId=42,") && second.contains("userName=乙") && second.endsWith("问题二"));
+        assertFalse(second.contains("userName=甲"));
+        verify(userDao, never()).findByIdIncludingDeleted(7L);
     }
 
     @Test
@@ -2831,4 +3132,134 @@ class AgentConversationServiceTest {
         assertEquals("plain", runtime.getValue());
     }
 
+
+    @Test
+    void managedContinuationQueueFallbackUsesConversationVersion() {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        conv.setAgentVersionId(48L);
+        when(convDao.findByKey(1L, "WORKITEM_CLARIFICATION", "conv-x", 3L)).thenReturn(conv);
+        when(turnDao.findByExternalMsgId(1L, "ext-managed-1")).thenReturn(null);
+        when(turnDao.findProcessingInbound(1L, 77L)).thenReturn(null);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(null);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 48L, 9L, false)).thenReturn(true);
+
+        svc.submitTurn(1L, 3L, "WORKITEM_CLARIFICATION", "conv-x", "hello", "ext-managed-1", null, 42L);
+
+        verify(executorRouter).selectContinuation(conv, false);
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 48L, 9L, false);
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), nullable(Long.class));
+        verify(turnDao).insert(argThat(t -> "QUEUED".equals(t.getStatus())));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void recoveryQueuesOnlyOneNewTurnWithoutTransferringNativeIdentity() {
+        var conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        conv.setBizRefType("WORKITEM");
+        conv.setBizRefId(72757L);
+        conv.setStatus("ACTIVE");
+        conv.setSessionRef("bound-to-old-executor");
+        var failed = processingInboundTurn(77L);
+        failed.setStatus("FAILED");
+        failed.setSubmittedUserId(42L);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        when(turnDao.recoverableTurnId(1L, 77L, 42L)).thenReturn(55L);
+        when(turnDao.findByConversationTurnForUpdate(1L, 77L, 55L)).thenReturn(failed);
+        when(convDao.resetClarificationSession(1L, 77L, 72757L)).thenReturn(1);
+        String key = ClarificationRecovery.key(77L,55L);
+        when(turnDao.findByExternalMsgId(1L, key)).thenReturn(null, failed);
+        svc.continueClarification(1L, 72757L, 77L, 55L, 42L);
+        svc.continueClarification(1L, 72757L, 77L, 55L, 42L);
+        verify(turnDao, times(1)).insert(argThat(t -> "QUEUED".equals(t.getStatus())
+                && key.equals(t.getExternalMsgId()) && Long.valueOf(42).equals(t.getSubmittedUserId())));
+        assertNull(conv.getCliSessionRef());
+        assertNull(conv.getSessionRef());
+        assertNull(conv.getExecutorId());
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void nonManagedQueueFallbackUsesAgentOnlineVersion() {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        conv.setAgentVersionId(48L);
+        when(convDao.findByKey(1L, "WORKITEM_CLARIFICATION", "conv-x", 3L)).thenReturn(conv);
+        when(turnDao.findByExternalMsgId(1L, "ext-online")).thenReturn(null);
+        when(turnDao.findProcessingInbound(1L, 77L)).thenReturn(null);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(null);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(false);
+        when(executorRouter.select(1L, 3L, 50L, 9L)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, false)).thenReturn(true);
+
+        svc.submitTurn(1L, 3L, "WORKITEM_CLARIFICATION", "conv-x", "hello", "ext-online", null, 42L);
+
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 50L, 9L, false);
+        verify(convDao, never()).updateAgentVersion(anyLong(), anyLong(), anyLong());
+        verify(turnDao).insert(argThat(t -> "QUEUED".equals(t.getStatus())));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void managedQueueFallbackWithoutPinnedVersionUsesOnlineVersion() {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        conv.setAgentVersionId(null);
+        when(convDao.findByKey(1L, "WORKITEM_CLARIFICATION", "conv-x", 3L)).thenReturn(conv);
+        when(turnDao.findByExternalMsgId(1L, "ext-no-pin")).thenReturn(null);
+        when(turnDao.findProcessingInbound(1L, 77L)).thenReturn(null);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(null);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, false)).thenReturn(true);
+
+        svc.submitTurn(1L, 3L, "WORKITEM_CLARIFICATION", "conv-x", "hello", "ext-no-pin", null, 42L);
+
+        verify(executorRouter).selectContinuation(conv, false);
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 50L, 9L, false);
+        verify(turnDao).insert(argThat(t -> "QUEUED".equals(t.getStatus())));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void queueFallbackRejectsWhenOwnerHasNoCapacity() {
+        AgentConversationDO conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        when(convDao.findByKey(1L, "WORKITEM_CLARIFICATION", "conv-x", 3L)).thenReturn(conv);
+        when(turnDao.findByExternalMsgId(1L, "ext-no-capacity")).thenReturn(null);
+        when(turnDao.findProcessingInbound(1L, 77L)).thenReturn(null);
+        when(turnDao.findNextQueuedInbound(1L, 77L)).thenReturn(null);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(false);
+        when(executorRouter.select(1L, 3L, 50L, 9L)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, false)).thenReturn(false);
+
+        assertThrows(AgentConversationService.NoAvailableExecutor.class,
+                () -> svc.submitTurn(1L, 3L, "WORKITEM_CLARIFICATION", "conv-x", "hello",
+                        "ext-no-capacity", null, 42L));
+
+        verify(turnDao, never()).insert(any());
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void recoveryRejectsWrongActorWorkitemStaleAndPendingWithoutChangingOwnership() {
+        var conv = existingConversationWithSession();
+        conv.setChannel("WORKITEM_CLARIFICATION");
+        conv.setBizRefType("WORKITEM");
+        conv.setBizRefId(72757L);
+        conv.setStatus("ACTIVE");
+        when(convDao.findById(1L,77L)).thenReturn(conv);
+        when(turnDao.recoverableTurnId(1L,77L,42L)).thenReturn(55L);
+        when(turnDao.findActiveHistoryTurn(1L,77L)).thenReturn(processingInboundTurn(77L));
+        for (long[] args : new long[][] {{1,55,42},{72757,56,42},{72757,55,41},{72757,55,42}}) {
+            assertThrows(com.aliyun.autowonder.common.error.BizException.class,
+                    () -> svc.continueClarification(1, args[0], 77, args[1], args[2]));
+        }
+        verify(convDao,never()).resetClarificationSession(anyLong(), anyLong(), anyLong());
+        verify(turnDao,never()).insert(any());
+        verifyNoInteractions(transport);
+    }
 }

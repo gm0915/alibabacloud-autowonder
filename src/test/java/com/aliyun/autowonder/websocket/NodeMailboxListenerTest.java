@@ -24,6 +24,18 @@ class NodeMailboxListenerTest {
         listener = new NodeMailboxListener(sessionRegistry, presenceManager);
     }
 
+    @Test void managedAuthorityIsNeverForwardedToAnotherSessionOrWorkerGeneration() throws Exception {
+        var ws=mock(Session.class); var basic=mock(RemoteEndpoint.Basic.class);
+        when(ws.getBasicRemote()).thenReturn(basic); when(ws.isOpen()).thenReturn(true); when(ws.getId()).thenReturn("old-session");
+        var current=new ExecutorSession(5,10,100,ws);
+        current.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(100,5,7,3,"worker-ref"));
+        when(sessionRegistry.findByExecutorId(5L)).thenReturn(current);
+        listener.onMessage("broadcast","{\"type\":\"TASK_ADMISSION_PREPARE\",\"executorId\":\"5\",\"sessionId\":\"new-session\"}");
+        listener.onMessage("broadcast","{\"type\":\"TASK_DISPATCH\",\"executorId\":\"5\",\"executionGrant\":{\"fence\":{\"executorId\":\"5\",\"workerGeneration\":\"4\"}}}");
+        listener.onMessage("broadcast","{\"type\":\"TASK_ADMISSION_PREPARE\",\"executorId\":\"5\",\"sessionId\":\"old-session\",\"preparation\":{\"fence\":{\"executorId\":\"5\",\"workerGeneration\":\"4\"}}}");
+        verify(basic,never()).sendText(anyString());
+    }
+
     @Test
     void deliversToLocalSessionWhenPresent() throws Exception {
         Session ws = mock(Session.class);
@@ -87,6 +99,22 @@ class NodeMailboxListenerTest {
                 "{\"type\":\"SESSION_CLOSE\",\"executorId\":5}");
 
         verify(ws).close();
+        verify(presenceManager).unregister(5L, 10L);
+    }
+
+    @Test
+    void managedSessionCloseSignalsPermanentRemoval() throws Exception {
+        Session ws = mock(Session.class);
+        when(ws.isOpen()).thenReturn(true);
+        ExecutorSession session = new ExecutorSession(5L, 10L, 100L, ws);
+        session.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                100L, 5L, 7L, 1L, "fixture"));
+        when(sessionRegistry.findByExecutorId(5L)).thenReturn(session);
+        listener.onMessage("node:dispatch:broadcast", "{\"type\":\"SESSION_CLOSE\",\"executorId\":5}");
+        var reason = ArgumentCaptor.forClass(CloseReason.class);
+        verify(ws).close(reason.capture());
+        assertEquals(1008, reason.getValue().getCloseCode().getCode());
+        assertEquals("managed binding removed", reason.getValue().getReasonPhrase());
         verify(presenceManager).unregister(5L, 10L);
     }
 

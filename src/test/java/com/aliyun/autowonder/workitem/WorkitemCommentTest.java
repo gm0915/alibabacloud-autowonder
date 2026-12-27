@@ -72,6 +72,27 @@ class WorkitemCommentTest {
     }
 
     @Test
+    void discussionSummaryUsesAgentIdentityWithoutTurningQuotedNamesIntoMentions() {
+        WorkitemDO item = new WorkitemDO();
+        item.setId(5L);
+        item.setTenantId(100L);
+        when(workitemDao.findById(5L)).thenReturn(item);
+        doAnswer(invocation -> {
+            invocation.<WorkitemCommentDO>getArgument(0).setId(88L);
+            return null;
+        }).when(commentDao).insert(any(WorkitemCommentDO.class));
+        CommentVO comment = service.addDiscussionSummary(5L, "纪要 @张三", 100L, 3L);
+        assertEquals("AGENT", comment.getAuthorType());
+        assertEquals(3L, comment.getAuthorRef());
+        assertEquals("纪要 @张三", comment.getContentMd());
+        verifyNoInteractions(commentMentionDao);
+        verify(eventPublisher).publishEvent(any(WorkitemCommentCreatedEvent.class));
+        verify(eventPublisher, never()).publishEvent(any(WorkitemCommentMentionedEvent.class));
+        assertThrows(BizException.class, () -> service.addDiscussionSummary(5L, "x", 101L, 3L));
+        verify(commentDao).insert(any(WorkitemCommentDO.class));
+    }
+
+    @Test
     void addCommentInsertsAndWritesCommentEvent() {
         WorkitemDO w = new WorkitemDO();
         w.setId(5L);

@@ -26,6 +26,13 @@ public class EvolutionDeltaIngestionLiteService {
 
     public EvolutionDeltaIngestionResult ingest(long tenantId, long agentId, long dispatchId, byte[] bytes,
                                                 EvolutionMode evolutionMode) {
+        return ingestCommitted(tenantId,agentId,dispatchId,bytes,evolutionMode,null);
+    }
+    public EvolutionDeltaIngestionResult ingestCompletionReceipt(long tenantId,long agentId,long dispatchId,byte[] bytes,EvolutionMode evolutionMode,String path,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireFile(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,dispatchId,agentId,path,bytes);
+        return ingestCommitted(tenantId,agentId,dispatchId,bytes,evolutionMode,permit);
+    }
+    private EvolutionDeltaIngestionResult ingestCommitted(long tenantId,long agentId,long dispatchId,byte[] bytes,EvolutionMode evolutionMode,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
         JSONObject root = parse(bytes);
         JSONArray candidates = root.getJSONArray("candidates");
         if (candidates == null || candidates.isEmpty()) {
@@ -38,7 +45,7 @@ public class EvolutionDeltaIngestionLiteService {
                 throw new BizException(ErrorCode.PARAM_INVALID);
             }
             EvolutionOrchestrateResult orchestrateResult =
-                    orchestrator.orchestrate(command(candidate, agentId, dispatchId, i, evolutionMode), tenantId, agentId);
+                    (permit==null ? orchestrator.orchestrate(command(candidate,agentId,dispatchId,i,evolutionMode),tenantId,agentId) : orchestrator.orchestrateCompletion(command(candidate,agentId,dispatchId,i,evolutionMode),tenantId,agentId,permit));
             result.getResults().add(orchestrateResult);
             result.setAcceptedCount(result.getAcceptedCount() + 1);
         }
@@ -192,8 +199,15 @@ public class EvolutionDeltaIngestionLiteService {
     }
 
     private String normalizeKeyPart(String value) {
-        return value == null ? "" : value.trim().toLowerCase().replaceAll("[^a-z0-9]+", "-")
-                .replaceAll("(^-+|-+$)", "");
+        if (value == null) {
+            return "";
+        }
+        // Each separator run becomes a single dash, including at the two edges.
+        String part = value.trim().toLowerCase().replaceAll("[^a-z0-9]+", "-");
+        if (part.startsWith("-")) {
+            part = part.substring(1);
+        }
+        return part.endsWith("-") ? part.substring(0, part.length() - 1) : part;
     }
 
     private void putIfPresent(Map<String, Object> target, String key, String value) {

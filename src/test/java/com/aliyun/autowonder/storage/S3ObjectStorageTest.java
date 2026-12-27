@@ -41,6 +41,55 @@ import static org.mockito.Mockito.when;
 class S3ObjectStorageTest {
 
     @Test
+    void explicitContentTypeIsSignedAndLegacyPutDoesNotRequireIt() {
+        var presigner = S3Presigner.builder()
+                .endpointOverride(URI.create("http://minio.example.com:9000"))
+                .region(software.amazon.awssdk.regions.Region.US_EAST_1)
+                .credentialsProvider(software.amazon.awssdk.auth.credentials.StaticCredentialsProvider.create(
+                        software.amazon.awssdk.auth.credentials.AwsBasicCredentials.create("test-id", "test-secret")))
+                .build();
+        try {
+            var storage = new S3ObjectStorage(mock(S3Client.class), presigner);
+            String typed = storage.presignPut("bucket", "key", Duration.ofMinutes(20), "application/gzip");
+            String legacy = storage.presignPut("bucket", "key", Duration.ofMinutes(20));
+            assertTrue(java.net.URLDecoder.decode(typed, java.nio.charset.StandardCharsets.UTF_8).contains("X-Amz-SignedHeaders=content-type;host"));
+            assertTrue(legacy.contains("X-Amz-SignedHeaders=host"));
+        } finally { presigner.close(); }
+    }
+
+    @Test
+    void openStreamReturnsBodyAndNullForMissingObject() throws Exception {
+        S3Client client = mock(S3Client.class);
+        byte[] data = {4, 5};
+        var response = new ResponseInputStream<>(GetObjectResponse.builder().build(),
+                software.amazon.awssdk.http.AbortableInputStream.create(new java.io.ByteArrayInputStream(data)));
+        when(client.getObject(any(GetObjectRequest.class))).thenReturn(response);
+        try (var stream = new S3ObjectStorage(client, mock(S3Presigner.class)).openStream("bucket/key")) {
+            assertArrayEquals(data, stream.readAllBytes());
+        }
+
+        S3Client missing = mock(S3Client.class);
+        when(missing.getObject(any(GetObjectRequest.class))).thenThrow(NoSuchKeyException.builder().build());
+        assertNull(new S3ObjectStorage(missing, mock(S3Presigner.class)).openStream("bucket/key"));
+
+        S3Client missing404 = mock(S3Client.class);
+        when(missing404.getObject(any(GetObjectRequest.class)))
+                .thenThrow(S3Exception.builder().statusCode(404).message("not found").build());
+        assertNull(new S3ObjectStorage(missing404, mock(S3Presigner.class)).openStream("bucket/key"));
+
+        S3Client failing = mock(S3Client.class);
+        when(failing.getObject(any(GetObjectRequest.class)))
+                .thenThrow(S3Exception.builder().statusCode(500).message("boom").build());
+        assertThrows(ObjectStorageException.class,
+                () -> new S3ObjectStorage(failing, mock(S3Presigner.class)).openStream("bucket/key"));
+
+        S3Client runtimeFailure = mock(S3Client.class);
+        when(runtimeFailure.getObject(any(GetObjectRequest.class))).thenThrow(new IllegalStateException("boom"));
+        assertThrows(ObjectStorageException.class,
+                () -> new S3ObjectStorage(runtimeFailure, mock(S3Presigner.class)).openStream("bucket/key"));
+    }
+
+    @Test
     void putFileStreamsOriginalFileAndKeepsSizeAndDigest() throws Exception {
         var file = java.nio.file.Files.createTempFile("storage-stream-", ".log");
         try {

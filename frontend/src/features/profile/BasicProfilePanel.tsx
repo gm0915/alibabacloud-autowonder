@@ -64,6 +64,8 @@ export function BasicProfilePanel() {
   const profile = profileQuery.data;
   const verificationEnabled = policyQuery.data?.verificationEnabled ?? false;
   const emailVerified = profile?.emailVerified ?? false;
+  const emailManagedByEnterprise = profile?.emailManagedByEnterprise ?? false;
+  const enterpriseEmail = profile?.enterpriseEmail ?? null;
 
   useEffect(() => {
     if (profileQuery.isSuccess && profile && !hydrated) {
@@ -77,7 +79,8 @@ export function BasicProfilePanel() {
   const phoneValue = Form.useWatch('phone', form) ?? '';
   const codeValue = Form.useWatch('emailVerificationCode', form) ?? '';
   const emailChanged = hydrated && profile != null && emailValue.trim() !== (profile.email ?? '');
-  const needsVerification = verificationEnabled && (emailChanged || !emailVerified);
+  // 企业会话邮箱由 IdP 维护：不进入平台补验/改绑流程。
+  const needsVerification = !emailManagedByEnterprise && verificationEnabled && (emailChanged || !emailVerified);
   const isDirty = hydrated && profile != null && (
     nicknameValue !== (profile.nickname ?? '')
     || emailValue !== (profile.email ?? '')
@@ -102,6 +105,7 @@ export function BasicProfilePanel() {
   }, [challenge, emailValue, form, sentTo]);
 
   const sendCode = async () => {
+    if (emailManagedByEnterprise) return;
     const email = emailValue.trim();
     if (!email.includes('@')) {
       message.error(t('basic.emailRequired'));
@@ -120,6 +124,8 @@ export function BasicProfilePanel() {
       setSendingCode(false);
     }
   };
+
+  useEffect(()=>{if(emailManagedByEnterprise){setChallenge(null);setSentTo('');setSecondsLeft(0);form.setFieldValue('emailVerificationCode','');}},[emailManagedByEnterprise,form]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -143,9 +149,8 @@ export function BasicProfilePanel() {
       }
       return updateMyProfile({
         nickname: values.nickname.trim(),
-        email: values.email.trim(),
         phone: values.phone.trim(),
-        emailVerificationProof: proof,
+        ...(!emailManagedByEnterprise ? {email: values.email.trim(), emailVerificationProof: proof} : {}),
       });
     },
     onSuccess: async (data) => {
@@ -201,6 +206,7 @@ export function BasicProfilePanel() {
 
   const verifiedNow = emailVerified && !emailChanged;
   const displayName = nicknameValue || profile?.nickname || profile?.username || '';
+  const displayEmail = emailManagedByEnterprise ? enterpriseEmail : profile?.email;
   const initial = Array.from(displayName || 'U')[0].toUpperCase();
 
   return (
@@ -210,7 +216,7 @@ export function BasicProfilePanel() {
           <b>{t('basic.title')}</b>
           <div className="prof-sec-desc">{t('basic.desc')}</div>
         </div>
-        {verificationEnabled ? (
+        {verificationEnabled && !emailManagedByEnterprise ? (
           <div className="prof-sec-extra">
             <Tag color={verifiedNow ? 'green' : 'gold'}>{verifiedNow ? t('basic.verified') : t('basic.pending')}</Tag>
           </div>
@@ -228,10 +234,10 @@ export function BasicProfilePanel() {
             <div className="prof-idcard-main">
               <div className="prof-idcard-name">
                 {displayName}
-                {verificationEnabled && !verifiedNow ? <Tag color="gold">{t('basic.pending')}</Tag> : null}
+                {verificationEnabled && !emailManagedByEnterprise && !verifiedNow ? <Tag color="gold">{t('basic.pending')}</Tag> : null}
               </div>
-              <div className="prof-idcard-sub" title={t('basic.identityLine', { username: profile?.username ?? '', email: profile?.email ?? '' })}>
-                {t('basic.identityLine', { username: profile?.username ?? '', email: profile?.email ?? '' })}
+              <div className="prof-idcard-sub" title={t('basic.identityLine', { username: profile?.username ?? '', email: displayEmail ?? '' })}>
+                {t('basic.identityLine', { username: profile?.username ?? '', email: displayEmail ?? '' })}
               </div>
             </div>
             <div className="prof-idcard-right">{t('basic.usernameHint')}</div>
@@ -263,28 +269,40 @@ export function BasicProfilePanel() {
             </Form.Item>
           </div>
 
-          <Form.Item
-            label={(
-              <span data-testid="profile-email-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                {t('basic.email')}
-                {verificationEnabled && <Tag data-testid="profile-email-verification-status" color={verifiedNow ? 'green' : 'gold'} style={{ margin: 0 }}>
-                  {verifiedNow ? t('basic.verified') : t('basic.pending')}
-                </Tag>}
-              </span>
-            )}
-            name="email"
-            extra={policyQuery.data?.suffixRestrictionEnabled
-              ? <EmailSuffixHint policy={policyQuery.data} />
-              : needsVerification ? t('basic.hint') : t('basic.emailHint')}
-            validateFirst
-            rules={[
-              { required: true, whitespace: true, message: t('basic.emailMissing') },
-              { type: 'email', message: t('basic.emailInvalid') },
-              { max: 128, message: t('basic.emailMax') },
-            ]}
-          >
-            <Input aria-label={t('basic.email')} placeholder={t('basic.emailPlaceholder')} maxLength={128} autoComplete="off" />
-          </Form.Item>
+          {emailManagedByEnterprise ? (
+            <Form.Item label={t('basic.email')} extra={t('basic.emailManagedByEnterprise')}>
+              <Input
+                aria-label={t('basic.email')}
+                data-testid="profile-enterprise-email"
+                readOnly
+                value={enterpriseEmail ?? ''}
+                placeholder={t('basic.emailNotProvided')}
+              />
+            </Form.Item>
+          ) : (
+            <Form.Item
+              label={(
+                <span data-testid="profile-email-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {t('basic.email')}
+                  {verificationEnabled && <Tag data-testid="profile-email-verification-status" color={verifiedNow ? 'green' : 'gold'} style={{ margin: 0 }}>
+                    {verifiedNow ? t('basic.verified') : t('basic.pending')}
+                  </Tag>}
+                </span>
+              )}
+              name="email"
+              extra={policyQuery.data?.suffixRestrictionEnabled
+                ? <EmailSuffixHint policy={policyQuery.data} />
+                : needsVerification ? t('basic.hint') : t('basic.emailHint')}
+              validateFirst
+              rules={[
+                { required: true, whitespace: true, message: t('basic.emailMissing') },
+                { type: 'email', message: t('basic.emailInvalid') },
+                { max: 128, message: t('basic.emailMax') },
+              ]}
+            >
+              <Input aria-label={t('basic.email')} placeholder={t('basic.emailPlaceholder')} maxLength={128} autoComplete="off" />
+            </Form.Item>
+          )}
 
           {needsVerification && (
             <Form.Item

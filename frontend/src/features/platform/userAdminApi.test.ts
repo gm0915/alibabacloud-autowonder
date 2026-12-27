@@ -3,13 +3,20 @@ import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { ApiError } from '@/shared/types/common';
 import {
+  DIRECTORY_SOURCES_QUERY_KEY,
+  REGISTERED_USERS_QUERY_KEY,
   USER_ADMIN_QUERY_KEY_ROOT,
   addUserAdminWorkspace,
   deleteUserAdmin,
+  directorySnapshotQueryKey,
+  fetchDirectorySnapshot,
+  fetchDirectorySources,
+  getRegisteredUsers,
   getUserAdminDetail,
   getUserAdminList,
   listUserAdminImIdentities,
   listUserAdminWorkspaces,
+  registeredUserListQueryKey,
   removeUserAdminWorkspace,
   resetUserAdminPassword,
   restoreUserAdmin,
@@ -370,5 +377,136 @@ describe('userAdminApi', () => {
 
     expect(method).toBe('POST');
     expect(path).toBe('/api/platform/users/7/im-identity/we%20im/test');
+  });
+
+  it('lists the directory sources and falls back to an empty list', async () => {
+    const sources = [{ id: 3, name: '集团 AD' }, { id: 5, name: '客户 OIDC' }];
+    let method = '';
+    let path = '';
+    server.use(http.get('/api/platform/directory/sources', ({ request }) => {
+      method = request.method;
+      path = new URL(request.url).pathname;
+      return ok({ items: sources });
+    }));
+
+    await expect(fetchDirectorySources()).resolves.toEqual(sources);
+    expect(method).toBe('GET');
+    expect(path).toBe('/api/platform/directory/sources');
+
+    server.use(http.get('/api/platform/directory/sources', () => ok({})));
+    await expect(fetchDirectorySources()).resolves.toEqual([]);
+  });
+
+  it('gets the snapshot of a single source by path', async () => {
+    const snapshot = {
+      sourceId: 3,
+      sourceName: '集团 AD',
+      lastSuccessfulSyncAt: '2026-12-01T08:00:00Z',
+      organizations: [{ id: 'd1', name: '研发中心', kind: 'DEPARTMENT' as const, parentId: null }],
+      records: [{
+        sourceMemberId: 'm-1',
+        displayName: '张三',
+        departmentIds: ['d1'],
+        groupIds: [],
+      }],
+    };
+    let method = '';
+    let path = '';
+    server.use(http.get('/api/platform/directory/sources/:sourceId/snapshot', ({ request }) => {
+      method = request.method;
+      path = new URL(request.url).pathname;
+      return ok(snapshot);
+    }));
+
+    await expect(fetchDirectorySnapshot(3)).resolves.toEqual(snapshot);
+    expect(method).toBe('GET');
+    expect(path).toBe('/api/platform/directory/sources/3/snapshot');
+  });
+
+  it('forwards the registered-user filters and trims the keyword', async () => {
+    const listPayloadRegistered = {
+      pageNum: 1,
+      pageSize: 20,
+      total: 1,
+      list: [{
+        id: 21,
+        username: 'self1',
+        nickname: null,
+        creationOrigin: 'SELF_REGISTRATION' as const,
+        managedSources: ['集团 AD'],
+      }],
+    };
+    let path = '';
+    let params: Record<string, string | null> = {};
+    server.use(http.get('/api/platform/users/by-origin/registered', ({ request }) => {
+      const url = new URL(request.url);
+      path = url.pathname;
+      params = {
+        keyword: url.searchParams.get('keyword'),
+        status: url.searchParams.get('status'),
+        type: url.searchParams.get('type'),
+        canCreateWorkspace: url.searchParams.get('canCreateWorkspace'),
+        page: url.searchParams.get('page'),
+        size: url.searchParams.get('size'),
+      };
+      return ok(listPayloadRegistered);
+    }));
+
+    const result = await getRegisteredUsers({
+      keyword: '  self  ',
+      status: 'NORMAL',
+      type: 'USER',
+      canCreateWorkspace: true,
+      page: 2,
+      size: 50,
+    });
+
+    expect(path).toBe('/api/platform/users/by-origin/registered');
+    expect(params).toEqual({
+      keyword: 'self',
+      status: 'NORMAL',
+      type: 'USER',
+      canCreateWorkspace: 'true',
+      page: '2',
+      size: '50',
+    });
+    expect(result).toEqual(listPayloadRegistered);
+  });
+
+  it('omits blank registered-user filters so the backend keeps its defaults', async () => {
+    let params: Record<string, string | null> = {};
+    server.use(http.get('/api/platform/users/by-origin/registered', ({ request }) => {
+      const url = new URL(request.url);
+      params = {
+        keyword: url.searchParams.get('keyword'),
+        status: url.searchParams.get('status'),
+        type: url.searchParams.get('type'),
+        canCreateWorkspace: url.searchParams.get('canCreateWorkspace'),
+        page: url.searchParams.get('page'),
+        size: url.searchParams.get('size'),
+      };
+      return ok({ pageNum: 1, pageSize: 20, total: 0, list: [] });
+    }));
+
+    await getRegisteredUsers({ keyword: '   ', status: 'ALL', page: 1, size: 20 });
+
+    expect(params).toEqual({
+      keyword: null,
+      status: null,
+      type: null,
+      canCreateWorkspace: null,
+      page: '1',
+      size: '20',
+    });
+  });
+
+  it('pins the directory and registered-user query keys', () => {
+    expect(DIRECTORY_SOURCES_QUERY_KEY).toEqual(['platform-directory', 'sources']);
+    expect(directorySnapshotQueryKey(3)).toEqual(['platform-directory', 'snapshot', 3]);
+    expect(REGISTERED_USERS_QUERY_KEY).toEqual(['platform-registered-users']);
+    expect(registeredUserListQueryKey({ keyword: 'self', status: 'NORMAL', page: 2, size: 20 }))
+      .toEqual(['platform-registered-users', 'self', 'NORMAL', 'ALL', 'ALL', 2, 20]);
+    expect(registeredUserListQueryKey({ page: 1, size: 20, canCreateWorkspace: false }))
+      .toEqual(['platform-registered-users', '', 'ALL', 'ALL', false, 1, 20]);
   });
 });

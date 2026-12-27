@@ -182,4 +182,25 @@
           AND deleted_at IS NULL
     </update>
 
+
+    <!-- P1 managed-only entry points. Never use on an unupgraded schema. -->
+    <resultMap id="managedMap" type="com.aliyun.autowonder.conversation.AgentConversationDO" extends="BaseResultMap">
+        <result column="session_ref" property="sessionRef"/>
+        <result column="session_ref_version" property="sessionRefVersion"/>
+        <result column="session_config_revision" property="sessionConfigRevision"/>
+    </resultMap>
+    <select id="findManagedById" resultMap="managedMap">SELECT * FROM agent_conversation WHERE tenant_id=#{tenantId} AND id=#{id}</select>
+    <update id="updateManagedSession">UPDATE agent_conversation SET session_ref=#{row.sessionRef}, session_ref_version=#{row.sessionRefVersion}, session_config_revision=#{row.sessionConfigRevision}, version=version+1 WHERE tenant_id=#{row.tenantId} AND id=#{row.id} AND version=#{expectedVersion}
+AND #{row.sessionRefVersion}=1 AND #{row.sessionConfigRevision} &gt; 0
+AND (session_config_revision IS NULL OR #{row.sessionConfigRevision} &gt;= session_config_revision)
+</update>
+
+    <update id="resetClarificationSession">
+        UPDATE agent_conversation
+        SET cli_session_ref = NULL, session_ref = NULL, session_ref_version = NULL,
+            session_config_revision = NULL, executor_id = NULL, version = version + 1
+        WHERE tenant_id = #{tenantId} AND id = #{id} AND channel = 'WORKITEM_CLARIFICATION'
+          AND biz_ref_type = 'WORKITEM' AND biz_ref_id = #{workitemId}
+          AND status = 'ACTIVE' AND deleted_at IS NULL
+    </update>
 </mapper>

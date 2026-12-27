@@ -33,6 +33,40 @@ class ExecutorWsAuthenticatorTest {
     }
 
     @Test
+    void managedBindingRequiresGenerationAndPreservesAuthenticatedPrincipal() {
+        var row=executor(1L,10L,100L,"sha256:abc"); row.setManagementMode("managed"); row.setRuntimeInstanceId(8L); row.setWorkerGeneration(3L);
+        when(executorDao.findById(1L)).thenReturn(row); when(tokenService.validate("sha256:abc","worker")).thenReturn(true);
+        auth.setManagedGate(new com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate(true,()->true,java.util.Set.of("v1")));
+        assertFalse(auth.authenticate(1L,"worker").isSuccess());
+        assertFalse(auth.authenticate(1L,"worker","2").isSuccess());
+        var result=auth.authenticate(1L,"worker","3");
+        assertTrue(result.isSuccess()); assertEquals(3,result.getManagedPrincipal().generation());
+    }
+    @Test
+    void existingSessionBecomesInvalidImmediatelyWhenBindingIsDeleted() throws Exception {
+        var row=executor(1L,10L,100L,"sha256:abc");
+        when(executorDao.findById(1L)).thenReturn(row);
+        var session=new ExecutorSession(1L,10L,100L,mock(javax.websocket.Session.class));
+        var current=ExecutorWsAuthenticator.class.getMethod("isCurrent",ExecutorSession.class);
+        assertEquals(true,current.invoke(auth,session));
+        row.setIsDeleted(1);
+        assertEquals(false,current.invoke(auth,session));
+        row.setIsDeleted(0);row.setTenantId(101L);
+        assertEquals(false,current.invoke(auth,session));
+    }
+
+    @Test
+    void deletedCurrentSessionCannotSendEvenBeforeTheSocketCloseCompletes() throws Exception {
+        var row=executor(1L,10L,100L,"sha256:abc");when(executorDao.findById(1L)).thenReturn(row);
+        var ws=mock(javax.websocket.Session.class);var remote=mock(javax.websocket.RemoteEndpoint.Basic.class);when(ws.getBasicRemote()).thenReturn(remote);
+        var session=new ExecutorSession(1L,10L,100L,ws);
+        var setter=ExecutorSession.class.getDeclaredMethod("setCurrentBinding",java.util.function.BooleanSupplier.class);
+        setter.setAccessible(true);setter.invoke(session,(java.util.function.BooleanSupplier)()->auth.isCurrent(session));
+        row.setIsDeleted(1);
+        assertThrows(java.io.IOException.class,()->session.sendText("{\"type\":\"TASK_DISPATCH\"}"));verifyNoInteractions(remote);
+    }
+
+    @Test
     void validTokenReturnsSuccess() {
         when(executorDao.findById(1L)).thenReturn(executor(1L, 10L, 100L, "sha256:abc"));
         when(tokenService.validate("sha256:abc", "exec_1_secret")).thenReturn(true);

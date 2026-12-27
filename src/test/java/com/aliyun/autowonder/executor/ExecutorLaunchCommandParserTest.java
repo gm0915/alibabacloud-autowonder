@@ -14,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ExecutorLaunchCommandParserTest {
     private static final String COMMAND = "npx -y autowonder@0.3.8 connect --ws-url wss://example.test/ws/executor"
             + " --token 'raw secret' --executor-id 7 --provider qoder --memory-mode platform --max-tasks 5"
-            + " --model auto --reasoning-effort medium --context-window 260000 --token-aware-enable";
+            + " --model auto --reasoning-effort medium --context-window 260000";
 
     @Test void acceptsScopedCommandsAndHistoricalCommandsAgainstScopedBaseline() {
         String scoped = COMMAND.replace("autowonder@0.3.8", "@alicloud/autowonder@0.3.33");
@@ -27,6 +27,31 @@ class ExecutorLaunchCommandParserTest {
             assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
                     COMMAND.replace("autowonder@0.3.8", spec), scoped, 1));
         }
+    }
+
+    @Test void acceptsSystemCaPrefixWithoutChangingLaunchOptions() {
+        String prefixed = "NODE_USE_SYSTEM_CA=1 " + COMMAND;
+        var config = ExecutorLaunchCommandParser.parse(prefixed, prefixed, 4);
+        assertNull(config.getRuntimeVersion());
+        assertEquals("auto", config.getModel());
+        assertEquals(5, config.getMaxConcurrentDispatches());
+        assertEquals(4, config.getVersion());
+        assertEquals("0.3.9", ExecutorLaunchCommandParser.parse(
+                prefixed.replace("@0.3.8", "@0.3.9"), prefixed, 4).getRuntimeVersion());
+        assertNull(ExecutorLaunchCommandParser.parse(COMMAND, prefixed, 4).getRuntimeVersion());
+        assertNull(ExecutorLaunchCommandParser.parse(prefixed, COMMAND, 4).getRuntimeVersion());
+    }
+
+    @Test void rejectsOtherEnvironmentAssignmentsAndRepeatedSystemCaPrefixes() {
+        for (String prefix : List.of("NODE_USE_SYSTEM_CA=0 ", "NODE_OPTIONS=--require=evil ",
+                "OTHER=1 ", "NODE_USE_SYSTEM_CA=1 NODE_USE_SYSTEM_CA=1 ",
+                "NODE_USE_SYSTEM_CA=1 OTHER=1 ", "env NODE_USE_SYSTEM_CA=1 ")) {
+            assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
+                    prefix + COMMAND, "NODE_USE_SYSTEM_CA=1 " + COMMAND, 1));
+        }
+        assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(
+                "NODE_USE_SYSTEM_CA=1 " + COMMAND + "; touch file", COMMAND, 1));
+        assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse("\\\n", COMMAND, 1));
     }
 
     @AfterEach void clearLocale() { LocaleContextHolder.resetLocaleContext(); }
@@ -85,12 +110,12 @@ class ExecutorLaunchCommandParserTest {
         assertEquals("/tmp/$literal;name", config.getWorkspaceRoot());
     }
 
-    @Test void immutableConnectionAndProxyArgumentsCannotBeChanged() {
+    @Test void rejectsConnectionChangesAndRetiredProxyFlag() {
         for (String command : List.of(COMMAND.replace("raw secret", "other secret"),
                 COMMAND.replace("--executor-id 7", "--executor-id 8"),
                 COMMAND.replace("example.test", "other.test"),
                 COMMAND.replace("--provider qoder", "--provider qodercn"),
-                COMMAND.replace(" --token-aware-enable", ""))) {
+                COMMAND + " --token-aware-enable")) {
             assertThrows(BizException.class, () -> ExecutorLaunchCommandParser.parse(command, COMMAND, 1));
         }
     }

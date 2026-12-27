@@ -19,12 +19,21 @@ public class ArtifactService {
     private static final int DOWNLOAD_TTL_SECONDS = 600;
     private static final long MAX_PREVIEW_BYTES = 20L * 1024L * 1024L;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final ArtifactDao artifactDao;
     private final ObjectStorage storage;
+    private final DiscussionArtifactAccessService discussionAccess;
 
     public ArtifactService(ArtifactDao artifactDao, ObjectStorage storage) {
+        this(artifactDao, storage, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ArtifactService(ArtifactDao artifactDao, ObjectStorage storage, DiscussionArtifactAccessService discussionAccess) {
         this.artifactDao = artifactDao;
         this.storage = storage;
+        this.discussionAccess = discussionAccess;
     }
 
     public Long record(ReportArtifactRequest req, long workspaceId) {
@@ -32,6 +41,33 @@ public class ArtifactService {
     }
 
     public Long record(ReportArtifactRequest req, long workspaceId, ArtifactOwnerRef owner) {
+        ManagedRequirementStaging.rejectGenericReference(req.getOssRef());
+        if(managedWrites!=null) return managedWrites.commit(workspaceId,()->recordCommitted(req,workspaceId,owner),
+                owner.sourceType()==ExecutionSourceType.WORKITEM
+                    ?new com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target[]{com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(owner.sourceId())}
+                    :owner.sourceType()==ExecutionSourceType.SCHEDULED_TASK
+                        ?new com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target[]{com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.scheduledTask(owner.sourceId())}
+                        :new com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target[0]);
+        return recordCommitted(req,workspaceId,owner);
+    }
+    public Long recordCompletionReceipt(ReportArtifactRequest req,long tenant,ArtifactOwnerRef owner,com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit) {
+        return recordCompletionReceipt(req,tenant,owner,permit,null);
+    }
+    /** The controller supplies only the server authentication repeated under the receipt's dispatch lock. */
+    public Long recordCompletionTraceReceipt(ReportArtifactRequest req,long tenant,ArtifactOwnerRef owner,
+            com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit,DaemonUploadAuthenticator.AuthResult authenticated) {
+        if(authenticated==null)throw new SecurityException("completion trace authentication required");
+        return recordCompletionReceipt(req,tenant,owner,permit,authenticated);
+    }
+    private Long recordCompletionReceipt(ReportArtifactRequest req,long tenant,ArtifactOwnerRef owner,
+            com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationPermit permit,DaemonUploadAuthenticator.AuthResult authenticated) {
+        if(req.getDispatchId()==null || req.getSize()==null || req.getMetaJson()!=null || !java.util.Objects.equals(req.getWorkitemId(),owner.sourceId()))throw new SecurityException("completion artifact scope mismatch");
+        permit.requireRecord(tenant,req.getDispatchId(),owner.sourceType().name(),owner.sourceId(),req.getName(),req.getType(),req.getOssRef(),req.getSize());
+        ManagedRequirementStaging.rejectGenericReference(req.getOssRef());
+        if(authenticated!=null)req.setMetaJson(permit.authenticatedTraceMetadata(authenticated));
+        return recordCommitted(req,tenant,owner);
+    }
+    private Long recordCommitted(ReportArtifactRequest req,long workspaceId,ArtifactOwnerRef owner) {
         // Immutable diagnostic retries may arrive after an accepted response was lost.
         if (req.getDispatchId() != null && req.getName() != null
                 && req.getName().matches("observability/runtime/hooks/receipts/[a-f0-9]{64}\\.json")) {
@@ -91,6 +127,9 @@ public class ArtifactService {
         if (artifact == null) {
             return false;
         }
+        if (!canReadDiscussionArtifact(artifact)) {
+            return false;
+        }
         String name = artifact.getName();
         return name == null || !(name.startsWith("observability/") || name.contains("/observability/"));
     }
@@ -136,6 +175,7 @@ public class ArtifactService {
                 || ExecutionSourceType.valueOrWorkitem(artifact.getSourceType()) != owner.sourceType()) {
             throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
         }
+        requireDiscussionArtifactRead(artifact);
         return artifact;
     }
 
@@ -144,7 +184,19 @@ public class ArtifactService {
         if (a == null || a.getTenantId() == null || !a.getTenantId().equals(workspaceId)) {
             throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
         }
+        requireDiscussionArtifactRead(a);
         return a;
+    }
+
+    private boolean canReadDiscussionArtifact(ArtifactDO artifact) {
+        return !DiscussionArtifactAccessService.isDiscussionAttachment(artifact)
+                || (discussionAccess != null && discussionAccess.canRead(artifact));
+    }
+
+    private void requireDiscussionArtifactRead(ArtifactDO artifact) {
+        if (!canReadDiscussionArtifact(artifact)) {
+            throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
+        }
     }
 
     private PreviewContent preview(ArtifactDO a) {

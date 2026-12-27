@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { executionActionLabel, resolveExecutionActions } from './executionControl';
+import { executionActionLabel, hasStartedDelivery, resolveExecutionActions } from './executionControl';
 import type { DispatchAttempt } from '@/shared/types/workitem';
 import { i18n } from '@/shared/i18n';
 
@@ -17,6 +17,27 @@ function attempt(overrides: Partial<DispatchAttempt> = {}): DispatchAttempt {
 
 const allowed = { allowed: true };
 const denied = { allowed: false, reasonKey: 'delivery.controlReason.notPauseable' };
+
+describe('prepared delivery display', () => {
+  it('does not treat a saved workflow without a bound entry or execution as started', () => {
+    const prepared = { sdlcId: 7, currentStepId: null };
+    expect(hasStartedDelivery(prepared, { steps: [], executions: [] })).toBe(false);
+    expect(hasStartedDelivery({ currentStepId: 9 }, { steps: [], executions: [] })).toBe(true);
+    expect(hasStartedDelivery(prepared, { steps: [], executions: [attempt()] })).toBe(true);
+  });
+
+  it('recognizes legacy running and completed steps without dispatch history or currentStepId', () => {
+    for (const status of ['active', 'done'] as const) {
+      expect(hasStartedDelivery({}, { steps: [{ stepId: 1, name: 'Development', status, subSteps: [], executorName: null, durationMs: null, attempts: null }] })).toBe(true);
+    }
+  });
+
+  it('keeps a configured workflow with only pending steps prepared', () => {
+    expect(hasStartedDelivery({ currentStepId: null }, {
+      steps: [{ stepId: 1, name: 'Development', status: 'pending', subSteps: [], executorName: null, durationMs: null, attempts: null }], executions: [],
+    })).toBe(false);
+  });
+});
 
 describe('resolveExecutionActions', () => {
   it('uses pause as the primary action and end as the danger overflow while running', () => {

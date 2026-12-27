@@ -67,16 +67,22 @@ class StagingCheckpointTests(unittest.TestCase):
 
     def test_old_stage_cannot_authorize_new_plan_or_target_set(self):
         plan='a'*64; env='b'*64; jar='c'*64
-        document=dict(repositoryCommit='d'*40, artifacts={'jar':{'sha256':jar},'systemdUnit':{'sha256':'e'*64}},
+        document=dict(releaseVersion='1.5.0',repositoryCommit='d'*40, artifacts={'jar':{'sha256':jar},'systemdUnit':{'sha256':'e'*64}},
             resources={'ecs_instance_ids':['i-one','i-two']},
             upgrade=dict(planFingerprint=plan,toCommit='d'*40,environmentCandidateSha256=env,targetRecommendedRuntimeVersion='1.2.3'),
             runtimeConfig=dict(prepared=True,planFingerprint=plan,envSha256=env,recommendedRuntimeVersion='1.2.3'),
-            deployment={'lastRun':dict(mode='stage-only',planFingerprint=plan,targetCommit='d'*40,jarSha256=jar,unitSha256='e'*64,envSha256=env,instanceIds=['i-one','i-two'])})
+            deployment={'lastRun':dict(mode='stage-only',identityPreflight='passed',planFingerprint=plan,targetCommit='d'*40,jarSha256=jar,unitSha256='e'*64,envSha256=env,instanceIds=['i-one','i-two'])})
         with tempfile.TemporaryDirectory() as temporary:
             manifest=Path(temporary)/'manifest.json'
             def check():
                 manifest.write_text(json.dumps(document))
                 return subprocess.run(['bash','-c','die() { exit 1; }; source "$1"; require_current_upgrade_staging "$2"','bash',str(SCRIPTS/'upgrade-lib.sh'),str(manifest)],capture_output=True).returncode
+            self.assertEqual(0,check())
+            document['deployment']['lastRun'].pop('identityPreflight')
+            self.assertNotEqual(0,check())
+            document['deployment']['lastRun']['identityPreflight']='legacy'
+            self.assertNotEqual(0,check())
+            document['releaseVersion']='1.4.1'
             self.assertEqual(0,check())
             document['deployment']['lastRun']['planFingerprint']='f'*64
             self.assertNotEqual(0,check())

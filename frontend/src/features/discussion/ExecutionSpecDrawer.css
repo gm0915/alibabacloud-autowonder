@@ -1,0 +1,15 @@
+.execution-spec-view { overflow-wrap: anywhere; }
+.execution-spec-fields { margin: 12px 0; }
+.execution-spec-fields > div { display: grid; grid-template-columns: minmax(100px, 25%) minmax(0, 1fr); gap: 12px; padding: 6px 0; }
+.execution-spec-fields dt { color: var(--aw-color-text-secondary, #666); }
+.execution-spec-fields dd { margin: 0; min-width: 0; }
+.execution-spec-section { margin-top: 20px; }
+.execution-spec-section h3 { font-size: 16px; margin: 0 0 8px; }
+.execution-spec-section h4 { margin: 12px 0 6px; }
+.execution-spec-text { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font: inherit; margin: 0; }
+.execution-spec-section li { margin: 8px 0; }
+.execution-spec-section li > span { display: block; }
+.execution-spec-note { color: var(--aw-color-text-secondary, #666); }
+.execution-spec-digest { font-family: monospace; }
+.execution-spec-audit { margin-top: 24px; }
+.execution-spec-audit summary { cursor: pointer; }

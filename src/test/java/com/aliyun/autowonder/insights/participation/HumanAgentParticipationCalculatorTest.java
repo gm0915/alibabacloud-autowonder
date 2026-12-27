@@ -1,5 +1,7 @@
 package com.aliyun.autowonder.insights.participation;
 
+import com.aliyun.autowonder.insights.delivery.MainlandWorkCalendar;
+import com.aliyun.autowonder.insights.workhours.WorkHoursWindow;
 import org.junit.jupiter.api.Test;
 
 import java.time.*;
@@ -97,9 +99,12 @@ class HumanAgentParticipationCalculatorTest {
         List<HumanAgentParticipationFact> facts = calculator.reconstruct(rows, t3.plusSeconds(1));
         assertEquals(1, facts.size());
         HumanAgentParticipationFact f = facts.get(0);
-        assertEquals(48 * 3600, f.totalDurationSeconds());
-        assertEquals(8 * 3600 + 8 * 3600, f.humanDurationSeconds());
+        // 周六 10:00 创建到周六 18:00 首次分配前为待分配，不计入；Agent 区间自然时长 32h；
+        // 周一 02:00-10:00 人工区间仅 09:00-10:00 计入工作时段。
+        assertEquals(33 * 3600, f.totalDurationSeconds());
+        assertEquals(1 * 3600, f.humanDurationSeconds());
         assertEquals(32 * 3600, f.agentDurationSeconds());
+        assertEquals(15 * 3600, f.excludedSeconds());
     }
 
     @Test
@@ -213,7 +218,7 @@ class HumanAgentParticipationCalculatorTest {
     }
 
     @Test
-    void allHumanWorkitem() {
+    void workitemWithoutRecognizableAssignCountsAsZeroDurationEligibleSample() {
         Instant t0 = ZonedDateTime.of(2026, 8, 1, 10, 0, 0, 0, ZONE).toInstant();
         Instant t1 = t0.plus(Duration.ofHours(24));
 
@@ -224,9 +229,11 @@ class HumanAgentParticipationCalculatorTest {
 
         List<HumanAgentParticipationFact> facts = calculator.reconstruct(rows, t1.plusSeconds(1));
         assertEquals(1, facts.size());
-        assertEquals(24 * 3600, facts.get(0).totalDurationSeconds());
-        assertEquals(24 * 3600, facts.get(0).humanDurationSeconds());
+        assertEquals(0, facts.get(0).totalDurationSeconds());
+        assertEquals(0, facts.get(0).humanDurationSeconds());
         assertEquals(0, facts.get(0).agentDurationSeconds());
+        assertEquals(24 * 3600, facts.get(0).excludedSeconds());
+        assertNull(facts.get(0).exclusionReason());
     }
 
     @Test
@@ -371,9 +378,10 @@ class HumanAgentParticipationCalculatorTest {
         List<HumanAgentParticipationFact> facts = calculator.reconstruct(rows, cutoff);
         assertEquals(1, facts.size());
         HumanAgentParticipationFact f = facts.get(0);
-        assertEquals(Duration.between(t0, t2).getSeconds(), f.totalDurationSeconds());
-        assertEquals(Duration.between(t0, t1).getSeconds(), f.humanDurationSeconds());
+        assertEquals(Duration.between(t1, t2).getSeconds(), f.totalDurationSeconds());
+        assertEquals(0, f.humanDurationSeconds());
         assertEquals(Duration.between(t1, t2).getSeconds(), f.agentDurationSeconds());
+        assertEquals(Duration.between(t0, t1).getSeconds(), f.excludedSeconds());
         assertEquals(f.totalDurationSeconds(), f.humanDurationSeconds() + f.agentDurationSeconds());
     }
 
@@ -457,10 +465,12 @@ class HumanAgentParticipationCalculatorTest {
         List<HumanAgentParticipationFact> facts = calculator.reconstruct(rows, cutoff);
         assertEquals(1, facts.size());
         HumanAgentParticipationFact f = facts.get(0);
-        assertEquals(Duration.between(t0, t3).getSeconds(), f.totalDurationSeconds());
-        assertEquals(Duration.between(t0, t1).plus(Duration.between(t2, t3)).getSeconds(),
-                f.humanDurationSeconds());
+        // 初始待分配 4s；Agent 区间 t1→t2 自然计入；人工区间周六 12:00→周二 18:00 仅计周一、周二 09:00-18:00 共 18h。
+        assertEquals(18 * 3600, f.humanDurationSeconds());
         assertEquals(Duration.between(t1, t2).getSeconds(), f.agentDurationSeconds());
+        assertEquals(f.humanDurationSeconds() + f.agentDurationSeconds(), f.totalDurationSeconds());
+        assertEquals(Duration.between(t2, t3).getSeconds() - 18 * 3600 + Duration.between(t0, t1).getSeconds(),
+                f.excludedSeconds());
     }
 
     @Test
@@ -484,5 +494,148 @@ class HumanAgentParticipationCalculatorTest {
         assertNull(facts.get(0).exclusionReason());
         assertEquals("BUG", facts.get(1).workType());
         assertEquals("MISSING_CREATE", facts.get(1).exclusionReason());
+    }
+
+    private WorkHoursWindow window(LocalTime start, LocalTime end, ZoneId zone) {
+        return new WorkHoursWindow(start, end, zone, new MainlandWorkCalendar());
+    }
+
+    @Test
+    void humanIntervalIsSplitByWorkingHoursAcrossNightWeekendHolidayAndMakeupDays() {
+        // 周五 17:30 分配人工 -> 周一 09:30 完成：仅 17:30-18:00 与 09:00-09:30 计入，共 60 分钟。
+        ZonedDateTime createdAt = ZonedDateTime.of(2026, 8, 7, 16, 0, 0, 0, ZONE);
+        Instant created = createdAt.toInstant();
+        Instant assignedHuman = ZonedDateTime.of(2026, 8, 7, 17, 30, 0, 0, ZONE).toInstant();
+        Instant completed = ZonedDateTime.of(2026, 8, 10, 9, 30, 0, 0, ZONE).toInstant();
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(1L, "weekend-gap", created),
+                assignEvent(1L, assignedHuman, null, "HUMAN"),
+                terminalEvent(1L, completed)
+        );
+        HumanAgentParticipationFact fact = calculator.reconstruct(rows, completed.plusSeconds(1)).get(0);
+        assertEquals(60 * 60, fact.humanDurationSeconds());
+        assertEquals(0, fact.agentDurationSeconds());
+        assertEquals(60 * 60, fact.totalDurationSeconds());
+        assertEquals(Duration.between(created, completed).getSeconds() - 60 * 60, fact.excludedSeconds());
+    }
+
+    @Test
+    void boundaryAt180001KeepsOnlyOneWorkingSecond() {
+        Instant assign = ZonedDateTime.of(2026, 8, 5, 17, 59, 59, 0, ZONE).toInstant();
+        Instant end = ZonedDateTime.of(2026, 8, 5, 18, 0, 1, 0, ZONE).toInstant();
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(2L, "second-boundary", assign),
+                assignEvent(2L, assign, null, "HUMAN"),
+                terminalEvent(2L, end)
+        );
+        HumanAgentParticipationFact fact = calculator.reconstruct(rows, end.plusSeconds(1)).get(0);
+        assertEquals(1, fact.humanDurationSeconds());
+        assertEquals(1, fact.excludedSeconds());
+        assertEquals(1, fact.totalDurationSeconds());
+    }
+
+    @Test
+    void humanTimeSkips2026HolidayAndCountsMakeupWorkday() {
+        // 2026-10-01 周四为国庆法定节假日；2026-09-20 周日为调休补班日。
+        Instant holidayStart = ZonedDateTime.of(2026, 10, 1, 9, 0, 0, 0, ZONE).toInstant();
+        Instant holidayEnd = holidayStart.plusSeconds(3600);
+        List<HumanAgentParticipationRawEventRow> holidayRows = List.of(
+                createEvent(3L, "holiday", holidayStart),
+                assignEvent(3L, holidayStart, null, "HUMAN"),
+                terminalEvent(3L, holidayEnd)
+        );
+        HumanAgentParticipationFact holidayFact = calculator.reconstruct(holidayRows, holidayEnd.plusSeconds(1)).get(0);
+        assertEquals(0, holidayFact.humanDurationSeconds());
+        assertEquals(3600, holidayFact.excludedSeconds());
+
+        Instant makeupStart = ZonedDateTime.of(2026, 9, 20, 10, 0, 0, 0, ZONE).toInstant();
+        Instant makeupEnd = makeupStart.plusSeconds(7200);
+        List<HumanAgentParticipationRawEventRow> makeupRows = List.of(
+                createEvent(4L, "makeup", makeupStart),
+                assignEvent(4L, makeupStart, null, "HUMAN"),
+                terminalEvent(4L, makeupEnd)
+        );
+        HumanAgentParticipationFact makeupFact = calculator.reconstruct(makeupRows, makeupEnd.plusSeconds(1)).get(0);
+        assertEquals(7200, makeupFact.humanDurationSeconds());
+        assertEquals(0, makeupFact.excludedSeconds());
+    }
+
+    @Test
+    void yearOutside2026DegradesToWeekendOnlyCalendar() {
+        Instant mondayHolidayLike = ZonedDateTime.of(2027, 1, 4, 10, 0, 0, 0, ZONE).toInstant();
+        Instant later = mondayHolidayLike.plusSeconds(3600);
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(5L, "2027", mondayHolidayLike.minusSeconds(1)),
+                assignEvent(5L, mondayHolidayLike, null, "HUMAN"),
+                terminalEvent(5L, later)
+        );
+        HumanAgentParticipationFact fact = calculator.reconstruct(rows, later.plusSeconds(1)).get(0);
+        assertEquals(3600, fact.humanDurationSeconds());
+    }
+
+    @Test
+    void agentIntervalIsNeverTrimmedByWorkingHours() {
+        Instant start = ZonedDateTime.of(2026, 8, 8, 10, 0, 0, 0, ZONE).toInstant(); // Saturday
+        Instant assignAgent = start.plusSeconds(60);
+        Instant end = start.plus(Duration.ofHours(49));
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(6L, "agent-weekend", start),
+                assignEvent(6L, assignAgent, null, "AGENT"),
+                terminalEvent(6L, end)
+        );
+        HumanAgentParticipationFact fact = calculator.reconstruct(rows, end.plusSeconds(1)).get(0);
+        assertEquals(0, fact.humanDurationSeconds());
+        assertEquals(Duration.between(assignAgent, end).getSeconds(), fact.agentDurationSeconds());
+        assertEquals(fact.agentDurationSeconds(), fact.totalDurationSeconds());
+        assertEquals(60, fact.excludedSeconds());
+    }
+
+    @Test
+    void customWorkingHoursTrimHumanIntervalWithSameRules() {
+        WorkHoursWindow custom = window(LocalTime.of(8, 30), LocalTime.of(17, 30), ZONE);
+        Instant start = ZonedDateTime.of(2026, 8, 5, 8, 0, 0, 0, ZONE).toInstant();
+        Instant assign = ZonedDateTime.of(2026, 8, 5, 9, 0, 0, 0, ZONE).toInstant();
+        Instant end = ZonedDateTime.of(2026, 8, 5, 18, 30, 0, 0, ZONE).toInstant();
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(7L, "custom", start),
+                assignEvent(7L, assign, null, "HUMAN"),
+                terminalEvent(7L, end)
+        );
+        HumanAgentParticipationFact fact = calculator.reconstruct(rows, end.plusSeconds(1), custom).get(0);
+        // 09:00-17:30 = 8h30m；08:00-09:00 待分配与 17:30-18:30 计入 excluded。
+        assertEquals(8 * 3600 + 30 * 60, fact.humanDurationSeconds());
+        assertEquals(Duration.between(start, end).getSeconds() - (8 * 3600 + 30 * 60), fact.excludedSeconds());
+    }
+
+    @Test
+    void nullWindowFallsBackToDefaultWorkingHours() {
+        HumanAgentParticipationCalculator nullDefault = new HumanAgentParticipationCalculator(null);
+        Instant assign = ZonedDateTime.of(2026, 8, 5, 10, 0, 0, 0, ZONE).toInstant();
+        Instant end = assign.plusSeconds(3600);
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(8L, "null-window", assign),
+                assignEvent(8L, assign, null, "HUMAN"),
+                terminalEvent(8L, end)
+        );
+        HumanAgentParticipationFact fact = nullDefault.reconstructWithQuality(rows, end.plusSeconds(1), null).get(0);
+        assertEquals(3600, fact.humanDurationSeconds());
+    }
+
+    @Test
+    void workspaceTimezoneDrivesHumanWorkingWindowCutting() {
+        ZoneId newYork = ZoneId.of("America/New_York");
+        WorkHoursWindow nyWindow = window(LocalTime.of(9, 0), LocalTime.of(18, 0), newYork);
+        Instant assign = ZonedDateTime.of(2026, 8, 5, 10, 0, 0, 0, newYork).toInstant();
+        Instant end = ZonedDateTime.of(2026, 8, 5, 12, 0, 0, 0, newYork).toInstant();
+        List<HumanAgentParticipationRawEventRow> rows = List.of(
+                createEvent(9L, "tenant-zone", assign),
+                assignEvent(9L, assign, null, "HUMAN"),
+                terminalEvent(9L, end)
+        );
+        HumanAgentParticipationFact nyFact = calculator.reconstruct(rows, end.plusSeconds(1), nyWindow).get(0);
+        assertEquals(2 * 3600, nyFact.humanDurationSeconds());
+        HumanAgentParticipationFact shanghaiFact = calculator.reconstruct(rows, end.plusSeconds(1),
+                window(LocalTime.of(9, 0), LocalTime.of(18, 0), ZONE)).get(0);
+        assertEquals(0, shanghaiFact.humanDurationSeconds());
     }
 }
