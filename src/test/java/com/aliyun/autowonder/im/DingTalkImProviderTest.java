@@ -25,12 +25,31 @@ import static org.mockito.ArgumentMatchers.eq;
 class DingTalkImProviderTest {
 
     @Test
+    void missingNotificationCredentialsFailWithoutCallingTheSender() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        DingTalkOutboundSender sender = mock(DingTalkOutboundSender.class);
+        PlatformImChannelConfigDO config = readyConfig();
+        when(configService.findEnabled("DINGTALK")).thenReturn(config);
+        when(configService.decryptNotifyCredentials(config)).thenReturn(null);
+        DingTalkImProvider provider = new DingTalkImProvider(configService, sender,
+                Clock.fixed(Instant.ofEpochMilli(1L), ZoneOffset.UTC));
+
+        assertThrows(ImDeliveryException.class,
+                () -> provider.send(new ImSendCommand("DINGTALK", "staff", "t", "m")));
+        verify(sender, org.mockito.Mockito.never()).sendSingleMarkdown(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                anyLong());
+    }
+
+    @Test
     void loadsCurrentCredentialsAndCallsExistingSenderExactly() {
         PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
         DingTalkOutboundSender sender = mock(DingTalkOutboundSender.class);
         PlatformImChannelConfigDO config = readyConfig();
         when(configService.findEnabled("DINGTALK")).thenReturn(config);
-        when(configService.decryptSecret(config)).thenReturn("secret-value");
+        when(configService.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("secret-value", null, null));
         Clock clock = Clock.fixed(Instant.ofEpochMilli(123456L), ZoneOffset.UTC);
         DingTalkImProvider provider = new DingTalkImProvider(configService, sender, clock);
 
@@ -53,7 +72,7 @@ class DingTalkImProviderTest {
         DingTalkOutboundSender sender = mock(DingTalkOutboundSender.class);
         PlatformImChannelConfigDO config = readyConfig();
         when(configService.findEnabled("DINGTALK")).thenReturn(config);
-        when(configService.decryptSecret(config)).thenReturn("secret-value");
+        when(configService.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("secret-value", null, null));
         DingTalkImProvider provider = new DingTalkImProvider(
                 configService, sender, Clock.systemUTC());
 

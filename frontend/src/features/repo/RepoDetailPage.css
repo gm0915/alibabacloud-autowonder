@@ -11,9 +11,9 @@
 }
 
 .aw-repo-title {
-  font-size: 16px;
+  font-size: var(--aw-fs-page);
   font-weight: 600;
-  line-height: 24px;
+  line-height: var(--aw-lh-page);
   color: var(--aw-text);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -38,20 +38,40 @@ html .aw-repo-tabs > .ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab { margin-inline
 
 .aw-repo-meta-label {
   margin-bottom: 2px;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-table);
   color: var(--aw-text-3);
 }
 
 .aw-repo-meta-value {
-  font-size: 13px;
-  line-height: 20px;
+  font-size: var(--aw-fs-body);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text);
   overflow-wrap: anywhere;
 }
 
-.aw-repo-meta-value--mono { font-family: var(--aw-mono); font-size: 12px; }
+.aw-repo-meta-value--mono { font-family: var(--aw-mono); font-size: var(--aw-fs-table); }
 .aw-repo-meta-value--url { word-break: break-all; }
 
 /* ===== 编辑态内联表单：单列定宽，避免输入框横贯整个画布 ===== */
 .aw-repo-form { max-width: 600px; }
+
+html[data-ui-layout='mobile'] .aw-repo-head { gap: 0; margin-bottom: 6px; }
+html[data-ui-layout='mobile'] .aw-repo-head .ant-space-item:empty { display: none; }
+html[data-ui-layout='mobile'] .aw-repo-tabs > .ant-tabs-nav { margin-bottom: 4px; }
+html[data-ui-layout='mobile'] .aw-repo-form { max-width: none; min-width: 0; }
+html[data-ui-layout='mobile'] .aw-repo-meta { grid-template-columns: minmax(0, 1fr); gap: 0; }
+html[data-ui-layout='mobile'] .aw-repo-meta-item { padding-block: 12px; }
+html[data-ui-layout='mobile'] .aw-repo-meta-item + .aw-repo-meta-item { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-repo-meta-item:not(.aw-repo-meta-item--wide) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+  gap: 12px;
+  align-items: baseline;
+}
+html[data-ui-layout='mobile'] .aw-repo-meta-label { font-size: var(--aw-fs-table); color: var(--aw-text-2); }
+html[data-ui-layout='mobile'] .aw-repo-meta-item:not(.aw-repo-meta-item--wide) .aw-repo-meta-value {
+  text-align: end;
+  font-size: var(--aw-fs-table);
+}
+html[data-ui-layout='mobile'] .aw-repo-meta-value--url { word-break: normal; }

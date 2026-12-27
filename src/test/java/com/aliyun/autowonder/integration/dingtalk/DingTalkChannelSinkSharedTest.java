@@ -287,6 +287,22 @@ class DingTalkChannelSinkSharedTest {
                 .markHealth(eq(1L), eq(7L), isNull(), anyString());
     }
 
+    @Test
+    void rejectsSharedDeliveryWhenTheBindingNeedsReconfirmation() {
+        var f = new Fixture();
+        var binding = sharedBinding();
+        binding.setNeedsRebind(1);
+        when(f.dao.findById(1L, 7L)).thenReturn(binding);
+        when(f.imConfigs.findGroupChatById(50L)).thenReturn(config(4));
+        var ctx = context(snapshot(7, 2, 4), null);
+        f.source(ctx);
+
+        expectRejected(f, conversation("binding:7:cid_group"), ctx, "共享群聊绑定需重新确认");
+
+        verify(f.sender, never()).sendGroupMarkdown(anyString(), anyString(), anyString(),
+                anyString(), anyString(), anyString(), anyList(), anyLong());
+    }
+
     private static void expectRejected(Fixture f, AgentConversationDO conv,
             DingTalkSourceContext ctx, String message) {
         f.source(ctx);

@@ -7,6 +7,27 @@ import { RuntimeTraceDrawer, dispatchFailureReason } from './RuntimeTraceDrawer'
 
 const usage = { available: false, inputTokens: 0, outputTokens: 0, reasoningTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0 };
 
+it('reads the previous trace page and restarts at the latest page without a stale cursor', async () => {
+  const queries: string[] = [];
+  server.use(http.get('/api/dispatches/44/runtime-trace', ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    queries.push(query.toString());
+    const older = query.has('beforeId');
+    return HttpResponse.json({ success: true, code: '0', data: {
+      dispatchId: 44, changed: true, lastSeq: older ? 4 : 8, nextBeforeId: older ? null : 7,
+      sessions: [], tokenUsage: usage,
+      events: older ? [{ eventId: 'old', detail: { truncated: true, originalPayloadBytes: 2000000 } }] : [],
+    } });
+  }));
+  render(<RuntimeTraceDrawer node={{ key: 'dispatch:44', dispatchId: 44, agentName: '开发', status: 'SUCCEEDED' }}
+    processGraph={{ nodes: [], edges: [] }} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看更早日志' }));
+  expect(await screen.findByText('有事件超过本页大小上限，已省略其正文。')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '回到最新日志' }));
+  expect(await screen.findByRole('button', { name: '查看更早日志' })).toBeVisible();
+  expect(queries).toEqual(['', 'beforeId=7', '']);
+});
+
 describe('RuntimeTraceDrawer', () => {
   it('lazy loads exact OSS turn and observation payloads', async () => {
     let turnRequests = 0;

@@ -31,6 +31,31 @@ class DaemonUploadAuthenticatorTest {
     }
 
     @Test
+    void incompleteManagedBindingCannotDowngradeToLegacyAfterTokenAuthentication() {
+        var d = new DispatchDO();
+        d.setId(1L); d.setTenantId(100L); d.setExecutorId(900L); d.setWorkitemId(200L); d.setAgentId(300L);
+        when(dispatchDao.findById(1L)).thenReturn(d);
+        var e = new ExecutorDO();
+        e.setId(900L); e.setTenantId(100L); e.setTokenRef("ref"); e.setManagementMode("managed");
+        when(executorDao.findById(900L)).thenReturn(e);
+        when(tokenService.validate("ref", "token")).thenReturn(true);
+        assertFalse(authenticator.authenticate(1L, "token").isSuccess());
+    }
+
+    @Test
+    void modeFlipCannotResurrectAnAlreadyManagedExecutionWithLegacyTokenRules() {
+        var d = new DispatchDO();
+        d.setId(1L); d.setTenantId(100L); d.setExecutorId(900L); d.setWorkitemId(200L); d.setAgentId(300L);
+        d.setExecutionEpoch(1L); d.setOwnerWorkerGeneration(1L);
+        when(dispatchDao.findById(1L)).thenReturn(d);
+        var e = new ExecutorDO();
+        e.setId(900L); e.setTenantId(100L); e.setTokenRef("ref"); e.setManagementMode("legacy");
+        when(executorDao.findById(900L)).thenReturn(e);
+        when(tokenService.validate("ref", "token")).thenReturn(true);
+        assertFalse(authenticator.authenticate(1L, "token").isSuccess());
+    }
+
+    @Test
     void canceledExecutorMayNotWriteBusinessArtifacts() {
         var d = new DispatchDO(); d.setId(10L); d.setStatus("CANCELED");
         when(dispatchDao.findById(10L)).thenReturn(d);

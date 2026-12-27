@@ -15,6 +15,8 @@ public class GroupChatConfigVO {
     private String appKey;
     private String robotCode;
     private String baseUrl;
+    private String subscriptionMode;
+    private String connectionStatus;
     private boolean secretConfigured;
     private boolean verificationTokenConfigured;
     private boolean encryptKeyConfigured;

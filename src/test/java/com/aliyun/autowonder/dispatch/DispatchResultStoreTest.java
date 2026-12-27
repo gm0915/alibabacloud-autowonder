@@ -16,6 +16,16 @@ class DispatchResultStoreTest {
         DispatchResultStore store=new DispatchResultStore(jdbc,mock(PlatformTransactionManager.class));
         assertThrows(IllegalStateException.class,store::requireReady);
     }
+    @Test void countsAcceptedModelCredentialFailoversForOneDispatch() {
+        JdbcTemplate jdbc=mock(JdbcTemplate.class);
+        when(jdbc.queryForObject(anyString(),eq(Long.class),anyLong(),anyLong(),anyString(),anyString()))
+                .thenReturn(3L);
+        DispatchResultStore store=new DispatchResultStore(jdbc,mock(PlatformTransactionManager.class));
+        assertEquals(3L,store.countModelCredentialFailovers(100L,55L));
+        verify(jdbc).queryForObject(contains("failure_category IN (?,?)"),eq(Long.class),eq(100L),eq(55L),
+                eq("agent_error.provider_auth_or_access"),eq("agent_error.model_not_found_or_unavailable"));
+    }
+
     @Test void correctedMigrationCanBeDetectedWithoutCachingAnUnavailableSchema() {
         JdbcTemplate jdbc=mock(JdbcTemplate.class);
         when(jdbc.queryForList(anyString(),eq(String.class))).thenReturn(List.of(),List.of(

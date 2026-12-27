@@ -1,7 +1,8 @@
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
-import { Select, Button, Modal, Form, Input, Popconfirm } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Modal, Form, Input, Popconfirm } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import type { StatusTemplate, WorkType } from '../types';

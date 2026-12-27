@@ -20,7 +20,8 @@ import java.util.List;
 public class FeishuBindingController {
     public record View(Long id, String bindingMode, Long platformConfigId, String groupId,
                        Long routeVersion, String appId, Long agentId, String status, Integer version,
-                       boolean encryptKeyConfigured, String callbackUrl, Date lastSuccessAt, String lastError) {}
+                       boolean encryptKeyConfigured, String callbackUrl, Date lastSuccessAt, String lastError,
+                       boolean needsRebind) {}
     private final FeishuBindingService service;
     private final PlatformBrandingService brandingService;
     private final PlatformImChannelConfigService imConfigs;
@@ -62,7 +63,8 @@ public class FeishuBindingController {
                         + "/api/integrations/feishu/group-callback?configId=" + b.getPlatformConfigId()
                         : brandingService.effectivePublicBaseUrl()
                         + "/api/integrations/feishu/callback?bindingId=" + b.getId(),
-                b.getLastSuccessAt(), b.getLastError());
+                b.getLastSuccessAt(), b.getLastError(),
+                Integer.valueOf(1).equals(b.getNeedsRebind()));
     }
     private void rejectLegacyPayload(FeishuBindingService.Request req) {
         if (req == null) {

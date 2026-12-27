@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.dispatch.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -19,6 +20,7 @@ public class RuntimeTraceVO {
     private Long lastSeq;
     private Long nextBeforeId;
     private TokenUsage tokenUsage = new TokenUsage();
+    private TokenUsage dispatchTokenUsage;
     private List<Event> events = new ArrayList<>();
     private List<Session> sessions = new ArrayList<>();
 
@@ -46,6 +48,8 @@ public class RuntimeTraceVO {
         private List<String> eventIds = new ArrayList<>();
         private List<Boundary> boundaries = new ArrayList<>();
         private List<Turn> turns = new ArrayList<>();
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private QcaSession qca;
     }
 
     @Getter
@@ -89,6 +93,41 @@ public class RuntimeTraceVO {
         private boolean orphan;
         private TokenUsage usage = new TokenUsage();
         private List<Observation> children = new ArrayList<>();
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private QcaObservation qca;
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QcaSession(QcaCreditsSnapshot cumulativeSessionSnapshot, String observedAt) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QcaCreditsSnapshot(double modelCredits, double sandboxRuntimeCredits, double totalCredits,
+                                     String eventId, String nativeProcessedAt) {
+    }
+
+    @Getter
+    @Setter
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class QcaObservation {
+        private String originalSessionId;
+        private String awTurnId;
+        private String fenceSHA256;
+        private String sessionThreadId;
+        private String modelRequestStartId;
+        private String callId;
+        private String startProviderEventId;
+        private String endProviderEventId;
+        private String startObservedAt;
+        private String endObservedAt;
+        private String outcomeSource;
+        private boolean partial;
+        private Boolean conflictingThread;
+        private Boolean conflictingTime;
+        private Boolean conflictingEnd;
+        private Boolean missingNativeTime;
+        private Boolean negativeNativeDuration;
+        private Boolean timeGap;
     }
 
     @Getter

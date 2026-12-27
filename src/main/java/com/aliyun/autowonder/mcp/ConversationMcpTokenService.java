@@ -8,6 +8,7 @@ import com.aliyun.autowonder.conversation.AgentConversationDO;
 import com.aliyun.autowonder.conversation.AgentConversationDao;
 import com.aliyun.autowonder.conversation.PlatformConversationChannel;
 import com.aliyun.autowonder.conversation.PlatformIntelligenceChannelSink;
+import com.aliyun.autowonder.conversation.WorkitemChiefChannel;
 import com.aliyun.autowonder.squad.workflow.SquadWorkflowChannelSink;
 import io.jsonwebtoken.JwtException;
 import org.slf4j.Logger;
@@ -165,6 +166,28 @@ public class ConversationMcpTokenService {
                 TURN_PURPOSE, scope, null, TTL_SECONDS);
     }
 
+    /** Exact already-authenticated managed origin, where a real producer supplies it.
+     * This does not issue a conversation managed JWT or enable warm native MCP. */
+    public McpAccessTokenService.Principal validateExecution(McpAccessTokenService.Principal principal) {
+        if(principal==null || principal.workspaceId()==null || principal.credentialType()!=McpAccessTokenService.CredentialType.CONVERSATION)
+            throw new BizException(ErrorCode.UNAUTHORIZED);
+        var validated=validateExecution(principal.userId(),principal.workspaceId(),principal.executionScope());
+        var origin=principal.managedExecution();
+        if(origin==null) return validated;
+        var scope=principal.executionScope(); var fence=origin.fence();
+        AgentConversationTurnDO managed=turnDao.findManagedById(principal.workspaceId(),scope.turnId());
+        if(origin.instanceRef().tenantId().value()!=principal.workspaceId() || origin.instanceRef().workspaceId().value()!=principal.workspaceId()
+                || fence.dispatchId()!=null || fence.conversationTurnId()==null || fence.conversationTurnId().value()!=scope.turnId()
+                || fence.executorId().value()!=scope.executorId() || fence.attempt().value()!=scope.dispatchAttempt()
+                || managed==null || !Objects.equals(managed.getTenantId(),principal.workspaceId())
+                || !Objects.equals(managed.getConversationId(),scope.conversationId())
+                || !Objects.equals(managed.getOwnerExecutorId(),fence.executorId().value())
+                || !Objects.equals(managed.getOwnerWorkerGeneration(),fence.workerGeneration().value())
+                || !Objects.equals(managed.getExecutionEpoch(),fence.executionEpoch().value())) throw new BizException(ErrorCode.UNAUTHORIZED);
+        return new McpAccessTokenService.Principal(validated.workspaceId(),validated.userId(),validated.tokenId(),
+                validated.accessLevel(),validated.credentialType(),validated.executionScope(),origin);
+    }
+
     /** Network credential boundary only; trusted internal principals need no active turn. */
     public McpAccessTokenService.Principal validateExecution(long userId, long workspaceId,
             McpAccessTokenService.ExecutionScope scope) {
@@ -205,7 +228,8 @@ public class ConversationMcpTokenService {
      * 遗留澄清渠道要能上传确认稿并推进工单状态，读写上限保持不变。
      */
     private static WorkspaceAccessLevel ceilingFor(AgentConversationDO conversation) {
-        if (PlatformIntelligenceChannelSink.CHANNEL.equals(conversation.getChannel())) {
+        if (PlatformIntelligenceChannelSink.CHANNEL.equals(conversation.getChannel())
+                || WorkitemChiefChannel.isRestricted(conversation.getChannel())) {
             return WorkspaceAccessLevel.READ_ONLY;
         }
         return isOwnerBound(conversation)

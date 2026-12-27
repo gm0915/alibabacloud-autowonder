@@ -5,15 +5,22 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.common.web.GlobalExceptionHandler;
+import com.aliyun.autowonder.configuration.JacksonConfig;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.guidance.GuidanceService;
+import com.aliyun.autowonder.workitem.dto.CommentInteractionVO;
 import com.aliyun.autowonder.workitem.dto.CommentVO;
+import com.aliyun.autowonder.workitem.dto.ConfigureDeliveryRequest;
 import com.aliyun.autowonder.workitem.dto.TransitionRequest;
 import com.aliyun.autowonder.workitem.dto.TimelineItemVO;
 import com.aliyun.autowonder.workitem.dto.WorkitemOwningWorkspaceVO;
 import com.aliyun.autowonder.workitem.dto.WorkitemVO;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.mock.web.MockHttpServletResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,8 +32,10 @@ import java.util.ArrayList;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -361,6 +370,226 @@ class WorkitemControllerTest {
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value(ErrorCode.PARAM_INVALID.getCode()))
                 .andExpect(jsonPath("$.message").isNotEmpty());
+    }
+
+    @Test
+    void configureDeliveryRejectsAMissingAgentWithoutTouchingTheService() {
+        WorkitemService service = mock(WorkitemService.class);
+        WorkitemController controller = new WorkitemController(service, mock(GuidanceService.class),
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_WRITE);
+
+        BizException failure = assertThrows(BizException.class,
+                () -> controller.configureDelivery(1L, new ConfigureDeliveryRequest()));
+
+        assertEquals(ErrorCode.PARAM_INVALID.getCode(), failure.getCode());
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void configureDeliveryForwardsTargetsWithCurrentActor() {
+        WorkitemService service = mock(WorkitemService.class);
+        WorkitemController controller = new WorkitemController(service, mock(GuidanceService.class),
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_WRITE);
+        var request = new ConfigureDeliveryRequest();
+        request.setAgentId(3L);
+        request.setSdlcId(4L);
+        request.setSquadId(5L);
+        WorkitemVO vo = new WorkitemVO();
+        when(service.configureDelivery(1L, 3L, 4L, 5L, 100L, 7L)).thenReturn(vo);
+
+        assertSame(vo, controller.configureDelivery(1L, request).getData());
+
+        verify(service).configureDelivery(1L, 3L, 4L, 5L, 100L, 7L);
+    }
+
+    @Test
+    void configureDeliveryRequestCarriesOptionalTargets() {
+        var request = new ConfigureDeliveryRequest();
+        request.setAgentId(3L);
+        request.setSdlcId(4L);
+        request.setSquadId(5L);
+
+        assertEquals(3L, request.getAgentId());
+        assertEquals(4L, request.getSdlcId());
+        assertEquals(5L, request.getSquadId());
+    }
+
+    @Test
+    void unifiedTimelineSerializesInteractionsArrayOnEveryRow() {
+        WorkitemService service = mock(WorkitemService.class);
+        GuidanceService guidance = mock(GuidanceService.class);
+        WorkitemController controller = new WorkitemController(service, guidance,
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        TimelineItemVO create = new TimelineItemVO();
+        create.setId(1L);
+        create.setType("system");
+        create.setEventType("CREATE");
+        TimelineItemVO comment = new TimelineItemVO();
+        comment.setId(600L);
+        comment.setType("comment");
+        CommentInteractionVO interaction = new CommentInteractionVO();
+        interaction.setGuidanceId(701L);
+        interaction.setStatus("DELIVERED");
+        interaction.setTargetAgentId(40013L);
+        interaction.setTargetAgentName("AW全栈开发");
+        comment.getInteractions().add(interaction);
+        when(service.getUnifiedTimeline(3L)).thenReturn(List.of(create, comment));
+
+        var result = controller.unifiedTimeline(3L);
+
+        withAppMapper(mapper -> {
+            JsonNode data = mapper.valueToTree(result).path("data");
+            assertTrue(data.isArray());
+            assertEquals(2, data.size());
+            assertInteractionsArray(data.get(0), 0);
+            assertInteractionsArray(data.get(1), 1);
+            assertEquals(701L, data.get(1).path("interactions").get(0).path("guidanceId").asLong());
+        });
+    }
+
+    @Test
+    void timelineWindowSerializesInteractionsArrayAndEmptyOutOfRangeData() {
+        WorkitemService service = mock(WorkitemService.class);
+        GuidanceService guidance = mock(GuidanceService.class);
+        WorkitemController controller = new WorkitemController(service, guidance,
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        TimelineItemVO system = new TimelineItemVO();
+        system.setId(1L);
+        system.setType("system");
+        TimelineItemVO comment = new TimelineItemVO();
+        comment.setId(600L);
+        comment.setType("comment");
+        CommentInteractionVO interaction = new CommentInteractionVO();
+        interaction.setGuidanceId(701L);
+        comment.getInteractions().add(interaction);
+        when(service.getTimelineWindow(3L, 0)).thenReturn(List.of(system, comment));
+        when(service.getTimelineWindow(3L, 99)).thenReturn(List.of());
+
+        var firstResponse = new MockHttpServletResponse();
+        var firstPage = controller.timelineWindow(3L, 0, firstResponse);
+        var outOfRangeResponse = new MockHttpServletResponse();
+        var outOfRange = controller.timelineWindow(3L, 99, outOfRangeResponse);
+
+        assertEquals("false", firstResponse.getHeader("X-Timeline-Has-More"));
+        assertEquals("false", outOfRangeResponse.getHeader("X-Timeline-Has-More"));
+        withAppMapper(mapper -> {
+            JsonNode firstData = mapper.valueToTree(firstPage).path("data");
+            assertEquals(2, firstData.size());
+            assertInteractionsArray(firstData.get(0), 0);
+            assertInteractionsArray(firstData.get(1), 1);
+            JsonNode emptyData = mapper.valueToTree(outOfRange).path("data");
+            assertTrue(emptyData.isArray());
+            assertEquals(0, emptyData.size());
+        });
+    }
+
+    @Test
+    void emptyUnifiedTimelineSerializesEmptyDataArray() {
+        WorkitemService service = mock(WorkitemService.class);
+        WorkitemController controller = new WorkitemController(service, mock(GuidanceService.class),
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        when(service.getUnifiedTimeline(3L)).thenReturn(List.of());
+
+        var result = controller.unifiedTimeline(3L);
+
+        withAppMapper(mapper -> {
+            JsonNode data = mapper.valueToTree(result).path("data");
+            assertTrue(data.isArray());
+            assertEquals(0, data.size());
+        });
+    }
+
+    @Test
+    void interactionArrayAssertionRejectsMissingNullAndNonArrayNodes() throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode missing = mapper.readTree("{\"id\":1}");
+        JsonNode explicitNull = mapper.readTree("{\"id\":1,\"interactions\":null}");
+        JsonNode notArray = mapper.readTree("{\"id\":1,\"interactions\":{}}");
+        assertThrows(AssertionError.class, () -> assertInteractionsArray(missing, 0));
+        assertThrows(AssertionError.class, () -> assertInteractionsArray(explicitNull, 0));
+        assertThrows(AssertionError.class, () -> assertInteractionsArray(notArray, 0));
+    }
+
+    @Test
+    void emptyTimelineWindowReturnsNoMoreHistoryAndEmptyData() {
+        WorkitemService service = mock(WorkitemService.class);
+        WorkitemController controller = new WorkitemController(service, mock(GuidanceService.class),
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        when(service.getTimelineWindow(3L, 0)).thenReturn(List.of());
+
+        var response = new MockHttpServletResponse();
+        var result = controller.timelineWindow(3L, 0, response);
+
+        assertEquals("false", response.getHeader("X-Timeline-Has-More"));
+        withAppMapper(mapper -> {
+            JsonNode data = mapper.valueToTree(result).path("data");
+            assertTrue(data.isArray());
+            assertEquals(0, data.size());
+        });
+    }
+
+    @Test
+    void timelineWindowPageOneKeepsRawLookaheadAndNeverLoadsFullTimeline() {
+        WorkitemService service = mock(WorkitemService.class);
+        GuidanceService guidance = mock(GuidanceService.class);
+        WorkitemController controller = new WorkitemController(service, guidance,
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        List<TimelineItemVO> raw = new ArrayList<>();
+        for (long id = 0; id < 51; id++) {
+            var item = new TimelineItemVO();
+            item.setId(id);
+            raw.add(item);
+        }
+        when(service.getTimelineWindow(3L, 1)).thenReturn(raw);
+
+        var response = new MockHttpServletResponse();
+        var result = controller.timelineWindow(3L, 1, response);
+
+        assertEquals(50, result.getData().size());
+        assertEquals(49L, result.getData().get(49).getId());
+        assertEquals("true", response.getHeader("X-Timeline-Has-More"));
+        verify(service).getTimelineWindow(3L, 1);
+        verify(service, never()).getUnifiedTimeline(anyLong());
+    }
+
+    private static void withAppMapper(java.util.function.Consumer<ObjectMapper> assertions) {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class))
+                .withUserConfiguration(JacksonConfig.class)
+                .run(context -> assertions.accept(context.getBean(ObjectMapper.class)));
+    }
+
+    private static void assertInteractionsArray(JsonNode row, int expectedSize) {
+        assertNotNull(row, "timeline row missing");
+        JsonNode interactions = row.get("interactions");
+        assertNotNull(interactions, "interactions field missing");
+        assertTrue(interactions.isArray(), "interactions must be an array but was " + interactions);
+        assertEquals(expectedSize, interactions.size());
+    }
+
+    @Test
+    void deliveryProgressSummaryDelegatesToTheLightweightRead() {
+        WorkitemService service = mock(WorkitemService.class);
+        WorkitemController controller = new WorkitemController(service, mock(GuidanceService.class),
+                mock(WorkitemWatcherService.class), mock(WorkitemOwningWorkspaceResolver.class));
+        setContext(WorkspaceAccessLevel.READ_ONLY);
+        var summary = new com.aliyun.autowonder.workitem.dto.DeliveryProgressSummaryVO();
+        summary.setRevision("900:120000:170000");
+        summary.setActive(true);
+        summary.setClosed(false);
+        when(service.getDeliveryProgressSummary(3L, 100L)).thenReturn(summary);
+
+        assertSame(summary, controller.deliveryProgressSummary(3L).getData());
+
+        verify(service).getDeliveryProgressSummary(3L, 100L);
+        verify(service, never()).getDeliveryProgress(anyLong(), anyLong());
     }
 
     private void setContext(WorkspaceAccessLevel accessLevel) {

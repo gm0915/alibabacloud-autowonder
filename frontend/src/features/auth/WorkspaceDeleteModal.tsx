@@ -50,7 +50,7 @@ export function WorkspaceDeleteModal({ workspace, onDeleted, onClose }: Workspac
         <li>{t('workspace.deleteAccess')}</li>
         <li>{t('workspace.deleteData')}</li>
       </ul>
-      <Text type="secondary" style={{ fontSize: 12 }}>{t('workspace.deletePause')}</Text>
+      <Text type="secondary" style={{ fontSize: 'var(--aw-fs-table)' }}>{t('workspace.deletePause')}</Text>
     </Modal>
   );
 }

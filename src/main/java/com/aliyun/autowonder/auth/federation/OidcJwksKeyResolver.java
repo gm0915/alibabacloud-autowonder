@@ -26,6 +26,13 @@ import java.util.concurrent.ConcurrentHashMap;
 public class OidcJwksKeyResolver {
     private final FederationHttpTransport transport;
     private final FederationProperties properties;
+    private FederationEndpointPolicy endpointPolicy;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setEndpointPolicy(FederationEndpointPolicy endpointPolicy) {
+        this.endpointPolicy = endpointPolicy;
+    }
+
     private final Map<Long, CachedJwks> cache = new ConcurrentHashMap<>();
 
     public OidcJwksKeyResolver(FederationHttpTransport transport, FederationProperties properties) {
@@ -38,18 +45,21 @@ public class OidcJwksKeyResolver {
             throw new IOException("JWKS endpoint is not configured for provider " + connection.getId());
         }
         CachedJwks cached = cache.get(connection.getId());
-        if (cached != null && !cached.expired(properties.getJwksCacheTtlSeconds())) {
+        if (cached != null && java.util.Objects.equals(cached.version(), connection.getVersion())
+                && cached.endpoint().equals(connection.getOidcJwksUrl())
+                && !cached.expired(properties.getJwksCacheTtlSeconds())) {
             PublicKey key = cached.resolve(kid);
             if (key != null) {
                 return key;
             }
         }
-        CachedJwks fetched = fetch(connection.getOidcJwksUrl());
+        CachedJwks fetched = fetch(connection.getOidcJwksUrl(), connection.getVersion(), "true".equals(FederationProtocolSettings.get(connection, "strictIssuer", "false")));
         cache.put(connection.getId(), fetched);
         return fetched.resolve(kid);
     }
 
-    private CachedJwks fetch(String jwksUrl) throws IOException {
+    private CachedJwks fetch(String jwksUrl, Long version, boolean enforceHttps) throws IOException {
+        if (endpointPolicy != null && enforceHttps) endpointPolicy.requireHttps(jwksUrl);
         String body = transport.get(jwksUrl, Map.of("Accept", "application/json"));
         JSONObject document = JSON.parseObject(body);
         JSONArray keys = document == null ? null : document.getJSONArray("keys");
@@ -69,7 +79,7 @@ public class OidcJwksKeyResolver {
         if (resolved.isEmpty()) {
             throw new IOException("JWKS document contains no usable signing key");
         }
-        return new CachedJwks(resolved, System.currentTimeMillis());
+        return new CachedJwks(resolved, System.currentTimeMillis(), jwksUrl, version);
     }
 
     private PublicKey toPublicKey(JSONObject key) {
@@ -77,6 +87,10 @@ public class OidcJwksKeyResolver {
             return null;
         }
         try {
+            String use = key.getString("use");
+            if (use != null && !"sig".equals(use)) return null;
+            String algorithm = key.getString("alg");
+            if (algorithm != null && !java.util.Set.of("RS256", "RS384", "RS512").contains(algorithm)) return null;
             String kty = key.getString("kty");
             if (kty != null && !"RSA".equals(kty)) {
                 return null;
@@ -102,7 +116,7 @@ public class OidcJwksKeyResolver {
         }
     }
 
-    private record CachedJwks(Map<String, PublicKey> keys, long fetchedAt) {
+    private record CachedJwks(Map<String, PublicKey> keys, long fetchedAt, String endpoint, Long version) {
         boolean expired(long ttlSeconds) {
             return System.currentTimeMillis() - fetchedAt >= ttlSeconds * 1000L;
         }

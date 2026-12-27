@@ -16,6 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -60,7 +61,9 @@ class SessionIssuanceServiceTest {
         assertNull(payload.getValue().getCurrentWorkspaceId());
         assertNotNull(payload.getValue().getJti());
 
-        verify(sessionService).storeRefresh(response.getRefreshToken(), 10000L, 31536000);
+        verify(sessionService).storeRefresh(eq(response.getRefreshToken()), eq(10000L),
+                eq(AuthMethod.PASSWORD), eq(31536000), any(java.util.Date.class));
+        assertEquals(AuthMethod.PASSWORD, payload.getValue().getAuthMethod());
     }
 
     @Test
@@ -72,7 +75,73 @@ class SessionIssuanceServiceTest {
         ArgumentCaptor<TokenPayload> payload = ArgumentCaptor.forClass(TokenPayload.class);
         verify(jwtService, org.mockito.Mockito.times(2)).signAccess(payload.capture());
         assertNotEquals(payload.getAllValues().get(0).getJti(), payload.getAllValues().get(1).getJti());
-        verify(sessionService, org.mockito.Mockito.times(2)).storeRefresh(anyString(), anyLong(), anyInt());
+        verify(sessionService, org.mockito.Mockito.times(2)).storeRefresh(anyString(), anyLong(),
+                org.mockito.ArgumentMatchers.eq(AuthMethod.PASSWORD), anyInt(), any(java.util.Date.class));
+    }
+
+    @Test
+    void nullMethodDefaultsToPasswordAndStillIssuesASession() {
+        LoginResponse response = service.issue(user(), null);
+
+        ArgumentCaptor<TokenPayload> payload = ArgumentCaptor.forClass(TokenPayload.class);
+        verify(jwtService).signAccess(payload.capture());
+        assertEquals(AuthMethod.PASSWORD, payload.getValue().getAuthMethod());
+        verify(sessionService).storeRefresh(eq(response.getRefreshToken()), eq(10000L),
+                eq(AuthMethod.PASSWORD), eq(31536000), any(java.util.Date.class));
+    }
+
+    @Test
+    void enterpriseSessionSkipsTheEmailRestrictionGateAndCarriesSsoMethod() throws Exception {
+        com.aliyun.autowonder.email.EmailVerificationPolicyService policy =
+                mock(com.aliyun.autowonder.email.EmailVerificationPolicyService.class);
+        com.aliyun.autowonder.email.EmailVerificationTokenService tokenService =
+                mock(com.aliyun.autowonder.email.EmailVerificationTokenService.class);
+        java.lang.reflect.Field policyField = SessionIssuanceService.class
+                .getDeclaredField("emailVerificationPolicyService");
+        policyField.setAccessible(true);
+        policyField.set(service, policy);
+        java.lang.reflect.Field tokenField = SessionIssuanceService.class
+                .getDeclaredField("emailVerificationTokenService");
+        tokenField.setAccessible(true);
+        tokenField.set(service, tokenService);
+        UserDO user = user();
+        when(policy.requiresVerification(user)).thenReturn(true);
+
+        LoginResponse response = service.issue(user, AuthMethod.SSO);
+
+        assertNull(response.getSessionPurpose());
+        assertNotNull(response.getAccessToken());
+        ArgumentCaptor<TokenPayload> payload = ArgumentCaptor.forClass(TokenPayload.class);
+        verify(jwtService).signAccess(payload.capture());
+        assertEquals(AuthMethod.SSO, payload.getValue().getAuthMethod());
+        verify(sessionService).storeRefresh(eq(response.getRefreshToken()), eq(10000L),
+                eq(AuthMethod.SSO), eq(31536000), any(java.util.Date.class));
+        org.mockito.Mockito.verifyNoInteractions(tokenService);
+    }
+
+    @Test
+    void passwordSessionStillGetsTheRestrictedCredentialWhenVerificationIsRequired() throws Exception {
+        com.aliyun.autowonder.email.EmailVerificationPolicyService policy =
+                mock(com.aliyun.autowonder.email.EmailVerificationPolicyService.class);
+        com.aliyun.autowonder.email.EmailVerificationTokenService tokenService =
+                mock(com.aliyun.autowonder.email.EmailVerificationTokenService.class);
+        java.lang.reflect.Field policyField = SessionIssuanceService.class
+                .getDeclaredField("emailVerificationPolicyService");
+        policyField.setAccessible(true);
+        policyField.set(service, policy);
+        java.lang.reflect.Field tokenField = SessionIssuanceService.class
+                .getDeclaredField("emailVerificationTokenService");
+        tokenField.setAccessible(true);
+        tokenField.set(service, tokenService);
+        UserDO user = user();
+        when(policy.requiresVerification(user)).thenReturn(true);
+        when(tokenService.issueRestricted(eq(10000L), any(java.util.Date.class))).thenReturn("awev_restricted");
+
+        LoginResponse response = service.issue(user, AuthMethod.PASSWORD);
+
+        assertEquals(SessionIssuanceService.PURPOSE_EMAIL_VERIFICATION, response.getSessionPurpose());
+        assertEquals("awev_restricted", response.getRestrictedToken());
+        org.mockito.Mockito.verifyNoInteractions(jwtService);
     }
 
     @Test

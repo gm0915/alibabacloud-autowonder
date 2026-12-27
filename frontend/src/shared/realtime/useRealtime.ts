@@ -7,13 +7,16 @@ interface UseRealtimeOptions {
   onEvent: EventHandler;
   enabled?: boolean;
   onReconnect?: () => void;
+  onDisconnect?: () => void;
 }
 
-export function useRealtime(channel: string | null, { onEvent, enabled = true, onReconnect }: UseRealtimeOptions) {
+export function useRealtime(channel: string | null, { onEvent, enabled = true, onReconnect, onDisconnect }: UseRealtimeOptions) {
   const workspaceId = useAuthStore(s => s.currentWorkspace?.id);
   const userId = useAuthStore(s => s.user?.id);
   const handlerRef = useRef(onEvent);
   handlerRef.current = onEvent;
+  const disconnectRef = useRef(onDisconnect);
+  disconnectRef.current = onDisconnect;
   const reconnectRef = useRef(onReconnect);
   reconnectRef.current = onReconnect;
 
@@ -28,6 +31,7 @@ export function useRealtime(channel: string | null, { onEvent, enabled = true, o
     });
     let previouslyConnected = client.state === 'connected';
     const unsubscribeState = client.onStateChange((state) => {
+      if (state === 'reconnecting' || state === 'disconnected') disconnectRef.current?.();
       if (state === 'connected' && !previouslyConnected) reconnectRef.current?.();
       previouslyConnected = state === 'connected';
     });

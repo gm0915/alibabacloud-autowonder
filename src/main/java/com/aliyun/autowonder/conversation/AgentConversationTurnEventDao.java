@@ -7,6 +7,18 @@ import java.util.List;
 
 @Mapper
 public interface AgentConversationTurnEventDao {
+    List<AgentConversationTurnEventDO> recoveryEvents(@Param("tenantId") long tenantId,
+            @Param("conversationId") long conversationId,
+            @Param("startId") long startId, @Param("endId") long endId);
+
+    @org.apache.ibatis.annotations.Select("""
+            SELECT EXISTS(SELECT 1 FROM agent_conversation_turn_event
+                WHERE tenant_id = #{tenantId} AND conversation_id = #{conversationId}
+                  AND turn_id = #{turnId} AND dispatch_attempt = #{attempt})
+            """)
+    boolean hasExecutorEvent(@Param("tenantId") long tenantId, @Param("conversationId") long conversationId,
+            @Param("turnId") long turnId, @Param("attempt") int attempt);
+
     int insertChunkIfAbsent(AgentConversationTurnEventDO event);
 
     List<AgentConversationTurnEventDO> listLogicalEventChunks(

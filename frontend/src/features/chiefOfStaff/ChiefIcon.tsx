@@ -1,20 +1,19 @@
-interface ChiefIconProps {
-  size?: number;
-  className?: string;
-  /** 顶栏入口与普通图标统一为单色线稿：描边和填充跟随当前文字色。 */
-  monochrome?: boolean;
-}
+import { useId } from 'react';
 
-export function ChiefIcon({ size = 24, className, monochrome = false }: ChiefIconProps) {
-  const ink = monochrome ? 'currentColor' : 'var(--aw-accent-text)';
-  return (
-    <svg className={className ? `aw-chief-icon ${className}` : 'aw-chief-icon'} width={size} height={size} viewBox="0 0 24 24"
-      aria-hidden="true" focusable="false" shapeRendering="geometricPrecision">
-      <path d="M12 3v3m-6.5 0h13A3.5 3.5 0 0 1 22 9.5v6a3.5 3.5 0 0 1-3.5 3.5H11l-4 3v-3H5.5A3.5 3.5 0 0 1 2 15.5v-6A3.5 3.5 0 0 1 5.5 6Z"
-        stroke={ink} fill={monochrome ? 'none' : 'rgba(var(--aw-accent-rgb), .12)'} strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={12} cy={2.7} r={1.6} fill={ink} />
-      <rect x={6} y={10} width={12} height={5.7} rx={2.85} fill={ink} />
-      <path d="M9.4 12.8h.1m5 0h.1" stroke="var(--aw-panel)" strokeWidth={1.7} strokeLinecap="round" />
-    </svg>
-  );
+export function ChiefIcon({ size = 24 }: { size?: number }) {
+  const gradientId = useId();
+  return <svg className="aw-chief-icon" width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id={gradientId} x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#00d8df" />
+        <stop offset=".28" stopColor="#2988ff" />
+        <stop offset=".5" stopColor="#8145ef" />
+        <stop offset=".73" stopColor="#ec309f" />
+        <stop offset="1" stopColor="#ff9719" />
+      </linearGradient>
+    </defs>
+    <path d="M8 3h8a6 6 0 0 1 6 6v3a6 6 0 0 1-4 5.66L19 21l-5-3H8a6 6 0 0 1-6-6V9a6 6 0 0 1 6-6Z"
+      fill="white" stroke={`url(#${gradientId})`} strokeWidth="2.6" strokeLinejoin="round" />
+    <path d="M8.5 9v3m7-3v3" fill="none" stroke="#142141" strokeWidth="2.5" strokeLinecap="round" />
+  </svg>;
 }

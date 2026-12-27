@@ -106,6 +106,20 @@ public class WorkitemClarificationConversationService {
         var vo = toVO(conv, page.items(), processing,
                 pendingElicitationsQuietly(tenantId, conversationId),
                 commandsSnapshotQuietly(tenantId, conversationId));
+        if (processing == null) {
+            vo.setPendingElicitations(List.of());
+            Long userId = com.aliyun.autowonder.context.AutoWonderContext.get().getUserId();
+            if (userId != null && userId > 0 && "ACTIVE".equals(conv.getStatus())) {
+                vo.setRecoverableTurnId(turnDao.recoverableTurnId(tenantId, conversationId, userId));
+            }
+        } else {
+            Long active = processing.getId();
+            Integer attempt = processing.getDispatchAttempt();
+            vo.setPendingElicitations(vo.getPendingElicitations().stream()
+                    .filter(q -> active.equals(q.getTurnId()) && "PROCESSING".equals(vo.getProcessingStatus()))
+                    .filter(q -> attempt == null || q.getDispatchAttempt() == null || attempt.equals(q.getDispatchAttempt()))
+                    .toList());
+        }
         vo.setTurnsHasMore(page.hasMore());
         vo.setNextBeforeTurnId(page.nextBeforeTurnId());
         if (elicitationService != null) {
@@ -193,6 +207,7 @@ public class WorkitemClarificationConversationService {
                 .map(record -> ClarificationElicitationVO.builder()
                         .requestId(record.getRequestId())
                         .turnId(record.getTurnId())
+                        .dispatchAttempt(record.getDispatchAttempt())
                         .mode(record.getMode())
                         .message(record.getMessage())
                         .requestedSchema(record.getSchemaJson())
@@ -200,6 +215,11 @@ public class WorkitemClarificationConversationService {
                         .gmtCreate(record.getGmtCreate())
                         .build())
                 .collect(Collectors.toList());
+    }
+
+    public void continueTurn(Long tenantId, Long workitemId, Long conversationId, Long failedTurnId, Long userId) {
+        if (userId == null) throw new BizException(ErrorCode.NO_PERMISSION);
+        conversationService.continueClarification(tenantId, workitemId, conversationId, failedTurnId, userId);
     }
 
     /** 提交问答卡片的回答。归属校验先于卡片操作，避免跨工单猜 conversationId。 */
@@ -295,10 +315,15 @@ public class WorkitemClarificationConversationService {
             return;
         }
         AgentDO agent = agentDao.findById(conv.getAgentId());
-        Long executorId = executorRouter.select(tenantId, conv.getAgentId(),
-                requireOnlineVersion(agent), conv.getExecutorId());
+        Long onlineVersionId = requireOnlineVersion(agent);
+        boolean managedContinuation = executorRouter.isManagedContinuation(conv);
+        Long conversationVersionId = managedContinuation && conv.getAgentVersionId() != null
+                ? conv.getAgentVersionId() : onlineVersionId;
+        Long executorId = managedContinuation
+                ? executorRouter.selectContinuation(conv, false)
+                : executorRouter.select(tenantId, conv.getAgentId(), conversationVersionId, conv.getExecutorId());
         if (executorId == null && !executorRouter.canQueueOnOwner(tenantId, conv.getAgentId(),
-                requireOnlineVersion(agent), conv.getExecutorId(), false)) {
+                conversationVersionId, conv.getExecutorId(), false)) {
             throw new BizException(ErrorCode.CLARIFICATION_EXECUTOR_OFFLINE);
         }
         if (executorId != null && !executorId.equals(conv.getExecutorId())) {

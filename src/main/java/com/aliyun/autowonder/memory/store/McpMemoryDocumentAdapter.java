@@ -22,6 +22,9 @@ import java.util.Set;
 /** Compatibility adapter for the deprecated MCP memory tool. */
 @Service
 public class McpMemoryDocumentAdapter {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
     private static final Set<String> TYPES = Set.of("user", "feedback", "project", "reference");
 
     private final MemoryStoreBootstrapService stores;
@@ -38,6 +41,7 @@ public class McpMemoryDocumentAdapter {
     @Transactional
     public MemoryVO create(CreateMemoryRequest request, long tenantId, long dispatchId,
                            long workitemId, long agentId, long userId, String dedupeKey) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (request == null || request.getTitle() == null || request.getTitle().isBlank()) {
             throw new IllegalArgumentException("memory title is required");
         }
@@ -102,6 +106,7 @@ public class McpMemoryDocumentAdapter {
     @Transactional
     public MemoryVO update(long tenantId, long dispatchId, long agentId, long userId,
                            long documentId, UpdateMemoryRequest request, String idempotencyKey) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         if (request == null || request.getScope() != null || request.getOwnerRef() != null) {
             throw new IllegalArgumentException("memory document scope cannot be changed");
         }
@@ -129,6 +134,7 @@ public class McpMemoryDocumentAdapter {
     @Transactional
     public void delete(long tenantId, long dispatchId, long agentId, long userId,
                        long documentId, String idempotencyKey) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
         MemoryStoreDO store = stores.getOrCreate(tenantId, "AGENT", agentId,
                 "Agent " + agentId + " memory", userId);
         MemoryDocumentDO current = documents.findById(tenantId, documentId);

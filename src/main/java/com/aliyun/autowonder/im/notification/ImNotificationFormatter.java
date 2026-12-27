@@ -79,8 +79,8 @@ public class ImNotificationFormatter {
      */
     public String formatSystemNotification(ImNotificationTask task) {
         Locale locale = task.deliveryLocale();
-        String title = safeText(task.notificationTitle()).trim();
-        String body = safeText(task.notificationContent()).trim();
+        String title = escapeSystemText(safeText(task.notificationTitle()), true);
+        String body = escapeSystemText(safeText(task.notificationContent()), false);
         StringBuilder markdown = new StringBuilder();
         if (!title.isEmpty()) {
             markdown.append("### ").append(title);
@@ -92,7 +92,8 @@ public class ImNotificationFormatter {
             markdown.append(body);
         }
         if (hasText(task.notificationLink())) {
-            markdown.append("\n\n[").append(linkLabel(locale)).append("](").append(task.notificationLink()).append(")");
+            markdown.append("\n\n[").append(linkLabel(task.notificationType(), locale)).append("](")
+                    .append(task.notificationLink()).append(")");
         }
         List<NotificationLink> links = task.relatedLinks() == null ? List.of() : task.relatedLinks();
         if (!links.isEmpty()) {
@@ -109,8 +110,63 @@ public class ImNotificationFormatter {
         return markdown.toString();
     }
 
+    /**
+     * Escapes untrusted snapshot text so a work-item title or error fragment cannot inject links,
+     * mentions or block markup into provider Markdown. Line structure is preserved for the body;
+     * the title is flattened to a single line.
+     */
+    static String escapeSystemText(String value, boolean singleLine) {
+        if (value == null || value.isEmpty()) {
+            return value == null ? "" : value;
+        }
+        String normalized = value.replace("\r\n", "\n").replace('\r', '\n');
+        if (singleLine) {
+            normalized = normalized.replace('\n', ' ');
+        }
+        StringBuilder escaped = new StringBuilder(normalized.length() + 8);
+        for (int i = 0; i < normalized.length(); i++) {
+            char c = normalized.charAt(i);
+            switch (c) {
+                case '\\':
+                case '[':
+                case ']':
+                case '(':
+                case ')':
+                case '*':
+                case '_':
+                case '`':
+                case '#':
+                case '>':
+                case '|':
+                case '~':
+                    escaped.append('\\').append(c);
+                    break;
+                case '@':
+                    // Break provider mention parsing without changing the visible text.
+                    escaped.append("@\u200B");
+                    break;
+                default:
+                    escaped.append(c);
+            }
+        }
+        return escaped.toString().trim();
+    }
+
+    /** Push/card titles are plain text: keep them single-line and break mentions without escaping visible characters. */
+    static String neutralizePushTitle(String value) {
+        return safeText(value).replace('\r', ' ').replace('\n', ' ').replace("@", "@\u200B");
+    }
+
     private static String linkLabel(Locale locale) {
         return SystemMessages.render("im.markdown.open_link", null, "查看详情", locale);
+    }
+
+    /** 执行异常通知的主操作固定为「查看工单」，其余系统通知沿用「查看详情」。 */
+    private static String linkLabel(String notificationType, Locale locale) {
+        if (ImNotificationTask.TYPE_WORKITEM_EXECUTION_ABNORMAL.equals(notificationType)) {
+            return SystemMessages.render("im.markdown.open_workitem", null, "查看工单", locale);
+        }
+        return linkLabel(locale);
     }
 
     private static String relatedLinksLabel(Locale locale) {
@@ -127,7 +183,7 @@ public class ImNotificationFormatter {
 
     /**
      * {@code tab=requests} selects the pending-approval pane; {@code workspaceId} makes AppLayout
-     * switch to the workspace the request belongs to first and is stripped afterwards, keeping
+     * switch to the workspace the request belongs to first and stays in the address bar, keeping
      * {@code tab}. Same convention as the workitem and scheduled-task-run links above.
      */
     private static String memberReviewUrl(String baseUrl, long tenantId) {

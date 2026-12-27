@@ -15,7 +15,9 @@ public class PlatformSkillCatalog {
     public static final String ONBOARDING_SKILL_ID = "initialize-autowonder-workspace";
     public static final String OPTIMIZER_SKILL_ID = "optimize-squad-workflow";
     public static final String USER_DIRECTORY_SKILL_ID = "autowonder-user-directory";
+    public static final String CONFIGURATION_GUIDE_SKILL_ID = "autowonder-configuration-guide";
     public static final String WORKBENCH_CREATE_SKILL_ID = "autowonder-workbench-create-workitem";
+    public static final String EXECUTION_APPROVAL_SKILL_ID = "autowonder-execution-approval-manager";
     /**
      * 平台官方 Skill 的标准业务类型。installSpec 内的 kind=codex-skill 属于执行器协议字段，
      * 与落库的业务类型不是同一字段，不能混用。
@@ -31,7 +33,7 @@ public class PlatformSkillCatalog {
                             "autowonder.get_workitem", "autowonder.add_workitem_comment",
                             "autowonder.list_workitem_comments", "autowonder.update_workitem",
                             "autowonder.update_workitem_tags",
-                            "autowonder.delete_workitem", "autowonder.assign_workitem",
+                            "autowonder.delete_workitem", "autowonder.configure_workitem_delivery", "autowonder.assign_workitem",
                             "autowonder.transition_workitem", "autowonder.pause_workitem",
                             "autowonder.resume_workitem", "autowonder.workitem_cli_upload_token",
                             "autowonder.workitem_cli_download_token",
@@ -39,8 +41,14 @@ public class PlatformSkillCatalog {
                             "autowonder.list_workitem_watchers", "autowonder.get_workitem_timeline",
                             "autowonder.get_workitem_participants",
                             "autowonder.get_workitem_delivery_progress")),
+            skill(EXECUTION_APPROVAL_SKILL_ID, PLATFORM_SKILL_TYPE, "AutoWonder 执行审批规则配置",
+                    "配置当前空间工单执行前的审批规则：自然语言模块、审核成员、任意一人/至少N票/全部通过和兜底组。"
+                            + "先读取与预检，再生成冻结发布计划由会话本人确认；不属于 SDLC 步骤 gatePolicy。",
+                    List.of("autowonder.get_execution_approval_policy", "autowonder.list_workspace_members",
+                            "autowonder.validate_execution_approval_policy", "autowonder.publish_execution_approval_policy")),
             skill("autowonder-sdlc-manager", PLATFORM_SKILL_TYPE, "AutoWonder SDLC Manager",
-                    "Manage AutoWonder SDLC flows, steps, enablement and workitem status templates.",
+                    "Manage AutoWonder SDLC flows, steps, enablement and workitem status templates. "
+                            + "数字人工作SOP (Digital Worker SOP) is the console product name for these SDLC flows.",
                     List.of("autowonder.create_sdlc", "autowonder.list_sdlcs", "autowonder.get_sdlc",
                             "autowonder.update_sdlc", "autowonder.delete_sdlc", "autowonder.add_sdlc_step",
                             "autowonder.update_sdlc_step", "autowonder.delete_sdlc_step",
@@ -52,12 +60,21 @@ public class PlatformSkillCatalog {
                             + "environment-variable bindings on the editing draft.",
                     List.of("autowonder.create_agent", "autowonder.update_agent",
                             "autowonder.list_agents", "autowonder.get_agent",
+                            "autowonder.list_runtimes", "autowonder.create_managed_executor",
+                            "autowonder.get_runtime", "autowonder.create_runtime_install_command",
+                            "autowonder.build_runtime_install_command", "autowonder.build_runtime_reinstallation_command",
+                            "autowonder.get_runtime_client_maintenance", "autowonder.upgrade_runtime", "autowonder.upgrade_runtime_from_package",
+                            "autowonder.restart_executor", "autowonder.apply_executor_launch_config",
                             "autowonder.bind_agent_memories", "autowonder.unbind_agent_memories",
                             "autowonder.bind_agent_environment_variables",
                             "autowonder.unbind_agent_environment_variables")),
             skill("autowonder-project-navigator", PLATFORM_SKILL_TYPE, "AutoWonder Project Navigator",
-                    "List AutoWonder projects available to the token owner before selecting an MCP workspace.",
-                    List.of("autowonder.list_projects")),
+                    "Discover and manage AutoWonder workspaces through MCP: list accessible projects, read "
+                            + "workspace detail, create, update, soft-delete, browse the recycle bin and restore.",
+                    List.of("autowonder.list_projects", "autowonder.get_workspace",
+                            "autowonder.create_workspace", "autowonder.update_workspace",
+                            "autowonder.delete_workspace", "autowonder.list_workspace_recycle_bin",
+                            "autowonder.restore_workspace")),
             skill(USER_DIRECTORY_SKILL_ID, PLATFORM_SKILL_TYPE, "AutoWonder 用户与成员信息",
                     "Query the token owner's personal profile and workspace membership, and list the human "
                             + "members of a workspace through MCP tools.",
@@ -90,10 +107,17 @@ public class PlatformSkillCatalog {
                             + "经一次冻结参数确认后按既有 create_workitem 能力创建并可选指派与启动。",
                     List.of("autowonder.create_workitem", "autowonder.list_workitems",
                             "autowonder.get_workitem", "autowonder.list_workitem_comments",
-                            "autowonder.add_workitem_comment", "autowonder.assign_workitem",
+                            "autowonder.add_workitem_comment", "autowonder.configure_workitem_delivery", "autowonder.assign_workitem",
                             "autowonder.list_squads", "autowonder.get_squad",
                             "autowonder.list_agents", "autowonder.get_agent",
                             "autowonder.list_repos", "autowonder.get_repo")),
+            skill(CONFIGURATION_GUIDE_SKILL_ID, PLATFORM_SKILL_TYPE, "AutoWonder 配置指南",
+                    "创建或调整数字人小队、划分角色职责、配置或审查 SDLC 工作流时使用，覆盖仓库、能力绑定、产物、质量门禁与交接。",
+                    List.of("autowonder.list_squads", "autowonder.get_squad", "autowonder.list_agents",
+                            "autowonder.get_agent", "autowonder.get_agent_version_status", "autowonder.get_agent_version",
+                            "autowonder.list_sdlcs", "autowonder.get_sdlc", "autowonder.list_status_templates",
+                            "autowonder.list_repos", "autowonder.get_repo", "autowonder.list_skills",
+                            "autowonder.get_skill", "autowonder.list_executors", "autowonder.list_workspace_members")),
             skill(OPTIMIZER_SKILL_ID, PLATFORM_SKILL_TYPE, "AutoWonder 小队效率与成本优化",
                     "Use when optimizing squad workflow efficiency, credits cost, repeated failures, conflicting configuration or stale memory. 小队效率、成本与异常优化。",
                     List.of("autowonder.list_squads", "autowonder.get_squad", "autowonder.list_workitems",
@@ -145,6 +169,25 @@ public class PlatformSkillCatalog {
         return instructions.toString();
     }
 
+    private static String configurationGuideInstructions() {
+        StringBuilder instructions = new StringBuilder(
+                "相对链接对应下方同名内嵌文档，无需读取本地文件。在 Chief 会话中仅操作当前空间，"
+                        + "配置变更通过 autowonder.propose_platform_actions 提交行动计划，由用户在平台确认后执行。\n");
+        for (String path : List.of("SKILL.md", "references/01-platform-and-concepts.md", "references/02-first-squad.md",
+                "references/03-agent-soul-and-capabilities.md", "references/04-sdlc-contracts.md",
+                "references/05-worked-example.md", "references/06-preflight-and-badcases.md",
+                "references/07-sdlc-examples.md")) {
+            try (var input = new org.springframework.core.io.ClassPathResource(
+                    "skills/" + CONFIGURATION_GUIDE_SKILL_ID + "/" + path).getInputStream()) {
+                instructions.append("\n## 内嵌文档：").append(path).append("\n\n")
+                        .append(new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+            } catch (java.io.IOException failure) {
+                throw new IllegalStateException("Chief configuration guide instructions unavailable: " + path, failure);
+            }
+        }
+        return instructions.toString();
+    }
+
     public List<PlatformSkillVO> list() {
         return skills;
     }
@@ -183,6 +226,16 @@ public class PlatformSkillCatalog {
         }
     }
 
+    /** 执行审批规则配置的完整操作边界随官方能力包下发，不要求安装空间副本。 */
+    private static String executionApprovalInstructions() {
+        try (var input = new org.springframework.core.io.ClassPathResource(
+                "skills/autowonder-execution-approval-manager/SKILL.md").getInputStream()) {
+            return new String(input.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Chief execution approval instructions unavailable", failure);
+        }
+    }
+
     private static PlatformSkillVO skill(String id, String type, String name, String description, List<String> tools) {
         String spec = JSON.toJSONString(Map.of(
                 "kind", "codex-skill",
@@ -190,7 +243,9 @@ public class PlatformSkillCatalog {
                 "mcpServer", "autowonder",
                 "tools", tools,
                 "instructions", WORKBENCH_CREATE_SKILL_ID.equals(id) ? workbenchCreateInstructions()
+                        : EXECUTION_APPROVAL_SKILL_ID.equals(id) ? executionApprovalInstructions()
                         : ONBOARDING_SKILL_ID.equals(id) ? onboardingInstructions()
+                        : CONFIGURATION_GUIDE_SKILL_ID.equals(id) ? configurationGuideInstructions()
                         : OPTIMIZER_SKILL_ID.equals(id) ? optimizerInstructions() : description));
         return new PlatformSkillVO(id, type, name, description, spec);
     }

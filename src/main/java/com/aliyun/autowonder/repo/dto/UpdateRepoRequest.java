@@ -10,11 +10,16 @@ public class UpdateRepoRequest {
     private String name;
     private String url;
     private String defaultBranch;
+    private String designBaseBranch;
+    private boolean designBaseBranchPresent;
     private String description;
     private boolean namePresent;
     private boolean urlPresent;
     private boolean defaultBranchPresent;
     private boolean descriptionPresent;
+    @com.fasterxml.jackson.annotation.JsonProperty(access = com.fasterxml.jackson.annotation.JsonProperty.Access.WRITE_ONLY)
+    private String accessToken;
+    private boolean accessTokenPresent;
 
     /**
      * Field presence matters: an omitted field stays unchanged while an explicit
@@ -38,9 +43,23 @@ public class UpdateRepoRequest {
             req.setDefaultBranchPresent(true);
             req.setDefaultBranch(textOrNull(body.get("defaultBranch")));
         }
+        if (body.has("designBaseBranch")) {
+            req.setDesignBaseBranchPresent(true);
+            req.setDesignBaseBranch(textOrNull(body.get("designBaseBranch")));
+        }
         if (body.has("description")) {
             req.setDescriptionPresent(true);
             req.setDescription(textOrNull(body.get("description")));
+        }
+        if (body.has("accessToken")) {
+            req.setAccessTokenPresent(true);
+            JsonNode token = body.get("accessToken");
+            if (!token.isNull() && !token.isTextual()) {
+                throw com.aliyun.autowonder.common.error.BizException.keyed(
+                        com.aliyun.autowonder.common.error.ErrorCode.PARAM_INVALID, "repo.access_token.invalid",
+                        null, "Invalid repository access token");
+            }
+            req.setAccessToken(textOrNull(token));
         }
         return req;
     }

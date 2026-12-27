@@ -1,0 +1,20 @@
+.aw-runtime-pagination {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 16px;
+}
+
+html[data-ui-layout=mobile] .aw-runtime-pagination {
+  display: grid;
+  grid-template-columns: 44px minmax(0,1fr) 44px;
+  text-align: center;
+  color: var(--aw-accent-text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.aw-runtime-value { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-runtime-actions { white-space: nowrap; }

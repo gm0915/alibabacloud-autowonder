@@ -18,6 +18,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(new ViteDevInterceptor())
+                .excludePathPatterns("/api/**", "/ws/**", "/assets/**");
         registry.addInterceptor(webAuditInterceptor).addPathPatterns("/api/**");
     }
 

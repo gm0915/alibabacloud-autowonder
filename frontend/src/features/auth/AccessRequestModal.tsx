@@ -76,7 +76,7 @@ export function AccessRequestModal({ workspace, onClose }: AccessRequestModalPro
           {LEVEL_OPTIONS.map((option) => (
             <Radio key={option.value} value={option.value}>
               <span style={{ fontWeight: 600, color: 'var(--aw-text)' }}>{option.label}</span>
-              <Text style={{ display: 'block', color: 'var(--aw-muted)', fontSize: 12 }}>
+              <Text style={{ display: 'block', color: 'var(--aw-muted)', fontSize: 'var(--aw-fs-table)' }}>
                 {option.description}
               </Text>
             </Radio>

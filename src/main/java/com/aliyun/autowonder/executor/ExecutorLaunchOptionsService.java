@@ -62,6 +62,7 @@ public class ExecutorLaunchOptionsService {
         Map<String, String> providers = new LinkedHashMap<>();
         providers.put(CLIENT_KIND_QODER_CN_CLI, PROVIDER_QODER_CN);
         providers.put(CLIENT_KIND_QODER_CLI, PROVIDER_QODER);
+        providers.put("QODER_CLOUD_AGENT", "qca");
         providers.put("CLAUDE_CODE", PROVIDER_CLAUDE);
         providers.put("CODEX_CLI", PROVIDER_CODEX);
         providers.put("CURSOR_CLI", PROVIDER_CURSOR);
@@ -139,6 +140,11 @@ public class ExecutorLaunchOptionsService {
                 List.of("auto", "ultimate", "performance", "efficient", "lite").contains(option.getValue())
                         ? SystemMessages.render("executor.option.model." + option.getValue(), null, option.getLabel())
                         : option.getLabel())).toList();
+    }
+
+    /** Identity migration must never use the historical UI fallback to Claude. */
+    public static String knownProvider(String clientKind) {
+        return clientKind==null?null:PROVIDER_BY_CLIENT_KIND.get(clientKind.trim());
     }
 
     public static String resolveProvider(String clientKind) {

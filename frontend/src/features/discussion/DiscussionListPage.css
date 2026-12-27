@@ -1,0 +1,112 @@
+.discussion-list-page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.discussion-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.discussion-list-header h1 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.discussion-list-loading {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+}
+
+.discussion-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.discussion-list-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--aw-color-border, #e5e5e5);
+  border-radius: 8px;
+  background: var(--aw-color-bg-container, #fff);
+  padding: 12px 16px;
+  cursor: pointer;
+}
+
+.discussion-list-item:hover {
+  border-color: var(--aw-color-primary, #1677ff);
+}
+
+.discussion-list-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.discussion-list-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--aw-color-text-secondary, #666);
+  margin-top: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discussion-list-preview-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.discussion-list-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--aw-color-text-tertiary, #999);
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.discussion-cross-search {
+  margin: 8px 0;
+}
+
+.discussion-cross-hits ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+
+.discussion-list-search-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.discussion-list-search-filters .ant-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.discussion-cross-hits .discussion-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}

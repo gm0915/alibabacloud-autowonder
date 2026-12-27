@@ -4,6 +4,7 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.json.JSONObject;
+import com.aliyun.autowonder.office.OfficeActivitySignaler;
 import com.aliyun.autowonder.scheduledtask.compat.V037MapperMode;
 import com.aliyun.autowonder.scheduledtask.compat.V037SchemaCapability;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
@@ -16,6 +17,7 @@ import com.aliyun.autowonder.workspace.WorkspaceMemberDO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -34,6 +36,10 @@ import java.util.Set;
 /** Durable requests, with separate live-input and checkpoint/reschedule semantics. */
 @Service
 public class DispatchRequestService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedWriteGuard managedWrites;
+    @Autowired(required = false)
+    private com.aliyun.autowonder.approval.ApprovalService executionInputApprovals;
     private static final Logger log = LoggerFactory.getLogger(DispatchRequestService.class);
     private static final Set<String> ACTIVE = Set.of(DispatchStatus.ACKED, DispatchStatus.RUNNING);
     private final JdbcTemplate jdbc;
@@ -47,6 +53,7 @@ public class DispatchRequestService {
     private final UserDao users;
     private final ApplicationEventPublisher events;
     private final V037SchemaCapability v037Capability;
+    private OfficeActivitySignaler officeActivitySignaler;
 
     public record Request(long id, long dispatchId, String kind, String key, JSONObject body,
                           String status, JSONObject answer, Long actorId, Timestamp expiresAt,
@@ -74,6 +81,11 @@ public class DispatchRequestService {
         this.workitems = workitems; this.workitemService = workitemService; this.members = members;
         this.users = users; this.events = events;
         this.v037Capability = v037Capability;
+    }
+
+    @Autowired(required = false)
+    public void setOfficeActivitySignaler(OfficeActivitySignaler signaler) {
+        this.officeActivitySignaler = signaler;
     }
 
     public Request create(long dispatchId, Create input) {
@@ -112,6 +124,7 @@ public class DispatchRequestService {
                 : new Timestamp(System.currentTimeMillis() + timeout * 1000L);
         String stepName = step.getName();
         return tx.execute(s -> {
+            if(managedWrites!=null) managedWrites.verifyForCommit(d.getTenantId());
             lockSubject(d);
             active(dispatchId);
             Request existing = jdbc.query("SELECT * FROM dispatch_request WHERE tenant_id=? AND dispatch_id=? AND request_key=?", MAPPER,
@@ -158,7 +171,15 @@ public class DispatchRequestService {
             String status = d == null || !ACTIVE.contains(d.getStatus()) || recovery.fenced(d) ? "CANCELED"
                     : r.expiresAt() != null && r.expiresAt().getTime() <= System.currentTimeMillis() ? "EXPIRED" : null;
             if (status != null) {
-                jdbc.update("UPDATE dispatch_request SET status=?,gmt_modified=NOW() WHERE id=? AND status='PENDING'", status, id);
+                if(managedWrites!=null && managedWrites.hasContext()) managedWrites.commit(workspaceId,()->{
+                    if (jdbc.update("UPDATE dispatch_request SET status=?,gmt_modified=NOW() WHERE tenant_id=? AND id=? AND status='PENDING'",status,workspaceId,id) == 1) {
+                        signal(workspaceId, id);
+                    }
+                    return null;
+                });
+                else if (jdbc.update("UPDATE dispatch_request SET status=?,gmt_modified=NOW() WHERE id=? AND status='PENDING'", status, id) == 1) {
+                    signal(workspaceId, id);
+                }
                 return jdbc.queryForObject("SELECT * FROM dispatch_request WHERE tenant_id=? AND id=?", MAPPER, workspaceId, id);
             }
         }
@@ -224,7 +245,7 @@ public class DispatchRequestService {
                         .contains(com.aliyun.autowonder.access.WorkspaceDomain.DISPATCH);
     }
 
-    private boolean canReply(long workspaceId, Request request, long userId) {
+    public boolean canReply(long workspaceId, Request request, long userId) {
         if (!canWrite(members.findByWorkspaceAndUser(workspaceId, userId))) return false;
         if ("INPUT".equals(request.kind())) return true;
         if (!"APPROVAL".equals(request.kind())) return false;
@@ -253,16 +274,30 @@ public class DispatchRequestService {
         JSONObject answer = new JSONObject(); answer.put("action", action); answer.put("content", reply.content());
         if (answer.toJSONString().length() > 32768) invalid("dispatch_request.answer_too_large", "回答内容过大");
         tx.executeWithoutResult(s -> {
-            DispatchDO d = active(r.dispatchId()); lockSubject(d); active(r.dispatchId());
+            DispatchDO d = active(r.dispatchId());
+            requireApprovedReply(d, r.kind(), reply);
+            lockSubject(d); active(r.dispatchId());
             if (jdbc.update("UPDATE dispatch_request SET status='RESOLVED',answer_json=?,actor_id=?,gmt_modified=NOW() "
                     + "WHERE id=? AND tenant_id=? AND status='PENDING' AND (expires_at IS NULL OR expires_at>NOW())", answer.toJSONString(), userId, id, workspaceId) != 1) conflict("dispatch_request.already_answered", "问题已回答或过期");
+            signal(workspaceId, id);
         });
     }
 
     public void cancel(long workspaceId, long dispatchId, long id) {
-        get(workspaceId, dispatchId, id);
-        jdbc.update("UPDATE dispatch_request SET status='CANCELED',gmt_modified=NOW() WHERE tenant_id=? AND dispatch_id=? AND id=? AND resume_dispatch_id IS NULL AND status='PENDING'",
-                workspaceId, dispatchId, id);
+        tx.executeWithoutResult(status->{
+            if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
+            get(workspaceId, dispatchId, id);
+            if (jdbc.update("UPDATE dispatch_request SET status='CANCELED',gmt_modified=NOW() WHERE tenant_id=? AND dispatch_id=? AND id=? AND resume_dispatch_id IS NULL AND status='PENDING'",
+                    workspaceId, dispatchId, id) == 1) {
+                signal(workspaceId, id);
+            }
+        });
+    }
+
+    private void signal(long workspaceId, long requestId) {
+        if (officeActivitySignaler != null) {
+            officeActivitySignaler.afterCommit(workspaceId, "HITL_CHANGED", requestId);
+        }
     }
 
     public boolean requiresHumanRequests(DispatchDO d) {
@@ -297,6 +332,27 @@ public class DispatchRequestService {
         if (d == null || d.executionSourceType() != ExecutionSourceType.WORKITEM || !ACTIVE.contains(d.getStatus()) || recovery.fenced(d)) conflict("dispatch_request.dispatch_inactive", "执行已结束或正在暂停");
         return d;
     }
+    private void requireApprovedReply(DispatchDO dispatch, String kind, Reply reply) {
+        if (executionInputApprovals == null || !addsExecutionInput(kind, reply)) return;
+        // Join the request write transaction and lock the workitem before its execution-control row,
+        // matching final dispatch admission. Questions and empty checkpoint confirmations remain available.
+        var decision = executionInputApprovals.authorizeGuidance(dispatch.getTenantId(), dispatch.getWorkitemId());
+        if (!decision.allowed()) {
+            throw BizException.keyed(ErrorCode.CONFLICT, "dispatch_request.execution_input_reapproval_required",
+                    new Object[0], "New execution input or approval feedback requires reapproval: " + decision.reason());
+        }
+    }
+
+    private boolean addsExecutionInput(String kind, Reply reply) {
+        if ("INPUT".equals(kind)) return true;
+        if (!"APPROVAL".equals(kind) || reply == null || reply.content() == null) return false;
+        var content = reply.content();
+        if (content.isEmpty()) return false;
+        if (content.size() != 1 || !content.containsKey("note")) return true;
+        Object note = content.get("note");
+        return note != null && (!(note instanceof String text) || !text.isBlank());
+    }
+
     private void lockSubject(DispatchDO d) {
         jdbc.update("INSERT INTO workitem_execution_control (tenant_id,workitem_id) VALUES (?,?) "
                 + "ON DUPLICATE KEY UPDATE workitem_id=workitem_id", d.getTenantId(), d.getWorkitemId());
@@ -305,7 +361,7 @@ public class DispatchRequestService {
     private static void invalid(String key, String diagnostic) { throw BizException.keyed(ErrorCode.PARAM_INVALID, key, null, diagnostic); }
     private static void conflict(String key, String diagnostic) { throw BizException.keyed(ErrorCode.CONFLICT, key, null, diagnostic); }
 
-    private static void validateAnswer(JSONObject schema, JSONObject content) {
+    public static void validateAnswer(JSONObject schema, JSONObject content) {
         JSONObject properties = schema.getJSONObject("properties");
         if (properties == null) invalid("dispatch_request.question_fields_required", "缺少问题字段");
         var required = schema.getJSONArray("required");

@@ -258,6 +258,29 @@ class FeishuControllerTest {
         verifyNoInteractions(api, inbox);
     }
 
+    @Test void groupCallbackIgnoresHttpEventsAfterSwitchingToPersistentConnection() throws Exception {
+        var f = new FeishuTestSupport();
+        var imConfigs = mock(com.aliyun.autowonder.im.PlatformImChannelConfigService.class);
+        var bindings = mock(FeishuBindingService.class);
+        var inbox = mock(FeishuInbox.class);
+        var config = new com.aliyun.autowonder.im.PlatformImChannelConfigDO();
+        config.setId(50L);
+        config.setProvider("FEISHU");
+        config.setAppKey("cli_shared");
+        config.setEnabled(1);
+        config.setSubscriptionMode("LONG_CONNECTION");
+        when(imConfigs.findGroupChatById(50L)).thenReturn(config);
+        when(bindings.secrets(config)).thenReturn(new FeishuBindingService.Secrets("sk", "vt", null));
+        var mvc = MockMvcBuilders.standaloneSetup(new FeishuCallbackController(
+                mock(FeishuBindingDao.class), bindings, inbox, f.json, imConfigs, null, null)).build();
+        String url = "/api/integrations/feishu/group-callback?configId=50";
+
+        mvc.perform(post(url).contentType(MediaType.APPLICATION_JSON)
+                        .content(groupEvent(f.json, "cli_shared", "group", "hello")))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+        verifyNoInteractions(inbox);
+    }
+
     private static String groupEvent(com.fasterxml.jackson.databind.ObjectMapper json, String appId,
             String chatType, String text) throws Exception {
         var root = json.createObjectNode();

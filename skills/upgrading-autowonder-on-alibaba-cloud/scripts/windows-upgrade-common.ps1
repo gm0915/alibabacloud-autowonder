@@ -63,6 +63,17 @@ function Assert-UpgradeStaging {
     Assert-UpgradeBackupCoverage $Data
     $stage=$Data.upgrade['staging']
     if (-not $stage -or $stage.status -ne 'verified' -or $stage.commit -ne $Data.upgrade.toCommit -or $stage.planFingerprint -ne $Data.upgrade.planFingerprint) { throw 'Verified staging for the approved plan is required' }
+    if ($stage['identityPreflight'] -notin @('passed','legacy') -or $stage['jarSha256'] -notmatch '^[0-9a-f]{64}$' -or
+        $stage.jarSha256 -ne $Data.upgrade.release.artifacts['auto-wonder.jar'].sha256 -or
+        $stage['envSha256'] -notmatch '^[0-9a-f]{64}$' -or $stage.envSha256 -ne $Data.upgrade.environmentSha256) {
+        throw 'Repeat staging with identity preflight for this JAR and environment'
+    }
+    if ($stage.identityPreflight -eq 'legacy') {
+        $python=Get-Command python -ErrorAction SilentlyContinue
+        if (-not $python) { $python=Get-Command python3 -ErrorAction Stop }
+        & $python.Source -B (Join-Path $PSScriptRoot 'identity_preflight.py') legacy $Data.releaseVersion
+        if ($LASTEXITCODE -ne 0) { throw 'Repeat identity preflight for this release' }
+    }
     $expected=@(Get-ManifestInstanceIds $Data)
     $covered=@($stage.nodes | ForEach-Object { [string]$_.instanceId } | Sort-Object -Unique)
     if (@(Compare-Object $expected $covered).Count -ne 0) { throw 'Staging does not cover every verified ECS' }

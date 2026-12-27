@@ -1,5 +1,7 @@
 import { forwardRef } from 'react';
 import type { HTMLAttributes, ReactNode } from 'react';
+import { useAppearance } from '@/shared/theme/AppearanceProvider';
+import { getFontScaleMetrics, normalizeFontScale } from '@/shared/theme/fontScale';
 
 export type StatusColorKey = 'blue' | 'green' | 'red' | 'amber' | 'gray' | 'violet' | 'outline' | 'plain';
 
@@ -28,6 +30,8 @@ export const StatusTag = forwardRef<HTMLSpanElement, StatusTagProps>(function St
   { label, colorKey, dot, size = 'default', style, ...rest },
   ref,
 ) {
+  const { scale } = useAppearance();
+  const metrics = getFontScaleMetrics(normalizeFontScale(scale));
   return (
     <span
       ref={ref}
@@ -36,11 +40,11 @@ export const StatusTag = forwardRef<HTMLSpanElement, StatusTagProps>(function St
         display: 'inline-flex',
         alignItems: 'center',
         gap: 4,
-        height: size === 'sm' ? 18 : 22,
+        height: size === 'sm' ? 18 + metrics.heightBoost : metrics.tagHeight,
         padding: size === 'sm' ? '0 6px' : '0 8px',
         borderRadius: 4,
-        fontSize: size === 'sm' ? 11 : 12,
-        lineHeight: `${size === 'sm' ? 16 : 20}px`,
+        fontSize: size === 'sm' ? metrics.microFont : metrics.tableFont,
+        lineHeight: `${size === 'sm' ? metrics.microLine : metrics.bodyLine}px`,
         whiteSpace: 'nowrap',
         border: '1px solid transparent',
         ...STATUS_TAG_PALETTE[colorKey],

@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.dispatch;
 
+import com.codahale.metrics.MetricRegistry;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -9,6 +10,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * reports unbounded event type names cannot inflate metric cardinality.
  */
 class DispatchLiveActivityMetricsTest {
+
+    @Test
+    void windowBoundedCountsBoundedFirstPageReads() {
+        MetricRegistry registry = new MetricRegistry();
+        DispatchLiveActivityMetrics metrics = new DispatchLiveActivityMetrics(registry);
+        metrics.windowBounded();
+        metrics.windowBounded();
+        assertEquals(2L, registry.meter("dispatch_live_activity_window_bounded_total").getCount());
+    }
 
     @Test
     void bucketMapsKnownPrefixes() {

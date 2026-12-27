@@ -45,10 +45,16 @@ public class EnvironmentVariableService {
         String name = validateName(request.getName());
         ensureNameAvailable(tenantId, name, null);
 
+        EnvironmentVariableValueType requestedType =
+                EnvironmentVariableValueType.parseRequest(request.getValueType());
+        EnvironmentVariableValueType valueType = requestedType == null
+                ? EnvironmentVariableValueType.SECRET : requestedType;
         EnvironmentVariableDO variable = new EnvironmentVariableDO();
         variable.setTenantId(tenantId);
         variable.setName(name);
-        variable.setCredentialRef(secretCrypto.encrypt(request.getValue()));
+        variable.setValueType(valueType.name());
+        variable.setCredentialRef(credentialRefFor(valueType, request.getValue()));
+        variable.setPlainValue(plainValueFor(valueType, request.getValue()));
         variable.setDescription(normalizeDescription(request.getDescription()));
         variable.setDescriptionLabelKey(EnvironmentVariablePreset.labelKeyFor(request.getPresetKey(), name));
         variable.setCreatorId(userId);
@@ -77,6 +83,16 @@ public class EnvironmentVariableService {
         String name = validateName(request.getName());
         ensureNameAvailable(tenantId, name, id);
         String description = normalizeDescription(request.getDescription());
+        EnvironmentVariableValueType currentType =
+                EnvironmentVariableValueType.fromStored(current.getValueType());
+        EnvironmentVariableValueType requestedType =
+                EnvironmentVariableValueType.parseRequest(request.getValueType());
+        EnvironmentVariableValueType targetType = requestedType == null ? currentType : requestedType;
+        // 私密转明文是单向公开动作：绝不解密或沿用原密文，必须重新输入新值。
+        if (currentType == EnvironmentVariableValueType.SECRET
+                && targetType == EnvironmentVariableValueType.PLAIN) {
+            requireReplacementValueForSecretToPlain(request);
+        }
         // 名称或说明被用户修改后，预置说明来源失效；仅更新值/版本时保留来源键。
         boolean presetSourceChanged = !name.equals(current.getName())
                 || !Objects.equals(description, current.getDescription());
@@ -87,9 +103,15 @@ public class EnvironmentVariableService {
                 if (request.getValue() == null) {
                     throw new BizException(ErrorCode.ENVIRONMENT_VARIABLE_VALUE_REQUIRED);
                 }
-                String credentialRef = secretCrypto.encrypt(request.getValue());
-                rows = dao.updateWithValue(tenantId, id, name, description, credentialRef,
-                        userId, current.getVersion());
+                rows = dao.updateValue(tenantId, id, name, description, targetType.name(),
+                        credentialRefFor(targetType, request.getValue()),
+                        plainValueFor(targetType, request.getValue()), userId, current.getVersion());
+            } else if (targetType != currentType) {
+                // 私密转明文已在上方强制要求新值，此处只剩明文转私密：以库内明文加密。
+                String existingValue = readStoredPlainValue(current);
+                rows = dao.updateValue(tenantId, id, name, description, targetType.name(),
+                        credentialRefFor(targetType, existingValue),
+                        plainValueFor(targetType, existingValue), userId, current.getVersion());
             } else {
                 rows = dao.updateMetadata(tenantId, id, name, description, userId, current.getVersion());
             }
@@ -166,10 +188,47 @@ public class EnvironmentVariableService {
 
     private EnvironmentVariableVO toVO(EnvironmentVariableDO variable, Integer onlineMountCount,
                                        Integer draftMountCount) {
-        return new EnvironmentVariableVO(variable.getId(), variable.getName(), MASK,
+        EnvironmentVariableValueType valueType =
+                EnvironmentVariableValueType.fromStored(variable.getValueType());
+        String value = valueType == EnvironmentVariableValueType.PLAIN
+                ? variable.getPlainValue() : MASK;
+        return new EnvironmentVariableVO(variable.getId(), variable.getName(), value, valueType.name(),
                 variable.getDescription(), variable.getDescriptionLabelKey(),
                 variable.getGmtCreate(), variable.getGmtModified(),
                 variable.getVersion(), mountCount(onlineMountCount), mountCount(draftMountCount));
+    }
+
+    /** 私密行落在 credential_ref，明文行落在 plain_value；同一行只保留一种表示。 */
+    private String credentialRefFor(EnvironmentVariableValueType valueType, String value) {
+        return valueType == EnvironmentVariableValueType.PLAIN ? "" : secretCrypto.encrypt(value);
+    }
+
+    private String plainValueFor(EnvironmentVariableValueType valueType, String value) {
+        return valueType == EnvironmentVariableValueType.PLAIN ? value : null;
+    }
+
+    private String readStoredPlainValue(EnvironmentVariableDO variable) {
+        String plain = variable.getPlainValue();
+        if (plain == null) {
+            throw valueConversionFailed();
+        }
+        return plain;
+    }
+
+    /** 私密转明文只接受显式替换，且新值不能为空或空白；绝不读取或解密原密文。 */
+    private void requireReplacementValueForSecretToPlain(UpdateEnvironmentVariableRequest request) {
+        if (!Boolean.TRUE.equals(request.isUpdateValue())
+                || request.getValue() == null
+                || request.getValue().isBlank()) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID,
+                    "environment.secret_to_plain_value_required", new Object[0],
+                    "私密环境变量转为明文时必须重新输入新值");
+        }
+    }
+
+    private BizException valueConversionFailed() {
+        return BizException.keyed(ErrorCode.SYSTEM_ERROR, "environment.value_conversion_failed",
+                new Object[0], "环境变量原值无法读取，无法切换存储方式");
     }
 
     private static int mountCount(Integer value) {
@@ -189,6 +248,8 @@ public class EnvironmentVariableService {
         record.setTriggerSource("WEB");
         record.setEventType("ENVIRONMENT_VARIABLE_LIBRARY");
         record.detail("name", variable.getName());
+        record.detail("valueType",
+                EnvironmentVariableValueType.fromStored(variable.getValueType()).name());
         auditLogService.recordRequired(record);
     }
 

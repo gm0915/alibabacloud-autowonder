@@ -22,6 +22,7 @@ import java.util.Objects;
 @Service
 public class ArtifactShareRequestService {
     private static final Logger log = LoggerFactory.getLogger(ArtifactShareRequestService.class);
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final ArtifactShareRequestDao requests;
     private final ArtifactDao artifacts;
     private final DispatchDao dispatches;
@@ -58,7 +59,8 @@ public class ArtifactShareRequestService {
         if (artifactId != null) {
             ArtifactDO artifact = artifacts.findWorkitemByTenantAndId(tenantId, artifactId);
             if (artifact == null || !Objects.equals(artifact.getWorkitemId(), workitemId)
-                    || !Objects.equals(artifact.getDispatchId(), dispatchId)) {
+                    || !Objects.equals(artifact.getDispatchId(), dispatchId)
+                    || DiscussionArtifactAccessService.isDiscussionAttachment(artifact)) {
                 throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
             }
             if (name != null && !logicalPath(name).equals(logicalPath(artifact.getName()))) {
@@ -75,8 +77,11 @@ public class ArtifactShareRequestService {
         request.setDispatchId(dispatchId);
         request.setName(name);
         request.setSha256(sha256.toLowerCase(Locale.ROOT));
-        requests.insert(request);
-        ArtifactShareRequestDO saved = requests.find(tenantId, dispatchId, name);
+        ArtifactShareRequestDO saved;
+        if(managedWrites!=null) saved=managedWrites.commit(tenantId,()->{
+            requests.insert(request);return requests.find(tenantId,dispatchId,request.getName());
+        },com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
+        else {requests.insert(request);saved=requests.find(tenantId,dispatchId,name);}
         if (!Objects.equals(saved.getWorkitemId(), workitemId)
                 || !saved.getSha256().equals(request.getSha256())) {
             throw BizException.keyed(ErrorCode.PARAM_INVALID,

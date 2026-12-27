@@ -26,6 +26,13 @@ public class EvidenceLedgerLiteService {
     }
 
     public BayesianEvidenceDO recordEvent(EvidenceLedgerEventCommand event, long tenantId, long userId) {
+        return recordEventCommitted(event, tenantId, userId,null);
+    }
+    public BayesianEvidenceDO recordEventCompletion(EvidenceLedgerEventCommand event, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return recordEventCommitted(event, tenantId, userId,permit);
+    }
+    private BayesianEvidenceDO recordEventCommitted(EvidenceLedgerEventCommand event, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
         if (event == null || blank(event.getIdempotencyKey())) {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }
@@ -33,7 +40,7 @@ public class EvidenceLedgerLiteService {
         BayesianEvidenceDO first = null;
         for (BayesianEvidenceCommand command : commands) {
             BayesianEvidenceDO existing = evidenceDao.findByIdempotencyKey(tenantId, command.getIdempotencyKey());
-            BayesianEvidenceDO current = existing == null ? evidenceService.record(command, tenantId, userId) : existing;
+            BayesianEvidenceDO current = existing == null ? (permit==null ? evidenceService.record(command, tenantId, userId) : evidenceService.recordCompletion(command, tenantId, userId,permit)) : existing;
             if (first == null) {
                 first = current;
             }

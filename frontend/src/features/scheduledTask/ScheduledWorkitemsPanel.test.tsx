@@ -13,6 +13,9 @@ import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
 import { ScheduledWorkitemsPanel } from './ScheduledWorkitemsPanel';
 
+const display = vi.hoisted(() => ({ isMobile: false }));
+vi.mock('@/shared/layout/DisplayModeProvider', () => ({ useDisplayMode: () => display }));
+
 const FUTURE = new Date(Date.now() + 3_600_000).toISOString();
 const PAST = new Date(Date.now() - 3_600_000).toISOString();
 
@@ -245,6 +248,32 @@ describe('ScheduledWorkitemsPanel', () => {
     await waitFor(() => expect(errorSpy).toHaveBeenCalledWith('当前为只读权限，取消工单定时执行需要读写权限'));
     expect(calls).toHaveLength(0);
     errorSpy.mockRestore();
+  });
+
+  it('opens the workitem detail from the desktop title link', async () => {
+    const user = userEvent.setup();
+    useWorkitemHandler([PENDING_ITEM], []);
+
+    renderPanel();
+    await user.click(await screen.findByText('定时需求A'));
+
+    expect(await screen.findByText('工单详情页')).toBeInTheDocument();
+  });
+
+  it('opens the workitem detail when a mobile row is tapped', async () => {
+    display.isMobile = true;
+    try {
+      const user = userEvent.setup();
+      useWorkitemHandler([PENDING_ITEM], []);
+
+      renderPanel();
+      await screen.findByText('定时需求A');
+      await user.click(screen.getByText('待触发'));
+
+      expect(await screen.findByText('工单详情页')).toBeInTheDocument();
+    } finally {
+      display.isMobile = false;
+    }
   });
 });
 

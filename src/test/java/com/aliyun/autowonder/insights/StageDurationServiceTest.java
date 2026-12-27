@@ -658,19 +658,23 @@ class StageDurationServiceTest {
     @Test
     void subtractsEachSampleBeforeComputingQuantilesAndKeepsCoverage() {
         var first = event(3, 1, 10, "step.timing", 100_000);
-        first.setDetailJson("{\"timing\":{\"version\":1,\"segmentId\":\"one\",\"elapsedMs\":100000,\"externalWaitMs\":90000,\"unknownMs\":0,\"processingMs\":10000}}");
+        first.setDetailJson("{\"timing\":{\"version\":1,\"segmentId\":\"one\",\"elapsedMs\":100000,\"externalWaitMs\":86000,\"otherWaitMs\":4000,\"humanApprovalWaitMs\":3000,\"unknownMs\":0,\"processingMs\":10000}}");
         var second = event(6, 2, 10, "step.timing", 80_000);
-        second.setDetailJson("{\"timing\":{\"version\":1,\"segmentId\":\"two\",\"elapsedMs\":80000,\"externalWaitMs\":0,\"unknownMs\":10000,\"processingMs\":70000}}");
+        second.setDetailJson("{\"timing\":{\"version\":1,\"segmentId\":\"two\",\"elapsedMs\":80000,\"externalWaitMs\":0,\"otherWaitMs\":5000,\"unknownMs\":10000,\"processingMs\":65000}}");
         given(List.of(execution(1, 5, "SUCCEEDED", 100_000), execution(2, 5, "SUCCEEDED", 80_000), execution(3, 5, "FAILED", 30_000)),
                 List.of(event(1, 1, 10, "step.started", 0), event(2, 1, 10, "step.completed", 100_000), first,
                         event(4, 2, 10, "step.started", 0), event(5, 2, 10, "step.completed", 80_000), second));
         var report = service.get(9, start, end, null, null, "stage", 7L, 11L, "SUCCEEDED", false);
         var stage = report.getStages().getFirst();
         assertEquals(180_000, stage.getTotalDurationMs());
-        assertEquals(90_000, stage.getExternalWaitMs());
+        assertEquals(86_000, stage.getExternalWaitMs());
+        assertEquals(9_000, stage.getOtherWaitMs());
+        assertTrue(stage.isHumanApprovalWaitPartial());
+        assertEquals(3_000, stage.getHumanApprovalWaitMs());
+        assertEquals(0, stage.getPauseResumeWaitMs());
         assertEquals(10_000, stage.getUnknownMs());
-        assertEquals(45_000, stage.getAfterKnownWaitMedianMs());
-        assertEquals(80_000, stage.getAfterKnownWaitP90Ms());
+        assertEquals(42_500, stage.getAfterKnownWaitMedianMs());
+        assertEquals(75_000, stage.getAfterKnownWaitP90Ms());
         assertEquals(100_000, stage.getP90DurationMs());
         assertEquals(2, stage.getInstrumentedSampleCount());
         assertEquals(1, stage.getCoveredSampleCount());

@@ -5,9 +5,11 @@ import { Table } from '@/shared/theme/ThemedTable';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
+import { userDisplayEmail, userDisplayUsername } from './userIdentityDisplay';
 import { ExclamationCircleFilled } from '@ant-design/icons';
 import { useRef, useState, type ReactNode } from 'react';
-import { Button, Modal, Popconfirm, Select, Tag, Tooltip, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Modal, Popconfirm, Tag, Tooltip, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { RefSelectProps } from 'antd/es/select';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -19,6 +21,7 @@ import {
   removePlatformAdmin,
   searchPlatformAdminCandidates,
   type PlatformAdmin,
+  type PlatformAdminCandidate,
   type PlatformAdminList,
 } from './adminApi';
 
@@ -38,7 +41,15 @@ const resultKeys = {
 } as const;
 
 function displayName(admin: PlatformAdmin): string {
-  return admin.nickname || admin.username;
+  return admin.nickname || userDisplayUsername(admin);
+}
+
+function candidateLabel(candidate: PlatformAdminCandidate): string {
+  const username = candidate.displayUsername === undefined
+    ? candidate.nickname || candidate.username
+    : userDisplayUsername(candidate);
+  const email = userDisplayEmail(candidate);
+  return `${username}${email ? ` (${email})` : ''}`;
 }
 
 export function PlatformAdminPanel() {
@@ -195,9 +206,10 @@ export function PlatformAdminPanel() {
       key: 'administrator',
       width: '24%',
       render: (_, admin) => (
-        <span style={{ position: 'relative' }}>
-          <span style={{ fontWeight: 500 }}>{displayName(admin)}</span>
-          {admin.self && <Tag color="blue" style={{ position: 'absolute', marginLeft: 6, whiteSpace: 'nowrap' }}>{t('me')}</Tag>}
+        // 「我」Tag 改用 flex 排在名字之后，名字省略时标签不会被绝对定位压住。
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <EllipsisText tooltip={displayName(admin)} style={{ fontWeight: 500 }}>{displayName(admin)}</EllipsisText>
+          {admin.self && <Tag color="blue" style={{ flexShrink: 0, marginInlineEnd: 0 }}>{t('me')}</Tag>}
         </span>
       ),
     },
@@ -206,17 +218,24 @@ export function PlatformAdminPanel() {
       dataIndex: 'username',
       width: '20%',
       ellipsis: { showTitle: false },
-      render: (v: string) => <EllipsisText tooltip={v}>{v ?? '—'}</EllipsisText>,
+      render: (_, admin) => {
+        const username = userDisplayUsername(admin);
+        return <EllipsisText tooltip={username}>{username || '—'}</EllipsisText>;
+      },
     },
     {
       title: t('email'),
       dataIndex: 'email',
       width: '32%',
       ellipsis: { showTitle: false },
-      render: (email: string | null) => <EllipsisText tooltip={email ?? undefined}>{email || '-'}</EllipsisText>,
+      render: (_, admin) => {
+        const email = userDisplayEmail(admin);
+        return <EllipsisText tooltip={email ?? undefined}>{email || '-'}</EllipsisText>;
+      },
     },
     {
       title: t('accountStatus'),
+      align: 'center',
       key: 'status',
       width: '12%',
       render: (_, admin) => (
@@ -225,6 +244,7 @@ export function PlatformAdminPanel() {
     },
     {
       title: t('actions'),
+      align: 'center',
       key: 'action',
       width: '12%',
       render: (_, admin) => {
@@ -263,8 +283,7 @@ export function PlatformAdminPanel() {
   const successful = results.filter((result) => result.status === 'success').length;
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 16 }}>
-      <NoticeTip kind="info" title={t('adminHint')} />
-      <div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
         {withReason(
           <Button
             type="primary"
@@ -335,7 +354,7 @@ export function PlatformAdminPanel() {
             options={candidates.map((candidate) => ({
               value: candidate.userId,
               label: selected.find((item) => item.value === candidate.userId)?.label
-                ?? `${candidate.nickname || candidate.username}${candidate.email ? ` (${candidate.email})` : ''}`,
+                ?? candidateLabel(candidate),
             }))}
             tagRender={({ value, label }) => (
               <Tag className="aw-admin-selected-tag" color="blue" onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); }}>

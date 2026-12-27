@@ -46,6 +46,40 @@ class DispatchRuntimeReconcilerTest {
     }
 
     @Test
+    void managedInventoryChecksOwnedCompletionAndLeavesMissingExecutionsAlone() {
+        Fixture f = new Fixture(new ExecutorDispatchSnapshot("s1", 10, true, true,
+                Set.of(), Set.of(2L), Set.of(), Set.of(), null, System.currentTimeMillis()));
+        var missing = row(1L, DispatchStatus.RUNNING);
+        var owned = row(2L, DispatchStatus.RUNNING);
+        var ownership = mock(ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 10L)).thenReturn(true);
+        f.reconciler.setExecutionOwnership(ownership);
+        when(f.dispatchDao.listByExecutorAndStatusesAfterId(10L,
+                List.of(DispatchStatus.ACKED, DispatchStatus.RUNNING), 0L, 200)).thenReturn(List.of(missing, owned));
+
+        f.reconciler.reconcileNow(100L, 10L, 20L, "s1");
+
+        verify(f.recovery).holdUndeliveredCompletion(owned, "s1");
+        verifyNoMoreInteractions(f.recovery);
+    }
+
+    @Test
+    void authenticatedSuccessorWithAnEmptyInventoryChecksStoppedDispatch() {
+        Fixture f = new Fixture(snapshot("s1", true, Set.of()).withAuthenticatedGeneration(2L));
+        var missing = row(1L, DispatchStatus.RUNNING);
+        var ownership = mock(ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 10L)).thenReturn(true);
+        when(ownership.hasAcceptedStop(100L, 1L, null)).thenReturn(true);
+        f.reconciler.setExecutionOwnership(ownership);
+        when(f.dispatchDao.listByExecutorAndStatusesAfterId(10L,
+                List.of(DispatchStatus.ACKED, DispatchStatus.RUNNING), 0L, 200)).thenReturn(List.of(missing));
+
+        f.reconciler.reconcileNow(100L, 10L, 20L, "s1");
+
+        verify(f.recovery).recoverAbandonedExecution(missing, "s1");
+    }
+
+    @Test
     void heldUndeliveredExecutionCompletesTheRepairPath() {
         Fixture f = new Fixture(new ExecutorDispatchSnapshot("s1", 10, true, true,
                 Set.of(), Set.of(2L), Set.of(), Set.of(), null, System.currentTimeMillis()));

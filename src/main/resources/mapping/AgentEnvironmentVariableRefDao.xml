@@ -45,7 +45,9 @@
                ev.id AS variableId,
                ev.tenant_id AS variableTenantId,
                ev.name,
-               ev.credential_ref AS credentialRef
+               ev.credential_ref AS credentialRef,
+               ev.value_type AS valueType,
+               ev.plain_value AS plainValue
         FROM agent_environment_variable_ref ref
         LEFT JOIN environment_variable ev
           ON ev.id = ref.environment_variable_id

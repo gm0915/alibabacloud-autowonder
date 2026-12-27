@@ -328,6 +328,14 @@ class PlatformConversationServiceTest {
     // ---------- get ----------
 
     @Test
+    void legacyConversationStillAllowsItsOriginalFailoverRoute() {
+        stubConversation(ownedConversation());
+        when(executorRouter.canStartPlatform(TENANT_ID,AGENT_ID,88L)).thenReturn(true);
+        var vo=service.get(TENANT_ID,CONVERSATION_ID,OWNER_ID);
+        assertTrue(vo.getCanContinue());
+    }
+
+    @Test
     void getReturnsTheBodyTurnsAndPendingCardsToTheOwner() {
         stubConversation(ownedConversation());
         when(turnDao.listHistoryPage(TENANT_ID, CONVERSATION_ID, null, 51, false))
@@ -744,6 +752,17 @@ class PlatformConversationServiceTest {
                 () -> service.submitTurn(TENANT_ID, CONVERSATION_ID, OWNER_ID, "在吗", null));
         assertEquals(ErrorCode.PLATFORM_CONVERSATION_DELETED.getCode(), exception.getCode());
         verifyNoInteractions(conversationService);
+    }
+
+    @Test
+    void originalManagedSessionContinuesWithoutSelectingNewProvider() {
+        var conv=ownedConversation();conv.setAgentVersionId(77L);stubConversation(conv);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv,true)).thenReturn(EXECUTOR_ID);
+        service.submitTurn(TENANT_ID,CONVERSATION_ID,OWNER_ID,"continue", "request-1");
+        verify(executorRouter).selectContinuation(conv,true);
+        verify(executorRouter,never()).selectPlatform(anyLong(),anyLong(),anyLong(),nullable(Long.class));
+        verify(conversationDao,never()).updateExecutor(anyLong(),anyLong(),anyLong());
     }
 
     @Test

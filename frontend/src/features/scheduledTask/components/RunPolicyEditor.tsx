@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
-import { Form, InputNumber, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Form, InputNumber } from 'antd';
 import type { OverlapPolicy, SessionMode } from '../types';
 
 export function normalizeRunPolicy(value: { sessionMode: SessionMode; overlapPolicy: OverlapPolicy; affinityTimeoutSeconds?: number; startDeadlineSeconds?: number }) {

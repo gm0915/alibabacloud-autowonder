@@ -5,12 +5,12 @@ import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.user.UserSettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -19,6 +19,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.matches;
 import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -61,7 +62,7 @@ class EmailCodeServiceTest {
         verify(redis).hset(anyString(), eq("purpose"), eq("REGISTER"));
         verify(redis).hset(anyString(), eq("email"), eq("user@example.com"));
         verify(redis).hset(anyString(), eq("owner"), eq("anonymous"));
-        verify(mailSettingsService).sendActiveMail(eq("user@example.com"), anyString(), anyString());
+        verify(mailSettingsService).sendVerificationCode(eq("user@example.com"), anyString(), any(Locale.class));
         verify(redis).setString(anyString(), eq("1"));
         verify(redis).setWithExpire(
                 eq("aw:email:latest:REGISTER:anonymous:user@example.com"),
@@ -84,31 +85,16 @@ class EmailCodeServiceTest {
                 eq((long) EmailVerificationPolicyService.CODE_TTL_SECONDS));
     }
 
-    @Test
-    void anonymousRegistrationMailUsesChinese() {
-        when(redis.exists(anyString())).thenReturn(false);
-        service.send(EmailVerificationPurpose.REGISTER, "user@example.com", null, "10.0.0.1");
-
-        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(mailSettingsService).sendActiveMail(eq("user@example.com"), subject.capture(), body.capture());
-        assertTrue(subject.getValue().contains("邮箱验证码"));
-        assertTrue(body.getValue().contains("分钟内有效"));
-    }
-
-    @Test
-    void authenticatedMailUsesRecipientLocale() {
-        when(redis.exists(anyString())).thenReturn(false);
+    @ParameterizedTest
+    @EnumSource(EmailVerificationPurpose.class)
+    void sendsSixDigitsUsingRecipientLocaleForEveryPurpose(EmailVerificationPurpose purpose) {
+        Long user = purpose == EmailVerificationPurpose.REGISTER ? null : 5L;
         when(userSettingService.recipientLocale(5L)).thenReturn(Locale.US);
 
-        service.send(EmailVerificationPurpose.PROFILE_EMAIL, "user@example.com", 5L, "1.1.1.1");
+        service.send(purpose, "user@example.com", user, "10.0.0.1");
 
-        ArgumentCaptor<String> subject = ArgumentCaptor.forClass(String.class);
-        ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
-        verify(mailSettingsService).sendActiveMail(eq("user@example.com"), subject.capture(), body.capture());
-        assertTrue(subject.getValue().toLowerCase(Locale.ROOT).contains("verification code"));
-        assertTrue(body.getValue().contains("Do not share"));
-        assertFalse(body.getValue().contains("您的验证码"));
+        verify(mailSettingsService).sendVerificationCode(eq("user@example.com"), matches("[0-9]{6}"),
+                eq(user == null ? Locale.CHINA : Locale.US));
     }
 
     @Test
@@ -116,7 +102,7 @@ class EmailCodeServiceTest {
         when(redis.exists(anyString())).thenReturn(true);
         assertEquals("51004", assertThrows(BizException.class, () -> service.send(
                 EmailVerificationPurpose.RESTRICTED, "user@example.com", 5L, "1.1.1.1")).getCode());
-        verify(mailSettingsService, never()).sendActiveMail(anyString(), anyString(), anyString());
+        verify(mailSettingsService, never()).sendVerificationCode(anyString(), anyString(), any(Locale.class));
     }
 
     @Test
@@ -146,7 +132,7 @@ class EmailCodeServiceTest {
     void sendFailureRemovesChallengeButKeepsResendCooldown() {
         when(redis.exists(anyString())).thenReturn(false);
         doThrow(new BizException(com.aliyun.autowonder.common.error.ErrorCode.EMAIL_SEND_FAILED))
-                .when(mailSettingsService).sendActiveMail(anyString(), anyString(), anyString());
+                .when(mailSettingsService).sendVerificationCode(anyString(), anyString(), any(Locale.class));
 
         assertEquals("51005", assertThrows(BizException.class, () -> service.send(
                 EmailVerificationPurpose.REGISTER, "user@example.com", null, "1.1.1.1")).getCode());

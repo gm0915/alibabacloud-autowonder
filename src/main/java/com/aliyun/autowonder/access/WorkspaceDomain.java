@@ -23,6 +23,7 @@ public enum WorkspaceDomain {
     AGENT,
     AI,
     AIUSAGE,
+    APPROVAL,
     ARTIFACT,
     AUDIT,
     AUTH,
@@ -68,7 +69,11 @@ public enum WorkspaceDomain {
         }
         String rest = packageName.substring(BASE_PACKAGE.length());
         int dot = rest.indexOf('.');
-        return BY_PACKAGE_SEGMENT.get(dot < 0 ? rest : rest.substring(0, dot));
+        String segment = dot < 0 ? rest : rest.substring(0, dot);
+        // Managed runtime bindings are executor administration, including the existing
+        // EXECUTOR read-only role restriction; do not introduce a persisted role domain.
+        if ("runtimeinstance".equals(segment)) return EXECUTOR;
+        return "office".equals(segment) ? INSIGHTS : BY_PACKAGE_SEGMENT.get(segment);
     }
 
     /** 角色在目标类所属域上只读时返回该域，否则 null。 */

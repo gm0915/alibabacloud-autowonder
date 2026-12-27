@@ -72,6 +72,14 @@ public class ExecutorController {
         this.executorLaunchCommandService = executorLaunchCommandService;
     }
 
+    public record ReplaceProviderRequest(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.ProviderConfig config, long expectedRevision) {}
+    @PostMapping("/executors/{id}/provider")
+    @RequireWorkspaceAccess(value=WorkspaceAccessLevel.ADMIN,action="管理运行时",actionKey="access.action.manage_runtime_instances")
+    public Result<java.util.Map<String,String>> replaceProvider(@PathVariable("id") Long id,@RequestBody ReplaceProviderRequest request) {
+        var binding=executorService.replaceProvider(id,currentWorkspaceId(),request.config(),request.expectedRevision());
+        return Result.ok(java.util.Map.of("executorId",Long.toString(binding.executorId())));
+    }
+
     @PostMapping("/agents/{agentId}/executors")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "创建执行器", actionKey = "access.action.create_an_executor")
     public Result<IssuedExecutorVO> create(@PathVariable("agentId") Long agentId,
@@ -111,6 +119,14 @@ public class ExecutorController {
     public Result<ExecutorLaunchConfigVO> getLaunchConfig(@PathVariable("id") Long id) {
         // 读取不得写库：沿用无副作用的存储视图，过期模型由页面提示、保存时经写路径修复。
         return Result.ok(executorLaunchConfigService.readStoredConfig(id, currentWorkspaceId()));
+    }
+
+    @GetMapping("/executors/{id}/qca-models")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.ADMIN, actionKey = "access.action.view_executor_launch_configuration", action = "查看执行器启动配置")
+    public Result<List<com.aliyun.autowonder.runtimeinstance.QcaBindingService.ModelChoice>> getQcaModels(
+            @PathVariable("id") Long id, javax.servlet.http.HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return Result.ok(executorLaunchConfigService.availableQcaModels(id, currentWorkspaceId()));
     }
 
     @GetMapping("/executors/{id}/model-upgrade-policy")
@@ -168,10 +184,15 @@ public class ExecutorController {
         return Result.ok(restartService.applyLaunchCommand(id, currentWorkspaceId(), currentUserId(), request.getVersion(), request.getRestartMode()));
     }
 
+    private com.aliyun.autowonder.runtimeinstance.ManagedExecutorDeletion managedDeletion;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setManagedDeletion(com.aliyun.autowonder.runtimeinstance.ManagedExecutorDeletion deletion) { this.managedDeletion = deletion; }
+
     @DeleteMapping("/executors/{id}")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "删除执行器", actionKey = "access.action.delete_an_executor")
     public Result<Void> delete(@PathVariable("id") Long id) {
-        executorService.delete(id, currentWorkspaceId(), currentUserId());
+        if (managedDeletion != null) managedDeletion.delete(id, currentWorkspaceId(), currentUserId());
+        else executorService.delete(id, currentWorkspaceId(), currentUserId());
         return Result.ok(null);
     }
 

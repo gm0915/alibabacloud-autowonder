@@ -50,6 +50,34 @@ class NotifyServiceTest {
     }
 
     @Test
+    void discussionMentionsUseRecipientLanguageAndLinkDirectlyToMessage() {
+        var settings = mock(com.aliyun.autowonder.user.UserSettingService.class);
+        when(settings.recipientLocale(8L)).thenReturn(java.util.Locale.US);
+        when(settings.recipientLocale(9L)).thenReturn(java.util.Locale.CHINA);
+        var users = mock(com.aliyun.autowonder.user.UserDao.class);
+        var sender = new com.aliyun.autowonder.user.UserDO();
+        sender.setNickname("用户 Alice");
+        when(users.findById(5L)).thenReturn(sender);
+        new InAppDiscussionMentionedListener(new NotifyService(notificationDao, prefDao, List.of(inAppChannel), settings), users)
+                .onMentioned(new com.aliyun.autowonder.approval.DiscussionService.MembersMentioned(
+                        1L, "discussion-key", 22L, 5L, 100L, "原始 Title", List.of(8L, 9L)));
+        ArgumentCaptor<NotificationDO> sent = ArgumentCaptor.forClass(NotificationDO.class);
+        verify(inAppChannel, times(2)).deliver(sent.capture());
+        var en = sent.getAllValues().getFirst();
+        var zh = sent.getAllValues().getLast();
+        assertEquals("You were mentioned in a workitem discussion", en.getTitle());
+        assertEquals("有人在工单讨论中 @ 了你", zh.getTitle());
+        assertEquals(8L, en.getRecipientId());
+        assertEquals(9L, zh.getRecipientId());
+        for (var row : sent.getAllValues()) {
+            assertEquals("DISCUSSION_MENTION", row.getType());
+            assertEquals("/discussions/discussion-key?workspaceId=1&message=22", row.getLink());
+            assertTrue(row.getContent().contains("原始 Title"));
+            assertTrue(row.getContent().contains("用户 Alice"));
+        }
+    }
+
+    @Test
     void platformScopedNotificationAlsoReachesImWithoutWorkspacePreferences() {
         NotifyEvent event = new NotifyEvent();
         event.setScope(NotificationScope.PLATFORM);

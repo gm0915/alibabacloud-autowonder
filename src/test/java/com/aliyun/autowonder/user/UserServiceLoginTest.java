@@ -5,6 +5,7 @@ import com.aliyun.autowonder.auth.federation.PlatformAuthConfigService;
 import com.aliyun.autowonder.auth.jwt.JwtProperties;
 import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.jwt.TokenPayload;
+import com.aliyun.autowonder.auth.session.AuthMethod;
 import com.aliyun.autowonder.auth.session.SessionIssuanceService;
 import com.aliyun.autowonder.auth.session.SessionService;
 import com.aliyun.autowonder.common.crypto.PasswordEncoderUtil;
@@ -134,7 +135,9 @@ class UserServiceLoginTest {
         TokenPayload payload = jwtService.parse(resp.getAccessToken());
         assertEquals(42L, payload.getUserId());
         assertNull(payload.getCurrentWorkspaceId());
-        verify(sessionService).storeRefresh(eq(resp.getRefreshToken()), eq(42L), anyInt());
+        verify(sessionService).storeRefresh(eq(resp.getRefreshToken()), eq(42L),
+                eq(AuthMethod.PASSWORD), anyInt(), eq(payload.getSessionIssuedAt()));
+        assertEquals(AuthMethod.PASSWORD, payload.getAuthMethod());
     }
 
     @Test
@@ -197,6 +200,61 @@ class UserServiceLoginTest {
         assertNull(raw.getMessageKey());
         assertEquals("用户名或密码错误", com.aliyun.autowonder.common.i18n.SystemMessages.render(
                 raw.getMessageKey(), raw.getMessageArgs(), raw.getMessage(), java.util.Locale.US));
+    }
+
+    @Test
+    void passwordLoginIsRejectedBeforeCredentialLookupWhenThePlatformDisablesIt() throws Exception {
+        PlatformAuthConfigService config = mock(PlatformAuthConfigService.class);
+        when(config.allowPasswordLogin()).thenReturn(false);
+        setPlatformAuthConfig(config);
+        LoginRequest req = new LoginRequest();
+        req.setUsername("alice");
+        req.setPassword("secret123");
+
+        BizException error = assertThrows(BizException.class, () -> service.login(req));
+
+        assertEquals("36019", error.getCode());
+        verifyNoInteractions(userDao);
+        verifyNoInteractions(sessionService);
+    }
+
+    @Test
+    void passwordLoginStaysAvailableWhenPolicyIsAbsent() {
+        LoginRequest req = new LoginRequest();
+        req.setUsername("ghost");
+        req.setPassword("x");
+
+        assertEquals("10401", assertThrows(BizException.class, () -> service.login(req)).getCode());
+    }
+
+    @Test
+    void refreshKeepsTheEnterpriseAuthMethodAndSkipsThePasswordEmailGate() throws Exception {
+        UserDO user = new UserDO();
+        user.setId(42L);
+        user.setStatus(0);
+        when(sessionService.getUserIdByRefresh("sso-rt")).thenReturn(42L);
+        when(sessionService.getAuthMethodByRefresh("sso-rt")).thenReturn(AuthMethod.SSO);
+        when(userDao.findById(42L)).thenReturn(user);
+        var policy = mock(com.aliyun.autowonder.email.EmailVerificationPolicyService.class);
+        setEmailVerificationPolicy(policy);
+
+        String token = service.refreshAccessToken("sso-rt", null);
+
+        assertEquals(AuthMethod.SSO, jwtService.parse(token).getAuthMethod());
+        verify(policy, never()).requireUsable(any());
+    }
+
+    private void setPlatformAuthConfig(PlatformAuthConfigService config) throws Exception {
+        java.lang.reflect.Field field = UserService.class.getDeclaredField("platformAuthConfigService");
+        field.setAccessible(true);
+        field.set(service, config);
+    }
+
+    private void setEmailVerificationPolicy(
+            com.aliyun.autowonder.email.EmailVerificationPolicyService policy) throws Exception {
+        java.lang.reflect.Field field = UserService.class.getDeclaredField("emailVerificationPolicyService");
+        field.setAccessible(true);
+        field.set(service, policy);
     }
 
     private static PlatformAuthConfigService openRegistration() {

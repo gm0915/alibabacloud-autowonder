@@ -20,7 +20,7 @@ export function IntegrationsHubPage() {
       activeTab={activeTab}
       onTabChange={setTab}
       items={[
-        { key: 'channels', label: t('channelsTab'), children: <ChannelIntegrationPage /> },
+        { key: 'channels', icon: 'msg', label: t('channelsTab'), children: <ChannelIntegrationPage /> },
       ]}
     />
   );

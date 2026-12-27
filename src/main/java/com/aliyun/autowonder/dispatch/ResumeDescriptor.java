@@ -11,7 +11,15 @@ public record ResumeDescriptor(
         String checkpointDownloadUrl,
         String checkpointSha256,
         Long checkpointSeq,
-        List<ResumeCheckpointCandidate> checkpointCandidates) {
+        List<ResumeCheckpointCandidate> checkpointCandidates,
+        boolean checkpointRequired) {
+
+    public ResumeDescriptor(String mode, String sessionBehavior, Long sourceDispatchId, String provider,
+            String providerSessionId, String checkpointDownloadUrl, String checkpointSha256, Long checkpointSeq,
+            List<ResumeCheckpointCandidate> checkpointCandidates) {
+        this(mode, sessionBehavior, sourceDispatchId, provider, providerSessionId, checkpointDownloadUrl,
+                checkpointSha256, checkpointSeq, checkpointCandidates, false);
+    }
 
     public ResumeDescriptor(String mode, Long sourceDispatchId, String provider,
             String providerSessionId, String checkpointDownloadUrl,

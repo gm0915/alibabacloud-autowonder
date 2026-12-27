@@ -15,7 +15,7 @@
 }
 
 .aw-stpl-cur {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   color: var(--aw-text-2);
 }
 
@@ -35,13 +35,13 @@
 }
 
 .aw-stpl-sec-t {
-  font-size: 14px;
+  font-size: var(--aw-fs-card);
   font-weight: 600;
   margin: 0 0 4px;
 }
 
 .aw-stpl-sec-hint {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   margin-bottom: 0;
 }
@@ -61,7 +61,7 @@
   padding: 4px 10px;
   border-radius: 6px;
   cursor: pointer;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   border: 1px solid var(--aw-border);
   background: var(--aw-panel);
   color: var(--aw-text-2);
@@ -80,7 +80,7 @@
 }
 
 .aw-st-node .nm {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -164,7 +164,7 @@
 /* 分类图例（原型 .legend / .lg） */
 .aw-stpl-legend {
   margin-top: 10px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   display: flex;
   gap: 14px;
@@ -206,3 +206,17 @@
   width: 12px;
   height: 12px;
 }
+
+html[data-ui-layout='mobile'] .aw-stpl-sec-head { flex-wrap: wrap; gap: 10px; }
+html[data-ui-layout='mobile'] .aw-stpl-ops { margin-left: 0; flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .aw-st-node { flex-wrap: wrap; min-height: 44px; box-sizing: border-box; }
+html[data-ui-layout='mobile'] .aw-stpl-node-wrap { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+html[data-ui-layout='mobile'] .aw-stpl-node-wrap .aw-st-node {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0 10px;
+  padding: 6px 0; background: transparent; border: 0; border-radius: 0; cursor: default;
+}
+html[data-ui-layout='mobile'] .aw-stpl-node-wrap .aw-st-node + .aw-st-node { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-stpl-node-wrap .dot { grid-row: 1 / 3; }
+html[data-ui-layout='mobile'] .aw-stpl-node-wrap .n-ops { grid-column: 3; grid-row: 1 / 3; margin: 0; }
+html[data-ui-layout='mobile'] .aw-st-node .n-ops .ant-btn { width: 44px; height: 44px; }
+html[data-ui-layout='mobile'] .aw-stpl-table { max-width: 100%; overflow-x: auto; }

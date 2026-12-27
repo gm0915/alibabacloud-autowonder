@@ -1,0 +1,281 @@
+[
+  {
+    "mode": "managed",
+    "schema": "instanceRef/v1",
+    "payload": {
+      "installationId": "installation:fixture",
+      "runtimeInstanceId": "9007199254740993",
+      "tenantId": "9007199254740993",
+      "workspaceId": "9007199254740993"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "controlFence/v1",
+    "payload": {
+      "managerEpoch": "9",
+      "desiredRevision": "2",
+      "commitRevision": "1"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "executionFence/v1",
+    "payload": {
+      "executorId": "9007199254740993",
+      "workerGeneration": "2",
+      "executionEpoch": "3",
+      "dispatchId": "9007199254740993",
+      "attempt": "1"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "executionGrant/v1",
+    "payload": {
+      "fence": {
+        "executorId": "9007199254740993",
+        "workerGeneration": "2",
+        "executionEpoch": "3",
+        "attempt": "1",
+        "conversationTurnId": "9007199254740993"
+      },
+      "expiresAt": "2027-01-01T00:00:00Z",
+      "credentialRef": "credential:opaque-fixture"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "admissionTicket/v1",
+    "payload": {
+      "instanceRef": {
+        "installationId": "installation:fixture",
+        "runtimeInstanceId": "9007199254740993",
+        "tenantId": "9007199254740993",
+        "workspaceId": "9007199254740993"
+      },
+      "controlFence": {
+        "managerEpoch": "9",
+        "desiredRevision": "2",
+        "commitRevision": "1"
+      },
+      "executorId": "9007199254740993",
+      "workerGeneration": "2",
+      "requestId": "request:fixture",
+      "expiresAt": "2027-01-01T00:00:00Z",
+      "resourceReservationId": "reservation:fixture"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "executionBudget/v1",
+    "payload": {
+      "reservationId": "reservation:fixture",
+      "instanceRef": {
+        "installationId": "installation:fixture",
+        "runtimeInstanceId": "9007199254740993",
+        "tenantId": "9007199254740993",
+        "workspaceId": "9007199254740993"
+      },
+      "executorId": "9007199254740993",
+      "workerGeneration": "2",
+      "executionEpoch": "3",
+      "limits": {
+        "localProcessSlots": "1",
+        "remoteSessions": "0",
+        "toolSlots": "2",
+        "eventBufferBytes": "4096",
+        "diskBytes": "9007199254740993",
+        "usagePartitions": {
+          "artifacts": "4096",
+          "checkpoints": "2048"
+        }
+      },
+      "privateRoots": [
+        "/fixture/private"
+      ],
+      "pinnedSharedRefs": [
+        "pin:fixture"
+      ]
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "processRegistrationGrant/v1",
+    "payload": {
+      "budgetRef": "reservation:fixture",
+      "executionFence": {
+        "executorId": "9007199254740993",
+        "workerGeneration": "2",
+        "executionEpoch": "3",
+        "dispatchId": "9007199254740993",
+        "attempt": "1"
+      },
+      "workerIdentity": {
+        "executorId": "9007199254740993",
+        "generation": "2",
+        "processBirthId": "birth:fixture"
+      }
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "workerSnapshot/v1",
+    "payload": {
+      "executorId": "9007199254740993",
+      "generation": "2",
+      "unitId": "worker-fixture",
+      "processBirthId": "birth:fixture",
+      "canonicalDataRoot": "/fixture/private",
+      "storageRevision": "1",
+      "state": "READY",
+      "executions": [
+        {
+          "executorId": "9007199254740993",
+          "workerGeneration": "2",
+          "executionEpoch": "3",
+          "dispatchId": "9007199254740993",
+          "attempt": "1"
+        },
+        {
+          "executorId": "9007199254740993",
+          "workerGeneration": "2",
+          "executionEpoch": "3",
+          "attempt": "1",
+          "conversationTurnId": "9007199254740993"
+        }
+      ],
+      "pins": [
+        "pin:fixture"
+      ],
+      "proxyScope": "proxy:fixture"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "sessionRef/v1",
+    "payload": {
+      "providerId": "provider:fixture",
+      "accountScopeRef": "account:opaque",
+      "sessionId": "session:fixture",
+      "environmentRef": {
+        "kind": "remote",
+        "opaqueId": "environment:fixture",
+        "capabilities": [
+          "inspect",
+          "attach"
+        ]
+      },
+      "adapterContractVersion": "v1"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "desiredSnapshot/v1",
+    "payload": {
+      "revision": "2",
+      "bindings": [
+        {
+          "executorId": "9007199254740993",
+          "agentId": "9007199254740993",
+          "configVersion": "1",
+          "providerId": "provider:fixture",
+          "desiredState": "RUNNING",
+          "desiredRelease": "release:fixture",
+          "configRef": "config:fixture"
+        }
+      ],
+      "tombstones": [
+        "9007199254740993"
+      ],
+      "nextPageToken": "page:opaque"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "bindingSpec/v1",
+    "payload": {
+      "executorId": "9007199254740993",
+      "agentId": "9007199254740993",
+      "configVersion": "1",
+      "providerId": "provider:fixture",
+      "desiredState": "RUNNING",
+      "desiredRelease": "release:fixture",
+      "configRef": "config:fixture"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "bootRecord/v1",
+    "payload": {
+      "revision": "1",
+      "active": "digest:active",
+      "lastGood": "digest:previous",
+      "pending": {
+        "txId": "tx:fixture",
+        "targetDigest": "digest:target",
+        "phase": "PREPARING",
+        "frozenInventory": [
+          {
+            "executorId": "9007199254740993",
+            "generation": "2",
+            "unitId": "worker-fixture",
+            "processBirthId": "birth:fixture",
+            "canonicalDataRoot": "/fixture/private",
+            "storageRevision": "1",
+            "state": "READY",
+            "executions": [
+              {
+                "executorId": "9007199254740993",
+                "workerGeneration": "2",
+                "executionEpoch": "3",
+                "dispatchId": "9007199254740993",
+                "attempt": "1"
+              },
+              {
+                "executorId": "9007199254740993",
+                "workerGeneration": "2",
+                "executionEpoch": "3",
+                "attempt": "1",
+                "conversationTurnId": "9007199254740993"
+              }
+            ],
+            "pins": [
+              "pin:fixture"
+            ],
+            "proxyScope": "proxy:fixture"
+          }
+        ]
+      },
+      "admissionState": "CLOSED"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "executionFence/v1",
+    "payload": {
+      "executorId": "9007199254740993",
+      "workerGeneration": "2",
+      "executionEpoch": "3",
+      "attempt": "1",
+      "conversationTurnId": "9007199254740993"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "controlFence/v1",
+    "payload": {
+      "managerEpoch": "1",
+      "desiredRevision": "0",
+      "commitRevision": "0"
+    }
+  },
+  {
+    "mode": "managed",
+    "schema": "bootRecord/v1",
+    "payload": {
+      "revision": "0",
+      "admissionState": "CLOSED"
+    }
+  }
+]

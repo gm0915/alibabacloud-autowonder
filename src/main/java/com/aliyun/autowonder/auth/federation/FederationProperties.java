@@ -19,6 +19,18 @@ public class FederationProperties {
     /** 访问 IdP token/JWKS 端点的超时。 */
     private int httpTimeoutSeconds = 15;
 
+    /**
+     * Explicit host allowlists for private identity endpoints and credential-bearing LDAP requests.
+     * Public hosts are allowed by default; private, loopback and link-local addresses are rejected
+     * unless their exact host is listed.
+     */
+    private java.util.List<String> allowedEndpointHosts = new java.util.ArrayList<>();
+    private java.util.List<String> directoryAllowedHosts = new java.util.ArrayList<>();
+    public java.util.List<String> getAllowedEndpointHosts() { return allowedEndpointHosts; }
+    public void setAllowedEndpointHosts(java.util.List<String> hosts) { allowedEndpointHosts = hosts; }
+    public java.util.List<String> getDirectoryAllowedHosts() { return directoryAllowedHosts; }
+    public void setDirectoryAllowedHosts(java.util.List<String> hosts) { directoryAllowedHosts = hosts; }
+
     public String getSpEntityId() { return spEntityId; }
     public void setSpEntityId(String v) { this.spEntityId = v; }
     public int getLoginStateTtlSeconds() { return loginStateTtlSeconds; }

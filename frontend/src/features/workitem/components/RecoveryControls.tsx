@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/shared/api/client';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import { continueDispatch } from '../api';
+import { showExecutionApprovalRequired, withExecutionApproval } from '../executionApproval';
 
 interface Execution {
   dispatchId: number; agentId: number; status: string; error?: string; attempt: number;
@@ -149,11 +150,11 @@ export function RecoveryControls({ workitemId, renderActions, variant = 'header'
   const { data, error } = useRecoveryState(workitemId);
   const mutation = useMutation({
     mutationFn: async ({ action, dispatchId, force }: { action: string; dispatchId?: number; force?: boolean }) => {
-      if (action === 'retry') return continueDispatch(workitemId, dispatchId!);
+      if (action === 'retry') return withExecutionApproval(workitemId, () => continueDispatch(workitemId, dispatchId!));
       return apiClient.post(`/api/workitems/${workitemId}/recovery`, { action, dispatchId, force });
     },
     onSuccess: async () => { await client.invalidateQueries(); message.success(i18n.t('workitem:recovery.accepted')); },
-    onError: (e: Error) => message.error(e.message || i18n.t('workitem:recovery.operationFailed')),
+    onError: (e: Error) => { if (!showExecutionApprovalRequired(e)) message.error(e.message || i18n.t('workitem:recovery.operationFailed')); },
   });
   const submitting = useRef(false);
   const act = (action: string, dispatchId?: number, force = false) => {

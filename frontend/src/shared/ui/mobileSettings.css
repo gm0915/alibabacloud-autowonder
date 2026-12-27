@@ -1,0 +1,245 @@
+.ms-menu,
+.ms-back,
+.ms-list,
+.ms-list > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  color: var(--aw-text);
+  overflow-wrap: anywhere;
+}
+.ms-back {
+  display: flex;
+  align-items: center;
+  margin: 0 0 12px -8px;
+  gap: 2px;
+}
+.ms-back button,
+.ms-list > * {
+  display: flex;
+  align-items: center;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ms-back button {
+  width: 44px;
+  height: 44px;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+}
+.ms-back h1 {
+  margin: 0;
+  font-size: calc(18px + var(--aw-font-boost, 0px));
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ms-list {
+  border-radius: 15px;
+  background: var(--aw-panel);
+  padding: 0 14px;
+  margin-bottom: 14px;
+  box-shadow: 0 0 0 1px var(--aw-border);
+}
+.ms-list > * {
+  text-align: start;
+  gap: 12px;
+  padding: 10px 0;
+  width: 100%;
+  min-height: 56px;
+  font-size: calc(15px + var(--aw-font-boost, 0px));
+  font-weight: 500;
+}
+.ms-list > * + * {
+  border-top: 1px solid var(--aw-border);
+}
+.ms-list > *:active {
+  background: var(--aw-primary-faint);
+}
+.ms-list i,
+.ms-list b {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--aw-accent-text);
+  background: var(--aw-primary-weak);
+  border-radius: 9px;
+  width: 31px;
+  height: 31px;
+}
+.ms-list b {
+  width: auto;
+  height: auto;
+  padding: 3px 8px;
+  font-size: var(--aw-fs-micro);
+}
+.ms-list span {
+  flex: 1;
+  min-width: 0;
+}
+.ms-list small {
+  display: block;
+  color: var(--aw-text-3);
+  margin-top: 2px;
+  font-size: var(--aw-fs-table);
+  font-weight: 400;
+}
+.ms-list > * > svg {
+  flex: none;
+  color: var(--aw-text-3);
+}
+.ms-menu h2 {
+  font-size: var(--aw-fs-table);
+  color: var(--aw-text-2);
+  font-weight: 500;
+  margin: 20px 5px 8px;
+}
+.ms-menu > h1 {
+  margin: 0 0 14px;
+  font-size: var(--aw-fs-page-title);
+}
+.ms-menu .ant-input-affix-wrapper {
+  margin-bottom: 14px;
+  border-radius: 12px;
+}
+.ms-account {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--aw-text);
+  padding: 15px;
+  background: var(--aw-panel);
+  border-radius: 15px;
+}
+.ms-account strong {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--aw-fs-title, 17px);
+}
+.ms-account small {
+  font-size: var(--aw-fs-table);
+  color: var(--aw-text-2);
+  font-weight: 400;
+  display: block;
+}
+.ms-account b {
+  flex: none;
+  display: grid;
+  place-items: center;
+  background: var(--aw-primary);
+  color: var(--aw-primary-ink);
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  font-size: 20px;
+}
+.ms-prefs {
+  display: grid;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 15px;
+  background: var(--aw-panel);
+}
+.ms-prefs label {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+html[data-ui-layout='mobile'] .settings-body-card:has(.ms-menu) {
+  box-shadow: none;
+  background: transparent;
+  border: none;
+}
+html[data-ui-layout='mobile'] .settings-content:has(.ms-menu) {
+  padding: 0;
+}
+.ms-pref-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ms-pref-actions .ant-btn {
+  flex: 1;
+}
+.ms-menu section:nth-of-type(3n + 2) i {
+  color: var(--aw-success-deep);
+  background: var(--aw-success-bg);
+}
+.ms-menu section:nth-of-type(3n) i {
+  color: var(--aw-ai);
+  background: var(--aw-ai-bg);
+}
+.ms-home-back {
+  border: none;
+  background: transparent;
+  color: var(--aw-text);
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+html[data-ui-layout='mobile'] .ms-menu .ant-input-affix-wrapper:has(input[type='search']) {
+  padding-block: 0;
+  min-height: 44px;
+  align-items: center;
+}
+html[data-ui-layout='mobile'] .ms-menu input[type='search'] {
+  min-height: 0;
+  height: 40px;
+}
+html[data-ui-layout='mobile'] .integration-panel > .aw-card-head {
+  flex-wrap: wrap;
+  height: auto;
+  gap: 10px;
+}
+html[data-ui-layout='mobile'] .integration-panel > .aw-card-head > .aw-card-extra {
+  flex: 1 0 100%;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+html[data-ui-layout='mobile'] .ms-template-tabs .ant-tabs-nav-list {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+html[data-ui-layout='mobile'] .ms-template-tabs .ant-tabs-tab {
+  margin: 0;
+  white-space: normal;
+  text-align: center;
+  justify-content: center;
+  padding-inline: 3px;
+}
+html[data-ui-layout='mobile'] .ms-template-tabs .ant-tabs-tab-btn {
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout='mobile'] .mem-topic-title.ant-btn {
+  height: auto;
+  white-space: normal;
+  text-align: start;
+  word-break: break-word;
+}
+html[data-ui-layout='mobile'] .mem-topic-title.ant-btn span {
+  display: block;
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+html[data-ui-layout='mobile'] .aw-size-drawer .ant-drawer-header-title {
+  flex-direction: row-reverse;
+}
+html[data-ui-layout='mobile'] .aw-size-drawer .ant-drawer-close {
+  margin: 0;
+}
+html[data-ui-layout='mobile'] .aw-size-drawer .ant-drawer-content {
+  border-radius: 22px 22px 0 0;
+}
+.ms-workspace-label:not(:empty)::before {
+  content: ' · ';
+}

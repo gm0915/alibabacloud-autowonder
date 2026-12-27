@@ -35,13 +35,14 @@ public class RuntimeTraceController {
 
     @GetMapping("/{id}/runtime-trace")
     public Result<RuntimeTraceVO> get(@PathVariable("id") long id,
-                                      @RequestParam(value = "afterSeq", required = false) Long afterSeq) {
+                                      @RequestParam(value = "afterSeq", required = false) Long afterSeq,
+                                      @RequestParam(value = "beforeId", required = false) Long beforeId) {
         Long workspaceId = AutoWonderContext.get().getCurrentWorkspaceId();
         if (workspaceId == null) {
             throw new BizException(ErrorCode.WORKSPACE_NOT_MEMBER);
         }
-        RuntimeTraceVO completed = artifactService.loadOutlineIfPresent(workspaceId, id);
-        return Result.ok(completed == null ? traceService.get(workspaceId, id, afterSeq) : completed);
+        RuntimeTraceVO completed = beforeId == null ? artifactService.loadOutlineIfPresent(workspaceId, id) : null;
+        return Result.ok(completed == null ? traceService.get(workspaceId, id, afterSeq, beforeId) : completed);
     }
 
     /** Persisted event log, independent of the compact completed-trace outline. */
@@ -54,13 +55,15 @@ public class RuntimeTraceController {
 
     @GetMapping("/{id}/runtime-trace/events")
     public Result<RuntimeTraceVO> events(@PathVariable("id") long id,
-                                        @RequestParam(value = "afterSeq", required = false) Long afterSeq) {
-        return Result.ok(traceService.get(currentWorkspaceId(), id, afterSeq));
+                                        @RequestParam(value = "afterSeq", required = false) Long afterSeq,
+                                        @RequestParam(value = "beforeId", required = false) Long beforeId) {
+        return Result.ok(traceService.get(currentWorkspaceId(), id, afterSeq, beforeId));
     }
 
     @GetMapping("/{id}/runtime-trace/activities")
-    public Result<RuntimeActivityTimelineVO> activities(@PathVariable("id") long id) {
-        return Result.ok(traceService.getActivities(currentWorkspaceId(), id));
+    public Result<RuntimeActivityTimelineVO> activities(@PathVariable("id") long id,
+                                        @RequestParam(value = "beforeId", required = false) Long beforeId) {
+        return Result.ok(traceService.getActivities(currentWorkspaceId(), id, beforeId));
     }
 
     @GetMapping("/{id}/runtime-trace/turns/{traceId}")

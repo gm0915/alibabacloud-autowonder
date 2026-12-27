@@ -306,6 +306,12 @@ archives must be validated before reuse across hosts; missing metadata is never
 a reason to discard the original same-plan backup. Staging and rollback
 require backup coverage of every target, bound to the current plan. Rollback
 also checks the recorded archive SHA-256 before restoring any files.
+
+On instrumented nodes, keep `autowonder.service.d/90-observability.conf`,
+`/etc/autowonder/observability.env` and `/opt/ArmsAgent` through upgrades and
+rollbacks. Before each restart, merge the target release's `JAVA_TOOL_OPTIONS`
+with the probe options once in `observability.env`. Keep the managed files intact.
+
 The planner creates an independent protected candidate by default and records
 `localContext.candidateEnvFile`; use that path for runtime-config and staging.
 An explicit `--env-file` must be a separate file, never the original environment
@@ -355,6 +361,15 @@ scripts/upgrade-operations.sh runtime-config \
   --manifest "$MANIFEST" --env-file "$CANDIDATE_ENV" \
   --terraform-dir "$TERRAFORM_DIR"
 ```
+
+Before staging, verify that a recovery administrator can use the local password
+entry. Keep an authenticated administrator session open. Never collect a password
+in chat. For deployments upgrading from 1.4.1, use the current upgrade Skill even
+when the plan has no SQL migrations. Both adapters run the sealed target's
+read-only login check on **all** nodes before installing any candidate environment
+or unit. A block or missing evidence stops staging, maintenance, migration and
+rolling activation. Follow the runbook's “Login compatibility” section for
+`IDENTITY_WARN` and `IDENTITY_BLOCK` messages and recovery.
 
 Stage without changing `/opt/autowonder/current`:
 

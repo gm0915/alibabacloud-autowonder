@@ -83,6 +83,62 @@ describe('AssignHumanModal', () => {
     expect(assignBody).toMatchObject({ assigneeType: 'HUMAN', assigneeRef: 10001 });
   });
 
+  it('queries mention candidates by username and assigns the matched user', async () => {
+    const seenQueries: Array<string | null> = [];
+    server.use(
+      http.get('/api/workitems/:id/mention-candidates', ({ request }) => {
+        const q = new URL(request.url).searchParams.get('q');
+        seenQueries.push(q);
+        if (q === 'hzonqquan') {
+          return okResult([{
+            userId: 10471,
+            targetType: 'HUMAN',
+            name: '奇阳',
+            displayId: '10471',
+            role: 'HUMAN',
+            roleName: '真人',
+            isAgent: false,
+            online: false,
+          }]);
+        }
+        return okResult([]);
+      }),
+    );
+    let assignBody: Record<string, unknown> | null = null;
+    server.use(
+      http.put('/api/workitems/:id/assignee', async ({ request }) => {
+        assignBody = (await request.json()) as Record<string, unknown>;
+        return okResult({ id: 10000, assigneeType: 'HUMAN', assigneeRef: 10471 });
+      }),
+    );
+    useAuthStore.setState({ accessLevel: 'ADMIN' });
+    const onClose = vi.fn();
+    renderModal(10000, onClose);
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByLabelText('指派给'));
+    await user.type(screen.getByLabelText('指派给'), 'hzonqquan');
+
+    const option = await screen.findByText(/奇阳/, {}, { timeout: 3000 });
+    expect(seenQueries).toContain('hzonqquan');
+    await user.click(option);
+    await user.click(screen.getByRole('button', { name: /指\s*派/ }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(assignBody).toMatchObject({ assigneeType: 'HUMAN', assigneeRef: 10471 });
+  });
+
+  it('resets the search and closes when cancelled', async () => {
+    mockCandidates();
+    const onClose = vi.fn();
+    renderModal(10000, onClose);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: /取\s*消/ }));
+
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('requires selecting a user before submitting', async () => {
     mockCandidates();
     useAuthStore.setState({ accessLevel: 'ADMIN' });

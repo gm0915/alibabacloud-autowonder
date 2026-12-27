@@ -76,6 +76,13 @@ class DispatchServiceResultTest {
         return d;
     }
 
+    @Test void genericHeartbeatNeverRenewsManagedExecutionLeases() {
+        var authority=mock(ExecutionOwnershipService.class); service.setExecutionOwnership(authority);
+        when(authority.isManagedBinding(TENANT,9)).thenReturn(true);
+        service.renewActiveLeases(TENANT,9,java.util.List.of(500L));
+        verify(dispatchDao,never()).touchOwnedActive(anyLong(),anyLong(),anyList());
+    }
+
     @Test
     void onAckMovesDispatchedToAcked() {
         when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.DISPATCHED));
@@ -342,6 +349,64 @@ class DispatchServiceResultTest {
         verify(dispatchDao).listOldestPendingByAgent(400L, 20);
     }
 
+
+
+    @Test
+    void legacyTimeoutCapturesExecutionAlert() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob wake =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+        when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.DISPATCHED));
+
+        service.onUnacknowledgedTimeout(at(DispatchStatus.DISPATCHED));
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.TIMEOUT), any());
+        verify(wake).wake();
+    }
+
+    @Test
+    void legacyFailureWithoutWakeJobStillRecordsTheFact() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+        when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.RUNNING));
+
+        service.onResult(TENANT, 500L, false, null, "boom");
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.FAILED), any());
+    }
+
+    @Test
+    void legacyFailureCapturesExecutionAlertAndWakes() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob wake =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+        when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.RUNNING));
+
+        service.onResult(TENANT, 500L, false, null, "boom");
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.FAILED), any());
+        verify(wake).wake();
+    }
+
+    @Test
+    void legacySuccessDoesNotCaptureExecutionAlert() {
+        com.aliyun.autowonder.workitem.WorkitemExecutionAlertService alerts =
+                mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+        when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.RUNNING));
+
+        service.onResult(TENANT, 500L, true, "done", null);
+
+        verify(alerts, never()).captureDispatchTerminal(any(), anyString(), any());
+    }
+
     @Test
     void onResultFailTerminatesAndDrivesFail() {
         when(dispatchDao.findById(500L)).thenReturn(at(DispatchStatus.RUNNING));
@@ -352,6 +417,40 @@ class DispatchServiceResultTest {
         verify(auditLogService).record(argThat(record ->
                 "FAIL_DISPATCH".equals(record.getAction())
                         && "dispatch.failed".equals(record.getEventType())));
+    }
+
+    @Test
+    void ownerlessPendingRowCanBeFinalizedByModelFailoverReplay() {
+        DispatchDO pending = at(DispatchStatus.PENDING);
+        // returnOwnedActiveToPending clears executor ownership on the requeued row.
+        pending.setExecutorId(null);
+        when(dispatchDao.findById(500L)).thenReturn(pending);
+        when(dispatchDao.listOldestPendingByAgent(400L, 20)).thenReturn(java.util.List.of());
+        String error = "qoder could not switch to model \"dfmodel\": session/set_model: "
+                + "Invalid or unavailable model; this session exposed no models";
+
+        assertTrue(service.onResult(TENANT, null, 500L, false, null, error, false, false,
+                "agent_error.provider_auth_or_access"));
+
+        verify(dispatchDao).updateStatus(eq(500L), eq(TENANT), eq(DispatchStatus.FAILED),
+                any(), any(), any(), isNull(), eq(error), anyInt(), anyLong());
+        verify(sdlcDriver).onFail(TENANT, 200L, 300L);
+        ArgumentCaptor<AuditLogRecord> cap = ArgumentCaptor.forClass(AuditLogRecord.class);
+        verify(auditLogService).record(cap.capture());
+        assertEquals("FAIL_DISPATCH", cap.getValue().getAction());
+        assertEquals("agent_error.provider_auth_or_access", cap.getValue().getDetail().get("failureCategory"));
+    }
+
+    @Test
+    void executorScopedResultStillCannotClaimOwnerlessPendingRow() {
+        DispatchDO pending = at(DispatchStatus.PENDING);
+        pending.setExecutorId(null);
+        when(dispatchDao.findById(500L)).thenReturn(pending);
+
+        assertFalse(service.onResult(TENANT, 9L, 500L, false, null, "boom", false, false, null));
+
+        verify(dispatchDao, never()).updateStatus(anyLong(), anyLong(), anyString(),
+                any(), any(), any(), any(), any(), anyInt(), anyLong());
     }
 
     @Test
@@ -399,7 +498,7 @@ class DispatchServiceResultTest {
         when(dispatchDao.listOldestPendingByAgent(400L, 20)).thenReturn(java.util.List.of());
 
         assertTrue(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
-                "agent_error.provider_quota_limit", "quota exhausted", 0L));
+                "agent_error.provider_quota_limit", "quota exhausted", 0L, 0L));
 
         verify(executorRegistry).markProviderUnavailable(9L, "agent_error.provider_quota_limit");
         verify(dispatchDao).returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L);
@@ -423,10 +522,45 @@ class DispatchServiceResultTest {
         when(dispatchDao.returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L)).thenReturn(1);
 
         assertTrue(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
-                "runtime_recovery", "session not found", 0L));
+                "runtime_recovery", "session not found", 0L, 0L));
 
         verify(dispatchDao).returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L);
         verify(sdlcDriver, never()).onFail(anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void oldRuntimeRelocationSignatureNormalizesToSessionRecovery() {
+        String relocation = "qoder session relocation incomplete: open /Users/dev/.qoder/projects/-workspace/"
+                + "0518c0cd-d556-47c1-b7db-a7e6c048d0ad.jsonl: operation not permitted";
+        assertEquals("runtime_recovery",
+                DispatchService.effectiveFailureCategory("agent_error.provider_server_error", relocation));
+        assertEquals("agent_error.provider_server_error",
+                DispatchService.effectiveFailureCategory("agent_error.provider_server_error", "got HTTP 503 from provider"));
+        String qoderFork = "qoder session/fork failed: session/fork: No conversation to branch. (code=500)";
+        assertEquals("runtime_recovery",
+                DispatchService.effectiveFailureCategory("agent_error.provider_server_error", qoderFork));
+        assertEquals("agent_error.provider_server_error",
+                DispatchService.effectiveFailureCategory("agent_error.provider_server_error", "got HTTP 500 from provider"));
+        assertEquals("runtime_recovery", DispatchService.effectiveFailureCategory("runtime_recovery", null));
+        assertEquals("agent_error.provider_auth_or_access", DispatchService.effectiveFailureCategory("agent_error.provider_auth_or_access", "401 Unauthorized"));
+        assertNull(DispatchService.effectiveFailureCategory(null, relocation));
+    }
+
+    @Test
+    void oldRuntimeSetModelSignatureBecomesModelOrCredentialFailover() {
+        String emptyCatalog = "qoder could not switch to model \"dfmodel\": session/set_model: Invalid or unavailable model; "
+                + "this session exposed no models, so the Qoder model catalog was unavailable when the session was created";
+        String absentModel = "qoder could not switch to model \"dfmodel\": session/set_model: Invalid or unavailable model; "
+                + "models available to this session: qmodel_a, qmodel_b";
+        assertEquals("agent_error.provider_auth_or_access",
+                DispatchService.effectiveFailureCategory("agent_error.unknown", emptyCatalog));
+        assertEquals("agent_error.provider_auth_or_access",
+                DispatchService.effectiveFailureCategory(null, emptyCatalog));
+        assertEquals("agent_error.model_not_found_or_unavailable",
+                DispatchService.effectiveFailureCategory("agent_error.unknown", absentModel));
+        // A specific reported category stays authoritative.
+        assertEquals("tool_hook_blocked",
+                DispatchService.effectiveFailureCategory("tool_hook_blocked", absentModel));
     }
 
     @Test
@@ -436,12 +570,62 @@ class DispatchServiceResultTest {
         when(dispatchDao.findById(500L)).thenReturn(running);
 
         assertTrue(service.onExecutorUnavailableResult(TENANT, 10L, 500L,
-                "runtime_recovery", "session not found again", 1L));
+                "runtime_recovery", "session not found again", 1L, 0L));
 
         verify(dispatchDao, never()).returnOwnedActiveToPending(anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
         verify(dispatchDao).updateStatus(eq(500L), eq(TENANT), eq(DispatchStatus.FAILED),
                 any(), any(), any(), isNull(), contains("SESSION_RECOVERY_EXHAUSTED"), anyInt(), anyLong());
         verify(sdlcDriver).onFail(TENANT, 200L, 300L);
+    }
+
+    @Test
+    void providerFailoverBudgetStopsInsteadOfLooping() {
+        DispatchDO running = at(DispatchStatus.RUNNING);
+        running.setId(502L);
+        running.setExecutorId(12L);
+        when(dispatchDao.findById(502L)).thenReturn(running);
+
+        assertTrue(service.onExecutorUnavailableResult(TENANT, 12L, 502L,
+                "agent_error.provider_server_error", "got HTTP 503 from provider", 0L, 3L));
+
+        verify(dispatchDao, never()).returnOwnedActiveToPending(anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
+        verify(dispatchDao).updateStatus(eq(502L), eq(TENANT), eq(DispatchStatus.FAILED),
+                any(), any(), any(), isNull(), contains("PROVIDER_FAILOVER_EXHAUSTED"), anyInt(), anyLong());
+        verify(sdlcDriver).onFail(TENANT, 200L, 300L);
+    }
+
+    @Test
+    void providerFailoverBelowBudgetStillRequeues() {
+        DispatchDO running = at(DispatchStatus.RUNNING);
+        running.setExecutorId(9L);
+        when(dispatchDao.findById(500L)).thenReturn(running);
+        when(dispatchDao.returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L)).thenReturn(1);
+
+        assertTrue(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
+                "agent_error.provider_server_error", "got HTTP 503 from provider", 0L, 2L));
+
+        verify(dispatchDao).returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L);
+        verify(dispatchDao, never()).updateStatus(eq(500L), eq(TENANT), eq(DispatchStatus.FAILED),
+                any(), any(), any(), any(), any(), anyInt(), anyLong());
+    }
+
+    @Test
+    void inventoryRecoveryChildDoesNotResetSpentSessionRecoveryBudget() {
+        DispatchDO running = at(DispatchStatus.RUNNING);
+        running.setId(501L);
+        running.setExecutorId(11L);
+        when(dispatchDao.findById(501L)).thenReturn(running);
+        String relocation = "qoder session relocation incomplete: open /Users/dev/.qoder/projects/-workspace/"
+                + "0518c0cd-d556-47c1-b7db-a7e6c048d0ad.jsonl: operation not permitted";
+
+        assertTrue(service.onExecutorUnavailableResult(TENANT, 11L, 501L, "runtime_recovery", relocation, 1L, 0L));
+
+        verify(dispatchDao, never()).returnOwnedActiveToPending(anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
+        verify(dispatchDao).updateStatus(eq(501L), eq(TENANT), eq(DispatchStatus.FAILED),
+                any(), any(), any(), isNull(),
+                argThat(message -> message != null && message.contains("SESSION_RECOVERY_EXHAUSTED")
+                        && message.contains("qoder session relocation incomplete")),
+                anyInt(), anyLong());
     }
 
     @Test
@@ -451,7 +635,7 @@ class DispatchServiceResultTest {
         when(dispatchDao.findById(500L)).thenReturn(running);
 
         assertFalse(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
-                "agent_error.unknown", "tests failed", 0L));
+                "agent_error.unknown", "tests failed", 0L, 0L));
 
         verifyNoInteractions(executorRegistry);
         verify(dispatchDao, never()).returnOwnedActiveToPending(anyLong(), anyLong(), anyLong(), anyInt(), anyLong());
@@ -468,7 +652,7 @@ class DispatchServiceResultTest {
         when(dispatchDao.returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L)).thenReturn(0);
 
         assertTrue(service.onExecutorUnavailableResult(TENANT, 9L, 500L,
-                "agent_error.provider_quota_limit", "quota exhausted", 0L));
+                "agent_error.provider_quota_limit", "quota exhausted", 0L, 0L));
 
         verify(dispatchDao, times(1)).returnOwnedActiveToPending(500L, TENANT, 9L, 0, 0L);
         verifyNoInteractions(sdlcDriver);
@@ -703,5 +887,42 @@ class DispatchServiceResultTest {
 
         verify(executorRegistry).updateRunningDispatches(9L, null);
         verify(dispatchDao, never()).touchOwnedActive(anyLong(), anyLong(), anyList());
+    }
+
+    @Test void rejectedHandoffIsRecordedAsAStructuredRuntimeEvent() {
+        DispatchDO dispatch = at(DispatchStatus.FAILED);
+        when(dispatchDao.findById(500L)).thenReturn(dispatch);
+        HandoffFailureDetail detail = new HandoffFailureDetail("TARGET_AGENT_HAS_NO_SDLC", "AGENT", 400L,
+                "FS开发", "FS_DEV", java.util.List.of("AGENT_SDLC_BINDING"),
+                "handoff.suggestion.bind_agent_sdlc", 2);
+
+        service.recordHandoffRejection(TENANT, 500L, detail);
+
+        ArgumentCaptor<DispatchRuntimeEventDO> captor = ArgumentCaptor.forClass(DispatchRuntimeEventDO.class);
+        verify(runtimeEventDao).insert(captor.capture());
+        DispatchRuntimeEventDO event = captor.getValue();
+        assertEquals(HandoffFailureDetail.EVENT_TYPE, event.getEventType());
+        assertEquals(TENANT, event.getTenantId());
+        assertEquals(200L, event.getWorkitemId());
+        assertEquals(400L, event.getAgentId());
+        assertEquals("HANDOFF_TARGET_AGENT_HAS_NO_SDLC", event.getError());
+        assertTrue(event.getDetailJson().contains("\"reasonCode\":\"TARGET_AGENT_HAS_NO_SDLC\""));
+        assertTrue(event.getDetailJson().contains("\"targetRoleCode\":\"FS_DEV\""));
+        assertNotNull(event.getMessage());
+        assertTrue(event.getMessage().contains("FS_DEV"));
+    }
+
+    @Test void handoffRejectionEventSkipsUnknownOrCrossTenantDispatches() {
+        when(dispatchDao.findById(500L)).thenReturn(null);
+        service.recordHandoffRejection(TENANT, 500L, new HandoffFailureDetail("TARGET_AGENT_HAS_NO_SDLC",
+                "AGENT", 400L, "FS开发", "FS_DEV", java.util.List.of(), null, null));
+        DispatchDO foreign = at(DispatchStatus.FAILED);
+        foreign.setTenantId(999L);
+        when(dispatchDao.findById(501L)).thenReturn(foreign);
+        service.recordHandoffRejection(TENANT, 501L, new HandoffFailureDetail("TARGET_AGENT_HAS_NO_SDLC",
+                "AGENT", 400L, "FS开发", "FS_DEV", java.util.List.of(), null, null));
+        service.recordHandoffRejection(TENANT, 502L, null);
+
+        verify(runtimeEventDao, never()).insert(any());
     }
 }

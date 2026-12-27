@@ -25,7 +25,7 @@
 .login-story-eyebrow {
   margin: 0;
   color: var(--aw-primary);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 600;
   letter-spacing: 1.5px;
   text-transform: uppercase;
@@ -34,12 +34,12 @@
 .login-story h1 {
   margin: 12px 0 16px;
   color: var(--aw-text);
-  font-size: 32px;
+  font-size: calc(32px + var(--aw-font-boost));
   font-weight: 600;
-  line-height: 44px;
+  line-height: calc(44px + var(--aw-line-boost));
   letter-spacing: .5px;
 }
-.login-story-sub { margin: 0; max-width: 420px; color: var(--aw-text-3); font-size: 13px; line-height: 22px; }
+.login-story-sub { margin: 0; max-width: 420px; color: var(--aw-text-3); font-size: var(--aw-fs-body); line-height: calc(22px + var(--aw-line-boost)); }
 
 .login-flow { position: relative; width: 432px; max-width: 100%; height: 204px; margin: 40px 0 0; }
 .login-flow .flow-track { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -77,9 +77,9 @@
   align-items: center;
   justify-content: center;
   color: var(--aw-text-3);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
-.login-flow .flow-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--aw-text-2); font-size: 11px; line-height: 20px; white-space: nowrap; }
+.login-flow .flow-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; color: var(--aw-text-2); font-size: var(--aw-fs-micro); line-height: var(--aw-lh-body); white-space: nowrap; }
 .login-flow .flow-node--hot .flow-dot { border-color: var(--aw-primary); background: var(--aw-primary-weak); color: var(--aw-primary); font-weight: 600; }
 .login-flow .flow-node--hot .flow-label { color: var(--aw-primary); font-weight: 600; }
 .login-flow .flow-loop {
@@ -95,8 +95,8 @@
   border-radius: 14px;
   color: var(--aw-text-3);
   background: var(--aw-canvas);
-  font-size: 11px;
-  line-height: 20px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-body);
   white-space: nowrap;
 }
 .login-flow .flow-loop svg { width: 12px; height: 12px; }
@@ -108,12 +108,12 @@
 .auth-entry-card { width: 100%; border-radius: 8px; box-shadow: var(--aw-shadow-modal); }
 .login-entry-form .auth-entry-card { border: 1px solid var(--aw-border); box-shadow: var(--aw-shadow-modal); }
 .auth-entry-card .ant-card-body { padding: 32px; }
-.auth-entry-title { margin: 0 0 4px !important; color: var(--aw-text) !important; font-size: 20px !important; font-weight: 600 !important; line-height: 28px !important; text-align: left !important; }
-.auth-entry-hint { margin: 0; color: var(--aw-text-3); font-size: 12px; line-height: 20px; }
+.auth-entry-title { margin: 0 0 4px !important; color: var(--aw-text) !important; font-size: calc(20px + var(--aw-font-boost)) !important; font-weight: 600 !important; line-height: calc(28px + var(--aw-line-boost)) !important; text-align: left !important; }
+.auth-entry-hint { margin: 0; color: var(--aw-text-3); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 /* 有 SSO 时本地账号表单需要分组标签：紧跟「或」分隔线，并与表单收紧距离（原型 01）。 */
 .auth-entry-card .auth-local-hint { margin-top: 16px; }
 .auth-sso-section { margin-top: 20px; }
-.auth-entry-card .auth-sso-btn { height: 38px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; }
+.auth-entry-card .auth-sso-btn { height: calc(38px + var(--aw-height-boost)); display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: var(--aw-fs-body); }
 /* SSO 是企业用户的首选入口：主色弱底 + 主色文字，与下方实心「登录」保持主次（原型 01 方案 C）。 */
 html .auth-entry-card .auth-sso-btn.ant-btn:not(:disabled) {
   font-weight: 600;
@@ -126,7 +126,7 @@ html .auth-entry-card .auth-sso-btn.ant-btn:not(:disabled):hover {
   background: rgba(var(--aw-accent-rgb), .18);
   border-color: var(--aw-primary);
 }
-.auth-divider-or { display: flex; align-items: center; gap: 12px; margin: 20px 0 0; color: var(--aw-text-disabled); font-size: 11px; }
+.auth-divider-or { display: flex; align-items: center; gap: 12px; margin: 20px 0 0; color: var(--aw-text-disabled); font-size: var(--aw-fs-micro); line-height: var(--aw-lh-micro); }
 .auth-divider-or::before,
 .auth-divider-or::after { content: ""; flex: 1; height: 1px; background: var(--aw-border); }
 .auth-entry-card .ant-input-affix-wrapper.ant-input-outlined,
@@ -139,8 +139,8 @@ html .auth-entry-card input.ant-input:is(:autofill, :-webkit-autofill) {
   -webkit-text-fill-color: var(--aw-text);
   caret-color: var(--aw-text);
 }
-.auth-entry-subtitle { margin: 0 0 22px; color: var(--aw-muted); font-size: 13px; line-height: 1.6; }
-.auth-entry-card .ant-btn-primary { height: 36px; margin-top: 24px; }
+.auth-entry-subtitle { margin: 0 0 22px; color: var(--aw-muted); font-size: var(--aw-fs-body); line-height: var(--aw-lh-body); }
+.auth-entry-card .ant-btn-primary { height: var(--aw-login-control-height); margin-top: 24px; }
 .auth-entry-link { text-align: center; }
 .auth-entry-link a { color: var(--aw-primary); font-weight: 500; }
 .auth-entry-card .auth-login-form { margin-top: 20px; }
@@ -149,32 +149,58 @@ html .auth-entry-card input.ant-input:is(:autofill, :-webkit-autofill) {
 .auth-login-form .ant-form-item { margin-bottom: 24px; }
 .auth-login-form .auth-login-submit { margin-bottom: 16px; }
 .auth-login-form .ant-form-item-label { padding-bottom: 6px; }
-.auth-login-form .ant-form-item-label > label { display: flex; height: 20px; color: var(--aw-text-2); font-size: 12px; line-height: 20px; }
-.auth-login-form .auth-login-required { margin-left: 2px; color: var(--aw-error); font-family: inherit; font-size: 12px; line-height: 20px; }
+.auth-login-form .ant-form-item-label > label { display: flex; height: var(--aw-lh-body); color: var(--aw-text-2); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
+.auth-login-form .auth-login-required { margin-left: 2px; color: var(--aw-error); font-family: inherit; font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-login-form .ant-form-item-control-input { min-height: 0; }
 .auth-login-form .ant-form-item-control-input-content { display: flex; }
-.auth-login-form .ant-input-affix-wrapper { height: 36px; }
+.auth-login-form .ant-input-affix-wrapper { height: var(--aw-login-control-height); }
 /* Ant Design borrows and then offsets the field margin to reserve help height. */
 .auth-login-form .ant-form-item-additional { min-height: 0 !important; }
 .auth-login-form .ant-form-item-margin-offset { display: none; }
 .auth-login-form .ant-form-item-with-help .ant-form-item-explain { margin-top: 6px; }
 .auth-login-form .ant-form-item-explain,
-.auth-login-form .ant-form-item-explain-error { font-size: 12px; line-height: 20px; }
+.auth-login-form .ant-form-item-explain-error { font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-entry-card .auth-login-form .ant-btn-primary { margin-top: 0; }
-.auth-login-form .auth-entry-link { color: var(--aw-text-3); font-size: 12px; line-height: 20px; }
+.auth-login-form .auth-entry-link { color: var(--aw-text-3); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-login-form .auth-entry-link a { font-weight: 400; }
+/* 登录按钮下方同一行：左侧注册提示、右侧找回密码，均沿用共享 12px 入口字阶。 */
+.auth-login-actions { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; }
+.auth-login-register { color: var(--aw-text-3); }
+.auth-login-register a { color: var(--aw-primary); }
+.auth-login-forgot {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--aw-primary);
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
+  cursor: pointer;
+}
+.auth-login-forgot:hover { text-decoration: underline; }
+.auth-login-forgot:disabled { color: var(--aw-text-disabled); cursor: default; text-decoration: none; }
+.auth-login-forgot:focus-visible { outline: 2px solid var(--aw-primary); outline-offset: 2px; }
+
+.password-reset-field { margin: 0 0 14px; }
+.password-reset-field > label { display: block; margin-bottom: 6px; color: var(--aw-text-2); font-size: 12px; line-height: 20px; }
+.password-reset-field .ant-input,
+.password-reset-field .ant-input-affix-wrapper { height: 36px; }
+.password-reset-inline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.password-reset-inline .ant-btn { min-height: 36px; }
+.password-reset-hint { margin-top: 6px; color: var(--aw-text-2); font-size: 12px; line-height: 20px; }
+.password-reset-error { margin: 4px 0 0; color: var(--aw-error); font-size: 12px; line-height: 20px; }
 
 .auth-register-form .ant-form-item { margin-bottom: 24px; }
 .auth-register-form .ant-form-item-label { padding-bottom: 6px; }
-.auth-register-form .ant-form-item-label > label { height: 20px; font-size: 12px; line-height: 20px; }
+.auth-register-form .ant-form-item-label > label { height: var(--aw-lh-body); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-register-form .ant-form-item-additional { min-height: 0 !important; }
 .auth-register-form .ant-form-item-margin-offset { display: none; }
 .auth-register-form .ant-form-item-with-help .ant-form-item-explain { margin-top: 6px; }
 .auth-register-form .ant-form-item-explain,
-.auth-register-form .ant-form-item-explain-error { font-size: 12px; line-height: 20px; }
+.auth-register-form .ant-form-item-explain-error { font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-entry-card .auth-register-form .ant-btn-primary { margin-top: 0; }
 .auth-register-form .auth-register-submit { margin-bottom: 16px; }
-.auth-register-form .auth-entry-link { color: var(--aw-text-3); font-size: 12px; line-height: 20px; }
+.auth-register-form .auth-entry-link { color: var(--aw-text-3); font-size: var(--aw-fs-table); line-height: var(--aw-lh-body); }
 .auth-register-form .auth-entry-link a { font-weight: 400; }
 
 @media (max-width: 1100px) {
@@ -184,6 +210,15 @@ html .auth-entry-card input.ant-input:is(:autofill, :-webkit-autofill) {
 @media (max-width: 680px) {
   .login-hero { padding: 40px 20px; gap: 32px; }
   .auth-entry-card .ant-card-body { padding: 28px; }
-  .login-story h1 { font-size: 26px; line-height: 36px; }
+  .login-story h1 { font-size: calc(26px + var(--aw-font-boost)); line-height: calc(36px + var(--aw-line-boost)); }
   .login-flow { margin-top: 28px; }
 }
+
+html[data-ui-layout='mobile'] .login-topbar { height: auto; min-height: 56px; flex-wrap: wrap; padding: 8px 12px; }
+html[data-ui-layout='mobile'] .login-topbar-right .ant-btn { width: 44px; height: 44px; }
+html[data-ui-layout='mobile'] .login-hero { flex-direction: column; align-items: stretch; gap: 24px; padding: 24px 16px 32px; min-height: calc(100dvh - 56px); }
+html[data-ui-layout='mobile'] .login-story,
+html[data-ui-layout='mobile'] .login-entry-form { width: 100%; flex-basis: auto; }
+html[data-ui-layout='mobile'] .login-story h1 { font-size: 28px; line-height: 1.5; }
+html[data-ui-layout='mobile'] .login-flow { width: 100%; margin-top: 20px; }
+html[data-ui-layout='mobile'] .password-reset-inline { grid-template-columns: minmax(0, 1fr); }

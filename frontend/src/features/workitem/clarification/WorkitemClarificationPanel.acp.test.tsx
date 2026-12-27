@@ -49,6 +49,8 @@ const SELECT_SCHEMA = JSON.stringify({
 });
 
 interface PanelConversation {
+  executorOnline?: boolean;
+  recoverableTurnId?: number | null;
   acpInteractionSupported?: boolean;
   processingStatus?: string | null;
   processingTurnId?: number | null;
@@ -68,7 +70,8 @@ function payloadOf(conv: PanelConversation) {
     agentName: 'Agent-X',
     channelConversationId: 'ch-1',
     status: 'ACTIVE',
-    executorOnline: true,
+    executorOnline: conv.executorOnline ?? true,
+    recoverableTurnId: conv.recoverableTurnId,
     streamingSupported: true,
     cancelSupported: conv.cancelSupported ?? false,
     acpInteractionSupported: conv.acpInteractionSupported ?? false,
@@ -122,6 +125,9 @@ function mockPanel(conv: PanelConversation) {
 }
 
 async function renderPanel(conv: PanelConversation) {
+  if (useAuthStore.getState().accessLevel === null) {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Test', description: '' }, 'ADMIN');
+  }
   writeClarificationPrefill('100', { squadId: 9, agentId: 42 });
   mockPanel(conv);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -143,6 +149,16 @@ function refetchConversation(queryClient: QueryClient) {
   });
 }
 
+function mockCurrentQuestions(...questions: [string, unknown][]) {
+  mockPanel({
+    acpInteractionSupported: true, processingStatus: 'PROCESSING', processingTurnId: 3,
+    turns: [{ id: 3, direction: 'INBOUND', content: '请给方案', status: 'PROCESSING' }],
+    pendingElicitations: questions.map(([requestId, schema]) => ({
+      requestId, turnId: 3, status: 'PENDING', message: '选一个', requestedSchema: JSON.stringify(schema),
+    })),
+  });
+}
+
 function emit(eventSeq: number, eventType: string, payload: unknown, turnId = 3) {
   act(() => {
     realtime.callback!({
@@ -161,6 +177,7 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
   afterEach(() => {
     clearClarificationPrefill('100');
     realtime.callback = null;
+    useAuthStore.getState().clear();
     vi.restoreAllMocks();
   });
 
@@ -210,6 +227,7 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
     });
     await screen.findByText('请给方案');
 
+    mockCurrentQuestions(['req-s', JSON.parse(SELECT_SCHEMA)]);
     emit(1, 'acp_elicitation', {
       type: 'acp_elicitation',
       data: { requestId: 'req-s', mode: 'form', message: '选一个', requestedSchema: JSON.parse(SELECT_SCHEMA) },
@@ -404,7 +422,10 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
   });
 
   // 复现线上真实路径：卡片来自流式时间线节点（非 restored），且走提交（accept）路径吃 409。
-  it('流式时间线里的 pending 卡片提交 409 后也撤下', async () => {
+  it('流式卡片提交 409 后撤下，继续回答按实际发送内容清理答案', async () => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Test', description: '' }, 'ADMIN');
+    let sendAttempts = 0;
+    const sentContents: string[] = [];
     await renderPanel({
       acpInteractionSupported: true,
       processingStatus: 'PROCESSING',
@@ -412,19 +433,34 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
       turns: [{ id: 3, direction: 'INBOUND', content: '请给方案', status: 'PROCESSING' }],
     });
     await screen.findByText('请给方案');
+    mockCurrentQuestions(['req-s', JSON.parse(SELECT_SCHEMA)]);
     emit(1, 'acp_elicitation', {
       type: 'acp_elicitation',
       data: { requestId: 'req-s', mode: 'form', message: '选一个', requestedSchema: JSON.parse(SELECT_SCHEMA) },
     });
     await screen.findByTestId('elicitation-wizard-req-s');
+    mockPanel({
+      acpInteractionSupported: true,
+      questionHistory: [{
+        requestId: 'req-s', turnId: 3, mode: 'form', message: '选一个',
+        requestedSchema: SELECT_SCHEMA, status: 'EXPIRED', answerJson: null, gmtCreate: '',
+      }],
+      turns: [{ id: 3, direction: 'INBOUND', content: '请给方案', status: 'CANCELED' }],
+    });
     server.use(
       http.post(
         '/api/workitems/:workitemId/clarification-conversations/:conversationId/elicitations/:requestId/reply',
         () => HttpResponse.json(
-          { success: false, code: '10409', message: 'elicitation already settled: CANCELED', traceId: null, data: null },
+          { success: false, code: '10409', message: 'elicitation already settled: EXPIRED', traceId: null, data: null },
           { status: 409 },
         ),
       ),
+      http.post('/api/workitems/:workitemId/clarification-conversations/:conversationId/turns', async ({ request }) => {
+        sendAttempts += 1;
+        const body = await request.json() as { content: string };
+        sentContents.push(body.content);
+        return ok(null);
+      }),
     );
 
     fireEvent.click(screen.getByTestId('elicitation-option-q0-0'));
@@ -432,6 +468,36 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
 
     expect(await screen.findByText('该问题已失效，已为你关闭')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByTestId('elicitation-wizard-req-s')).toBeNull());
+    const continueButton = await screen.findByRole('button', { name: '继续回答' });
+    await waitFor(() => expect(continueButton).toBeEnabled());
+    fireEvent.click(continueButton);
+    const input = screen.getByPlaceholderText('输入消息...') as HTMLTextAreaElement;
+    await waitFor(() => expect(input.value).toContain('此前填写但未提交的回答：\n- 首选技术栈: nextjs'));
+
+    fireEvent.click(continueButton);
+    expect(input.value.match(/此前填写但未提交的回答：/g)).toHaveLength(1);
+
+    await typeComposer('只发送其他内容');
+    await waitFor(() => expect(input.value).toBe('只发送其他内容'));
+    fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+    await waitFor(() => expect(sendAttempts).toBe(1));
+    expect(sentContents[0]).toBe('只发送其他内容');
+    await waitFor(() => expect(input.value).toBe(''));
+
+    await waitFor(() => expect(continueButton).toBeEnabled());
+    fireEvent.click(continueButton);
+    await waitFor(() => expect(input.value).toContain('此前填写但未提交的回答：\n- 首选技术栈: nextjs'));
+    await typeComposer('改动后的说明\n\n- 首选技术栈: nextjs');
+    await waitFor(() => expect(input.value).toBe('改动后的说明\n\n- 首选技术栈: nextjs'));
+    fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+    await waitFor(() => expect(sendAttempts).toBe(2));
+    expect(sentContents[1]).toBe('改动后的说明\n\n- 首选技术栈: nextjs');
+    await waitFor(() => expect(input.value).toBe(''));
+
+    await waitFor(() => expect(continueButton).toBeEnabled());
+    fireEvent.click(continueButton);
+    await waitFor(() => expect(input.value).toContain('继续回答此前的问题'));
+    expect(input.value).not.toContain('此前填写但未提交的回答：');
   });
 
   it('falls back to a JSON textarea when the restored schema is not valid JSON', async () => {
@@ -495,6 +561,7 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
       required: ['z0'],
     };
     // 两个问题都 pending：浮最早的 A，B 排队
+    mockCurrentQuestions(['req-A', twoQ], ['req-B', oneQ]);
     emit(1, 'acp_elicitation', { type: 'acp_elicitation', data: { requestId: 'req-A', mode: 'form', message: '两个问题', requestedSchema: twoQ } });
     emit(2, 'acp_elicitation', { type: 'acp_elicitation', data: { requestId: 'req-B', mode: 'form', message: '一个问题', requestedSchema: oneQ } });
     expect(await screen.findByTestId('elicitation-wizard-req-A')).toBeInTheDocument();
@@ -826,9 +893,8 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
     expect(await screen.findByText('还没落库的回复')).toBeInTheDocument();
   });
 
-  // 工单 53305：回复状态结束但问题卡片还没答时，输入行仍由卡片承载，
-  // 「回复结束就聚焦输入框」不能把焦点抢到卡片上、也不能提前放出输入框。
-  it('keeps the card in place and focus off the input when the reply ends unresolved', async () => {
+  // 已结束的轮次不能因详情残留或迟到的开题事件重新接受回答。
+  it('closes an unresolved stale card when the reply ends and ignores its replay', async () => {
     const pendingCard = {
       requestId: 'req-focus', turnId: 3, mode: 'form', message: '选一个',
       requestedSchema: SELECT_SCHEMA, status: 'PENDING', gmtCreate: '',
@@ -853,8 +919,9 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
 
     await waitFor(() =>
       expect(screen.queryByTestId('clarification-replying-indicator')).toBeNull());
-    expect(screen.getByTestId('elicitation-wizard-req-focus')).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('输入消息...')).toBeNull();
+    expect(await screen.findByPlaceholderText('输入消息...')).toBeEnabled();
+    emit(1, 'acp_elicitation', { data: { ...pendingCard, requestedSchema: JSON.parse(SELECT_SCHEMA) } });
+    expect(screen.queryByTestId('elicitation-wizard-req-focus')).toBeNull();
   });
 
   // 工单 53305：卡片结算、会话回到静默后，重新出现的输入框要直接拿到焦点。
@@ -863,6 +930,7 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
     await screen.findByPlaceholderText('输入消息...');
     expect(document.activeElement).not.toBe(document.querySelector('.ProseMirror'));
 
+    mockCurrentQuestions(['req-focus', JSON.parse(SELECT_SCHEMA)]);
     emit(1, 'acp_elicitation', {
       type: 'acp_elicitation',
       data: {
@@ -873,6 +941,7 @@ describe('WorkitemClarificationPanel ACP 交互接线', () => {
     expect(await screen.findByTestId('elicitation-wizard-req-focus')).toBeInTheDocument();
     expect(screen.queryByPlaceholderText('输入消息...')).toBeNull();
 
+    mockPanel({ acpInteractionSupported: true });
     emit(2, 'acp_elicitation_resolved', {
       type: 'acp_elicitation_resolved',
       data: { requestId: 'req-focus', action: 'accept', content: { q0: 'nextjs' } },
@@ -1029,6 +1098,7 @@ describe('WorkitemClarificationPanel 问题卡片收起/展开（工单 56330）
   it('结算后卡片先淡出再卸载，期间输入框不提前出现', async () => {
     await renderPanel({ acpInteractionSupported: true });
     await screen.findByPlaceholderText('输入消息...');
+    mockCurrentQuestions(['req-fade', JSON.parse(SELECT_SCHEMA)]);
     emit(1, 'acp_elicitation', {
       type: 'acp_elicitation',
       data: {
@@ -1067,6 +1137,7 @@ describe('WorkitemClarificationPanel 问题卡片收起/展开（工单 56330）
       required: ['z0'],
     };
 
+    mockCurrentQuestions(['req-A', oneQ], ['req-B', oneQ]);
     emit(1, 'acp_elicitation', { type: 'acp_elicitation', data: { requestId: 'req-A', mode: 'form', message: '第一组', requestedSchema: oneQ } });
     emit(2, 'acp_elicitation', { type: 'acp_elicitation', data: { requestId: 'req-B', mode: 'form', message: '第二组', requestedSchema: oneQ } });
     await screen.findByTestId('elicitation-wizard-req-A');
@@ -1152,4 +1223,169 @@ it('keeps expired draft restoration disabled during processing and for read-only
   refetchConversation(queryClient);
   await waitFor(() => expect(button).toBeDisabled());
   view.unmount(); queryClient.clear(); useAuthStore.getState().clear(); clearClarificationPrefill('100'); realtime.callback = null;
+});
+
+describe('interrupted clarification turns', () => {
+  const card = { turnId: 3, requestId: 'draft', status: 'PENDING', message: 'Choose', requestedSchema: SELECT_SCHEMA };
+  const current = { id: 3, direction: 'IN', content: 'My question', status: 'PROCESSING' };
+  const running = { turns: [current], acpInteractionSupported: true, processingTurnId: 3,
+    processingStatus: 'PROCESSING', pendingElicitations: [card] };
+  const failed = { turns: [{ ...current, status: 'FAILED' }], recoverableTurnId: 3 };
+  const route = '/api/workitems/100/clarification-conversations/1/turns/3/continue';
+  beforeEach(() => {
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'Test', description: '' }, 'ADMIN');
+    useAuthStore.getState().setUser({ id: 2, username: 'test', nickname: 'Test', email: '' });
+  });
+  afterEach(() => {
+    clearClarificationPrefill('100');
+    realtime.callback = null;
+    useAuthStore.getState().clear();
+    sessionStorage.clear();
+  });
+
+  it('keeps the next question answerable after the previous turn publishes a resolution and terminal status', async () => {
+    const summary = (eventSeq: number, type: string, payload: object) => ({
+      eventId: 100 + eventSeq, eventSeq, dispatchAttempt: 1, eventType: type, state: 'READY',
+      payload: JSON.stringify({ type, ...payload }),
+    });
+    const page = (items: unknown[]) => ok({ items, hasMore: false, nextCursor: null, preparationStatus: 'READY',
+      projectionVersion: 'v1', pendingCount: 0, failedCount: 0, retryAfterMs: null });
+    const base = '/api/workitems/100/clarification-conversations/1/turns';
+    const next = { ...card, turnId: 5, requestId: 'next', message: 'Next question' };
+    const opening = { data: { ...next, requestedSchema: JSON.parse(SELECT_SCHEMA) } };
+    server.use(
+      http.get(`${base}/3/event-summaries`, () => page([
+        summary(2, 'acp_elicitation', { data: { ...card, requestedSchema: JSON.parse(SELECT_SCHEMA) } }),
+        summary(4, 'acp_elicitation_resolved', { data: {
+          requestId: card.requestId, action: 'accept', content: { q0: 'old answer' },
+        } }),
+        summary(5, 'status', { status: 'completed' }),
+      ])),
+      http.get(`${base}/5/event-summaries`, () => page([summary(2, 'acp_elicitation', opening)])),
+    );
+    await renderPanel(running);
+    await screen.findByText('old answer');
+    mockPanel({ ...running, processingTurnId: 5, pendingElicitations: [next],
+      turns: [{ ...current, status: 'SUCCESS' }, { ...current, id: 5, content: 'New request' }],
+      questionHistory: [{ ...card, status: 'ANSWERED', answerJson: '{"q0":"old answer"}', gmtCreate: '' }] });
+    emit(2, 'acp_elicitation', { type: 'acp_elicitation', ...opening }, 5);
+    await screen.findByText('New request');
+    expect(await screen.findByTestId('elicitation-skip-next')).toBeEnabled();
+    expect(screen.getAllByText('old answer')).toHaveLength(1);
+    expect(screen.queryByTestId('question-history-5-draft')).toBeNull();
+  });
+
+  it('only opens the question confirmed by the current detail, immediately closes on a terminal event', async () => {
+    const { queryClient } = await renderPanel({ ...running, pendingElicitations: [{ ...card, turnId: 2 }] });
+    await screen.findByText(current.content);
+    expect(screen.queryByTestId('elicitation-wizard-draft')).toBeNull();
+    emit(1, 'acp_elicitation', { data: { ...card, requestedSchema: JSON.parse(SELECT_SCHEMA) } });
+    expect(screen.queryByTestId('elicitation-wizard-draft')).toBeNull();
+    mockPanel(running);
+    refetchConversation(queryClient);
+    await screen.findByTestId('elicitation-wizard-draft');
+    emit(2, 'status', { type: 'status', status: 'failed' });
+    expect(screen.getByTestId('elicitation-submit-draft')).toBeDisabled();
+    await waitFor(() => expect(screen.queryByTestId('elicitation-wizard-draft')).toBeNull());
+    expect(screen.getByPlaceholderText('输入消息...')).toBeDisabled();
+  });
+
+  it('keeps unsent fields across loss of executor capabilities and reload, without sending', async () => {
+    const { view, queryClient } = await renderPanel(running);
+    fireEvent.click(await screen.findByTestId('elicitation-option-q0-other'));
+    fireEvent.change(screen.getByTestId('elicitation-other-input-q0'), { target: { value: 'my local choice' } });
+    mockPanel({ ...running, executorOnline: false, acpInteractionSupported: false });
+    refetchConversation(queryClient);
+    expect(await screen.findByText('正在恢复，已保存的回答会保留')).toBeInTheDocument();
+    expect(screen.getByText('草稿尚未提交')).toBeInTheDocument();
+    view.unmount(); queryClient.clear();
+    await renderPanel(running);
+    expect(await screen.findByTestId('elicitation-other-input-q0')).toHaveValue('my local choice');
+  });
+
+  it('clears a local answer when the refreshed detail confirms a lost reply, without resubmitting it', async () => {
+    const { view, queryClient } = await renderPanel(running);
+    let replies = 0;
+    server.use(http.post('/api/workitems/100/clarification-conversations/1/elicitations/draft/reply', () => {
+      replies++;
+      mockPanel({ ...running, pendingElicitations: [], answerDeliveries: [
+        { ...card, status: 'ANSWERED', answerJson: '{"q0":"nextjs"}', deliveryStatus: 'SAVED', gmtCreate: '' },
+      ] });
+      return HttpResponse.error();
+    }));
+    fireEvent.click(await screen.findByTestId('elicitation-option-q0-0'));
+    fireEvent.click(screen.getByTestId('elicitation-submit-draft'));
+    await screen.findByText('回答已保存，等待送达执行器');
+    await waitFor(() => expect(screen.queryByText('草稿尚未提交')).toBeNull());
+    expect(replies).toBe(1);
+    view.unmount(); queryClient.clear();
+    await renderPanel(failed);
+    await screen.findByText(current.content);
+    expect(screen.queryByText('草稿尚未提交')).toBeNull();
+  });
+
+  it('never restores a different user’s local input in the same conversation', async () => {
+    const { view, queryClient } = await renderPanel(failed);
+    await screen.findByText(current.content);
+    await typeComposer('Private draft');
+    view.unmount(); queryClient.clear();
+    useAuthStore.getState().setUser({ id: 9, username: 'other', nickname: 'Other', email: '' });
+    await renderPanel(failed);
+    expect(await screen.findByPlaceholderText('输入消息...')).toHaveValue('');
+  });
+
+  it('preserves a message draft across reload and sends only the continuation once, refreshing the same conversation', async () => {
+    const { view, queryClient } = await renderPanel(failed);
+    await screen.findByText(current.content);
+    await typeComposer('Do not replay this draft');
+    view.unmount(); queryClient.clear();
+    await renderPanel({ ...failed, executorOnline: false });
+    expect(await screen.findByPlaceholderText('输入消息...')).toHaveValue('Do not replay this draft');
+    expect(screen.getByText('正在等待可用的执行器')).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: '从这里继续' });
+    const bodies: string[] = [];
+    server.use(http.post(route, async ({ request }) => {
+      bodies.push(await request.text());
+      mockPanel(running);
+      return ok(null);
+    }));
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByTestId('elicitation-wizard-draft');
+    expect(screen.queryByRole('button', { name: '从这里继续' })).toBeNull();
+    expect(bodies).toEqual(['']);
+  });
+
+  it('reconciles a lost continuation response without retrying a POST', async () => {
+    let sends = 0;
+    server.use(http.post(route, () => {
+      sends++;
+      mockPanel({ ...running, processingStatus: 'QUEUED', executorOnline: false });
+      return HttpResponse.error();
+    }));
+    await renderPanel(failed);
+    fireEvent.click(await screen.findByRole('button', { name: '从这里继续' }));
+    expect(await screen.findByText('正在等待可用的执行器')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '从这里继续' })).toBeNull();
+    expect(screen.queryByTestId('elicitation-wizard-draft')).toBeNull();
+    expect(sends).toBe(1);
+  });
+
+  it.each([
+    { ...failed, recoverableTurnId: undefined },
+    { ...failed, turns: [...failed.turns, { ...current, id: 4, content: 'Another', status: 'CANCELED' }] },
+    { ...failed, turns: [{ ...current, status: 'CANCELED' }] },
+    { ...running, recoverableTurnId: 3 },
+  ])('does not continue an unsupported, superseded, canceled or active turn %#', async (conv) => {
+    await renderPanel(conv);
+    await screen.findByText(current.content);
+    expect(screen.queryByRole('button', { name: '从这里继续' })).toBeNull();
+  });
+
+  it('removes the continuation after permission is revoked', async () => {
+    await renderPanel(failed);
+    await screen.findByRole('button', { name: '从这里继续' });
+    act(() => useAuthStore.getState().setAccessLevel('READ_ONLY'));
+    expect(screen.queryByRole('button', { name: '从这里继续' })).toBeNull();
+  });
 });

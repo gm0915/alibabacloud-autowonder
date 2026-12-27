@@ -94,8 +94,10 @@ it('merges HTTP and socket refresh, authenticates the socket with the renewed to
   const afterHandshake = refreshes;
   gap = true;
   act(() => Socket.instances[0].close());
+  expect(result.current.reconnecting).toBe(true);
   await waitFor(() => expect(Socket.instances).toHaveLength(2), { timeout: 2500 });
   act(() => Socket.instances[1].open());
+  expect(result.current.reconnecting).toBe(false);
   await waitFor(() => expect(result.current.timeline.some(node => node.text === 'restored process')).toBe(true));
   // 重连时令牌仍有效，不再重复续期。
   expect(refreshes).toBe(afterHandshake);

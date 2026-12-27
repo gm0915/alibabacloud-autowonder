@@ -9,6 +9,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RuntimeStepTimelineTest {
 
@@ -308,6 +309,29 @@ class RuntimeStepTimelineTest {
             assertEquals("Start validation", org.springframework.test.util.ReflectionTestUtils.invokeMethod(RuntimeStepTimeline.class, "labelOf", event));
             event.setMessage("开始校验");
             assertEquals("开始校验", org.springframework.test.util.ReflectionTestUtils.invokeMethod(RuntimeStepTimeline.class, "labelOf", event));
+        } finally { org.springframework.context.i18n.LocaleContextHolder.setLocaleContext(previous); }
+    }
+
+    @Test
+    void handoffRejectionLabelRendersDetailInViewerLanguage() {
+        var previous = org.springframework.context.i18n.LocaleContextHolder.getLocaleContext();
+        try {
+            DispatchRuntimeEventDO event = new DispatchRuntimeEventDO();
+            event.setEventType("dispatch.handoff_rejected");
+            event.setError("HANDOFF_TARGET_AGENT_HAS_NO_SDLC");
+            event.setMessage("移交失败：目标数字员工“FS开发数字人（FS_DEV）”的当前生效版本未绑定 SDLC。");
+            event.setDetailJson("{\"reasonCode\":\"TARGET_AGENT_HAS_NO_SDLC\",\"targetType\":\"AGENT\","
+                    + "\"targetRef\":12,\"targetName\":\"FS Dev\",\"targetRoleCode\":\"FS_DEV\","
+                    + "\"missingItems\":[\"AGENT_SDLC_BINDING\"],\"candidateCount\":1}");
+
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.US);
+            Object en = org.springframework.test.util.ReflectionTestUtils.invokeMethod(RuntimeStepTimeline.class, "labelOf", event);
+            assertTrue(((String) en).startsWith("Handoff failed"));
+            assertTrue(((String) en).contains("FS_DEV"));
+
+            org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.CHINA);
+            Object zh = org.springframework.test.util.ReflectionTestUtils.invokeMethod(RuntimeStepTimeline.class, "labelOf", event);
+            assertTrue(((String) zh).startsWith("移交失败"));
         } finally { org.springframework.context.i18n.LocaleContextHolder.setLocaleContext(previous); }
     }
 

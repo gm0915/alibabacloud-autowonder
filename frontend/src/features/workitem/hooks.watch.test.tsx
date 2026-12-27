@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { message } from 'antd';
@@ -122,7 +122,7 @@ describe('useToggleWatch', () => {
       await result.current.mutateAsync({ id: 9, watched: false }).catch(() => undefined);
     });
 
-    expect(result.current.isError).toBe(true);
+    await waitFor(() => expect(result.current.isError).toBe(true));
     expect(error).toHaveBeenCalledWith('无访问权限');
   });
 
@@ -137,7 +137,7 @@ describe('useToggleWatch', () => {
       await result.current.mutateAsync({ id: 9, watched: false }).catch(() => undefined);
     });
 
-    expect(result.current.isError).toBe(true);
+    await waitFor(() => expect(result.current.isError).toBe(true));
     expect(error).toHaveBeenCalledWith('操作失败');
   });
 });

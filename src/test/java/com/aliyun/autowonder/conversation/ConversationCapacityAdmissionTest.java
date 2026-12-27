@@ -103,6 +103,54 @@ class ConversationCapacityAdmissionTest {
         TransactionSynchronizationManager.initSynchronization();
     }
 
+    @ParameterizedTest @ValueSource(strings={"disabled","missing-schema","unsupported-protocol"})
+    void originalQueueStillScansWithoutReadingManagedColumns(String unavailable) {
+        service.setManagedExecution(mock(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.class),mock(ExecutionOwnershipService.class));
+        var gate=new com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate(!unavailable.equals("disabled"),
+                ()->!unavailable.equals("missing-schema"),Set.of(unavailable.equals("unsupported-protocol")?"v2":"v1"));
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"managedRecoveryGate",gate);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"failureTransactionTemplate",mock(TransactionTemplate.class));
+        service.recoverQueuedTurns();
+        verify(turns).listQueuedInboundAfter(0L,100);
+        verify(turns,never()).managedRecoveryPageIds(anyLong(),anyInt());
+    }
+
+    @Test void unownedManagedTurnRetriesOriginalAttemptOnlyAfterCommit() {
+        var ownership = mock(ExecutionOwnershipService.class);
+        var admission = mock(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.class);
+        service.setManagedExecution(admission,ownership);
+        when(ownership.isManagedBinding(1L,9L)).thenReturn(true);
+        var template = mock(TransactionTemplate.class);
+        // This fixture already has an active transaction and explicit commit callbacks.
+        doAnswer(invocation -> {
+            java.util.function.Consumer<org.springframework.transaction.TransactionStatus> action=invocation.getArgument(0);
+            action.accept(new SimpleTransactionStatus());
+            return null;
+        }).when(template).executeWithoutResult(any());
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"failureTransactionTemplate",template);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"managedRecoveryGate",
+                new com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate(true,()->true,Set.of("v1")));
+        var turn=new AgentConversationTurnDO();
+        turn.setId(90L); turn.setTenantId(1L); turn.setConversationId(77L); turn.setDispatchAttempt(2);
+        turn.setDirection("IN"); turn.setStatus("PROCESSING"); turn.setContent("original message");
+        turn.setRequestId("original-request"); turn.setSourceContext("original-context");
+        when(turns.managedRecoveryPageIds(0L,32)).thenReturn(List.of(90L));
+        when(turns.listPendingManagedAdmissions(List.of(90L),10)).thenReturn(List.of(turn));
+        when(turns.findByConversationTurnForUpdate(1L,77L,90L)).thenReturn(turn);
+        when(turns.touchPendingManagedAdmission(1L,77L,90L,2,10)).thenReturn(1);
+        var received = new java.util.concurrent.CompletableFuture<Boolean>();
+        when(admission.prepare(1L,9L,null,90L,2)).thenAnswer(i -> {
+            received.complete(TransactionSynchronizationManager.isActualTransactionActive());
+            throw new com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.Deferred();
+        });
+        service.recoverQueuedTurns();
+        verifyNoInteractions(admission);
+        commit();
+        assertFalse(received.orTimeout(3,java.util.concurrent.TimeUnit.SECONDS).join());
+        verify(turns,never()).recordDispatchAttemptIfProcessing(anyLong(),anyLong(),anyLong());
+        verifyNoInteractions(transport);
+    }
+
     @ParameterizedTest @ValueSource(strings = {"WORKITEM_CLARIFICATION", "PLATFORM_ASSISTANT"})
     void existingWebConversationAcceptsTurnWhileOnlineOwnerSnapshotStillHasOneComputingTurn(String channel) {
         assertTrue(registry.isAvailable(9L));

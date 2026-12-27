@@ -1,3 +1,5 @@
+import { Pagination } from '@/shared/ui/Pagination';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime, formatNumber } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +7,7 @@ import { PageHead } from '@/shared/ui/PageHead';
 import { SectionCard } from '@/shared/ui/SectionCard';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { usePageSizePreference } from '@/shared/lib/usePageSizePreference';
-import { Alert, Button, List, message, Modal, Popconfirm, Spin, Tabs, Tag, Typography } from 'antd';
+import { Alert, Button, List, type ListProps, message, Modal, Popconfirm, Spin, Tabs, Tag, Typography } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useEffect, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -37,7 +39,19 @@ const ownerAvatarColor = (owner: MemoryOwner, index: number) => {
 const OPERATION_TAG_COLOR: Record<string, string> = { CREATE: 'green', UPDATE: 'blue', DELETE: 'red' };
 const METADATA_PARSE_WARNING = 'METADATA_PARSE_WARNING';
 
+function MemoryList<T>({ dataSource = [], pagination, ...props }: ListProps<T>) {
+  const { isMobile } = useDisplayMode();
+  if (!isMobile || !pagination) return <List<T> {...props} dataSource={dataSource} pagination={pagination} />;
+  const size = pagination.pageSize ?? 10;
+  const page = Math.max(1, Math.min(pagination.current ?? 1, Math.ceil(dataSource.length / size)));
+  return <>
+    <List<T> {...props} dataSource={dataSource.slice((page - 1) * size, page * size)} />
+    <Pagination {...pagination} current={page} />
+  </>;
+}
+
 export function MemoryListPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('memory');
   const operationLabels = { CREATE: t('operations.CREATE'), UPDATE: t('operations.UPDATE'), DELETE: t('operations.DELETE') };
   const ownerDescription = (item: MemoryOwner) => item.scope === PROJECT_SCOPE ? t('owner.project')
@@ -127,14 +141,14 @@ export function MemoryListPage() {
             {noMatchingOwners && <div className="mem-owners-empty">{t('page.noMatchingOwners')}</div>}
             {filteredGroups.map(group => {
               // 搜索时强制展开，避免命中项被折叠态挡住
-              const collapsed = !ownerQuery && collapsedGroups.includes(group.key);
+              const collapsed = !isMobile && !ownerQuery && collapsedGroups.includes(group.key);
               return group.visibleItems.length === 0 ? null : <div className="mem-owner-group" key={group.key}>
-                <button type="button" className={collapsed ? 'mem-owner-group-head is-collapsed' : 'mem-owner-group-head'}
+                {isMobile ? <div className="mem-owner-group-head">{group.label}<span className="mem-owner-group-count">{formatNumber(group.items.length)}</span></div> : <button type="button" className={collapsed ? 'mem-owner-group-head is-collapsed' : 'mem-owner-group-head'}
                   aria-expanded={!collapsed} aria-controls={`mem-owner-group-${group.key}`} onClick={() => toggleOwnerGroup(group.key)}>
                   <AwStrokeIcon name="chev-d" size={12} className="mem-owner-group-chevron" />
                   <span>{group.label}</span>
                   {group.key !== PROJECT_SCOPE && <span className="mem-owner-group-count">{formatNumber(group.items.length)}</span>}
-                </button>
+                </button>}
                 {!collapsed && <List id={`mem-owner-group-${group.key}`} dataSource={group.visibleItems} split={false} renderItem={item => <List.Item className={owner && ownerKey(item) === ownerKey(owner) ? 'mem-owner-item is-active' : 'mem-owner-item'} onClick={() => setSelected(ownerKey(item))}>
                   <span className="mem-owner-mark" style={{ background: ownerAvatarColor(item, group.items.indexOf(item)) }} aria-hidden="true">{memoryOwnerName(item).slice(0, 1)}</span>
                   <div className="mem-owner-copy">
@@ -164,7 +178,7 @@ export function MemoryListPage() {
               </div>
               <Button type="link" className="mem-op-link" disabled={!writable} onClick={() => setEditingIndex(index)}>{t('page.editIndex')}</Button>
             </div>}
-            <List className="mem-topic-list" dataSource={topics} locale={{ emptyText: t('page.noTopics') }} pagination={{
+            <MemoryList className="mem-topic-list" dataSource={topics} locale={{ emptyText: t('page.noTopics') }} pagination={{
               current: docPage, pageSize: docPageSize, total: topics.length,
               showSizeChanger: true, showTotal: (count) => t('counts.total', { count }),
               onChange: (p, ps) => { setDocPage(p); if (ps !== docPageSize) setDocPageSize(ps); },
@@ -174,7 +188,7 @@ export function MemoryListPage() {
             ]}><List.Item.Meta title={<Button type="link" className="mem-topic-title" onClick={() => setViewing(document)}>{document.title ?? document.path}</Button>}
               description={t('document.summary', { description: description(document), size: sizeLabel(document.byteSize), version: t('document.version', { version: formatNumber(document.version) }) })} /></List.Item>} />
           </> },
-          { key: 'history', label: t('page.history'), children: <List className="mem-history-list" dataSource={history} locale={{ emptyText: t('page.noHistory') }} pagination={{
+          { key: 'history', label: t('page.history'), children: <MemoryList className="mem-history-list" dataSource={history} locale={{ emptyText: t('page.noHistory') }} pagination={{
             current: historyPage, pageSize: historyPageSize, total: history.length,
             showSizeChanger: true, showTotal: (count) => t('counts.total', { count }),
             onChange: (p, ps) => { setHistoryPage(p); if (ps !== historyPageSize) setHistoryPageSize(ps); },

@@ -124,7 +124,8 @@ class WindowsUpgradeGateRuntimeTests(unittest.TestCase):
         copied_upgrade = self.directory / 'skills/upgrading-autowonder-on-alibaba-cloud/scripts'
         copied_windows.mkdir(parents=True)
         copied_upgrade.mkdir(parents=True, exist_ok=True)
-        for name in ('verify-deployment-targets.ps1', 'ecs_inventory.py', 'upgrade_plan.py', 'approve-upgrade-plan.ps1'):
+        for name in ('verify-deployment-targets.ps1', 'ecs_inventory.py', 'upgrade_plan.py',
+                     'operations_hooks.py', 'operation_metrics.py', 'approve-upgrade-plan.ps1'):
             shutil.copy2(UPGRADE / name, copied_upgrade / name)
         cloud_file = self.directory / 'cloud.json'
         boundaries = """
@@ -217,6 +218,19 @@ function Invoke-AliyunJson {
         self.assertEqual('failed', evidence[0]['status'])
         self.assertEqual('backup', evidence[0]['operation'])
         self.assertNotIn('output', evidence[0])
+
+    def test_invocation_updates_preserve_earlier_receipts(self):
+        self.save({'upgrade': {}})
+        result = self.run_ps(". '" + str(WINDOWS / 'cloud-assistant.ps1') + "'\n"
+            "function Protect-CurrentUserFile { param($Path) }\n"
+            "$arguments = @{ManifestPath='" + str(self.manifest) + "';InstanceId='i-a';Operation='backup'}\n"
+            "Save-AutoWonderCloudInvocation @arguments -InvocationId inv-a -Status failed\n"
+            "Save-AutoWonderCloudInvocation @arguments -InvocationId inv-b -Status submitted\n"
+            "Save-AutoWonderCloudInvocation @arguments -InvocationId inv-b -Status succeeded\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        history = json.loads(self.manifest.read_text())['upgrade']['remoteInvocations']
+        self.assertEqual([('inv-a', 'failed'), ('inv-b', 'succeeded')],
+                         [(row['invocationId'], row['status']) for row in history])
 
     def test_cloud_failure_does_not_echo_secret_output(self):
         result = self.run_ps("function Invoke-AliyunFlat { throw 'SECRET_CANARY_9841' }\n"

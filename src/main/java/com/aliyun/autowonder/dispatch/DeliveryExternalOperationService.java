@@ -24,6 +24,9 @@ public class DeliveryExternalOperationService {
     private final DispatchRecoveryService recovery;
     private final DispatchWorkflowSnapshotStore snapshots;
     private final AuditLogService audit;
+    private final ManagedExternalOperationOwnerStore operationOwners;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ManagedWriteGuard managedWrites;
 
     public DeliveryExternalOperationService(JdbcTemplate jdbc, DispatchDao dispatches, DispatchRecoveryService recovery,
             DispatchWorkflowSnapshotStore snapshots, AuditLogService audit) {
@@ -32,6 +35,7 @@ public class DeliveryExternalOperationService {
         this.recovery = recovery;
         this.snapshots = snapshots;
         this.audit = audit;
+        this.operationOwners = new ManagedExternalOperationOwnerStore(jdbc);
     }
 
     public List<Map<String, Object>> list(long tenantId, long workitemId) {
@@ -44,7 +48,7 @@ public class DeliveryExternalOperationService {
 
     @Transactional
     public Map<String, Object> claim(DispatchDO owner, String key, String kind, String requestSha256) {
-        requireOwner(owner);
+        var managed = requireOwner(owner);
         validateKey(key);
         if (kind == null || !KINDS.contains(kind) || requestSha256 == null || !requestSha256.matches("[a-f0-9]{64}")) throw invalid();
         var rows = jdbc.queryForList("SELECT * FROM delivery_external_operation WHERE tenant_id=? AND workitem_id=? "
@@ -61,17 +65,28 @@ public class DeliveryExternalOperationService {
                 return result;
             }
         }
+        if (managed != null && row != null) operationOwners.requireStopped(row.get("managed_owner"));
+        String managedOwner = managed == null ? null : operationOwners.capture(managed);
         var snapshot = snapshots.require(owner);
         String claimToken = UUID.randomUUID().toString();
         if (row == null) {
+            if (managed == null) {
             jdbc.update("INSERT INTO delivery_external_operation (tenant_id,workitem_id,operation_key,operation_kind,"
                             + "request_sha256,status,owner_dispatch_id,delivery_round_id,claim_token,version) "
                             + "VALUES (?,?,?,?,?,'IN_FLIGHT',?,?,?,0)", owner.getTenantId(), owner.getWorkitemId(), key, kind,
                     requestSha256, owner.getId(), snapshot.roundId(), claimToken);
+            } else {
+                jdbc.update("INSERT INTO delivery_external_operation (tenant_id,workitem_id,operation_key,operation_kind,"
+                                + "request_sha256,status,owner_dispatch_id,delivery_round_id,claim_token,version,managed_owner) "
+                                + "VALUES (?,?,?,?,?,'IN_FLIGHT',?,?,?,0,?)", owner.getTenantId(), owner.getWorkitemId(), key, kind,
+                        requestSha256, owner.getId(), snapshot.roundId(), claimToken, managedOwner);
+            }
         } else {
             jdbc.update("UPDATE delivery_external_operation SET status='IN_FLIGHT',owner_dispatch_id=?,delivery_round_id=?,"
                             + "claim_token=?,version=version+1,gmt_modified=NOW(3) WHERE tenant_id=? AND workitem_id=? AND operation_key=?",
                     owner.getId(), snapshot.roundId(), claimToken, owner.getTenantId(), owner.getWorkitemId(), key);
+            if (managed != null) jdbc.update("UPDATE delivery_external_operation SET managed_owner=? WHERE tenant_id=? AND workitem_id=? AND operation_key=?",
+                    managedOwner, owner.getTenantId(), owner.getWorkitemId(), key);
         }
         record(owner, key, "CLAIM", Map.of("kind", kind, "requestSha256", requestSha256));
         Map<String, Object> result = new LinkedHashMap<>();
@@ -84,10 +99,17 @@ public class DeliveryExternalOperationService {
 
     @Transactional
     public void complete(DispatchDO owner, String key, String claimToken, String status, String receiptRef) {
-        requireOwner(owner);
+        var managed = requireOwner(owner);
         validateKey(key);
         if (claimToken == null || status == null || !Set.of("SUCCEEDED", "UNKNOWN").contains(status)) throw invalid();
         if ("SUCCEEDED".equals(status)) validateReference(receiptRef);
+        if (managed != null) {
+            var prior = jdbc.queryForList("SELECT managed_owner FROM delivery_external_operation WHERE tenant_id=? AND workitem_id=? AND operation_key=? FOR UPDATE",
+                    owner.getTenantId(), owner.getWorkitemId(), key);
+            var frozen = prior.isEmpty() ? null : operationOwners.decode(prior.get(0).get("managed_owner"));
+            if (frozen == null || !frozen.instanceRef().equals(managed.instanceRef()) || !frozen.fence().equals(managed.fence()))
+                throw new SecurityException("external operation belongs to another execution");
+        }
         int changed = jdbc.update("UPDATE delivery_external_operation SET status=?,receipt_ref=?,version=version+1,gmt_modified=NOW(3) "
                         + "WHERE tenant_id=? AND workitem_id=? AND operation_key=? AND owner_dispatch_id=? AND claim_token=? "
                         + "AND status='IN_FLIGHT'", status, "SUCCEEDED".equals(status) ? receiptRef : null,
@@ -106,7 +128,7 @@ public class DeliveryExternalOperationService {
     /** Readback is an explicit assertion of settled external state; an uncertain lookup must remain UNKNOWN. */
     @Transactional
     public void reconcile(DispatchDO owner, String key, int expectedVersion, String status, String evidenceRef) {
-        requireOwner(owner);
+        var managed = requireOwner(owner);
         validateKey(key);
         validateReference(evidenceRef);
         if (status == null || !Set.of("SUCCEEDED", "NOT_FOUND").contains(status) || expectedVersion < 0) throw invalid();
@@ -114,6 +136,7 @@ public class DeliveryExternalOperationService {
                 + "AND operation_key=? FOR UPDATE", owner.getTenantId(), owner.getWorkitemId(), key);
         if (rows.isEmpty()) throw changed();
         var current = rows.get(0);
+        if (managed != null && "NOT_FOUND".equals(status)) operationOwners.requireStopped(current.get("managed_owner"));
         DispatchDO previous = dispatches.findById(((Number) current.get("owner_dispatch_id")).longValue());
         if (previous == null || !Objects.equals(previous.getTenantId(), owner.getTenantId())
                 || !Objects.equals(previous.getWorkitemId(), owner.getWorkitemId())) throw changed();
@@ -133,8 +156,11 @@ public class DeliveryExternalOperationService {
         record(owner, key, "READBACK_" + status, Map.of("evidenceRef", evidenceRef, "expectedVersion", expectedVersion));
     }
 
-    private void requireOwner(DispatchDO supplied) {
+    private com.aliyun.autowonder.mcp.McpAccessTokenService.ManagedExecution requireOwner(DispatchDO supplied) {
         if (supplied == null || supplied.executionSourceType() != ExecutionSourceType.WORKITEM) throw new BizException(ErrorCode.NO_PERMISSION);
+        var managed = managedWrites == null ? null : managedWrites.verifyForCommit(supplied.getTenantId());
+        if (managed != null && (managed.fence().dispatchId() == null || managed.fence().dispatchId().value() != supplied.getId()))
+            throw new SecurityException("external operation dispatch mismatch");
         recovery.lockWorkitemControl(supplied);
         DispatchDO current = dispatches.findById(supplied.getId());
         if (current == null || !Objects.equals(current.getTenantId(), supplied.getTenantId())
@@ -142,6 +168,7 @@ public class DeliveryExternalOperationService {
                 || current.getStatus() == null || !Set.of(DispatchStatus.DISPATCHED, DispatchStatus.ACKED, DispatchStatus.RUNNING).contains(current.getStatus())
                 || recovery.fenced(current) || snapshots.fenced(current)) throw new BizException(ErrorCode.NO_PERMISSION);
         recovery.requireOpen(current);
+        return managed;
     }
 
     private Map<String, Object> view(Map<String, Object> row) {

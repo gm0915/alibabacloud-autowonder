@@ -2,9 +2,10 @@ import { i18n } from '@/shared/i18n';
 import type { QuestionHistoryEntry } from './answerHistory';
 import { parseElicitationSchema } from './cards/schemaForm';
 
-/** Only the generated block is bounded; an existing authored draft is never shortened. */
+/** Only generated system context is bounded; existing drafts and unsubmitted answers are never shortened. */
 export const CONTINUE_CONTEXT_LIMIT = 12000;
-export function appendQuestionContext(draft: string, originalInput: string, entry: QuestionHistoryEntry): string {
+export function buildQuestionContext(originalInput: string, entry: QuestionHistoryEntry,
+  unsubmittedAnswers?: Record<string, unknown>) {
   const t = i18n.getFixedT(null, 'workitem');
   const form = parseElicitationSchema(entry.requestedSchema);
   const question = [entry.message, form.title, ...form.fields.flatMap(field => [field.label, field.description,
@@ -20,8 +21,20 @@ export function appendQuestionContext(draft: string, originalInput: string, entr
   const originalLabel = t('clarification.history.originalRequest');
   const questionLabel = t('clarification.history.questionContext');
   const sourceBudget = Math.floor((CONTINUE_CONTEXT_LIMIT - intro.length - originalLabel.length - questionLabel.length - 8) / 2);
-  const block = [intro, originalLabel, bound(clean(originalInput), sourceBudget),
+  const context = [intro, originalLabel, bound(clean(originalInput), sourceBudget),
     questionLabel, bound(clean(question), sourceBudget)].join('\n\n');
+  const answerText = Object.entries(unsubmittedAnswers ?? {}).map(([name, value]) => {
+    const label = form.fields.find(field => field.name === name)?.label ?? name;
+    return `- ${clean(label)}: ${typeof value === 'string' ? value : JSON.stringify(value)}`;
+  }).join('\n');
+  // Only system context is excerpted; unsubmitted user answers must remain complete.
+  const block = answerText
+    ? `${context}\n\n${t('clarification.history.draftAnswers')}\n${answerText}`
+    : context;
+  return { block, answerText };
+}
+
+export function appendContextBlock(draft: string, block: string): string {
   if (draft.includes(block)) return draft;
   return draft ? `${draft}\n\n${block}` : block;
 }

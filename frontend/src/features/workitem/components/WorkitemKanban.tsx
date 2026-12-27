@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
 import { i18n } from '@/shared/i18n';
-import type { DragEvent } from 'react';
+import type { DragEvent, ReactNode } from 'react';
 import { Button, Card, Tooltip, Typography, Empty, Spin } from 'antd';
 import { LinkOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
@@ -94,7 +94,10 @@ function WorkitemCard({ item, hot, dragging, watchBusy, onToggleWatch, ...dragPr
           />
         </Tooltip>
       </div>
-      <Paragraph ellipsis={{ rows: 2 }} style={{ marginBottom: 6, fontWeight: 500, lineHeight: '20px', minHeight: 40 }}>
+      <Paragraph style={{
+        marginBottom: 6, fontWeight: 500, lineHeight: 'var(--aw-lh-body)', minHeight: 40,
+        display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+      }}>
         {item.title}{' '}
         <ScheduledExecutionBadge
           scheduledStartAt={item.scheduledStartAt}
@@ -117,10 +120,13 @@ function WorkitemCard({ item, hot, dragging, watchBusy, onToggleWatch, ...dragPr
           )}
         </div>
       )}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--aw-text-3)' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)' }}>
         <span style={{ fontFamily: 'var(--aw-font-mono)', flexShrink: 0 }}>{item.id}</span>
         {reporterText ? (
-          <Text ellipsis title={reporterText} style={{ fontSize: 11, color: 'var(--aw-text-3)', minWidth: 0 }}>
+          <Text title={reporterText} style={{
+            fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)', minWidth: 0,
+            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+          }}>
             {reporterText}
           </Text>
         ) : null}
@@ -130,7 +136,7 @@ function WorkitemCard({ item, hot, dragging, watchBusy, onToggleWatch, ...dragPr
           icon={item.assigneeType === 'AGENT'}
           size="sm"
           title={t('kanban.assignee', { name: assigneeText })}
-          style={{ marginLeft: 'auto', minWidth: 0, maxWidth: '60%', fontSize: 11, color: 'var(--aw-text-3)' }}
+          style={{ marginLeft: 'auto', minWidth: 0, maxWidth: '60%', fontSize: 'var(--aw-fs-micro)', color: 'var(--aw-text-3)' }}
         />
       </div>
     </Card>
@@ -138,6 +144,7 @@ function WorkitemCard({ item, hot, dragging, watchBusy, onToggleWatch, ...dragPr
 }
 
 interface WorkitemKanbanProps {
+  renderColumnItems?: (items: Workitem[]) => ReactNode;
   items: Workitem[];
   loading?: boolean;
   /** 仅展示需要当前登录人决策的待决策工单 */
@@ -162,6 +169,7 @@ interface WorkitemKanbanProps {
 }
 
 export function WorkitemKanban({
+  renderColumnItems,
   items,
   loading,
   onlyMine = false,
@@ -188,7 +196,7 @@ export function WorkitemKanban({
       draggable={!!onMove && !loading && !transitionBusy}
       onDragStart={(event) => {
         // Links within a card keep their native behavior, but must not move the card.
-        if (!onMove || loading || transitionBusy || (event.target as HTMLElement).closest('a')) {
+        if (!onMove || loading || transitionBusy || (event.target as HTMLElement).closest('a, .aw-quick-decision')) {
           event.preventDefault();
           return;
         }
@@ -272,7 +280,7 @@ export function WorkitemKanban({
             <div className="aw-kb-col-body" style={{ flex: 1 }}>
               {colItems.length > 0 ? (
                 // 待决策列不再按决策人分组（验收返修 8/11），仅保留我的待决策高亮与 onlyMine 专属空态
-                colItems.map(item => renderCard(item, isPending && !onlyMine && isMyPendingDecision(item, currentUserId)))
+                renderColumnItems ? renderColumnItems(colItems) : colItems.map(item => renderCard(item, isPending && !onlyMine && isMyPendingDecision(item, currentUserId)))
               ) : (
                 <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={isPending && onlyMine ? t('kanban.emptyDecision') : t('kanban.empty')} />
               )}

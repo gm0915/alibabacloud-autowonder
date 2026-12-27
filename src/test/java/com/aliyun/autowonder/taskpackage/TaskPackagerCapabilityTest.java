@@ -35,6 +35,11 @@ class TaskPackagerCapabilityTest {
         for (var skill : catalog.list()) {
             assertTrue(entries.containsKey("capabilities/skills/" + skill.getId() + "/SKILL.md"));
         }
+        String guide = new String(entries.get("capabilities/skills/autowonder-configuration-guide/SKILL.md"),
+                StandardCharsets.UTF_8);
+        assertTrue(guide.contains("references/04-sdlc-contracts.md"));
+        assertTrue(guide.contains("requiredArtifacts"));
+        assertTrue(guide.contains("references/07-sdlc-examples.md"));
         String onboarding = new String(entries.get("capabilities/skills/initialize-autowonder-workspace/SKILL.md"),
                 StandardCharsets.UTF_8);
         for (String path : List.of("SKILL.md", "var.md", "references/repository-intake.md",

@@ -36,13 +36,15 @@ public class WorkitemCliUploadTokenService {
     public static final String TOKEN_ENV_NAME = "AUTOWONDER_UPLOAD_TOKEN";
     public static final Duration TOKEN_TTL = Duration.ofMinutes(30);
     public static final List<String> SUPPORTED_EXTENSIONS = RequirementDocumentService.SUPPORTED_EXTENSIONS;
-    public static final int MAX_FILES = 10;
-    public static final long MAX_FILE_SIZE_BYTES = 5L * 1024L * 1024L;
-    public static final long MAX_TOTAL_SIZE_BYTES = 20L * 1024L * 1024L;
+    /** 0 means unlimited; platform multipart limits are 100MB per file and 200MB per request. */
+    public static final int MAX_FILES = 0;
+    public static final long MAX_FILE_SIZE_BYTES = 100L * 1024L * 1024L;
+    public static final long MAX_TOTAL_SIZE_BYTES = 0;
 
     private static final Set<WorkspaceAccessLevel> WRITE_LEVELS =
             Set.of(WorkspaceAccessLevel.READ_WRITE, WorkspaceAccessLevel.ADMIN);
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final JwtService jwtService;
     private final WorkitemDao workitemDao;
     private final WorkspaceMemberDao workspaceMemberDao;
@@ -79,6 +81,12 @@ public class WorkitemCliUploadTokenService {
     }
 
     public WorkitemCliUploadTokenVO mint(McpAccessTokenService.Principal principal, long workitemId) {
+        if(principal.managedExecution()!=null && principal.executionScope()!=null) {
+            if(conversationTokens==null) throw new BizException(ErrorCode.UNAUTHORIZED);
+            conversationTokens.validateExecution(principal);
+        }
+        if(principal.managedExecution()!=null) return managedWrites.commit(principal.workspaceId(),()->mintInternal(principal.credentialType(),principal.userId(),workitemId,principal),
+                com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitemId));
         if (principal.executionScope() == null) return mint(principal.credentialType(), principal.userId(), workitemId);
         if (conversationTokens == null) throw new BizException(ErrorCode.UNAUTHORIZED);
         var verified = conversationTokens.validateExecution(principal.userId(), principal.workspaceId(), principal.executionScope());
@@ -106,7 +114,9 @@ public class WorkitemCliUploadTokenService {
         requireWriteMembership(workitem.getTenantId(), userId, WorkspaceDomain.ARTIFACT);
 
         String token = TOKEN_PREFIX
-                + (principal == null ? jwtService.signUserPurpose(userId, PURPOSE, TOKEN_TTL.getSeconds())
+                + (principal!=null && principal.managedExecution()!=null
+                    ?jwtService.signScoped(userId,principal.workspaceId(),PURPOSE,workitemId,TOKEN_TTL.getSeconds(),principal.managedExecution())
+                    :principal == null ? jwtService.signUserPurpose(userId, PURPOSE, TOKEN_TTL.getSeconds())
                 : jwtService.signConversationTurn(userId, principal.workspaceId(), TURN_PURPOSE,
                         principal.executionScope(), workitemId, TOKEN_TTL.getSeconds()));
         long now = Instant.now().getEpochSecond();
@@ -141,6 +151,13 @@ public class WorkitemCliUploadTokenService {
             Map<String, Object> claims = jwtService.parseUserPurpose(token.substring(TOKEN_PREFIX.length()));
             if (!PURPOSE.equals(claims.get("purpose"))) {
                 throw new IllegalArgumentException("invalid purpose");
+            }
+            if(claims.containsKey("managedExecution")) {
+                var scoped=jwtService.parseScoped(token.substring(TOKEN_PREFIX.length()));
+                var identity=new com.fasterxml.jackson.databind.ObjectMapper().convertValue(scoped.get("managedExecution"),McpAccessTokenService.ManagedExecution.class);
+                long tenant=((Number)scoped.get("workspace")).longValue();
+                if(identity.instanceRef().tenantId().value()!=tenant || managedWrites==null) throw new SecurityException("managed delegated identity mismatch");
+                managedWrites.captureSigned(tenant,identity);
             }
             userId = ((Number) claims.get("uid")).longValue();
         } catch (Exception e) {

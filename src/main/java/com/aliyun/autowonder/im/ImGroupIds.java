@@ -9,6 +9,8 @@ import java.util.regex.Pattern;
 public final class ImGroupIds {
     private static final Pattern DINGTALK = Pattern.compile("[A-Za-z0-9_+=/:.,$@-]{1,256}");
     private static final Pattern FEISHU = Pattern.compile("oc_[A-Za-z0-9]{1,100}");
+    /** WeCom chatid: opaque, case-sensitive, conservative printable identifier set. */
+    private static final Pattern WECOM = Pattern.compile("[A-Za-z0-9_@.:+=/-]{1,256}");
 
     private ImGroupIds() {
     }
@@ -21,6 +23,9 @@ public final class ImGroupIds {
         }
         if (valid && "FEISHU".equals(provider)) {
             valid = FEISHU.matcher(value).matches();
+        }
+        if (valid && "WECOM".equals(provider)) {
+            valid = WECOM.matcher(value).matches();
         }
         if (!valid) {
             throw BizException.keyed(ErrorCode.PARAM_INVALID, "integration.group_id_invalid",

@@ -22,6 +22,7 @@
         <result column="last_success_at" property="lastSuccessAt"/>
         <result column="last_error" property="lastError"/>
         <result column="status" property="status"/>
+        <result column="needs_rebind" property="needsRebind"/>
         <result column="gmt_create" property="gmtCreate"/>
         <result column="gmt_modified" property="gmtModified"/>
         <result column="creator_id" property="creatorId"/>
@@ -34,7 +35,7 @@
         id, tenant_id, binding_mode, platform_config_id, group_id, app_key, credential_ref,
         robot_code, agent_id, transport_mode, callback_token, base_url, region_id, stream_env,
         route_version, last_success_at,
-        last_error, status, gmt_create, gmt_modified, creator_id, modifier_id, is_deleted, version
+        last_error, status, needs_rebind, gmt_create, gmt_modified, creator_id, modifier_id, is_deleted, version
     </sql>
 
     <insert id="insert" parameterType="com.aliyun.autowonder.integration.dingtalk.DingtalkRobotBindingDO"
@@ -97,6 +98,13 @@
         LIMIT 1
     </select>
 
+    <select id="countSharedByConfig" resultType="long">
+        SELECT COUNT(*)
+        FROM dingtalk_robot_binding
+        WHERE platform_config_id = #{platformConfigId}
+          AND binding_mode = 'SHARED' AND is_deleted = 0
+    </select>
+
     <select id="listByTenant" resultMap="BaseResultMap">
         SELECT <include refid="Base_Column_List"/>
         FROM dingtalk_robot_binding
@@ -124,10 +132,17 @@
 
     <update id="updateShared" parameterType="com.aliyun.autowonder.integration.dingtalk.DingtalkRobotBindingDO">
         UPDATE dingtalk_robot_binding
-        SET group_id = #{groupId}, agent_id = #{agentId}, status = #{status},
+        SET group_id = #{groupId}, agent_id = #{agentId}, status = #{status}, needs_rebind = 0,
             route_version = #{routeVersion}, modifier_id = #{modifierId}, version = version + 1
         WHERE tenant_id = #{tenantId} AND id = #{id}
           AND binding_mode = 'SHARED' AND is_deleted = 0 AND version = #{version}
+    </update>
+
+    <update id="markSharedNeedsRebind">
+        UPDATE dingtalk_robot_binding
+        SET needs_rebind = 1, modifier_id = #{modifierId}
+        WHERE platform_config_id = #{platformConfigId}
+          AND binding_mode = 'SHARED' AND is_deleted = 0
     </update>
 
     <update id="updateHealth">

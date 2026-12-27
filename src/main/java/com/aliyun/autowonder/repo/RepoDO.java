@@ -12,6 +12,10 @@ public class RepoDO {
     private String name;
     private String url;
     private String defaultBranch;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String accessTokenRef;
+    private Date accessTokenUpdatedAt;
+    private String designBaseBranch;
     private String description;
     private String scanStatus;
     private Date gmtCreate;

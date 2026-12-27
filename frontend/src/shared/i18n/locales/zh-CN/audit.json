@@ -36,7 +36,7 @@
   "subtitle": "工作空间内人工与数字员工的操作留痕",
   "headDescription": "{{subtitle}} · {{description}}",
   "emptyValue": "-",
-  "countChip_other": "当前筛选 {{count}} 条",
+  "loadedChip_other": "已加载 {{count}} 条",
   "actorSource": "操作来源",
   "actorType": "操作人类型",
   "humanOperations": "人工操作",

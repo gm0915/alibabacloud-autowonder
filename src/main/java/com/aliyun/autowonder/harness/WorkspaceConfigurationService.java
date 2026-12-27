@@ -42,6 +42,8 @@ import java.util.Set;
  */
 @Service
 public class WorkspaceConfigurationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
 
     public static final String SNAPSHOT_CONFIGURATION = "CONFIGURATION";
     public static final String RUN_CONFIGURATION = "CONFIGURATION";
@@ -232,7 +234,8 @@ public class WorkspaceConfigurationService {
         snapshot.setContentSha256(HarnessPreviewService.sha256(contentJson));
         snapshot.setExpiresAt(Date.from(Instant.now().plus(30, ChronoUnit.MINUTES)));
         snapshot.setCreatorId(userId);
-        dao.insertSnapshot(snapshot);
+        if(managedWrites==null) dao.insertSnapshot(snapshot);
+        else managedWrites.commit(workspaceId,()->{dao.insertSnapshot(snapshot);return null;});
 
         result.put("snapshotId", String.valueOf(snapshot.getId()));
         result.put("snapshotHash", snapshot.getContentSha256());

@@ -100,7 +100,13 @@ export function findArtifactForPath(path: string, artifacts: Artifact[]): Artifa
   }
 
   const normalized = path.replace(/\\/g, '/').replace(/^\.\/+/, '');
-  if (normalized.includes('/')) return null;
+  if (normalized.includes('/')) {
+    const bridgeMatches = artifacts.filter((artifact) => (
+      artifact.name.replace(/\\/g, '/').endsWith(`/${normalized}`)
+    ));
+    const bridgeNames = new Set(bridgeMatches.map((artifact) => artifact.name.replace(/\\/g, '/')));
+    return bridgeNames.size === 1 ? newestById(bridgeMatches) : null;
+  }
   const basenameMatches = artifacts.filter((artifact) => basename(artifact.name) === normalized);
   return basenameMatches.length === 1 ? basenameMatches[0] : null;
 }

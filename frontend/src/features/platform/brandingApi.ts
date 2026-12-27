@@ -20,8 +20,16 @@ export interface UpdatePlatformBrandingParams {
   domain?: string | null;
 }
 
+export const IM_PROVIDERS = {
+  DINGTALK: 'DINGTALK',
+  FEISHU: 'FEISHU',
+  WECOM: 'WECOM',
+} as const;
+
+export type ImProvider = typeof IM_PROVIDERS[keyof typeof IM_PROVIDERS];
+
 export interface PlatformImChannel {
-  provider: 'DINGTALK' | 'FEISHU' | string;
+  provider: 'DINGTALK' | 'FEISHU' | 'WECOM' | string;
   selected?: boolean;
   enabled: boolean;
   appKey: string;
@@ -29,13 +37,15 @@ export interface PlatformImChannel {
   baseUrl?: string | null;
   secretConfigured: boolean;
   ready: boolean;
+  /** Persistent-connection state, only meaningful for WeCom. */
+  connectionStatus?: string | null;
 }
 
 export interface UpdateDingTalkImChannelParams {
   enabled: boolean;
   appKey: string;
   appSecret: string;
-  robotCode: string;
+  robotCode?: string;
   baseUrl?: string;
 }
 
@@ -44,6 +54,8 @@ export interface ImSelection {
   generation: number;
   activatedAt: string | null;
 }
+
+export type FeishuSubscriptionMode = 'HTTP' | 'LONG_CONNECTION';
 
 export interface GroupChatConfig {
   provider: 'DINGTALK' | 'FEISHU' | string;
@@ -54,6 +66,8 @@ export interface GroupChatConfig {
   appKey: string | null;
   robotCode: string | null;
   baseUrl: string | null;
+  subscriptionMode: FeishuSubscriptionMode | string;
+  connectionStatus: GroupChatConnectionStatus | string;
   secretConfigured: boolean;
   verificationTokenConfigured: boolean;
   encryptKeyConfigured: boolean;
@@ -64,6 +78,86 @@ export interface GroupChatConfig {
   drainingCount: number;
   failedCount: number;
   unknownCount: number;
+}
+
+/** Persistent-connection state, independent of the platform access status. */
+export type GroupChatConnectionStatus =
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'FAILED'
+  | 'NOT_CONNECTED'
+  | 'NOT_APPLICABLE'
+  | 'UNKNOWN'
+  | string;
+
+export type ImRobotMode = 'COMBINED' | 'SPLIT';
+
+/** Desensitized per-purpose bot state from the whole-channel configuration API. */
+export interface ImBotConfig {
+  purpose: string;
+  configId: number | null;
+  configured: boolean;
+  enabled: boolean;
+  appKey: string | null;
+  robotCode: string | null;
+  baseUrl: string | null;
+  secretConfigured: boolean;
+  verificationTokenConfigured: boolean;
+  encryptKeyConfigured: boolean;
+  ready: boolean;
+  connectionStatus: string | null;
+  version: number | null;
+  routeVersion: number;
+}
+
+export interface ImChannelConfiguration {
+  provider: string;
+  selected: boolean;
+  robotMode: ImRobotMode | string;
+  subscriptionMode: FeishuSubscriptionMode | string;
+  version: number;
+  savedGroupConfigured: boolean;
+  legacyConflict: boolean;
+  fixedMode: boolean;
+  unified: ImBotConfig | null;
+  notify: ImBotConfig | null;
+  group: ImBotConfig | null;
+}
+
+export interface ImBotDraft {
+  enabled: boolean;
+  appKey?: string;
+  appId?: string;
+  appSecret?: string;
+  robotCode?: string;
+  baseUrl?: string;
+  verificationToken?: string;
+  encryptKey?: string;
+  clearEncryptKey?: boolean;
+}
+
+export interface UpdateImChannelConfigurationParams {
+  expectedVersion: number;
+  robotMode: ImRobotMode;
+  subscriptionMode?: FeishuSubscriptionMode;
+  unified?: ImBotDraft;
+  notify?: ImBotDraft;
+  group?: ImBotDraft;
+  impactConfirmed?: boolean;
+}
+
+export interface ImChannelImpact {
+  provider: string;
+  robotMode: string;
+  savedGroupConfigured: boolean;
+  sameIdentity: boolean;
+  identityChanged: boolean;
+  groupBindingCount: number;
+  requireConfirmation: boolean;
+  currentGroupAppKey: string | null;
+  currentGroupRobotCode: string | null;
+  newGroupAppKey: string | null;
+  newGroupRobotCode: string | null;
 }
 
 /** Workspace-visible summary of the selected shared group-chat bot; never contains secrets. */
@@ -89,6 +183,7 @@ export interface UpdateGroupChatConfigParams {
   verificationToken?: string;
   encryptKey?: string;
   baseUrl?: string;
+  subscriptionMode?: FeishuSubscriptionMode;
   clearEncryptKey?: boolean;
   enabled: boolean;
   version?: number | null;
@@ -97,11 +192,11 @@ export interface UpdateGroupChatConfigParams {
 export const DEFAULT_BRANDING: PlatformBranding = {
   platformName: 'AutoWonder',
   logoUrl: '/logo.svg',
-  themeKey: 'aliyun-orange',
-  primaryColor: '#f97316',
+  themeKey: 'alicloud-blue',
+  primaryColor: '#0064C8',
   domain: null,
   mcpBaseUrl: '',
-  recommendedRuntimeVersion: '0.3.48',
+  recommendedRuntimeVersion: '0.3.63',
   deploymentVersion: 'x.x.x',
   communityEdition: false,
   canManage: false,
@@ -113,19 +208,30 @@ export const PLATFORM_IM_CHANNELS_QUERY_KEY = ['platform-im-channels'] as const;
 export const IM_SELECTION_QUERY_KEY = ['platform-im-selection'] as const;
 export const GROUP_CHAT_PUBLIC_QUERY_KEY = ['im-group-config-public'] as const;
 export const groupChatQueryKey = (provider: string) => ['platform-im-group-chat', provider] as const;
+export const imChannelConfigurationQueryKey = (provider: string) =>
+  ['platform-im-channel-configuration', provider] as const;
 
 export const THEME_PRESETS = [
-  { key: 'alicloud-blue', name: 'Default', primaryColor: '#0064C8' },
-  { key: 'aliyun-orange', name: '阿里橙', primaryColor: '#f97316' },
-  { key: 'ocean-blue', name: '海洋蓝', primaryColor: '#2563eb' },
-  { key: 'jade-green', name: '翡翠绿', primaryColor: '#059669' },
-  { key: 'indigo', name: '靛蓝', primaryColor: '#4f46e5' },
-  { key: 'rose', name: '玫瑰红', primaryColor: '#e11d48' },
-  { key: 'cyan', name: '青蓝', primaryColor: '#0891b2' },
-  { key: 'amber', name: '琥珀', primaryColor: '#d97706' },
-  { key: 'violet', name: '紫罗兰', primaryColor: '#7c3aed' },
-  { key: 'graphite', name: '石墨', primaryColor: '#374151' },
-  { key: 'teal', name: '松石绿', primaryColor: '#0f766e' },
+  { key: 'alicloud-blue', primaryColor: '#0064C8' },
+  { key: 'aliyun-orange', primaryColor: '#f97316' },
+  { key: 'ocean-blue', primaryColor: '#2563eb' },
+  { key: 'jade-green', primaryColor: '#059669' },
+  { key: 'indigo', primaryColor: '#4f46e5' },
+  { key: 'rose', primaryColor: '#e11d48' },
+  { key: 'cyan', primaryColor: '#0891b2' },
+  { key: 'amber', primaryColor: '#d97706' },
+  { key: 'violet', primaryColor: '#7c3aed' },
+  { key: 'graphite', primaryColor: '#374151' },
+  { key: 'teal', primaryColor: '#0f766e' },
+  { key: 'terracotta', primaryColor: '#ae5741' },
+  { key: 'burgundy', primaryColor: '#a45469' },
+  { key: 'plum', primaryColor: '#876389' },
+  { key: 'slate-blue', primaryColor: '#5a728c' },
+  { key: 'pine-green', primaryColor: '#478167' },
+  { key: 'olive', primaryColor: '#727a41' },
+  { key: 'cocoa', primaryColor: '#876952' },
+  { key: 'midnight-blue', primaryColor: '#47709b' },
+  { key: 'antique-gold', primaryColor: '#927020' },
 ] as const;
 
 export async function getPublicBranding(): Promise<PlatformBranding> {
@@ -155,6 +261,16 @@ export async function updateDingTalkImChannel(params: UpdateDingTalkImChannelPar
 
 export async function updateFeishuImChannel(params: UpdateDingTalkImChannelParams): Promise<PlatformImChannel> {
   const resp = await apiClient.put<PlatformImChannel>('/api/platform/im-channels/feishu', params);
+  return resp.data;
+}
+
+export async function updateWecomImChannel(params: UpdateDingTalkImChannelParams): Promise<PlatformImChannel> {
+  const resp = await apiClient.put<PlatformImChannel>('/api/platform/im-channels/wecom', params);
+  return resp.data;
+}
+
+export async function getWecomImChannel(): Promise<PlatformImChannel> {
+  const resp = await apiClient.get<PlatformImChannel>('/api/platform/im-channels/wecom');
   return resp.data;
 }
 
@@ -192,6 +308,38 @@ export async function updateGroupChatConfig(
 ): Promise<GroupChatConfig> {
   const resp = await apiClient.put<GroupChatConfig>(
     `/api/platform/im-channels/${provider}/group-chat`,
+    params,
+  );
+  return resp.data;
+}
+
+/** Whole-channel configuration: robot mode, Feishu subscription mode and both bot drafts. */
+export async function getImChannelConfiguration(
+  provider: string,
+): Promise<ImChannelConfiguration | null> {
+  const resp = await apiClient.get<ImChannelConfiguration | null>(
+    `/api/platform/im-channels/${provider}/configuration`,
+  );
+  return resp.data;
+}
+
+export async function previewImChannelImpact(
+  provider: string,
+  params: UpdateImChannelConfigurationParams,
+): Promise<ImChannelImpact> {
+  const resp = await apiClient.post<ImChannelImpact>(
+    `/api/platform/im-channels/${provider}/configuration/impact`,
+    params,
+  );
+  return resp.data;
+}
+
+export async function updateImChannelConfiguration(
+  provider: string,
+  params: UpdateImChannelConfigurationParams,
+): Promise<ImChannelConfiguration> {
+  const resp = await apiClient.put<ImChannelConfiguration>(
+    `/api/platform/im-channels/${provider}/configuration`,
     params,
   );
   return resp.data;

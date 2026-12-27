@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppearance } from '@/shared/theme/AppearanceProvider';
+import { getFontScaleMetrics, normalizeFontScale } from '@/shared/theme/fontScale';
 import './MermaidDiagram.css';
 
 type MermaidRenderResult = { svg: string };
@@ -37,7 +38,9 @@ type DiagramState = { status: 'loading' } | { status: 'rendered'; svg: string } 
 
 export function MermaidDiagram({ code }: { code: string }) {
   const { t } = useTranslation('shared');
-  const { resolved } = useAppearance();
+  const { resolved, scale } = useAppearance();
+  const fontScale = normalizeFontScale(scale);
+  const fontSize = getFontScaleMetrics(fontScale).bodyFont;
   const baseId = useRef(`aw-mermaid-${++diagramSequence}`);
   const attempt = useRef(0);
   const [state, setState] = useState<DiagramState>({ status: 'loading' });
@@ -57,6 +60,8 @@ export function MermaidDiagram({ code }: { code: string }) {
           securityLevel: 'strict',
           theme: resolved === 'dark' ? 'dark' : 'default',
           fontFamily: 'inherit',
+          fontSize,
+          themeVariables: { fontSize: `${fontSize}px` },
         });
         const parsed = await mermaid.parse(code);
         if (parsed === false) throw new Error('mermaid parse failed');
@@ -72,7 +77,7 @@ export function MermaidDiagram({ code }: { code: string }) {
     })();
 
     return () => { cancelled = true; };
-  }, [code, resolved]);
+  }, [code, resolved, fontScale]);
 
   if (state.status === 'error') {
     return (

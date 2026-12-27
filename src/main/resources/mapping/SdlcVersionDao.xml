@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.sdlc.SdlcVersionDao">
+    <insert id="insert" parameterType="com.aliyun.autowonder.sdlc.SdlcVersionDO"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sdlc_version (tenant_id, sdlc_id, version_no, status_at_capture,
+            change_type, change_source, parent_sdlc_id, parent_version_no,
+            change_summary, content_hash, configuration_json, creator_id, is_deleted)
+        VALUES (#{tenantId}, #{sdlcId}, #{versionNo}, #{statusAtCapture},
+            #{changeType}, #{changeSource}, #{parentSdlcId}, #{parentVersionNo},
+            #{changeSummary}, #{contentHash}, #{configurationJson}, #{creatorId}, 0)
+    </insert>
+    <!-- 列表不拉 MEDIUMTEXT 的 configuration_json，与 SdlcVO 列表不拉步骤明细的取舍一致。 -->
+    <select id="listPage" resultType="com.aliyun.autowonder.sdlc.SdlcVersionDO">
+        SELECT id, tenant_id, sdlc_id, version_no, status_at_capture, change_type,
+            change_source, parent_sdlc_id, parent_version_no,
+            change_summary, content_hash, creator_id, gmt_create, gmt_modified, is_deleted
+        FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND is_deleted = 0
+        ORDER BY version_no DESC
+        LIMIT #{offset}, #{limit}
+    </select>
+    <select id="count" resultType="long">
+        SELECT COUNT(*) FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND is_deleted = 0
+    </select>
+    <select id="findBySdlcAndNo" resultType="com.aliyun.autowonder.sdlc.SdlcVersionDO">
+        SELECT * FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND version_no = #{versionNo}
+          AND is_deleted = 0
+        LIMIT 1
+    </select>
+    <select id="findLatest" resultType="com.aliyun.autowonder.sdlc.SdlcVersionDO">
+        SELECT * FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND is_deleted = 0
+        ORDER BY version_no DESC
+        LIMIT 1
+    </select>
+    <select id="maxVersionNo" resultType="java.lang.Integer">
+        SELECT MAX(version_no) FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND is_deleted = 0
+    </select>
+    <!-- 列表页一次聚合出每页流程的当前版本号，避免逐个 SDLC 查询。 -->
+    <select id="listLatestVersionNos" resultType="com.aliyun.autowonder.sdlc.dto.SdlcVersionNoRow">
+        SELECT sdlc_id AS sdlcId, MAX(version_no) AS versionNo FROM sdlc_version
+        WHERE tenant_id = #{tenantId} AND is_deleted = 0
+          AND sdlc_id IN
+        <!-- An empty collection would render "IN ()", a syntax error; IN (NULL) matches no row. -->
+        <choose>
+            <when test="sdlcIds != null and sdlcIds.size() > 0">
+                <foreach collection="sdlcIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+            </when>
+            <otherwise>(NULL)</otherwise>
+        </choose>
+        GROUP BY sdlc_id
+    </select>
+    <update id="softDeleteBySdlc">
+        UPDATE sdlc_version SET is_deleted = 1
+        WHERE tenant_id = #{tenantId} AND sdlc_id = #{sdlcId} AND is_deleted = 0
+    </update>
+</mapper>

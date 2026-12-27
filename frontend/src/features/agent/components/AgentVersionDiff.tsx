@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, Select, Switch } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Switch } from 'antd';
 import { formatDateTime } from '@/shared/i18n/format';
 import type { AgentVersion } from '../api';
 import { buildRenderItems, type LineDiffResult } from './diff/lineDiff';

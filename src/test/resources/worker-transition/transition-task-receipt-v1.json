@@ -1,0 +1,24 @@
+[
+  {
+    "name": "actual-paused-frame",
+    "frame": {
+      "type": "TASK_PAUSED",
+      "dispatchId": 7,
+      "checkpointSeq": 1791530186795428001,
+      "checkpointSha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "resultOriginCapsule": "original",
+      "storageHandoffReceipt": "worker:transport"
+    },
+    "transportPayloadDigest": "98193ca1b19e0784db83de0597978302f46492ce25c3ce54d1b2366a6f692820"
+  },
+  {
+    "name": "actual-pause-failed-frame",
+    "frame": {
+      "type": "TASK_PAUSE_FAILED",
+      "dispatchId": 7,
+      "error": "原样 <>&  🧪",
+      "resultOriginCapsule": "original"
+    },
+    "transportPayloadDigest": "733c5e363b6aec62d12104e928811c263d8c1fd9eb01df222e2f956b7ef4d37b"
+  }
+]

@@ -4,15 +4,26 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.executor.ExecutorDispatchSnapshot;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
 import com.aliyun.autowonder.redis.RedisManager;
+import com.aliyun.autowonder.scheduledtask.ScheduledTaskDao;
 import com.aliyun.autowonder.websocket.PresenceManager;
 import com.aliyun.autowonder.workitem.WorkitemClassificationEvaluator;
+import com.aliyun.autowonder.workitem.WorkitemControlEventWriter;
 import com.aliyun.autowonder.workitem.WorkitemDO;
 import com.aliyun.autowonder.workitem.WorkitemDao;
+import com.aliyun.autowonder.workspace.WorkspaceDeletionLinkage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Timestamp;
@@ -67,6 +78,201 @@ class DispatchRecoveryServiceTest {
     String guidanceStatus() { return jdbc.queryForObject("SELECT status FROM workitem_comment_delivery WHERE id=1",String.class); }
     boolean stopPending() { return !jdbc.queryForList(
             "SELECT 1 FROM dispatch_recovery WHERE dispatch_id=100 AND stop_pending=1").isEmpty(); }
+
+    private DispatchDO deletedWorkspaceInteraction(String mode) {
+        dispatch("RUNNING", 50L);
+        jdbc.update("UPDATE dispatch SET resume_mode=? WHERE id=100", mode);
+        jdbc.execute("CREATE TABLE org (id BIGINT PRIMARY KEY, is_deleted INT)");
+        jdbc.update("INSERT INTO org VALUES (1, 1)");
+        return dao.findById(100L);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"COMMENT_INTERACTION", "SIDE_INTERACTION", "CANONICAL_INTERACTION"})
+    void deletedWorkspaceStopsInteractionWithoutPermittingUserPause(String mode) {
+        DispatchDO candidate = deletedWorkspaceInteraction(mode);
+        var events = mock(WorkitemControlEventWriter.class);
+        service.setControlEvents(events);
+        doReturn(List.of(candidate)).when(dao).listInFlightByTenant(eq(1L), anyCollection(), anyInt());
+        DispatchPauseService pause = new DispatchPauseService(dao, mock(DispatchCheckpointService.class), transport);
+        pause.setRecovery(service);
+        var linkage = new WorkspaceDeletionLinkage(mock(ScheduledTaskDao.class), dao, pause, service, jdbc);
+
+        BizException denied = assertThrows(BizException.class, () -> pause.requestPause(1L, 10L, 100L, 7L));
+        assertEquals("dispatch.pause.interaction", denied.getMessageKey());
+        assertFalse(service.cancelRequested(1L, 100L));
+        assertEquals(1, linkage.stopInFlightDispatches(1L, 7L));
+
+        assertTrue(service.cancelRequested(1L, 100L));
+        assertTrue(stopPending());
+        assertEquals("PAUSING", dao.findById(100L).getStatus());
+        assertEquals(1, linkage.stopInFlightDispatches(1L, 0L));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM dispatch_recovery WHERE tenant_id=1 "
+                + "AND dispatch_id=100 AND forced=0 AND modifier_id=7", Integer.class));
+        verify(events).recordExecution(eq(1L), eq(10L), argThat(event ->
+                "STOP".equals(event.getAction()) && "WORKSPACE_DELETED".equals(event.getOrigin())
+                        && "REQUESTED".equals(event.getPhase()) && event.getRequestedById() == 7L));
+        verify(transport).stop(argThat(d -> d.getId() == 100L && d.getExecutorId() == 50L));
+        verify(transport, never()).pause(any());
+        assertFalse(service.onStopped(1L, 51L, 100L));
+        assertTrue(stopPending());
+        assertTrue(service.onStopped(1L, 50L, 100L));
+        assertFalse(stopPending());
+        assertEquals("CANCELED", dao.findById(100L).getStatus());
+    }
+
+    @Test
+    void interactionVersionConflictLeavesNoStopIntentOrDelivery() {
+        DispatchDO candidate = deletedWorkspaceInteraction("COMMENT_INTERACTION");
+        doReturn(0).when(dao).updateStatus(eq(100L), eq(1L), eq("PAUSING"),
+                isNull(), isNull(), isNull(), isNull(), anyString(), eq(0), eq(7L));
+        assertThrows(BizException.class, () -> service.requestDeletedWorkspaceInteractionStop(candidate, 7L));
+        assertFalse(service.cancelRequested(1L, 100L));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void deletionCommitsStopIntentBeforeSendingFromAfterCommit() {
+        DispatchDO candidate = deletedWorkspaceInteraction("COMMENT_INTERACTION");
+        var manager = new DataSourceTransactionManager(jdbc.getDataSource());
+        var proxy = new ProxyFactory(service);
+        proxy.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
+        var recovery = (DispatchRecoveryService) proxy.getProxy();
+        doAnswer(call -> {
+            assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
+            assertTrue(stopPending());
+            return null;
+        }).when(transport).stop(any());
+
+        new TransactionTemplate(manager).executeWithoutResult(status ->
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        assertTrue(recovery.requestDeletedWorkspaceInteractionStop(candidate, 7L));
+                    }
+                }));
+        verify(transport).stop(any());
+        assertTrue(stopPending());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE org SET is_deleted=0", "UPDATE dispatch SET resume_mode=NULL",
+            "UPDATE dispatch SET status='SUCCEEDED'", "UPDATE dispatch SET status='PAUSED'",
+            "UPDATE dispatch SET executor_id=99, version=version+1"})
+    void staleDeletionCandidateDoesNotCancelAnotherExecution(String change) {
+        DispatchDO candidate = deletedWorkspaceInteraction("SIDE_INTERACTION");
+        jdbc.update(change);
+        assertFalse(service.requestDeletedWorkspaceInteractionStop(candidate, 0L));
+        assertFalse(service.cancelRequested(1L, 100L));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void stateExposesOptionalDeliveryDiagnosticWithoutRewritingStatusSemantics() {
+        dispatch("RUNNING", 7L);
+        DispatchRuntimeEventDO failure = new DispatchRuntimeEventDO();
+        failure.setId(41L);
+        failure.setEventId("evt-delivery");
+        failure.setEventType("upload.delivery_failed");
+        failure.setEventTime(new java.util.Date());
+        failure.setDetailJson("{\"attempt\":1,\"code\":\"ARTIFACT_RECEIPT_RETRY_EXHAUSTED\",\"reason\":\"NON_JSON\","
+                + "\"attempts\":6,\"maxAttempts\":6,\"autoRetryStopped\":true}");
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.delivery_failed")).thenReturn(failure);
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.completed")).thenReturn(null);
+
+        Map<String, Object> execution = firstExecution(service.state(1L, 10L));
+        assertEquals("RUNNING", execution.get("status"));
+        assertEquals("RUNNING", execution.get("phase"));
+        assertEquals(Boolean.FALSE, execution.get("retryable"));
+        Map<?, ?> delivery = (Map<?, ?>) execution.get("delivery");
+        assertNotNull(delivery);
+        assertEquals("FAILED", delivery.get("state"));
+        assertEquals("ARTIFACT_RECEIPT_RETRY_EXHAUSTED", delivery.get("code"));
+        assertEquals(6, ((Number) delivery.get("attempts")).intValue());
+        assertEquals(6, ((Number) delivery.get("maxAttempts")).intValue());
+        assertEquals(Boolean.TRUE, delivery.get("autoRetryStopped"));
+        assertTrue(String.valueOf(delivery.get("message")).contains("产物交付失败"));
+
+        jdbc.update("UPDATE dispatch SET status='SUCCEEDED' WHERE id=100");
+        assertNull(firstExecution(service.state(1L, 10L)).get("delivery"));
+    }
+
+    @Test
+    void stateIgnoresDeliveryDiagnosticFromAnotherAttemptOrSupersededBySuccess() {
+        dispatch("RUNNING", 7L);
+        DispatchRuntimeEventDO previousAttempt = new DispatchRuntimeEventDO();
+        previousAttempt.setId(42L);
+        previousAttempt.setEventId("evt-delivery-old");
+        previousAttempt.setEventType("upload.delivery_failed");
+        previousAttempt.setEventTime(new java.util.Date());
+        previousAttempt.setDetailJson("{\"attempt\":2,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.delivery_failed")).thenReturn(previousAttempt);
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.completed")).thenReturn(null);
+        assertNull(firstExecution(service.state(1L, 10L)).get("delivery"));
+
+        DispatchRuntimeEventDO current = new DispatchRuntimeEventDO();
+        current.setId(43L);
+        current.setEventId("evt-delivery-current");
+        current.setEventType("upload.delivery_failed");
+        current.setEventTime(new java.util.Date());
+        current.setDetailJson("{\"attempt\":1,\"attempts\":6,\"maxAttempts\":6,\"reason\":\"NON_JSON\"}");
+        DispatchRuntimeEventDO delivered = new DispatchRuntimeEventDO();
+        delivered.setId(44L);
+        delivered.setEventId("evt-upload-ok");
+        delivered.setEventType("upload.completed");
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.delivery_failed")).thenReturn(current);
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.completed")).thenReturn(delivered);
+        assertNull(firstExecution(service.state(1L, 10L)).get("delivery"));
+    }
+
+    @Test
+    void stateOmitsDeliveryWhenEvidenceIsUnavailable() {
+        dispatch("RUNNING", 7L);
+        var bare = new DispatchRecoveryService(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), dao, workitems, transport);
+        assertNull(firstExecution(bare.state(1L, 10L)).get("delivery"));
+    }
+
+    @Test
+    void stateTreatsDeliveryEvidenceReadFailureAsOptional() {
+        dispatch("RUNNING", 7L);
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.delivery_failed"))
+                .thenThrow(new IllegalStateException("evidence store offline"));
+        assertNull(firstExecution(service.state(1L, 10L)).get("delivery"));
+    }
+
+    @Test
+    void stateProjectsDeliveryWithControlledDefaultsForSparseOrMalformedDetail() {
+        dispatch("RUNNING", 7L);
+        DispatchRuntimeEventDO sparse = new DispatchRuntimeEventDO();
+        sparse.setId(45L);
+        sparse.setEventId("evt-delivery-sparse");
+        sparse.setEventType("upload.delivery_failed");
+        sparse.setDetailJson("{\"attempt\":\"one\"}");
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.delivery_failed")).thenReturn(sparse);
+        when(runtimeEvents.findLatestByDispatchAndType(1L, 100L, "upload.completed")).thenReturn(null);
+
+        Map<?, ?> delivery = (Map<?, ?>) firstExecution(service.state(1L, 10L)).get("delivery");
+        assertNotNull(delivery);
+        assertEquals("ARTIFACT_RECEIPT_RETRY_EXHAUSTED", delivery.get("code"));
+        assertEquals(0, ((Number) delivery.get("attempts")).intValue());
+        assertEquals(0, ((Number) delivery.get("maxAttempts")).intValue());
+        assertNull(delivery.get("lastFailureAt"));
+        assertTrue(String.valueOf(delivery.get("message")).contains("UNKNOWN"));
+
+        sparse.setDetailJson(null);
+        Map<?, ?> noDetail = (Map<?, ?>) firstExecution(service.state(1L, 10L)).get("delivery");
+        assertNotNull(noDetail);
+        assertNull(noDetail.get("lastFailureAt"));
+
+        sparse.setDetailJson("{not-json");
+        Map<?, ?> malformed = (Map<?, ?>) firstExecution(service.state(1L, 10L)).get("delivery");
+        assertNotNull(malformed);
+        assertEquals("ARTIFACT_RECEIPT_RETRY_EXHAUSTED", malformed.get("code"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> firstExecution(Map<String, Object> state) {
+        return ((List<Map<String, Object>>) state.get("executions")).get(0);
+    }
 
     @Test
     void acquiringTheSubjectLockPreservesAnExistingClosedDelivery() {
@@ -206,6 +412,27 @@ class DispatchRecoveryServiceTest {
         assertEquals("continue:100", next.getIdempotencyKey());
         assertEquals("PENDING", next.getStatus());
         assertNull(service.recoverAbandonedExecution(dao.findById(100L), "session"));
+    }
+
+    @Test void managedMissingCapsuleRequiresCurrentSuccessorAndLockedStopReceipt() {
+        orphanInventory("RUNNING", true, java.util.Set.of());
+        var ownership = mock(ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(1, 50)).thenReturn(true);
+        service.setExecutionOwnership(ownership);
+        var original = dao.findById(100L);
+        assertNull(service.recoverAbandonedExecution(original, "session"));
+        var empty = java.util.Set.<Long>of();
+        var snapshot = new ExecutorDispatchSnapshot("session", 10, true, true, empty, empty, empty,
+                java.util.Set.of(), null, System.currentTimeMillis()).withAuthenticatedGeneration(2L);
+        service.setExecutorRegistry(snapshotRegistry(snapshot));
+        assertNull(service.recoverAbandonedExecution(original, "session"));
+        assertEquals("RUNNING", dao.findById(100L).getStatus());
+        when(ownership.lockStoppedPredecessor(1, 50, 100, 2)).thenReturn(true);
+        var recovered = service.recoverAbandonedExecution(original, "session");
+        assertEquals(100L, recovered.getResumeFromDispatchId());
+        assertEquals("continue:100", recovered.getIdempotencyKey());
+        assertNull(service.recoverAbandonedExecution(original, "session"));
+        verify(dao, times(1)).insert(any());
     }
 
     @Test void handoffFenceReadsCurrentStatusInsteadOfStaleSourceObject() {
@@ -492,6 +719,23 @@ class DispatchRecoveryServiceTest {
         var held = dao.findById(100L);
         assertEquals("PAUSED", held.getStatus());
         assertEquals("COMPLETION_DELIVERY_UNCONFIRMED", held.getError());
+        verify(dao, never()).insert(any());
+    }
+
+    @Test void managedTerminalHoldRequiresAnAcceptedStopAtCommit() {
+        dispatch("RUNNING", 50L);
+        terminalCheckpointEvidence();
+        ageDispatch(20 * 60_000L);
+        inventory(false, true);
+        var ownership = mock(ExecutionOwnershipService.class);
+        service.setExecutionOwnership(ownership);
+        when(ownership.isManagedBinding(1L, 50L)).thenReturn(true);
+
+        assertFalse(service.holdUndeliveredCompletion(dao.findById(100L), "session"));
+        assertEquals("RUNNING", dao.findById(100L).getStatus());
+        when(ownership.lockAcceptedStopForCommit(1L, 100L, null)).thenReturn(true);
+        assertTrue(service.holdUndeliveredCompletion(dao.findById(100L), "session"));
+        assertEquals("COMPLETION_DELIVERY_UNCONFIRMED", dao.findById(100L).getError());
         verify(dao, never()).insert(any());
     }
 
@@ -992,6 +1236,56 @@ class DispatchRecoveryServiceTest {
         assertEquals("FUTURE_MODE", modes.get(106L));
     }
 
+    @Test void stateMergesTheLatestControlOutcomeForTheReferencedRequest() {
+        dispatch("RUNNING", 50L);
+        jdbc.update("INSERT INTO dispatch_recovery (tenant_id,dispatch_id,control_event_id) VALUES (1,100,5)");
+        var eventDao = mock(com.aliyun.autowonder.workitem.WorkitemEventDao.class);
+        var request = new com.aliyun.autowonder.workitem.WorkitemEventDO();
+        request.setId(5L);
+        request.setEventType("EXECUTION_CONTROL");
+        request.setDetailJson("{\"action\":\"STOP\",\"phase\":\"STOPPING\",\"origin\":\"HUMAN\","
+                + "\"dispatchId\":100,\"requestedById\":7}");
+        when(eventDao.findById(1L, 5L)).thenReturn(request);
+        var outcome = new com.aliyun.autowonder.workitem.WorkitemEventDO();
+        outcome.setId(9L);
+        outcome.setEventType("EXECUTION_CONTROL");
+        outcome.setDetailJson("{\"action\":\"STOPPED\",\"phase\":\"STOPPED\",\"dispatchId\":100,"
+                + "\"requestEventId\":5}");
+        when(eventDao.listExecutionControls(1L, 10L)).thenReturn(List.of(outcome));
+        service.setControlEvents(new com.aliyun.autowonder.workitem.WorkitemControlEventWriter(eventDao));
+
+        var executions = (List<?>) service.state(1L, 10L).get("executions");
+        var control = (Map<?, ?>) ((Map<?, ?>) executions.get(0)).get("control");
+        assertNotNull(control);
+        assertEquals("STOP", control.get("action"));
+        var merged = (com.aliyun.autowonder.workitem.WorkitemControlEventWriter.ControlOutcome)
+                control.get("outcome");
+        assertNotNull(merged);
+        assertEquals(9L, merged.eventId());
+        assertEquals(5L, merged.requestEventId());
+        assertEquals("STOPPED", merged.action());
+    }
+
+    @Test void stateKeepsControlWithoutOutcomeUntilAReceiptArrives() {
+        dispatch("RUNNING", 50L);
+        jdbc.update("INSERT INTO dispatch_recovery (tenant_id,dispatch_id,control_event_id) VALUES (1,100,5)");
+        var eventDao = mock(com.aliyun.autowonder.workitem.WorkitemEventDao.class);
+        var request = new com.aliyun.autowonder.workitem.WorkitemEventDO();
+        request.setId(5L);
+        request.setEventType("EXECUTION_CONTROL");
+        request.setDetailJson("{\"action\":\"STOP\",\"phase\":\"STOPPING\",\"origin\":\"HUMAN\","
+                + "\"dispatchId\":100,\"requestedById\":7}");
+        when(eventDao.findById(1L, 5L)).thenReturn(request);
+        when(eventDao.listExecutionControls(1L, 10L)).thenReturn(List.of());
+        service.setControlEvents(new com.aliyun.autowonder.workitem.WorkitemControlEventWriter(eventDao));
+
+        var executions = (List<?>) service.state(1L, 10L).get("executions");
+        var control = (Map<?, ?>) ((Map<?, ?>) executions.get(0)).get("control");
+        assertNotNull(control);
+        assertEquals("STOP", control.get("action"));
+        assertFalse(control.containsKey("outcome"));
+    }
+
     void orphanInventory(String status, boolean authoritative, java.util.Set<Long> owned) {
         dispatch(status, 50L);
         jdbc.update("UPDATE dispatch SET gmt_modified=? WHERE id=100", new Timestamp(System.currentTimeMillis()-180_000));
@@ -1007,6 +1301,16 @@ class DispatchRecoveryServiceTest {
                     d.getId(),d.getTenantId(),d.getWorkitemId(),d.getStatus());
             return null;
         }).when(dao).insert(any());
+    }
+
+    @Test void managedCancelAckCannotReleasePendingStopWithoutManagerReceipt() {
+        dispatch("RUNNING",50L); jdbc.update("UPDATE dispatch SET source_type='SCHEDULED_TASK_RUN' WHERE id=100");
+        var ownership=mock(ExecutionOwnershipService.class); service.setExecutionOwnership(ownership);
+        when(ownership.isManagedBinding(1,50)).thenReturn(true);
+        service.forceCancelScheduledRun(1,10,100,7);
+        assertTrue(service.onStopped(1,50,100)); assertTrue(stopPending());
+        when(ownership.lockAcceptedStopForCommit(1,100L,null)).thenReturn(true);
+        assertTrue(service.onStopped(1,50,100)); assertFalse(stopPending());
     }
 
     @Test void scheduledForceCancelPersistsStopAndRetriesOfflineExecutor() {
@@ -1381,5 +1685,50 @@ class DispatchRecoveryServiceTest {
         dispatch("SUCCEEDED",null); guidance("DELIVERED");
         jdbc.update("UPDATE dispatch SET gmt_modified=?",new Timestamp(System.currentTimeMillis()-180_000));
         service.reconcile(); assertEquals("FAILED",guidanceStatus());
+    }
+
+    @Test void failedTransitionCapturesAnExecutionAlertFactAndWakesAfterCommit() {
+        dispatch("RUNNING", null);
+        var alerts = mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        var wake = mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertWakeJob.class);
+        service.setExecutionAlerts(alerts);
+        service.setExecutionAlertWake(wake);
+
+        assertEquals(1, service.transition(dao.findById(100L), "FAILED", null, null, null, null, "BAD_PACKAGE"));
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.FAILED), any(java.util.Date.class));
+        verify(wake).wake();
+    }
+
+
+
+    @Test void timeoutTransitionAlsoCapturesAnExecutionAlertFact() {
+        dispatch("RUNNING", null);
+        var alerts = mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+
+        assertEquals(1, service.transition(dao.findById(100L), "TIMEOUT", null, null, null, null, "ACK_TIMEOUT"));
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.TIMEOUT), any(java.util.Date.class));
+    }
+
+    @Test void failedTransitionWithoutWakeJobStillRecordsTheFact() {
+        dispatch("RUNNING", null);
+        var alerts = mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+
+        assertEquals(1, service.transition(dao.findById(100L), "FAILED", null, null, null, null, "BAD_PACKAGE"));
+
+        verify(alerts).captureDispatchTerminal(any(DispatchDO.class), eq(DispatchStatus.FAILED), any(java.util.Date.class));
+    }
+
+    @Test void nonFailureTransitionDoesNotCaptureAnExecutionAlertFact() {
+        dispatch("RUNNING", null);
+        var alerts = mock(com.aliyun.autowonder.workitem.WorkitemExecutionAlertService.class);
+        service.setExecutionAlerts(alerts);
+
+        assertEquals(1, service.transition(dao.findById(100L), "PAUSED", null, null, null, null, ""));
+
+        verify(alerts, never()).captureDispatchTerminal(any(), anyString(), any(java.util.Date.class));
     }
 }

@@ -45,7 +45,11 @@ public class DingTalkImProvider implements ImProvider {
                     PROVIDER, false, "channelNotReady", null, null);
         }
         try {
-            String secret = configService.decryptSecret(config);
+            String secret = null;
+            ImGroupChatCredentials credentials = configService.decryptNotifyCredentials(config);
+            if (credentials != null) {
+                secret = credentials.appSecret();
+            }
             if (!hasText(secret)) {
                 throw new ImDeliveryException(
                         PROVIDER, false, "channelNotReady", null, null);

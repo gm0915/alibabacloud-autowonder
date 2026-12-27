@@ -60,7 +60,7 @@ describe('personal account and MCP language boundary', () => {
     const input = await screen.findByLabelText('Feishu user ID');
     await userEvent.clear(input); await userEvent.type(input, 'draft-id');
     const calls = identities.mock.calls.length;
-    await language('zh-CN'); expect(screen.getByLabelText('飞书工号')).toBe(input); expect(input).toHaveValue('draft-id');
+    await language('zh-CN'); expect(screen.getByLabelText('飞书用户 ID')).toBe(input); expect(input).toHaveValue('draft-id');
     expect(screen.getByRole('button', { name: '发送测试' })).toBeDisabled();
     await language('en-US'); expect(screen.getByText('Save your Feishu user ID before testing')).toBeInTheDocument();
     expect(identities).toHaveBeenCalledTimes(calls); expect(router.state.location.search).toBe('?keep=raw&tab=im');

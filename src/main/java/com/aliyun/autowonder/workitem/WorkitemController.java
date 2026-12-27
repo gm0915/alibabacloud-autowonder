@@ -11,8 +11,10 @@ import com.aliyun.autowonder.guidance.GuidanceService;
 import com.aliyun.autowonder.workitem.dto.AddCommentRequest;
 import com.aliyun.autowonder.workitem.dto.AssignRequest;
 import com.aliyun.autowonder.workitem.dto.CommentVO;
+import com.aliyun.autowonder.workitem.dto.ConfigureDeliveryRequest;
 import com.aliyun.autowonder.workitem.dto.CreateWorkitemRequest;
 import com.aliyun.autowonder.workitem.dto.DeliveryProgressVO;
+import com.aliyun.autowonder.workitem.dto.DeliveryProgressSummaryVO;
 import com.aliyun.autowonder.workitem.dto.EventVO;
 import com.aliyun.autowonder.workitem.dto.ParticipantVO;
 import com.aliyun.autowonder.workitem.dto.ScheduledStartRequest;
@@ -143,6 +145,15 @@ public class WorkitemController {
                 req.getFromNodeId(), req.getExpectedVersion(), req.getReason()));
     }
 
+    @PutMapping("/{id}/execution-config")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "保存工作项执行配置", actionKey = "access.action.configure_workitem_delivery")
+    public Result<WorkitemVO> configureDelivery(@PathVariable("id") Long id,
+                                               @RequestBody ConfigureDeliveryRequest request) {
+        if (request.getAgentId() == null) throw new BizException(ErrorCode.PARAM_INVALID);
+        return Result.ok(workitemService.configureDelivery(id, request.getAgentId(), request.getSdlcId(),
+                request.getSquadId(), currentWorkspaceId(), currentUserId()));
+    }
+
     @PutMapping("/{id}/assignee")
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "指派工作项", actionKey = "access.action.assign_a_work_item")
     public Result<WorkitemVO> assign(@PathVariable("id") Long id, @RequestBody AssignRequest req) {
@@ -204,10 +215,8 @@ public class WorkitemController {
     public Result<CommentVO> addComment(@PathVariable("id") Long id, @RequestBody AddCommentRequest req) {
         long tenantId = currentWorkspaceId();
         long userId = currentUserId();
-        CommentVO comment = workitemService.addComment(id, req.getContentMd(), req.getTargetHumanIds(), tenantId, userId);
-        guidanceService.createForComment(tenantId, id, comment.getId(), req.getContentMd(),
-                req.getTargetAgentIds(), userId);
-        return Result.ok(comment);
+        return Result.ok(guidanceService.addCommentWithInteraction(tenantId, id, req.getContentMd(),
+                req.getTargetHumanIds(), req.getTargetAgentIds(), userId));
     }
 
     @GetMapping("/{id}/comments")
@@ -242,6 +251,12 @@ public class WorkitemController {
     @GetMapping("/{id}/delivery-progress")
     public Result<DeliveryProgressVO> deliveryProgress(@PathVariable("id") Long id) {
         return Result.ok(workitemService.getDeliveryProgress(id, currentWorkspaceId()));
+    }
+
+    /** 轮询用的轻量进度摘要：只回报 revision 与活跃/关闭状态，避免每次重算整单。 */
+    @GetMapping("/{id}/delivery-progress/summary")
+    public Result<DeliveryProgressSummaryVO> deliveryProgressSummary(@PathVariable("id") Long id) {
+        return Result.ok(workitemService.getDeliveryProgressSummary(id, currentWorkspaceId()));
     }
 
     @GetMapping("/{id}/participants")

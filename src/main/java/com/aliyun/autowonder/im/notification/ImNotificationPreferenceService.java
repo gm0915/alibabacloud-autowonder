@@ -22,6 +22,8 @@ public class ImNotificationPreferenceService {
         if (enabled != null && !Boolean.parseBoolean(enabled)) return true;
         var pref = preferences.findByUserAndType(tenantId, userId, type);
         if (pref == null) return false;
+        // WeCom has no per-type legacy preference yet; the workspace NOTIFY switch above governs it.
+        if ("WECOM".equals(provider)) return false;
         Integer selected = "FEISHU".equals(provider) ? pref.getFeishu() : pref.getDingtalk();
         return !Integer.valueOf(1).equals(selected);
     }

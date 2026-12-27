@@ -10,6 +10,7 @@ import com.aliyun.autowonder.sdlc.SdlcDO;
 import com.aliyun.autowonder.sdlc.SdlcDao;
 import com.aliyun.autowonder.sdlc.SdlcStepDO;
 import com.aliyun.autowonder.sdlc.SdlcStepDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDO;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDao;
 import org.junit.jupiter.api.AfterEach;
@@ -28,6 +29,7 @@ class SdlcGenAdapterTest {
 
     private SdlcDao sdlcDao;
     private SdlcStepDao sdlcStepDao;
+    private SdlcVersionService sdlcVersionService;
     private WorkspaceMemberDao workspaceMemberDao;
     private SdlcGenAdapter adapter;
 
@@ -35,10 +37,12 @@ class SdlcGenAdapterTest {
     void setUp() {
         sdlcDao = mock(SdlcDao.class);
         sdlcStepDao = mock(SdlcStepDao.class);
+        sdlcVersionService = mock(SdlcVersionService.class);
         workspaceMemberDao = mock(WorkspaceMemberDao.class);
         doAnswer(inv -> { ((SdlcDO) inv.getArgument(0)).setId(1L); return null; })
                 .when(sdlcDao).insert(any(SdlcDO.class));
-        adapter = new SdlcGenAdapter(sdlcDao, sdlcStepDao, new WorkspaceDomainGuard(workspaceMemberDao));
+        adapter = new SdlcGenAdapter(sdlcDao, sdlcStepDao, sdlcVersionService,
+                new WorkspaceDomainGuard(workspaceMemberDao));
         AutoWonderContext.get().setUserId(7L);
     }
 
@@ -64,6 +68,7 @@ class SdlcGenAdapterTest {
 
         verify(sdlcDao, never()).insert(any(SdlcDO.class));
         verify(sdlcStepDao, never()).insert(any(SdlcStepDO.class));
+        verifyNoInteractions(sdlcVersionService);
     }
 
     @Test
@@ -160,5 +165,68 @@ class SdlcGenAdapterTest {
         assertEquals(true, cap.getValue().getRequired());
         assertEquals(600, cap.getValue().getTimeoutSeconds());
         assertEquals(1, cap.getValue().getRetryBudget());
+
+        ArgumentCaptor<SdlcDO> versionSdlc = ArgumentCaptor.forClass(SdlcDO.class);
+        verify(sdlcVersionService).record(versionSdlc.capture(), anyList(), eq("CREATE"),
+                eq("创建流程（AI 生成）"), eq(100L), eq(7L), eq(false),
+                eq(SdlcVersionService.SOURCE_AI_GEN), isNull(), isNull());
+        assertEquals(1L, versionSdlc.getValue().getId());
+        assertEquals("AI Generated Flow", versionSdlc.getValue().getName());
+        assertEquals("DRAFT", versionSdlc.getValue().getStatus());
+    }
+
+    @Test
+    void persistLeavesParentNullWhenSourceIsNotAFlowOrHasNoId() {
+        String json = "{\"name\":\"Flow\",\"steps\":[{\"order\":1,\"name\":\"s\",\"instructionMd\":\"i\"}]}";
+        AiSessionDO flowWithoutId = new AiSessionDO();
+        flowWithoutId.setTenantId(100L);
+        flowWithoutId.setBizRefType("SDLC");
+        flowWithoutId.setBizRefId(null);
+        adapter.persistConfirmedResult(flowWithoutId, json);
+
+        AiSessionDO workitemWithId = new AiSessionDO();
+        workitemWithId.setTenantId(100L);
+        workitemWithId.setBizRefType("WORKITEM");
+        workitemWithId.setBizRefId(42L);
+        adapter.persistConfirmedResult(workitemWithId, json);
+
+        verify(sdlcVersionService, never()).latestVersionNo(anyLong(), anyLong());
+        verify(sdlcVersionService, times(2)).record(any(SdlcDO.class), anyList(), eq("CREATE"),
+                eq("创建流程（AI 生成）"), eq(100L), eq(7L), eq(false),
+                eq(SdlcVersionService.SOURCE_AI_GEN), isNull(), isNull());
+    }
+
+    @Test
+    void persistRecordsParentSdlcVersionWhenTheSessionReferencesASourceFlow() {
+        AiSessionDO session = new AiSessionDO();
+        session.setTenantId(100L);
+        session.setBizRefType("SDLC");
+        session.setBizRefId(42L);
+        when(sdlcVersionService.latestVersionNo(42L, 100L)).thenReturn(3);
+        String json = "{\"name\":\"Optimized Flow\",\"steps\":[{\"order\":1,\"name\":\"s\",\"instructionMd\":\"i\"}]}";
+
+        adapter.persistConfirmedResult(session, json);
+
+        verify(sdlcVersionService).record(any(SdlcDO.class), anyList(), eq("CREATE"),
+                eq("创建流程（AI 生成）"), eq(100L), eq(7L), eq(false),
+                eq(SdlcVersionService.SOURCE_AI_GEN), eq(42L), eq(3));
+    }
+
+    @Test
+    void persistPrefersVersionCapturedWhenTheSessionWasCreated() {
+        AiSessionDO session = new AiSessionDO();
+        session.setTenantId(100L);
+        session.setBizRefType("SDLC");
+        session.setBizRefId(42L);
+        session.setBizRefVersionNo(2);
+        when(sdlcVersionService.latestVersionNo(42L, 100L)).thenReturn(9);
+        String json = "{\"name\":\"Optimized Flow\",\"steps\":[{\"order\":1,\"name\":\"s\",\"instructionMd\":\"i\"}]}";
+
+        adapter.persistConfirmedResult(session, json);
+
+        verify(sdlcVersionService, never()).latestVersionNo(42L, 100L);
+        verify(sdlcVersionService).record(any(SdlcDO.class), anyList(), eq("CREATE"),
+                eq("创建流程（AI 生成）"), eq(100L), eq(7L), eq(false),
+                eq(SdlcVersionService.SOURCE_AI_GEN), eq(42L), eq(2));
     }
 }

@@ -1,12 +1,12 @@
 import { i18n } from '@/shared/i18n';
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
-import { SquadFilterBar, useSquadOptions } from './SquadFilterBar';
+import { SquadFilterBar, SquadSelect, useSquadOptions } from './SquadFilterBar';
 
 function renderWithClient(node: ReactNode) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -118,6 +118,51 @@ describe('useSquadOptions', () => {
     renderWithClient(<SquadOptionsProbe />);
 
     await waitFor(() => expect(screen.getByTestId('options')).toHaveTextContent('裸数组小队'));
+  });
+});
+
+describe('SquadSelect', () => {
+  const longName = '全链路研发协作小队-JSZX';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('defaults to a wide trigger so long squad names are not clipped', () => {
+    renderWithClient(<SquadSelect options={[{ value: 7, label: longName }]} value={[]} onChange={vi.fn()} />);
+
+    expect(screen.getByRole('combobox', { name: '按小队筛选' }).closest('.ant-select'))
+      .toHaveStyle({ minWidth: '220px' });
+  });
+
+  it('applies the page-provided width override', () => {
+    renderWithClient(
+      <SquadSelect options={[{ value: 7, label: longName }]} value={[]} onChange={vi.fn()} style={{ width: 220 }} />,
+    );
+
+    expect(screen.getByRole('combobox', { name: '按小队筛选' }).closest('.ant-select'))
+      .toHaveStyle({ width: '220px' });
+  });
+
+  // 弹出层若与选择框等宽（antd 默认），长小队名在选项里同样被截断；这里校验它只以触发框宽度为下限。
+  it('sizes the dropdown by content instead of locking it to the trigger width', async () => {
+    const user = userEvent.setup();
+    const zeroRect = { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+    const triggerRect = { ...zeroRect, right: 220, bottom: 32, width: 220, height: 32 } as DOMRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.classList?.contains('ant-select-selector') ? triggerRect : zeroRect;
+    });
+
+    renderWithClient(
+      <SquadSelect options={[{ value: 7, label: longName }]} value={[]} onChange={vi.fn()} style={{ width: 220 }} />,
+    );
+    await user.click(screen.getByRole('combobox', { name: '按小队筛选' }));
+    await screen.findByText(longName, { selector: '.ant-select-item-option-content' });
+
+    const dropdown = document.querySelector('.ant-select-dropdown') as HTMLElement;
+    expect(dropdown).not.toBeNull();
+    expect(dropdown.style.width).toBe('');
+    expect(dropdown.style.minWidth).toBe('220px');
   });
 });
 

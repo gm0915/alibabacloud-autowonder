@@ -81,6 +81,49 @@ class RequirementDocumentServiceTest {
     }
 
     @Test
+    void discussionSyncRejectsInvalidContentBeforeReplacingTheDocument() {
+        WorkitemDO workitem = workitemDao.findById(3L);
+        when(workitemDao.findByIdForUpdate(3L, 100L)).thenReturn(workitem);
+        var error = assertThrows(BizException.class, () -> service.syncDiscussionFile(
+                3, 100, 7, 21, "spec.png", "not an image".getBytes(StandardCharsets.UTF_8), 5L));
+        assertEquals("artifact.document.signature_image", error.getMessageKey());
+        verifyNoInteractions(artifactDao, storage);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void discussionReplacementPreservesOldBytesUntilCommitAndCleansRollback(boolean commit) {
+        var prior = requirementDocument(5, 100, 3, "WORKITEM");
+        prior.setOssRef(storage.put("artifact-bucket", "t/100/workitem/3/requirements/spec.md", PNG).getOssRef());
+        WorkitemDO workitem = workitemDao.findById(3L);
+        when(workitemDao.findByIdForUpdate(3L, 100L)).thenReturn(workitem);
+        when(artifactDao.listDocumentsForUpdate(100L, "WORKITEM", 3L, "REQUIREMENT_DOC")).thenReturn(List.of(prior));
+        when(artifactDao.deleteById(100L, 5L)).thenReturn(1);
+        byte[] content = "# New".getBytes(StandardCharsets.UTF_8);
+        assertThrows(BizException.class, () -> service.syncDiscussionFile(3, 100, 7, 21, "spec.md", content, 6L));
+        verify(artifactDao, never()).deleteById(anyLong(), anyLong());
+        org.springframework.transaction.support.TransactionSynchronizationManager.initSynchronization();
+        try {
+            var doc = service.syncDiscussionFile(3, 100, 7, 21, "spec.md", content, 5L);
+            assertEquals("requirements/spec.md", doc.getName());
+            var capture = ArgumentCaptor.forClass(ArtifactDO.class);
+            verify(artifactDao).insert(capture.capture());
+            verify(artifactDao).deleteById(100L, 5L);
+            var saved = capture.getValue();
+            assertTrue(saved.getMetaJson().contains("discussion:21"));
+            assertArrayEquals(PNG, storage.get(prior.getOssRef()));
+            assertArrayEquals(content, storage.get(saved.getOssRef()));
+            for (var callback : org.springframework.transaction.support.TransactionSynchronizationManager.getSynchronizations()) {
+                callback.afterCompletion(commit ? callback.STATUS_COMMITTED : callback.STATUS_ROLLED_BACK);
+            }
+            assertEquals(!commit, storage.exists(prior.getOssRef()));
+            assertEquals(commit, storage.exists(saved.getOssRef()));
+        } finally {
+            org.springframework.transaction.support.TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
     void taskDocumentsUseTaskSourceAndNeverQueryWorkitemOwner() {
         ScheduledTaskDO task = scheduledTask(10001L, 20001L, "ACTIVE");
         when(scheduledTaskDao.findById(20001L, 10001L)).thenReturn(task);
@@ -117,8 +160,8 @@ class RequirementDocumentServiceTest {
         order.verify(scheduledTaskDao).findByIdForUpdate(100L, 5L);
         order.verify(artifactDao).listBySource(100L, "SCHEDULED_TASK", 5L,
                 RequirementDocumentService.TYPE);
-        order.verify(storage).put(eq("artifact-bucket"),
-                eq("t/100/scheduled-task/5/requirements/spec.md"), any(byte[].class));
+        order.verify(storage).putFile(eq("artifact-bucket"),
+                eq("t/100/scheduled-task/5/requirements/spec.md"), any(java.nio.file.Path.class));
         order.verify(artifactDao).insert(any(ArtifactDO.class));
         assertEquals("# Spec", new String(storage.get(
                 "artifact-bucket/t/100/scheduled-task/5/requirements/spec.md"), StandardCharsets.UTF_8));
@@ -444,7 +487,7 @@ class RequirementDocumentServiceTest {
     }
 
     @Test
-    void uploadEnforcesDocumentCountLimit() {
+    void uploadAllowsMoreThanTenDocuments() throws Exception {
         List<ArtifactDO> existing = java.util.stream.IntStream.range(0, 10)
                 .mapToObj(i -> {
                     ArtifactDO artifact = new ArtifactDO();
@@ -455,11 +498,38 @@ class RequirementDocumentServiceTest {
         when(artifactDao.listByWorkitemAndType(100L, 3L, RequirementDocumentService.TYPE))
                 .thenReturn(existing);
 
-        BizException ex = assertThrows(BizException.class, () -> service.uploadMcp(3L, "extra.md",
-                "# Extra".getBytes(StandardCharsets.UTF_8), 100L, 7L, null));
+        var vo = service.uploadMcp(3L, "extra.md",
+                "# Extra".getBytes(StandardCharsets.UTF_8), 100L, 7L, null);
 
-        assertEquals("10001", ex.getCode());
-        verify(artifactDao, never()).insert(any());
+        assertEquals("requirements/extra.md", vo.getName());
+        verify(artifactDao).insert(any(ArtifactDO.class));
+    }
+
+    @Test
+    void uploadWebAllowsMoreThanTenFilesInOneRequest() throws Exception {
+        MultipartFile[] files = java.util.stream.IntStream.range(0, 12)
+                .mapToObj(i -> (MultipartFile) new MockMultipartFile("files", "doc" + i + ".md",
+                        "text/markdown", ("# Doc " + i).getBytes(StandardCharsets.UTF_8)))
+                .toArray(MultipartFile[]::new);
+
+        var vos = service.uploadWeb(3L, files, 100L, 7L);
+
+        assertEquals(12, vos.size());
+        verify(artifactDao, times(12)).insert(any(ArtifactDO.class));
+    }
+
+    @Test
+    void uploadWebOwnerOverloadUsesSharedWriteLockAndStoresDocument() throws Exception {
+        ArtifactOwnerRef owner = new ArtifactOwnerRef(ExecutionSourceType.WORKITEM, 3L);
+        var vos = service.uploadWeb(owner, new MultipartFile[]{
+                new MockMultipartFile("files", "owner-web.md", "text/markdown",
+                        "# Owner Web".getBytes(StandardCharsets.UTF_8))}, 100L, 7L);
+
+        assertEquals(1, vos.size());
+        assertEquals("requirements/owner-web.md", vos.get(0).getName());
+        assertEquals("# Owner Web", new String(
+                storage.get("artifact-bucket/t/100/workitem/3/requirements/owner-web.md"),
+                StandardCharsets.UTF_8));
     }
 
     @Test
@@ -546,33 +616,153 @@ class RequirementDocumentServiceTest {
     }
 
     @Test
-    void uploadRejectsImageAbovePerFileLimit() {
-        byte[] oversized = pngWithSize(5 * 1024 * 1024 + 1);
+    void uploadAcceptsImageAboveLegacyPerFileLimit() {
+        byte[] largerThanLegacyLimit = pngWithSize(6 * 1024 * 1024);
 
-        assertThrows(BizException.class, () -> service.uploadMcp(3L, "big.png", oversized, 100L, 7L, null));
+        service.uploadMcp(3L, "big.png", largerThanLegacyLimit, 100L, 7L, null);
 
+        assertArrayEquals(largerThanLegacyLimit,
+                storage.get("artifact-bucket/t/100/workitem/3/requirements/big.png"));
+        verify(artifactDao).insert(any(ArtifactDO.class));
+    }
+
+    @Test
+    void uploadAllowsAggregateSizeBeyondLegacyTwentyMebibytes() {
+        ArtifactDO existing = new ArtifactDO();
+        existing.setName("requirements/existing.md");
+        existing.setSize(30L * 1024L * 1024L);
+        when(artifactDao.listByWorkitemAndType(100L, 3L, RequirementDocumentService.TYPE))
+                .thenReturn(List.of(existing));
+
+        service.uploadMcp(3L, "screen.png", pngWithSize(6 * 1024 * 1024), 100L, 7L, null);
+
+        verify(artifactDao).insert(any(ArtifactDO.class));
+    }
+
+    @Test
+    void uploadWebCleansTemporaryFilesAfterSuccessAndValidationFailure() throws Exception {
+        java.nio.file.Path tempDir = java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"));
+        long before;
+        try (var stream = java.nio.file.Files.list(tempDir)) {
+            before = stream.filter(p -> p.getFileName().toString().startsWith("aw-reqdoc-")).count();
+        }
+        MultipartFile ok = new MockMultipartFile("files", "ok.md", "text/markdown",
+                "# OK".getBytes(StandardCharsets.UTF_8));
+        service.uploadWeb(3L, new MultipartFile[]{ok}, 100L, 7L);
+        MultipartFile bad = new MockMultipartFile("files", "bad.png", "image/png",
+                "not-an-image".getBytes(StandardCharsets.UTF_8));
+        assertThrows(BizException.class,
+                () -> service.uploadWeb(3L, new MultipartFile[]{ok, bad}, 100L, 7L));
+        long after;
+        try (var stream = java.nio.file.Files.list(tempDir)) {
+            after = stream.filter(p -> p.getFileName().toString().startsWith("aw-reqdoc-")).count();
+        }
+        assertEquals(before, after);
+    }
+
+    @Test
+    void uploadMcpFailsFastForNullBytes() {
+        BizException ex = assertThrows(BizException.class,
+                () -> service.uploadMcp(3L, "spec.md", null, 100L, 7L, null));
+        assertEquals("10001", ex.getCode());
         verify(artifactDao, never()).insert(any());
     }
 
     @Test
-    void uploadEnforcesAggregateSizeLimitAtTwentyMebibytes() {
-        ArtifactDO existing = new ArtifactDO();
-        existing.setName("requirements/existing.md");
-        existing.setSize(15L * 1024L * 1024L);
-        when(artifactDao.listByWorkitemAndType(100L, 3L, RequirementDocumentService.TYPE))
-                .thenReturn(List.of(existing));
+    void uploadMcpCommitsThroughGuardWhenContextIsNotManaged() {
+        OssProperties properties = new OssProperties();
+        properties.setArtifactBucket("artifact-bucket");
+        RequirementDocumentService managed = new RequirementDocumentService(artifactDao, workitemDao,
+                scheduledTaskDao, storage, auditLogService, properties);
+        org.springframework.transaction.PlatformTransactionManager transactions =
+                mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(transactions.getTransaction(any(org.springframework.transaction.TransactionDefinition.class)))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+        com.aliyun.autowonder.dispatch.ManagedWriteGuard guard =
+                new com.aliyun.autowonder.dispatch.ManagedWriteGuard(null);
+        guard.configureTransactions(transactions);
+        org.springframework.test.util.ReflectionTestUtils.setField(managed, "managedWrites", guard);
+        org.springframework.test.util.ReflectionTestUtils.setField(managed, "managedStaging",
+                mock(ManagedRequirementStaging.class));
 
-        service.uploadMcp(3L, "screen.png", pngWithSize(5 * 1024 * 1024), 100L, 7L, null);
+        var vo = managed.uploadMcp(3L, "c.md", "# C".getBytes(StandardCharsets.UTF_8), 100L, 7L, null);
 
-        ArtifactDO larger = new ArtifactDO();
-        larger.setName("requirements/existing.md");
-        larger.setSize(16L * 1024L * 1024L);
-        when(artifactDao.listByWorkitemAndType(100L, 3L, RequirementDocumentService.TYPE))
-                .thenReturn(List.of(larger));
+        assertEquals("requirements/c.md", vo.getName());
+        verify(transactions).commit(any());
+    }
 
-        BizException ex = assertThrows(BizException.class, () -> service.uploadMcp(3L, "screen2.png",
-                pngWithSize(5 * 1024 * 1024), 100L, 7L, null));
-        assertEquals("10001", ex.getCode());
+    @Test
+    void uploadWebAndUploadMcpSerializeAcrossServiceInstancesOnSharedWriteLock() throws Exception {
+        ArtifactDao sharedDao = mock(ArtifactDao.class);
+        WorkitemDao sharedWorkitems = mock(WorkitemDao.class);
+        ScheduledTaskDao sharedTasks = mock(ScheduledTaskDao.class);
+        AuditLogService sharedAudit = mock(AuditLogService.class);
+        java.util.List<ArtifactDO> stored = new java.util.concurrent.CopyOnWriteArrayList<>();
+        WorkitemDO workitem = new WorkitemDO();
+        workitem.setId(9L);
+        workitem.setTenantId(100L);
+        when(sharedWorkitems.findById(9L)).thenReturn(workitem);
+        when(sharedDao.listByWorkitemAndType(100L, 9L, RequirementDocumentService.TYPE))
+                .thenAnswer(inv -> List.copyOf(stored));
+        doAnswer(inv -> {
+            ArtifactDO artifact = inv.getArgument(0);
+            artifact.setId(500L + stored.size());
+            stored.add(artifact);
+            return null;
+        }).when(sharedDao).insert(any(ArtifactDO.class));
+        java.util.concurrent.CountDownLatch firstPutEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirstPut = new java.util.concurrent.CountDownLatch(1);
+        var entered = new java.util.concurrent.atomic.AtomicBoolean(false);
+        InMemoryObjectStorage blockingStorage = new InMemoryObjectStorage() {
+            @Override
+            public com.aliyun.autowonder.storage.StoredObject putFile(
+                    String bucket, String key, java.nio.file.Path file) {
+                if (entered.compareAndSet(false, true)) {
+                    firstPutEntered.countDown();
+                    try {
+                        releaseFirstPut.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return super.putFile(bucket, key, file);
+            }
+        };
+        OssProperties properties = new OssProperties();
+        properties.setArtifactBucket("artifact-bucket");
+        RequirementDocumentService webService = new RequirementDocumentService(
+                sharedDao, sharedWorkitems, sharedTasks, blockingStorage, sharedAudit, properties);
+        RequirementDocumentService mcpService = new RequirementDocumentService(
+                sharedDao, sharedWorkitems, sharedTasks, blockingStorage, sharedAudit, properties);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var web = pool.submit(() -> webService.uploadWeb(9L, new MultipartFile[]{
+                    new MockMultipartFile("files", "race.md", "text/markdown",
+                            "# Web".getBytes(StandardCharsets.UTF_8))}, 100L, 7L));
+            assertTrue(firstPutEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            var mcp = pool.submit(() -> mcpService.uploadMcp(9L, "race.md",
+                    "# MCP".getBytes(StandardCharsets.UTF_8), 100L, 7L, null));
+            Thread.sleep(200);
+            assertFalse(mcp.isDone(), "uploadMcp must wait on the shared write lock held by uploadWeb");
+            releaseFirstPut.countDown();
+            assertEquals(1, web.get(5, java.util.concurrent.TimeUnit.SECONDS).size());
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> mcp.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof BizException);
+            assertEquals(com.aliyun.autowonder.common.error.ErrorCode.CONFLICT.getCode(),
+                    ((BizException) failure.getCause()).getCode());
+            assertEquals(1, stored.size());
+        } finally {
+            releaseFirstPut.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void uploadMultipartRejectsEmptyRequest() throws Exception {
+        assertThrows(BizException.class, () -> service.uploadWeb(3L, new MultipartFile[0], 100L, 7L));
+        assertThrows(BizException.class, () -> service.uploadWeb(3L, null, 100L, 7L));
+        verifyNoInteractions(artifactDao);
     }
 
     @Test
@@ -1009,6 +1199,7 @@ class RequirementDocumentServiceTest {
         org.junit.jupiter.api.Assertions.assertNull(error.getCause());
         verify(artifactDao,never()).insert(any());
         verify(storage,never()).put(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),any(byte[].class));
+        verify(storage,never()).putFile(org.mockito.ArgumentMatchers.anyString(),org.mockito.ArgumentMatchers.anyString(),any(java.nio.file.Path.class));
         org.springframework.context.i18n.LocaleContextHolder.setLocale(java.util.Locale.forLanguageTag(language));
         try { assertEquals(language.equals("en-US") ? english : diagnostic,com.aliyun.autowonder.common.result.Result.fail(error).getMessage()); }
         finally { org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext(); }

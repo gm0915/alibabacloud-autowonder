@@ -1,11 +1,12 @@
 import { Fragment, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, DatePicker, Modal, Select, Tag, Tooltip } from 'antd';
+import { Alert, AutoComplete, Button, DatePicker, Modal, Select, Tag, Tooltip } from 'antd';
 import { CloseCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import type { Dayjs } from 'dayjs';
 import { formatDateTime } from '@/shared/i18n/format';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useAuthStore } from '@/shared/auth/store';
 import { useMembers } from '@/features/settings/hooks';
 import { listAllSquads } from '@/features/squad/api';
@@ -51,6 +52,7 @@ export const EMPTY_ADVANCED_FILTER: WorkitemAdvancedFilterState = {
 /** 高级筛选弹窗的完整草稿：类型与状态同属低频条件，在弹窗内与其它条件一并编辑、一并应用。 */
 export interface WorkitemAdvancedFilterDraft extends WorkitemAdvancedFilterState {
   workType?: string;
+  tag?: string;
   statusCategory?: WorkitemStatusCategory;
 }
 
@@ -70,6 +72,7 @@ interface WorkitemAdvancedFilterProps {
   applied: WorkitemAdvancedFilterState;
   /** 已应用的类型筛选（workType），与状态筛选一起在弹窗内编辑。 */
   workType?: string;
+  tag?: string;
   /** 已应用的状态分类筛选（statusCategory）。 */
   statusCategory?: WorkitemStatusCategory;
   onApply: (next: WorkitemAdvancedFilterDraft) => void;
@@ -116,8 +119,9 @@ function creatorName(member: { nickname: string; username: string } | undefined,
  * 点「应用」才提示且不提交；时间范围与超长错误随数据即时显示。
  * 各条件的清除互不影响，「重置」同时清空。
  */
-export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onApply }: WorkitemAdvancedFilterProps) {
+export function WorkitemAdvancedFilter({ applied, workType, statusCategory, tag, onApply }: WorkitemAdvancedFilterProps) {
   const { t, i18n } = useTranslation('workitem');
+  const { isMobile } = useDisplayMode();
   const workspaceId = useAuthStore((state) => state.currentWorkspace?.id);
   const membersQuery = useMembers();
   const tagOptionsQuery = useWorkitemTagOptions();
@@ -128,7 +132,7 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
   });
   const [open, setOpen] = useState(false);
   // 清除回显标签时以已应用条件（含类型与状态）为基准，避免连带清掉其它筛选
-  const appliedDraft: WorkitemAdvancedFilterDraft = { ...applied, workType, statusCategory };
+  const appliedDraft: WorkitemAdvancedFilterDraft = { ...applied, workType, statusCategory, ...(isMobile && { tag }) };
   const [draft, setDraft] = useState<WorkitemAdvancedFilterDraft>(appliedDraft);
   const [applyAttempted, setApplyAttempted] = useState(false);
   const rowIdRef = useRef(1);
@@ -208,6 +212,22 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
         ? prev
         : { ...prev, tagConditions: [...prev.tagConditions, createEmptyTagCondition(nextRowId())] }
     ));
+  };
+
+  // Quick chips edit the first AND condition, so the advanced editor and URL stay in sync.
+  const allTags = draft.tagConditions.find(condition => condition.op === 'AND');
+  const toggleTag = (value: string) => {
+    if (!allTags) {
+      if (tagConditionLimitReached) return;
+      const condition = { ...createEmptyTagCondition(nextRowId()), tags: [value] };
+      setDraft(prev => ({ ...prev, tagConditions: [...prev.tagConditions, condition] }));
+      return;
+    }
+    const tags = allTags.tags.includes(value)
+      ? allTags.tags.filter(tag => tag !== value)
+      : [...allTags.tags, value];
+    if (tags.length) updateTagCondition(allTags.rowId, { tags });
+    else removeTagCondition(allTags.rowId);
   };
 
   const creatorTag = applied.creatorIds.length > 0 ? (
@@ -301,17 +321,19 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
     ) : <Fragment key={condition.rowId}>{tag}</Fragment>;
   });
 
-  const hasAppliedChips = hasCreatedTimeRange(applied.created) || applied.creatorIds.length > 0
-    || applied.tagConditions.length > 0 || applied.squadIds.length > 0 || applied.unassignedSquad
-    || !!workType || !!statusCategory;
+  const activeCount = [createdChip, creatorTag, squadTag, workTypeTag, statusTag, tag].filter(Boolean).length
+    + tagConditionChips.length;
 
   return (
     <>
-      <Button className="aw-adv-filter-btn" icon={<AwStrokeIcon name="filter" />} onClick={openPanel}>
-        {t('list.advancedFilter')}
+      <Button className="aw-adv-filter-btn" aria-label={t('list.advancedFilter')} icon={<AwStrokeIcon name="filter" />} onClick={openPanel}>
+        {t(isMobile ? 'list.mobileFilter' : 'list.advancedFilter')}
+        {isMobile && activeCount > 0 && <b>{activeCount}</b>}
       </Button>
-      {hasAppliedChips ? (
+      {activeCount > 0 ? (
         <div className="aw-adv-filter-chips">
+          {tag && <Tag closable closeIcon={<CloseCircleFilled aria-label={t('list.clearTag')} />}
+            onClose={() => onApply({ ...appliedDraft, tag: undefined })}>{tag}</Tag>}
           {workTypeTag}
           {statusTag}
           {createdChip}
@@ -332,10 +354,14 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
         styles={{ body: { padding: '14px 18px' }, footer: { padding: '12px 18px 16px' } }}
         footer={(
           <div className="aw-af-foot">
-            <Button key="reset" onClick={() => { setDraft(EMPTY_ADVANCED_FILTER); setApplyAttempted(false); onApply(EMPTY_ADVANCED_FILTER); }}>
+            <Button key="reset" onClick={() => {
+              setDraft(EMPTY_ADVANCED_FILTER);
+              setApplyAttempted(false);
+              if (!isMobile) onApply(EMPTY_ADVANCED_FILTER);
+            }}>
               {t('list.resetAdvancedFilter')}
             </Button>
-            <Button key="cancel" onClick={() => setOpen(false)}>{t('list.cancel')}</Button>
+            {!isMobile && <Button key="cancel" onClick={() => setOpen(false)}>{t('list.cancel')}</Button>}
             <Button
               key="apply"
               type="primary"
@@ -345,7 +371,7 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
                 setOpen(false);
               }}
             >
-              {t('list.applyAdvancedFilter')}
+              {t(isMobile ? 'list.applyMobileFilters' : 'list.applyAdvancedFilter')}
             </Button>
           </div>
         )}
@@ -354,8 +380,7 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
           <span className="aw-af-label">{t('list.workTypeLabel')}</span>
           <Select
             allowClear
-            style={{ flex: '1 1 200px', minWidth: 0 }}
-            placeholder={t('list.typeFilter')}
+            placeholder={t(isMobile ? 'list.any' : 'list.typeFilter')}
             aria-label={t('list.workTypeLabel')}
             value={draft.workType}
             onChange={(value?: string) => setDraft((prev) => ({ ...prev, workType: value }))}
@@ -366,8 +391,7 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
           <span className="aw-af-label">{t('list.statusLabel')}</span>
           <Select<WorkitemStatusCategory>
             allowClear
-            style={{ flex: '1 1 200px', minWidth: 0 }}
-            placeholder={t('list.statusFilter')}
+            placeholder={t(isMobile ? 'list.any' : 'list.statusFilter')}
             aria-label={t('list.statusLabel')}
             value={draft.statusCategory}
             onChange={(value?: WorkitemStatusCategory) => setDraft((prev) => ({ ...prev, statusCategory: value }))}
@@ -391,7 +415,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
           <DatePicker
             format="YYYY-MM-DD"
             allowClear
-            style={{ width: 140 }}
             value={draft.created.from}
             placeholder={t('list.createdFromPlaceholder')}
             onChange={(value) => setDraft((prev) => ({ ...prev, created: { ...prev.created, from: value } }))}
@@ -400,7 +423,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
           <DatePicker
             format="YYYY-MM-DD"
             allowClear
-            style={{ width: 140 }}
             value={draft.created.to}
             placeholder={t('list.createdToPlaceholder')}
             onChange={(value) => setDraft((prev) => ({ ...prev, created: { ...prev.created, to: value } }))}
@@ -414,7 +436,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
             showSearch
             allowClear
             maxTagCount="responsive"
-            style={{ flex: '1 1 200px', minWidth: 0 }}
             placeholder={t('list.creatorPlaceholder')}
             aria-label={t('list.creatorLabel')}
             loading={membersQuery.isLoading}
@@ -427,6 +448,25 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
             notFoundContent={membersQuery.isError ? t('list.creatorLoadFailed') : t('list.creatorNoData')}
           />
         </div>
+        {isMobile && (
+          <div className="aw-af-row">
+            <span className="aw-af-label">{t('list.tagFilter')}</span>
+            {tagOptions.length > 0 && !tagOptionsFailed && (
+              <div className="aw-wi-quick-tags" role="group" aria-label={t('list.tagConditionOpAnd')}>
+                {tagOptions.slice(0, 6).map(({ value }) => (
+                  <button type="button" key={value} aria-pressed={allTags?.tags.includes(value) ?? false}
+                    disabled={!allTags && tagConditionLimitReached} onClick={() => toggleTag(value)}>
+                    <span>{value}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <AutoComplete allowClear aria-label={t('list.tagFilter')} placeholder={t('list.tagFilter')}
+              value={draft.tag ?? ''} options={tagOptions}
+              filterOption={(input, option) => !!option?.value.toLowerCase().includes(input.toLowerCase())}
+              onChange={(tag) => setDraft(prev => ({ ...prev, tag }))} />
+          </div>
+        )}
         <div className="aw-af-row">
           <span className="aw-af-label">{t('list.tagConditionLabel')}</span>
           <span className="aw-af-hint">{t('list.tagConditionOpOrInHint')}</span>
@@ -441,7 +481,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
             <span className="aw-af-label" aria-hidden="true" />
             <div className="aw-af-cond">
               <Select<WorkitemTagConditionOp>
-                style={{ width: 150 }}
                 aria-label={t('list.tagConditionLabel')}
                 value={condition.op}
                 onChange={(op) => updateTagCondition(condition.rowId, { op })}
@@ -452,7 +491,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
                 showSearch
                 allowClear
                 maxTagCount="responsive"
-                style={{ flex: 1, minWidth: 120 }}
                 placeholder={t('list.tagConditionTagsPlaceholder')}
                 aria-label={t('list.tagConditionTagsPlaceholder')}
                 loading={tagOptionsQuery.isLoading}
@@ -492,7 +530,6 @@ export function WorkitemAdvancedFilter({ applied, workType, statusCategory, onAp
             showSearch
             allowClear
             maxTagCount="responsive"
-            style={{ flex: '1 1 200px', minWidth: 0 }}
             placeholder={t('list.squadPlaceholder')}
             aria-label={t('list.squadLabel')}
             loading={squadsQuery.isLoading}

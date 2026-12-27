@@ -4,8 +4,9 @@ import { formatDateTime } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
 import { conversationNotice } from './conversationNotice';
 import { AutoConversationQuestionHistory } from '@/shared/ui/AutoConversationQuestionHistory';
-import { projectQuestionHistory, questionIdentity, withoutCoveredQuestions } from './answerHistory';
-import { appendQuestionContext } from './continueQuestion';
+import { projectQuestionHistory, questionIdentity, questionRefreshSignature, withoutCoveredQuestions } from './answerHistory';
+import { draftAnswerText, useClarificationDrafts } from './clarificationDrafts';
+import { appendContextBlock, buildQuestionContext } from './continueQuestion';
 import { AgentInitial } from '../components/SquadMembers';
 import {
   useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
@@ -16,7 +17,7 @@ import { Button, message, Select, Tag } from 'antd';
 import {
   StopOutlined, PaperClipOutlined,
 } from '@ant-design/icons';
-import { AutoConversationTurnContent, ConversationTurnCopyButton } from '@/shared/ui/AutoConversationTurnContent';
+import { AutoConversationTurnContent, ConversationTurnCopyButton, readConversationTurnText } from '@/shared/ui/AutoConversationTurnContent';
 import { useConversationTurnHistory } from '@/shared/ui/useConversationTurnHistory';
 import { getSquadMembers } from '@/features/squad/api';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -36,7 +37,7 @@ import { EventSyncStatus } from './EventSyncStatus';
 import { ReplyingIndicator } from './ReplyingIndicator';
 import { SlashCommandPicker, slashCommandQuery } from './SlashCommandPicker';
 import { MarkdownComposer } from './MarkdownComposer';
-import type { MarkdownComposerHandle } from './MarkdownComposer';
+import type { ComposerHistoryEntry, MarkdownComposerHandle } from './MarkdownComposer';
 import { TurnDetailToggle } from './TurnDetailToggle';
 import { PendingAttachments, SentAttachments } from './Attachments';
 import {
@@ -60,6 +61,7 @@ import {
   useCreateClarificationConversation,
   useSubmitClarificationTurn,
   useCancelClarificationTurn,
+  useContinueClarificationTurn,
   useClarificationEvents,
   useReplyElicitation,
   useUploadClarificationAttachment,
@@ -74,6 +76,10 @@ import {
   writeClarificationPrefill,
 } from './prefill';
 import {
+  AUTO_CLARIFICATION_AGENT_QUERY_KEY,
+  loadAutoClarificationAgent,
+} from './defaultClarificationAgent';
+import {
   CLARIFICATION_SEND_MODE_KEY,
   CLARIFICATION_SEND_MODE_QUERY_KEY,
   DEFAULT_SEND_MODE,
@@ -85,7 +91,7 @@ import { getMySetting, putMySetting } from '@/features/profile/userSettingApi';
 import type { UserSetting } from '@/features/profile/userSettingApi';
 import * as api from './api';
 import type { ClarifyContext } from '../clarifyView';
-import type { ClarificationElicitation, ClarificationTurn } from './types';
+import type { ClarificationConversation, ClarificationTurn } from './types';
 import './clarification.css';
 
 export const CLARIFICATION_INPUT_MIN_HEIGHT = 32;
@@ -221,7 +227,14 @@ export function WorkitemClarificationPanel({
   // 同一次草稿的失败重试复用 clientMessageId：服务端据此去重，超时重发不会产生两条消息。
   const sendAttemptRef = useRef<{ signature: string; clientMessageId: string } | null>(null);
   const accessCommand = useAccessCommand();
-  const canWrite = useAuthStore(state => state.hasAccess('READ_WRITE'));
+  const canWrite = useAuthStore(state => state.hasAccess('READ_WRITE')
+    && (state.accessLevel === 'ADMIN' || !state.readOnlyDomains.includes('CLARIFICATION')));
+  const drafts = useClarificationDrafts(workitemId, conversationId);
+  const [answerDraft, setAnswerDraft] = useState(drafts.answer.value);
+  useLayoutEffect(() => {
+    setAnswerDraft(drafts.answer.value);
+    setInputValue(drafts.composer.value?.text ?? '');
+  }, [drafts]);
 
   /** 清空待发送附件：中止在飞上传并释放本地预览 URL。 */
   const clearPendingAttachments = useCallback(() => {
@@ -289,6 +302,17 @@ export function WorkitemClarificationPanel({
   // render (react-query v5), so without this set a persistent create failure
   // would re-trigger mutate on every effect run (request storm + toast spam).
   const autoCreateAttemptedRef = useRef(new Set<number>());
+  // 自动选人（工单 60314）：挂载时的本地预填快照决定是否允许标签自动选择。
+  // 必须在最近会话/预填改写 selection 之前取值，否则会把“后来才有的身份”当成预填。
+  const initialPrefillRef = useRef(selection);
+  // 自动身份只应用一次；兜底后同样不再自动回选，避免清空选择形成循环。
+  const autoAppliedRef = useRef(false);
+  const autoFallbackRef = useRef(false);
+  // 非唯一候选（0 个或多个）落定后不再自动选：用户留在选人页期间不会被后台重取“突然选中”。
+  const autoSettledRef = useRef(false);
+  const autoSelectedAgentIdRef = useRef<number | null>(null);
+  const [autoTip, setAutoTip] = useState<{ agentName: string } | null>(null);
+  const [autoFallbackNotice, setAutoFallbackNotice] = useState(false);
 
   // 刷新恢复（URL 上下文）：恢复源只认挂载当帧从 URL 读到的值——外层会把本面板上报的
   // 上下文写回 URL 再作为 prop 回流，跟着活的 prop 走会让恢复源在落定之前就被自己抹掉
@@ -391,6 +415,38 @@ export function WorkitemClarificationPanel({
     && (latestQuery.isLoading
       || (latestQuery.isSuccess && latestQuery.data != null && !serverResolvedRef.current));
 
+  // 标签自动选择（工单 60314）：只有“无 URL、无用户接管、无预填、/latest 明确为空”
+  // 且尚未自动选中/兜底时才查询候选；/latest 失败保持现有降级，不自动选
+  // （无法确认是否已有历史会话）。
+  const autoEligible = !restoredFromUrl
+    && !agentRestorePending
+    && !userSelectedAgentRef.current
+    && initialPrefillRef.current == null
+    && !autoAppliedRef.current
+    && !autoFallbackRef.current
+    && !autoSettledRef.current
+    && latestQuery.isSuccess
+    && latestQuery.data == null;
+
+  const autoQuery = useQuery({
+    queryKey: AUTO_CLARIFICATION_AGENT_QUERY_KEY,
+    queryFn: loadAutoClarificationAgent,
+    enabled: autoEligible,
+    // 查询失败静默回落手动选择，不做重试风暴。
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  // 解析窗口：latest 落空的同一帧就要接管加载态，否则会先闪一帧选人页。
+  // 不能用 isLoading（enabled 刚翻转时仍是 idle），用“是否已落定”判断；
+  // 候选取回但还没写进 selection 的那一帧同样算未落定，否则会闪一帧选人页。
+  const autoApplyPending = autoQuery.isSuccess
+    && autoQuery.data != null
+    && !autoAppliedRef.current
+    && !autoFallbackRef.current;
+  const autoPending = autoEligible && (!autoQuery.isFetched || autoApplyPending);
+  const identityPending = latestPending || autoPending;
+
   // 命中即落定身份与会话；没有记录或查询失败都静默回落现有链路（FR-1/FR-6）。
   // 放在自动选会话之前：它先写 conversationId，自动选择就不会再抢着取列表首项。
   // 每次挂载只落定一次：/latest 之后重新取数（窗口聚焦/缓存失效）拿到新数据时，
@@ -407,6 +463,25 @@ export function WorkitemClarificationPanel({
     setSelection({ squadId: 0, agentId: latest.agentId });
     setConversationId(latest.id);
   }, [restoredFromUrl, latestQuery.isSuccess, latestQuery.data]);
+
+  // 应用候选：恰好 1 个时才自动进入。查询期间用户可能已接管或 URL 恢复落定，
+  // 迟到的结果一律不覆盖；0 个或多个候选落定后停留在手动选人页。
+  useEffect(() => {
+    if (!autoQuery.isSuccess || autoAppliedRef.current || autoFallbackRef.current) return;
+    if (autoSettledRef.current) return;
+    if (userSelectedAgentRef.current || restoredFromUrl || initialPrefillRef.current != null) return;
+    const candidate = autoQuery.data;
+    if (!candidate) {
+      autoSettledRef.current = true;
+      return;
+    }
+    autoAppliedRef.current = true;
+    autoSelectedAgentIdRef.current = candidate.id;
+    setAutoTip({ agentName: candidate.name });
+    // 不设 userSelectedAgentRef、不写 localStorage 预填：身份来源仍是“系统推断”，
+    // 会话创建后由 /latest 承接后续恢复。无小队时用 0 占位，不伪造归属。
+    setSelection({ squadId: candidate.squadIds?.[0] ?? 0, agentId: candidate.id });
+  }, [autoQuery.isSuccess, autoQuery.data, restoredFromUrl]);
 
   // 服务端会话的小队归属只用于「切换数字员工」回显与交付预填：查不到保持 0 占位，
   // 不伪造预填（与 URL 恢复口径一致）。数字人已移出所有小队时照常打开会话（FR-4）。
@@ -461,11 +536,12 @@ export function WorkitemClarificationPanel({
   const conversations = useClarificationConversations(workitemId, effectiveAgentId);
   const createMutation = useCreateClarificationConversation(workitemId);
   const submitMutation = useSubmitClarificationTurn(workitemId, conversationId);
+  const continuation = useContinueClarificationTurn(workitemId, conversationId);
   const cancelMutation = useCancelClarificationTurn(workitemId, conversationId);
   const uploadAttachmentMutation = useUploadClarificationAttachment(workitemId, conversationId);
   const deleteAttachmentMutation = useDeleteClarificationAttachment(workitemId, conversationId);
   const {
-    streamedEvents, streamedText, streamedTurnTerminated, resetStreamedEvents,
+    streamedEvents, streamedText, streamedTurnTerminated, resetStreamedEvents, reconnecting,
     timeline, availableCommands, streamedTurnId,
     preparationStatus, syncing, detailsError, reloadDetails,
   } = useClarificationEvents(
@@ -491,12 +567,31 @@ export function WorkitemClarificationPanel({
   // 提交中只按「当前会话自己的在飞请求」判定：切到/新建的会话必须立即可编辑，
   // 旧会话 POST 的落地只影响它自己（工单 55851）。
   const isSubmittingCurrentConversation = conversationId != null
-    && pendingSubmitConversationIds.has(conversationId);
+    && (pendingSubmitConversationIds.has(conversationId) || continuation.pending);
   const cancelSupported = convData?.cancelSupported === true;
-  const acpInteractionSupported = convData?.acpInteractionSupported === true;
+  const latestInbound = [...(convData?.turns ?? [])].reverse().find(turn => !isOutboundTurnDirection(turn.direction));
+  const recoverableTurnId = canWrite && convData?.id === conversationId && !conversationHistoryStale
+    && convData.status === 'ACTIVE' && !isReplying && convData.processingTurnId == null && latestInbound?.status === 'FAILED'
+    && convData.recoverableTurnId === latestInbound.id ? latestInbound.id : null;
+  const waitingExecutor = convData?.executorOnline === false
+    && (convData.processingStatus === 'QUEUED' || recoverableTurnId != null);
+  const recovering = isReplying && !streamedTurnTerminated
+    && (reconnecting || conversationHistoryStale || convData?.executorOnline === false);
   // 逻辑表达式直接当依赖会每次渲染都变，滚动跟随的 effect 会被无谓地反复触发
   const turnHistory = useConversationTurnHistory({ base: `/api/workitems/${workitemId}/clarification-conversations/${conversationId}`, conversationId, snapshot: convData });
   const turns = turnHistory.turns;
+  // 输入框 ↑ 召回：只取本会话已加载时间线（分页窗口）内的用户消息（IN/INBOUND），
+  // 最新在末尾。服务端对超长正文只给 2048 字节预览（contentHasMore），这类条目
+  // 不能直接召回预览，需按需经内容分段接口取全文。
+  const sentHistory = useMemo<ComposerHistoryEntry[]>(() => {
+    if (conversationId == null) return [];
+    const base = `/api/workitems/${workitemId}/clarification-conversations/${conversationId}`;
+    return turns
+      .filter((turn) => (turn.direction === 'IN' || turn.direction === 'INBOUND') && turn.content.trim())
+      .map((turn) => (turn.contentHasMore
+        ? { text: turn.content, load: (signal: AbortSignal) => readConversationTurnText(base, conversationId, turn.id, signal) }
+        : { text: turn.content }));
+  }, [turns, workitemId, conversationId]);
   const { t: sharedT } = useTranslation('shared');
   const historyLatestLabel = sharedT('conversationContent.latest');
 
@@ -689,15 +784,23 @@ export function WorkitemClarificationPanel({
   const [replyingRequestId, setReplyingRequestId] = useState<string | null>(null);
   // 后端已结算（取消/过期/并发）但 resolved 事件不落库时，前端时间线仍把卡片当 pending。
   // 提交吃到 409 CONFLICT 就把该 requestId 记为已结算并据此撤下卡片，避免用户对着死卡片反复 409、对话卡死。
-  const [conflictedElicitationIds, setSettledElicitationIds] = useState<ReadonlySet<string>>(() => new Set());
-  const questionScope = `${workitemId}:${conversationId}`;
+  const [locallySettledIds, setSettledElicitationIds] = useState<ReadonlySet<string>>(() => new Set());
+  const notificationWorkspaceId = useAuthStore(state => state.currentWorkspace?.id ?? null);
+  const notificationUserId = useAuthStore(state => state.user?.id ?? null);
+  const questionScope = `${notificationWorkspaceId}:${notificationUserId}:${workitemId}:${conversationId}`;
   const questionScopeRef = useRef(questionScope); questionScopeRef.current = questionScope;
+  const unsubmittedAnswersRef = useRef(new Map<string, Record<string, unknown>>());
+  const continuedAnswerTextRef = useRef(new Map<string, string>());
   const turnWindowKey = turns.map(turn => turn.id).join(',');
   const questionTurnIds = useMemo(() => new Set(turns.filter(turn => turn.direction === 'IN' || turn.direction === 'INBOUND')
     .map(turn => turn.id)), [turnWindowKey]);
   const [pagedQuestionIds, setPagedQuestionIds] = useState<{ scope: string; turns: ReadonlyMap<number, readonly string[]> }>(
     () => ({ scope: questionScope, turns: new Map() }));
-  useEffect(() => { setSettledElicitationIds(new Set()); }, [questionScope]);
+  useEffect(() => {
+    setSettledElicitationIds(new Set());
+    unsubmittedAnswersRef.current.clear();
+    continuedAnswerTextRef.current.clear();
+  }, [questionScope]);
   useEffect(() => {
     setPagedQuestionIds(previous => {
       if (previous.scope !== questionScope) return { scope: questionScope, turns: new Map() };
@@ -721,23 +824,34 @@ export function WorkitemClarificationPanel({
     ? [...pagedQuestionIds.turns].filter(([turnId]) => questionTurnIds.has(turnId))
       .flatMap(([turnId, ids]) => ids.map(requestId => ({ turnId, requestId }))) : [],
   [pagedQuestionIds, questionScope, questionTurnIds]);
-  const settledElicitationIds = useMemo(() => new Set([...conflictedElicitationIds,
-    ...pagedQuestionIdentities.map(row => row.requestId)]), [conflictedElicitationIds, pagedQuestionIdentities]);
+  const settledElicitationIds = useMemo(() => new Set([...locallySettledIds,
+    ...pagedQuestionIdentities.map(row => row.requestId)]), [locallySettledIds, pagedQuestionIdentities]);
 
   const handleReplyElicitation = useCallback(
     (requestId: string, reply: ElicitationReply) => {
-      if (!conversationId || replyMutation.isPending) return;
+      if (!conversationId || replyMutation.isPending || !canWrite || recovering) return;
       setReplyingRequestId(requestId);
       replyMutation.mutate(
         { requestId, action: reply.action, content: reply.content },
         {
           onSettled: () => setReplyingRequestId(null),
+          onSuccess: () => {
+            if (drafts.answer.value?.requestId === requestId) drafts.answer.set();
+            if (questionScopeRef.current !== questionScope) return;
+            setAnswerDraft(drafts.answer.value);
+            setSettledElicitationIds(prev => new Set(prev).add(requestId));
+          },
           onError: (error) => {
+            if (questionScopeRef.current !== questionScope) return;
+            const detail = queryClient.getQueryData<ClarificationConversation>(
+              ['workitem', workitemId, 'clarification-conversation', conversationId]);
+            if ([...(detail?.answerDeliveries ?? []), ...(detail?.questionHistory ?? [])].some(card =>
+              card.requestId === requestId && (card.status === 'ANSWERED' || card.status === 'DECLINED'))) return;
             if (error instanceof ApiError && error.code === ErrorCodes.CONFLICT) {
+              if (reply.action === 'accept' && reply.content) {
+                unsubmittedAnswersRef.current.set(`${questionScope}:${requestId}`, reply.content);
+              }
               setSettledElicitationIds((prev) => new Set(prev).add(requestId));
-              queryClient.invalidateQueries({
-                queryKey: ['workitem', workitemId, 'clarification-conversation', conversationId],
-              });
               message.info(i18n.t('workitem:clarification.questionExpired'));
               return;
             }
@@ -752,30 +866,21 @@ export function WorkitemClarificationPanel({
         },
       );
     },
-    [conversationId, replyMutation, queryClient, workitemId],
+    [conversationId, replyMutation, queryClient, workitemId, questionScope, drafts, canWrite, recovering],
   );
 
-  const streamedRequestIds = useMemo(
-    () => new Set(
-      timeline
-        .filter((node) => node.kind === 'elicitation')
-        .map((node) => node.elicitation!.requestId),
-    ),
-    [timeline],
-  );
-
-  /** 刷新后 WS 流已断，未解决卡片只能从会话详情恢复；流里已有同一 requestId
-   *  时以流为准，否则会并排出现两张一样的卡片。 */
-  const restoredElicitations = useMemo<ClarificationElicitation[]>(() => {
-    if (!acpInteractionSupported) return [];
-    return (convData?.pendingElicitations ?? [])
-      .filter((card) => !streamedRequestIds.has(card.requestId));
-  }, [acpInteractionSupported, convData?.pendingElicitations, streamedRequestIds]);
-
-  /** 进行中的问题停靠在输入框位置分步作答：优先用流里的 pending 节点，否则用刷新恢复的。
-   *  同一时刻只显示一个；已显示的问题仍待答时保持它，避免后台恢复的其他问题卸载当前草稿。
-   *  已被后端结算（409）的 requestId 一律排除——其 resolved 事件可能没落库，时间线会一直当它 pending。 */
   const deliveredRequestIds = useMemo(() => new Set([...(convData?.answerDeliveries ?? []), ...(convData?.questionHistory ?? [])].map(card => card.requestId)), [convData?.answerDeliveries, convData?.questionHistory]);
+  useEffect(() => {
+    const draft = drafts.answer.value;
+    if (!draft || !convData) return;
+    const saved = [...(convData.answerDeliveries ?? []), ...(convData.questionHistory ?? [])].some(card =>
+      card.requestId === draft.requestId && card.turnId === draft.turnId
+      && (card.status === 'ANSWERED' || card.status === 'DECLINED'));
+    if (saved) {
+      drafts.answer.set();
+      setAnswerDraft(undefined);
+    }
+  }, [convData, drafts]);
   const questionHistories = useMemo(() => new Map(turns.filter(turn => turn.direction === 'IN' || turn.direction === 'INBOUND')
     .map(turn => [turn.id, projectQuestionHistory(turn.id, convData?.questionHistory ?? convData?.answerDeliveries, timeline)])),
   [turns, convData?.questionHistory, convData?.answerDeliveries, timeline]);
@@ -786,28 +891,27 @@ export function WorkitemClarificationPanel({
   [allQuestionHistory, pagedQuestionIdentities, convData?.answerDeliveries, questionTurnIds]);
   const currentQuestionTurnId = convData?.processingTurnId ?? [...turns].reverse().find(turn => turn.direction === 'IN' || turn.direction === 'INBOUND')?.id;
   const [heldRequestId, setHeldRequestId] = useState<string | null>(null);
+  // Only the current detail can authorize an answer. An opening event may be a replay;
+  // a resolution or terminal event can invalidate a stale snapshot immediately.
   const activeElicitation = useMemo(() => {
-    if (!acpInteractionSupported) return null;
-    const streamed = timeline.filter(
-      (node) => node.kind === 'elicitation' && node.elicitation
-        && !node.elicitation.resolved
-        && !settledElicitationIds.has(node.elicitation.requestId)
-        && !deliveredRequestIds.has(node.elicitation.requestId),
-    ).map((node) => ({
-      requestId: node.elicitation!.requestId,
-      message: node.elicitation!.message ?? undefined,
-      schema: node.elicitation!.requestedSchema,
-    }));
-    const restored = restoredElicitations
-      .filter((card) => !settledElicitationIds.has(card.requestId) && !deliveredRequestIds.has(card.requestId))
-      .map((card) => ({
-        requestId: card.requestId,
-        message: card.message ?? undefined,
-        schema: parseSchemaJson(card.requestedSchema),
-      }));
-    const pending = [...streamed, ...restored];
-    return pending.find((card) => card.requestId === heldRequestId) ?? pending[0] ?? null;
-  }, [acpInteractionSupported, timeline, restoredElicitations, settledElicitationIds, deliveredRequestIds, heldRequestId]);
+    const turnId = convData?.processingTurnId;
+    if (!canWrite || convData?.id !== conversationId || convData?.status !== 'ACTIVE' || !isProcessing || turnId == null
+      || streamedTurnTerminated || !convData.acpInteractionSupported) return null;
+    const activeTurn = convData.turns?.find(turn => turn.id === turnId);
+    if (activeTurn && (activeTurn.status !== 'PROCESSING' || isOutboundTurnDirection(activeTurn.direction))) return null;
+    const resolved = new Set(timeline.filter(node => node.turnId === turnId && node.elicitation?.resolved)
+      .map(node => node.elicitation!.requestId));
+    const pending = convData.pendingElicitations?.filter(card => card.turnId === turnId && card.status === 'PENDING'
+      && !settledElicitationIds.has(card.requestId) && !deliveredRequestIds.has(card.requestId)
+      && !resolved.has(card.requestId));
+    const card = pending?.find(item => item.requestId === heldRequestId)
+      ?? pending?.find(item => item.requestId === drafts.answer.value?.requestId) ?? pending?.[0];
+    return card && {
+      scope: questionScope, turnId, dispatchAttempt: card.dispatchAttempt,
+      requestId: card.requestId, message: card.message ?? undefined, schema: parseSchemaJson(card.requestedSchema),
+    };
+  }, [canWrite, conversationId, convData, isProcessing, streamedTurnTerminated, timeline, questionScope, drafts,
+    settledElicitationIds, deliveredRequestIds, heldRequestId]);
 
   /** 卡片结算后先淡出再卸载（工单 56330）：结算瞬间保留上一张卡片 CLARIFICATION_CARD_DISMISS_MS，
    *  期间输入行不提前出现，避免「卡片与输入框双 present」；新一组卡片到来时立即换新。
@@ -818,7 +922,10 @@ export function WorkitemClarificationPanel({
     setHeldRequestId(activeElicitationId);
     setHeldElicitation(activeElicitation ?? heldElicitation);
   }
-  const displayedElicitation = activeElicitationId ? activeElicitation : heldElicitation;
+  const displayedElicitation = activeElicitation ?? (heldElicitation?.scope === questionScope ? heldElicitation : null);
+  const matchingDraft = answerDraft && displayedElicitation?.turnId === answerDraft.turnId
+    && displayedElicitation.requestId === answerDraft.requestId
+    && displayedElicitation.dispatchAttempt === answerDraft.dispatchAttempt ? answerDraft : undefined;
   const dismissingElicitation = !activeElicitationId && !!heldElicitation;
   useEffect(() => {
     if (!dismissingElicitation) return undefined;
@@ -832,8 +939,6 @@ export function WorkitemClarificationPanel({
     () => Array.from(new Set([...settledElicitationIds, ...deliveredRequestIds])),
     [settledElicitationIds, deliveredRequestIds],
   );
-  const notificationWorkspaceId = useAuthStore(state => state.currentWorkspace?.id ?? null);
-  const notificationUserId = useAuthStore(state => state.user?.id ?? null);
   const clarificationNotificationIdentity = useMemo(() => ({
     workspaceId: notificationWorkspaceId,
     userId: notificationUserId,
@@ -914,6 +1019,9 @@ export function WorkitemClarificationPanel({
       resetStreamedEvents();
       setInputValue('');
       userSelectedAgentRef.current = true;
+      autoSelectedAgentIdRef.current = null;
+      setAutoTip(null);
+      setAutoFallbackNotice(false);
       setSelection(next);
       setConversationId(null);
       if (next && next.agentId > 0) {
@@ -926,6 +1034,15 @@ export function WorkitemClarificationPanel({
     [workitemId, resetStreamedEvents],
   );
 
+  // 「切换数字员工」：清空自动身份与提示并接管选择；自动兜底提示一并收起。
+  const switchToManualSelection = useCallback(() => {
+    userSelectedAgentRef.current = true;
+    autoSelectedAgentIdRef.current = null;
+    setAutoTip(null);
+    setAutoFallbackNotice(false);
+    setSelection(null);
+  }, []);
+
   const handleSelectConversation = useCallback((nextConversationId: number) => {
     if (nextConversationId === conversationIdRef.current) return;
     resetStreamedEvents();
@@ -934,7 +1051,7 @@ export function WorkitemClarificationPanel({
   }, [resetStreamedEvents]);
 
   useEffect(() => {
-    if (agentRestorePending || latestPending) return;
+    if (agentRestorePending || identityPending) return;
     if (!conversations.data || conversationId !== null) return;
     if (conversations.data.length > 0) {
       setConversationId(conversations.data[0].id);
@@ -952,11 +1069,29 @@ export function WorkitemClarificationPanel({
         setConversationId(conv.id);
       },
       onError: () => {
+        // 仅“当前身份仍来自自动选择、用户尚未接管且还没有可用会话”时静默兜底：
+        // 清空自动身份、回到选人页并提示，手动选择的失败仍沿用全局 toast。
+        if (autoSelectedAgentIdRef.current === mutatedAgentId
+            && !userSelectedAgentRef.current
+            && effectiveAgentIdRef.current === mutatedAgentId
+            && conversationIdRef.current === null) {
+          autoFallbackRef.current = true;
+          autoSelectedAgentIdRef.current = null;
+          // 允许用户重选同一数字人时再次创建会话（一次失败不得永久封禁）。
+          autoCreateAttemptedRef.current.delete(mutatedAgentId);
+          // 标记“用户接管选择”，同时关掉候选查询，避免清空后又被自动选中形成循环。
+          userSelectedAgentRef.current = true;
+          setAutoTip(null);
+          setAutoFallbackNotice(true);
+          setSelection(null);
+          setConversationId(null);
+          return;
+        }
         message.error(i18n.t('workitem:clarification.autoCreateFailed'));
       },
     });
   }, [conversations.data, conversationId, effectiveAgentId, createMutation, workitemId,
-    agentRestorePending, latestPending]);
+    agentRestorePending, identityPending]);
 
   // 打开会话即补一次带外命令探针：详情里的快照只保证秒显，命令可能早已过期。
   // 每个 conversationId 只打一次（重渲染/详情重拉/StrictMode 双调用都不能重复打），
@@ -1009,13 +1144,13 @@ export function WorkitemClarificationPanel({
   const hasReportedContextRef = useRef(false);
   useEffect(() => {
     if (!hasReportedContextRef.current && effectiveAgentId == null && conversationId == null) return;
-    // 最近会话结果落地前不回报：此刻的 null 只是「还没解析出来」，写回 URL 会污染恢复源。
-    if (latestPending) return;
+    // 最近会话/候选解析结果落地前不回报：此刻的 null 只是「还没解析出来」，写回 URL 会污染恢复源。
+    if (identityPending) return;
     hasReportedContextRef.current = true;
     onContextChange?.(
       agentRestorePending ? { conversationId } : { agentId: effectiveAgentId, conversationId },
     );
-  }, [effectiveAgentId, conversationId, onContextChange, agentRestorePending, latestPending]);
+  }, [effectiveAgentId, conversationId, onContextChange, agentRestorePending, identityPending]);
 
   const handleCreateConversation = useCallback(() => {
     const agentId = effectiveAgentId;
@@ -1072,10 +1207,16 @@ export function WorkitemClarificationPanel({
     const signature = `${content}\u0000${attachmentIds.join(',')}`;
     let attempt = sendAttemptRef.current;
     if (!attempt || attempt.signature !== signature) {
-      attempt = { signature, clientMessageId: api.createClientMessageId() };
+      const saved = drafts.composer.value;
+      const retryId = !attachmentIds.length && saved?.text.trim() === content ? saved.clientMessageId : undefined;
+      attempt = { signature, clientMessageId: retryId ?? api.createClientMessageId() };
       sendAttemptRef.current = attempt;
     }
     const { clientMessageId } = attempt;
+    drafts.composer.set({ text: inputValue, clientMessageId: attachmentIds.length ? undefined : clientMessageId });
+    const submittedAnswerKeys = [...continuedAnswerTextRef.current]
+      .filter(([, answerText]) => content.includes(answerText))
+      .map(([key]) => key);
     setInputValue('');
     // R4: 自己发送消息时恢复底部跟随
     turnHistory.returnLatest();
@@ -1086,6 +1227,15 @@ export function WorkitemClarificationPanel({
     // 观察者上的按次回调在并发下无法与单次提交一一对应；promise 与这次提交绑定。
     void submitMutation.mutateAsync({ content, attachmentIds, clientMessageId })
       .then(() => {
+        drafts.composer.set();
+        submittedAnswerKeys.forEach(key => {
+          if (drafts.answer.value && key === `${questionScope}:${drafts.answer.value.requestId}`) {
+            drafts.answer.set();
+            if (questionScopeRef.current === questionScope) setAnswerDraft(undefined);
+          }
+          unsubmittedAnswersRef.current.delete(key);
+          continuedAnswerTextRef.current.delete(key);
+        });
         // 成功才清空附件草稿：失败时输入框与附件都必须原样保留，供直接重试。
         // 提交期间切走的会话，其草稿已由作用域切换释放，不能误清新会话的附件。
         if (conversationIdRef.current === submittedConversationId) clearPendingAttachments();
@@ -1106,7 +1256,7 @@ export function WorkitemClarificationPanel({
       });
   }, [inputValue, conversationId, submitMutation, isSubmittingCurrentConversation, isReplying,
     isConversationLoading, conversationHistoryFailed, agentRestorePending,
-    clearPendingAttachments, t, turnHistory.returnLatest]);
+    clearPendingAttachments, drafts, questionScope, t, turnHistory.returnLatest]);
 
   const handleCancelReply = useCallback(() => {
     const turnId = convData?.processingTurnId;
@@ -1213,8 +1363,8 @@ export function WorkitemClarificationPanel({
     }
     : {};
 
-  if (latestPending) {
-    // 最近会话结果返回前的轻量加载态：只保留头行（返回/全屏仍可用），
+  if (identityPending) {
+    // 最近会话/候选结果返回前的轻量加载态：只保留头行（返回/全屏仍可用），
     // 不渲染选人页，避免「先闪一下选人页再跳走」。
     return (
       <div className={fullscreen ? 'aw-clarification-panel is-fullscreen' : 'aw-clarification-panel'}>
@@ -1228,10 +1378,7 @@ export function WorkitemClarificationPanel({
               className="aw-cl-ghost"
               icon={<AwStrokeIcon name="transfer" />}
               aria-label={t('clarification.switchAgent')}
-              onClick={() => {
-                userSelectedAgentRef.current = true;
-                setSelection(null);
-              }}
+              onClick={switchToManualSelection}
             >
               {t('clarification.switchAgent')}
             </Button>
@@ -1239,7 +1386,10 @@ export function WorkitemClarificationPanel({
             {headerSuffix}
           </div>
         </div>
-        <div data-testid="clarification-latest-loading" />
+        <div
+          data-testid="clarification-latest-loading"
+          aria-label={autoPending ? t('clarification.autoSelecting') : undefined}
+        />
       </div>
     );
   }
@@ -1258,6 +1408,12 @@ export function WorkitemClarificationPanel({
         </div>
         <div className="aw-cl-pick">
           <div data-testid="clarification-selection-column" className="aw-cl-pick-col" style={fullscreenColumnStyle}>
+            {autoFallbackNotice && (
+              <div className="aw-cl-note error" role="alert" style={{ marginBottom: 12 }}>
+                <span className="ic"><AwStrokeIcon name="alert-c" /></span>
+                <span className="grow">{t('clarification.autoSelectFallback')}</span>
+              </div>
+            )}
             <p className="aw-cl-pick-intro">{t('clarification.selectSquadAgent')}</p>
             <p className="aw-cl-pick-intro">{t('clarification.pickIntro', { id: workitemId })}</p>
             <SquadAgentSelector
@@ -1310,10 +1466,7 @@ export function WorkitemClarificationPanel({
       aria-label={t('clarification.switchAgent')}
       title={t('clarification.switchAgent')}
       disabled={isCreatingConversation}
-      onClick={() => {
-        userSelectedAgentRef.current = true;
-        setSelection(null);
-      }}
+      onClick={switchToManualSelection}
     >
       {t('clarification.switchShort')}
     </Button>
@@ -1382,6 +1535,15 @@ export function WorkitemClarificationPanel({
           {/* 这层列节点必须在滚动容器内部：滚动元素仍是 scrollRef 那层，
               否则跟随底部/回到底部的滚动测量会落到不滚动的节点上。 */}
           <div data-testid="clarification-content-column" className="aw-cl-column" style={fullscreenColumnStyle}>
+            {autoTip && (
+              <div className="aw-cl-note info" style={{ marginBottom: 12 }}>
+                <span className="ic"><AwStrokeIcon name="spark" /></span>
+                <span className="grow">{t('clarification.autoSelectedTip', { name: autoTip.agentName })}</span>
+                <Button size="small" type="text" onClick={() => setAutoTip(null)}>
+                  {t('clarification.autoSelectedTipDismiss')}
+                </Button>
+              </div>
+            )}
             {!conversationId ? (
               conversations.isError ? (
                 <ClarificationLoadError
@@ -1445,12 +1607,18 @@ export function WorkitemClarificationPanel({
                     conversationId={conversationId!} turnId={turn.id}
                     paged={!!convData?.questionHistoryPaged && (turn.direction === 'IN' || turn.direction === 'INBOUND')}
                     onSettledQuestions={recordHistoricalQuestions}
-                    refreshKey={[...(convData?.pendingElicitations ?? []), ...(convData?.answerDeliveries ?? [])].filter(card => card.turnId === turn.id).map(card => `${card.requestId}:${card.status}`).join('|')}
+                    refreshKey={questionRefreshSignature([...(convData?.pendingElicitations ?? []), ...(convData?.answerDeliveries ?? [])], turn.id)}
                     deliveryStatuses={convData?.answerDeliveries}
                     canContinue={canWrite && !composerDisabled && !displayedElicitation}
                     onContinue={entry => {
                       if (!canWrite || composerDisabled || displayedElicitation) return;
-                      setInputValue(draft => appendQuestionContext(draft, turn.content, entry));
+                      const answerKey = `${questionScope}:${entry.requestId}`;
+                      const unsubmittedAnswers = unsubmittedAnswersRef.current.get(answerKey);
+                      const { block, answerText } = buildQuestionContext(turn.content, entry, unsubmittedAnswers);
+                      if (answerText) continuedAnswerTextRef.current.set(answerKey, answerText);
+                      const text = appendContextBlock(inputValue, block);
+                      drafts.composer.set({ text });
+                      setInputValue(text);
                       composerRef.current?.focus();
                     }} />
                   </div>
@@ -1497,7 +1665,7 @@ export function WorkitemClarificationPanel({
                     onRetry={() => void reloadDetails()}
                   />
                 )}
-                {showReplyingIndicator && <ReplyingIndicator agentName={displayName} />}
+                {showReplyingIndicator && !recovering && !waitingExecutor && <ReplyingIndicator agentName={displayName} />}
               </>
             )}
           </div>
@@ -1515,19 +1683,64 @@ export function WorkitemClarificationPanel({
         ) : null}
       </div>
 
+      {(recovering || waitingExecutor || recoverableTurnId != null) && (
+        <div className="aw-cl-delivery" role="status">
+          <div className="aw-cl-note info">
+            <span className="ic"><AwStrokeIcon name="clock" size={14} /></span>
+            <span className="grow">{waitingExecutor ? t('clarification.waitingExecutor')
+              : recovering ? t('clarification.recoveringTurn') : t('clarification.interruptedTurn')}</span>
+            {recoverableTurnId != null && (
+              <Button size="small" disabled={composerDisabled} loading={continuation.pending}
+                onClick={() => accessCommand('READ_WRITE', t('clarification.continueTurn'), () => {
+                  continuation.resume(recoverableTurnId, () => {
+                    const detail = queryClient.getQueryData<ClarificationConversation>(
+                      ['workitem', workitemId, 'clarification-conversation', conversationId]);
+                    if (questionScopeRef.current === questionScope && detail?.recoverableTurnId === recoverableTurnId)
+                      message.warning(i18n.t('workitem:clarification.continueUnconfirmed'));
+                  });
+                }, 'CLARIFICATION')}>
+                {t('clarification.continueTurn')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+      {canWrite && convData?.id === conversationId && (answerDraft || (inputValue && drafts.composer.value)) && (
+        <div className="aw-cl-delivery">
+          <div className="aw-cl-note muted">
+            <span>{t('clarification.draftUnsent')}</span>
+            {answerDraft && !matchingDraft && (
+              <details className="grow">
+                <summary>{t('clarification.viewUnsentAnswers')}</summary>
+                <pre className="aw-cl-pre">{draftAnswerText(answerDraft)}</pre>
+                <Button size="small" onClick={() => { drafts.answer.set(); setAnswerDraft(undefined); }}>
+                  {t('clarification.discardDraft')}
+                </Button>
+              </details>
+            )}
+          </div>
+        </div>
+      )}
       <AnswerDeliveryStatus cards={convData?.answerDeliveries} currentTurnId={currentQuestionTurnId} />
       {conversationId ? (
         displayedElicitation ? (
           <ElicitationWizard
-            key={displayedElicitation.requestId}
+            key={`${questionScope}:${displayedElicitation.turnId}:${displayedElicitation.dispatchAttempt}:${displayedElicitation.requestId}`}
+            initialDraft={matchingDraft}
+            onDraftChange={draft => {
+              const { turnId, requestId, dispatchAttempt } = displayedElicitation;
+              const updated = { turnId, requestId, dispatchAttempt, ...draft };
+              drafts.answer.set(updated);
+              setAnswerDraft(updated);
+            }}
             requestId={displayedElicitation.requestId}
             message={displayedElicitation.message}
             schema={displayedElicitation.schema}
-            submitting={replyingRequestId === displayedElicitation.requestId}
+            submitting={dismissingElicitation || recovering || replyingRequestId === displayedElicitation.requestId}
             fullscreen={fullscreen}
             collapsible
             dismissing={dismissingElicitation}
-            onReply={(reply) => handleReplyElicitation(displayedElicitation.requestId, reply)}
+            onReply={(reply) => activeElicitation && handleReplyElicitation(activeElicitation.requestId, reply)}
           />
         ) : (
         <div className="aw-cl-foot">
@@ -1564,11 +1777,9 @@ export function WorkitemClarificationPanel({
               onRemove={removePendingAttachment}
             />
             <div className={composerDisabled ? 'aw-cl-input is-disabled' : 'aw-cl-input'}>
-            <span className="aw-cl-grip" aria-hidden="true" />
             <div className="aw-cl-resize">
               <ResizeHandle
                 direction="vertical"
-                showIndicator={false}
                 value={manualInputHeight ?? CLARIFICATION_INPUT_MIN_HEIGHT}
                 measureValue={() =>
                   inputWrapRef.current?.getBoundingClientRect().height
@@ -1590,17 +1801,24 @@ export function WorkitemClarificationPanel({
                 query={slashQuery}
                 onSelect={(command) => {
                   // ACP 没有专门的 invoke 方法，选中命令就是把 `/name ` 当普通文本发出去
-                  setInputValue(`/${command.name} `);
+                  const value = `/${command.name} `;
+                  drafts.composer.set({ text: value });
+                  setInputValue(value);
                   composerRef.current?.focus();
                 }}
               />
               <MarkdownComposer
                 handleRef={composerRef}
                 value={inputValue}
-                onChange={setInputValue}
+                onChange={value => {
+                  if (value !== drafts.composer.value?.text) drafts.composer.set(value ? { text: value } : undefined);
+                  setInputValue(value);
+                }}
                 onSendKey={handleSend}
                 onFiles={selectAttachmentFiles}
                 sendMode={sendMode}
+                history={sentHistory}
+                historyKey={conversationId}
                 disabled={composerDisabled}
                 placeholder={agentRestorePending ? t('clarification.restoring') : t('clarification.messagePlaceholder')}
                 height={manualInputHeight}
@@ -1725,12 +1943,16 @@ function TurnBubble({
   const isUser = turn.direction === 'IN' || turn.direction === 'INBOUND';
   const hasContent = !!turn.content && turn.content.trim().length > 0;
 
-  const statusTag = turn.status === 'CANCELED' ? <Tag>{t('clarification.stopped')}</Tag> : null;
+  const canceled = (turn.status ?? '').toUpperCase() === 'CANCELED';
+  // 终止标记只挂助手轮：用户轮的时间是消息时间，挂在这里会被读成终止时间。
+  const statusTag = canceled && !isUser ? <Tag>{t('clarification.stopped')}</Tag> : null;
 
   const ownedContent = conversationNotice(turn.display?.content, 'content', t);
   const ownedError = conversationNotice(turn.display?.error, 'error', t);
-  const errorText = turn.error ? (
-    <div style={{ color: 'var(--aw-error-deep)', fontSize: 12, marginTop: 4 }}>
+  // 终止态不直出执行器原文，但本地化提示（如等答超时 QUESTION_EXPIRED）必须保留；
+  // 该提示只落在 display.error，终止轮的 error 可能为空。
+  const errorText = ownedError || (turn.error && !canceled) ? (
+    <div style={{ color: 'var(--aw-error-deep)', fontSize: 'var(--aw-fs-table)', marginTop: 4 }}>
       {ownedError ?? turn.error}
     </div>
   ) : null;

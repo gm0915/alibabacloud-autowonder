@@ -124,6 +124,25 @@ describe('LegacyAuditLogPage', () => {
     expect(screen.getByText('daemon.checkpoint')).toBeInTheDocument();
   });
 
+  it('falls back to actor id and an empty target when fields are missing', async () => {
+    server.use(
+      http.get('/api/audit-logs', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null,
+        data: [
+          { id: 3, module: 'DISPATCH', action: 'UPLOAD_CHECKPOINT', actorId: 40015, actorType: null, actorName: null, targetType: null, targetId: null, detail: null, detailJson: '{}', gmtCreate: '2026-07-17T12:42:31Z' },
+          { id: 4, module: 'SKILL', action: 'DELETE', actorId: 9, actorType: 'ROBOT', actorName: '外部机器人', targetType: 'skill', targetId: 5, detail: null, detailJson: '{}', gmtCreate: '2026-07-17T12:42:32Z' },
+        ],
+      })),
+      http.get('/api/audit-logs/count', () => HttpResponse.json({
+        success: true, code: '0', message: '', traceId: null, data: 2,
+      })),
+    );
+    renderPage();
+    expect(await screen.findByText('#40015')).toBeInTheDocument();
+    expect(screen.getByText('外部机器人 (ROBOT)')).toBeInTheDocument();
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0);
+  });
+
   it('filters both rows and count by actor type, and resets to human operations', async () => {
     const seen: Record<string, string | null> = {};
     server.use(...['/api/audit-logs', '/api/audit-logs/count'].map((path) => http.get(path, ({ request }) => {

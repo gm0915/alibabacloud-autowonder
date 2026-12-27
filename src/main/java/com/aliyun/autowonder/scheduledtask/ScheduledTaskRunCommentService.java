@@ -41,6 +41,9 @@ import java.util.Objects;
 @Service
 @RequiresScheduledTaskCapability(entry = "http")
 public class ScheduledTaskRunCommentService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
     private static final Logger log = LoggerFactory.getLogger(ScheduledTaskRunCommentService.class);
     private final ScheduledTaskRunDao runDao;
     private final WorkitemCommentDao commentDao;
@@ -84,6 +87,7 @@ public class ScheduledTaskRunCommentService {
     @RequiresScheduledTaskCapability(entry = "http")
     @Transactional
     public CommentVO addAgentComment(long workspaceId, long runId, long agentId, String contentMd) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         return addAgentComment(workspaceId, runId, agentId, contentMd, List.of(), List.of());
     }
 
@@ -91,6 +95,7 @@ public class ScheduledTaskRunCommentService {
     @Transactional
     public CommentVO addAgentComment(long workspaceId, long runId, long agentId, String contentMd,
                                      Collection<Long> explicitTargetAgentIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         return addAgentComment(workspaceId, runId, agentId, contentMd, explicitTargetAgentIds, List.of());
     }
 
@@ -98,6 +103,7 @@ public class ScheduledTaskRunCommentService {
     @Transactional
     public CommentVO addAgentComment(long workspaceId, long runId, long agentId, String contentMd,
                                      Collection<Long> explicitTargetAgentIds, Collection<Long> explicitTargetHumanIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         requireRun(workspaceId, runId);
         if (contentMd == null || contentMd.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID);
@@ -119,6 +125,7 @@ public class ScheduledTaskRunCommentService {
     @RequiresScheduledTaskCapability(entry = "http")
     @Transactional
     public CommentVO addHumanComment(long workspaceId, long runId, long userId, String contentMd) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         return addHumanComment(workspaceId, runId, userId, contentMd, List.of(), List.of());
     }
 
@@ -126,6 +133,7 @@ public class ScheduledTaskRunCommentService {
     @Transactional
     public CommentVO addHumanComment(long workspaceId, long runId, long userId, String contentMd,
                                      Collection<Long> explicitTargetHumanIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         return addHumanComment(workspaceId, runId, userId, contentMd, List.of(), explicitTargetHumanIds);
     }
 
@@ -133,6 +141,7 @@ public class ScheduledTaskRunCommentService {
     @Transactional
     public CommentVO addHumanComment(long workspaceId, long runId, long userId, String contentMd,
                                      Collection<Long> explicitTargetAgentIds, Collection<Long> explicitTargetHumanIds) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(workspaceId);
         requireRun(workspaceId, runId);
         if (contentMd == null || contentMd.isBlank()) {
             throw new BizException(ErrorCode.PARAM_INVALID);

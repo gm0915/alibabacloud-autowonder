@@ -1,6 +1,7 @@
 import { Tag } from 'antd';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 
 export interface SquadTagsProps {
   squadIds?: readonly number[] | null;
@@ -16,12 +17,16 @@ export function SquadTags({ squadIds, squadNames }: SquadTagsProps) {
   }
   return (
     // 行间距 4px：小队多时标签垂直换行，没有行距会上下贴死（工单/SDLC 列表复用）
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 4px' }}>
-      {ids.map((squadId, index) => (
-        <Tag key={squadId} color="blue" style={{ marginInlineEnd: 0 }}>
-          <Link to={`/squads?squadId=${squadId}`}>{squadNames?.[index] ?? t('squadFallback', { id: squadId })}</Link>
-        </Tag>
-      ))}
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 4px', minWidth: 0 }}>
+      {ids.map((squadId, index) => {
+        const name = squadNames?.[index] ?? t('squadFallback', { id: squadId });
+        return (
+          // 单个标签随列宽收缩并省略，多个标签保持换行；完整名称走 Tooltip。
+          <Tag key={squadId} color="blue" style={{ marginInlineEnd: 0, maxWidth: '100%', minWidth: 0 }}>
+            <EllipsisText tooltip={name}><Link to={`/squads?squadId=${squadId}`}>{name}</Link></EllipsisText>
+          </Tag>
+        );
+      })}
     </div>
   );
 }

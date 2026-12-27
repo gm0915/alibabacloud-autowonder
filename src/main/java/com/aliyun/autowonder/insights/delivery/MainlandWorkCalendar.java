@@ -1,14 +1,19 @@
 package com.aliyun.autowonder.insights.delivery;
 
 import org.springframework.stereotype.Component;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.*;
 
-/** Published mainland calendar; unsupported years fail explicitly instead of inventing holiday totals.
+/** Published mainland calendar for 2026; other years degrade to weekend-only instead of inventing holiday totals.
  * Source: https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
  */
 @Component
 public class MainlandWorkCalendar {
+    public static final String SCOPE_CALENDAR_2026 = "CALENDAR_2026";
+    public static final String SCOPE_WEEKEND_ONLY = "WEEKEND_ONLY";
+    private static final int SUPPORTED_YEAR = 2026;
+
     private final Set<LocalDate> holidays=new HashSet<>(), working=new HashSet<>();
     public MainlandWorkCalendar() {
         for(String range:List.of("2026-01-01/2026-01-03","2026-02-15/2026-02-23",
@@ -20,9 +25,15 @@ public class MainlandWorkCalendar {
         for(String d:List.of("2026-01-04","2026-02-14","2026-02-28","2026-05-09","2026-09-20","2026-10-10"))
             working.add(LocalDate.parse(d));
     }
-    public boolean supports(LocalDate start,LocalDate end) { return start.getYear()==2026&&end.getYear()==2026; }
+    public boolean supports(LocalDate start,LocalDate end) { return start.getYear()==SUPPORTED_YEAR&&end.getYear()==SUPPORTED_YEAR; }
     public boolean isNonWorking(LocalDate day) {
-        if(!supports(day,day)) throw new IllegalStateException("CALENDAR_UNAVAILABLE");
+        if(day==null) return false;
+        if(day.getYear()!=SUPPORTED_YEAR) {
+            return day.getDayOfWeek()==DayOfWeek.SATURDAY||day.getDayOfWeek()==DayOfWeek.SUNDAY;
+        }
         return !working.contains(day)&&(holidays.contains(day)||day.getDayOfWeek().getValue()>=6);
+    }
+    public String calendarScope(LocalDate day) {
+        return day!=null&&day.getYear()==SUPPORTED_YEAR?SCOPE_CALENDAR_2026:SCOPE_WEEKEND_ONLY;
     }
 }

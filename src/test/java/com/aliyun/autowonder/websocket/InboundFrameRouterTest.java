@@ -30,6 +30,10 @@ import javax.websocket.Session;
 import javax.websocket.RemoteEndpoint;
 
 import java.util.List;
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
@@ -56,12 +60,13 @@ class InboundFrameRouterTest {
 
 
 
-    private void stubAcceptedDecision() {
+    private com.aliyun.autowonder.dispatch.DispatchResultCoordinator stubAcceptedDecision() {
         var coordinator=mock(com.aliyun.autowonder.dispatch.DispatchResultCoordinator.class);
         router.setResultCoordinator(coordinator);
         JSONObject ack=JSONObject.parseObject("{\"type\":\"TASK_RESULT_ACK\",\"accepted\":true}");
         when(coordinator.handle(eq(100L),eq(1L),any())).thenReturn(
                 new com.aliyun.autowonder.dispatch.DispatchResultCoordinator.Outcome(ack,null));
+        return coordinator;
     }
 
     @Test
@@ -219,6 +224,93 @@ class InboundFrameRouterTest {
                 any(), any())).thenReturn(PresenceManager.SessionMutationResult.APPLIED);
     }
 
+    @Test
+    void inventoryHeartbeatAcceptsWideCapacityAndDynamicInventoryLimits() throws Exception {
+        Session ws = mock(Session.class);
+        var es = new ExecutorSession(1L, 10L, 100L, 1, ws);
+        var ids = java.util.stream.LongStream.rangeClosed(1, 60).boxed().toList();
+        var json = new JSONObject();
+        json.put("type", "HEARTBEAT");
+        json.put("maxConcurrentDispatches", 9999);
+        json.put("protocolFeatures", java.util.List.of("dispatch_inventory_v1"));
+        json.put("runningDispatchIds", ids);
+        json.put("ownedDispatchIds", ids);
+        json.put("runningConversationTurnIds", ids);
+        json.put("dispatchInventoryReady", true);
+
+        router.route(es, json.toJSONString());
+
+        ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), snapshot.capture(),
+                anyCollection(), isNull(), isNull());
+        assertEquals(9999, snapshot.getValue().capacity());
+        assertEquals(60, snapshot.getValue().runningDispatchIds().size());
+        assertEquals(60, snapshot.getValue().ownedDispatchIds().size());
+        verify(ws, never()).close();
+    }
+
+    @Test
+    void inventoryHeartbeatRejectsCapacityAboveTheWideLimit() throws Exception {
+        Session ws = mock(Session.class);
+        var es = new ExecutorSession(1L, 10L, 100L, ws);
+        router.route(es, heartbeat("maxConcurrentDispatches", 10000));
+        verify(ws).close();
+        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), eq(es.getSessionId()),
+                startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
+    }
+
+    @Test
+    void inventoryHeartbeatRejectsInventoryBeyondTheDynamicLimit() throws Exception {
+        Session ws = mock(Session.class);
+        var es = new ExecutorSession(1L, 10L, 100L, ws);
+        var ids = java.util.stream.LongStream.rangeClosed(1, 61).boxed().toList();
+        router.route(es, heartbeat("maxConcurrentDispatches", 60, "runningDispatchIds", ids));
+        verify(ws).close();
+        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), eq(es.getSessionId()),
+                startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
+    }
+
+    @Test
+    void inventoryHeartbeatRejectsNonNumericCapacity() throws Exception {
+        Session ws = mock(Session.class);
+        var es = new ExecutorSession(1L, 10L, 100L, ws);
+        router.route(es, heartbeat("maxConcurrentDispatches", "ten"));
+        verify(ws).close();
+        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), eq(es.getSessionId()),
+                startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
+    }
+
+    @Test
+    void legacyHeartbeatTruncatesRunningDispatchesAtTheHistoricalLimit() {
+        var ids = java.util.stream.LongStream.rangeClosed(1, 51).boxed().toList();
+        var json = new JSONObject();
+        json.put("type", "HEARTBEAT");
+        json.put("runningDispatchIds", ids);
+        var es = session(1L, 10L, 100L);
+
+        router.route(es, json.toJSONString());
+
+        ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), snapshot.capture(),
+                isNull(), isNull(), isNull());
+        assertEquals(50, snapshot.getValue().runningDispatchIds().size());
+    }
+
+    @Test
+    void legacyHeartbeatReadsConversationTurnObjects() {
+        var json = new JSONObject();
+        json.put("type", "HEARTBEAT");
+        json.put("runningConversationTurns", java.util.List.of(java.util.Map.of("turnId", 77)));
+        var es = session(1L, 10L, 100L);
+
+        router.route(es, json.toJSONString());
+
+        ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), snapshot.capture(),
+                isNull(), isNull(), isNull());
+        assertEquals(java.util.Set.of(77L), snapshot.getValue().runningConversationTurnIds());
+    }
+
     private String heartbeat(Object... fields) {
         JSONObject json = new JSONObject();
         json.put("type", "HEARTBEAT");
@@ -247,6 +339,7 @@ class InboundFrameRouterTest {
     private ExecutorSession sessionWithBasic(long executorId, long agentId, long tenantId,
             RemoteEndpoint.Basic basicRemote) {
         Session session = mock(Session.class);
+        when(session.isOpen()).thenReturn(true);
         when(session.getBasicRemote()).thenReturn(basicRemote);
         return new ExecutorSession(executorId, agentId, tenantId, session);
     }
@@ -299,13 +392,35 @@ class InboundFrameRouterTest {
     }
 
     @Test
+    void reconnectAfterContainerRestartHasFreshHeartbeatIdentity() {
+        Session before = mock(Session.class);
+        Session after = mock(Session.class);
+        when(before.getId()).thenReturn("0");
+        when(after.getId()).thenReturn("0");
+        var replacement = new ExecutorSession(1L, 10L, 100L, after);
+        router.route(new ExecutorSession(1L, 10L, 100L, before), heartbeat());
+        router.route(replacement, heartbeat());
+        router.route(replacement, heartbeat());
+
+        var ids = ArgumentCaptor.forClass(String.class);
+        var snapshots = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
+        verify(presenceManager, times(3)).publishHeartbeat(eq(1L), eq(10L), ids.capture(),
+                snapshots.capture(), any(), any(), any());
+        var published = ids.getAllValues();
+        assertEquals(published, snapshots.getAllValues().stream().map(ExecutorDispatchSnapshot::sessionId).toList());
+        org.junit.jupiter.api.Assertions.assertNotEquals(published.get(0), published.get(1));
+        assertEquals(published.get(1), published.get(2));
+    }
+
+    @Test
     void computeInventoryValidSubsetRetainsOwners() {
-        router.route(session(1L, 10L, 100L), heartbeat(
+        var es = session(1L, 10L, 100L);
+        router.route(es, heartbeat(
                 "runningConversationTurnIds", List.of(10L, 20L),
                 "computingConversationTurnIds", List.of(10L),
                 "protocolFeatures", List.of("dispatch_inventory_v1", "CONVERSATION_COMPUTE_INVENTORY_V1")));
         ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), snapshot.capture(), any(), isNull(), isNull());
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), snapshot.capture(), any(), isNull(), isNull());
         assertEquals(java.util.Set.of(10L), snapshot.getValue().capacityConversationTurnIds());
         assertEquals(java.util.Set.of(10L,20L), snapshot.getValue().runningConversationTurnIds());
     }
@@ -320,7 +435,7 @@ class InboundFrameRouterTest {
                     "computingConversationTurnIds", invalid,
                     "protocolFeatures", List.of("dispatch_inventory_v1", "CONVERSATION_COMPUTE_INVENTORY_V1")));
             ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-            verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), snapshot.capture(), any(), isNull(), isNull());
+            verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), snapshot.capture(), any(), isNull(), isNull());
             assertEquals(java.util.Set.of(10L,20L), snapshot.getValue().capacityConversationTurnIds());
             verify(es.getSession(), never()).close();
         }
@@ -333,12 +448,13 @@ class InboundFrameRouterTest {
         var reconciler = mock(com.aliyun.autowonder.dispatch.DispatchRuntimeReconciler.class);
         router.setRuntimeReconciler(reconciler);
 
-        router.route(new ExecutorSession(1L, 10L, 100L, 10, ws),
+        var es = new ExecutorSession(1L, 10L, 100L, 10, ws);
+        router.route(es,
                 "{\"type\":\"HEARTBEAT\",\"maxConcurrentDispatches\":10,"
                         + "\"runningDispatchIds\":[55,56],\"runningConversationTurnIds\":[77]} ");
 
         ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq("legacy-session"),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()),
                 snapshot.capture(), isNull(), isNull(), isNull());
         assertFalse(snapshot.getValue().inventoryReady());
         assertEquals(java.util.Set.of(55L, 56L), snapshot.getValue().runningDispatchIds());
@@ -350,19 +466,21 @@ class InboundFrameRouterTest {
 
     @Test
     void legacyHeartbeatWithoutConversationReportPreservesUnknownActivity() {
-        router.route(session(1L, 10L, 100L), "{\"type\":\"HEARTBEAT\"}");
+        var es = session(1L, 10L, 100L);
+        router.route(es, "{\"type\":\"HEARTBEAT\"}");
         ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()),
                 snapshot.capture(), isNull(), isNull(), isNull());
         assertFalse(snapshot.getValue().hasConversationActivityReport());
     }
 
     @Test
     void legacyHeartbeatWithEmptyConversationReportPreservesKnownIdleActivity() {
-        router.route(session(1L, 10L, 100L),
+        var es = session(1L, 10L, 100L);
+        router.route(es,
                 "{\"type\":\"HEARTBEAT\",\"runningConversationTurnIds\":[]}");
         ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()),
                 snapshot.capture(), isNull(), isNull(), isNull());
         assertTrue(snapshot.getValue().hasConversationActivityReport());
         assertTrue(snapshot.getValue().runningConversationTurnIds().isEmpty());
@@ -373,8 +491,9 @@ class InboundFrameRouterTest {
         var features = new java.util.ArrayList<String>();
         for (int i = 0; i < 20; i++) features.add("CAPABILITY_" + i);
         features.add("EXECUTOR_UPDATE_V1");
-        router.route(session(1L, 10L, 100L), heartbeat("protocolFeatures", features));
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        var es = session(1L, 10L, 100L);
+        router.route(es, heartbeat("protocolFeatures", features));
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 eq(features), isNull(), isNull());
     }
 
@@ -382,18 +501,20 @@ class InboundFrameRouterTest {
     void heartbeatCapabilityParsingRemainsBounded() {
         var features = new java.util.ArrayList<String>();
         for (int i = 0; i < 80; i++) features.add("CAPABILITY_" + i);
-        router.route(session(1L, 10L, 100L), heartbeat("protocolFeatures", features));
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        var es = session(1L, 10L, 100L);
+        router.route(es, heartbeat("protocolFeatures", features));
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 eq(features.subList(0, 64)), isNull(), isNull());
     }
 
     @Test
     void heartbeatRoutesProtocolFeaturesWithoutRequiringActivityReport() {
-        router.route(session(1L, 10L, 100L),
+        var es = session(1L, 10L, 100L);
+        router.route(es,
                 heartbeat("protocolFeatures", java.util.List.of(
                         "dispatch_inventory_v1", "AGENT_ENVIRONMENT_VARIABLES_V1")));
 
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 eq(java.util.List.of("dispatch_inventory_v1", "AGENT_ENVIRONMENT_VARIABLES_V1")),
                 isNull(), isNull());
     }
@@ -410,9 +531,9 @@ class InboundFrameRouterTest {
                 + "\"runningConversationTurnIds\":[77],\"dispatchInventoryReady\":true}");
 
         ArgumentCaptor<ExecutorDispatchSnapshot> snapshot = ArgumentCaptor.forClass(ExecutorDispatchSnapshot.class);
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq("session-1"),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()),
                 snapshot.capture(), eq(java.util.List.of("dispatch_inventory_v1")), isNull(), isNull());
-        assertEquals("session-1", snapshot.getValue().sessionId());
+        assertEquals(es.getSessionId(), snapshot.getValue().sessionId());
         assertEquals(10, snapshot.getValue().capacity());
         assertEquals(java.util.Set.of(55L), snapshot.getValue().runningDispatchIds());
         assertEquals(java.util.Set.of(55L, 56L), snapshot.getValue().ownedDispatchIds());
@@ -441,14 +562,42 @@ class InboundFrameRouterTest {
         var reconciler = mock(com.aliyun.autowonder.dispatch.DispatchRuntimeReconciler.class);
         router.setRuntimeReconciler(reconciler);
 
-        router.route(new ExecutorSession(1L, 10L, 100L, 1, ws),
+        var es = new ExecutorSession(1L, 10L, 100L, 1, ws);
+        router.route(es,
                 "{\"type\":\"HEARTBEAT\",\"maxConcurrentDispatches\":10,"
                         + "\"protocolFeatures\":[\"dispatch_inventory_v1\"],"
                         + "\"runningDispatchIds\":[],\"ownedDispatchIds\":[],"
                         + "\"runningConversationTurnIds\":[],\"dispatchInventoryReady\":true}");
 
-        verify(reconciler).request(100L, 1L, 10L, "session-1");
+        verify(reconciler).request(100L, 1L, 10L, es.getSessionId());
         verify(drainScheduler, never()).request(anyLong());
+    }
+
+    @Test
+    void authenticatedManagedHeartbeatReconcilesOwnedIdleDispatchWithoutRenewingLegacyLeases() {
+        Session ws = mock(Session.class);
+        when(ws.getId()).thenReturn("managed-session");
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 1L)).thenReturn(true);
+        router.setManagedExecution(ownership, null);
+        var reconciler = mock(com.aliyun.autowonder.dispatch.DispatchRuntimeReconciler.class);
+        router.setRuntimeReconciler(reconciler);
+        var session = new ExecutorSession(1L, 10L, 100L, 1, ws);
+        session.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                100L, 1L, 90L, 2L, "test"));
+
+        router.route(session, """
+                {"type":"HEARTBEAT","maxConcurrentDispatches":1,"protocolFeatures":["dispatch_inventory_v1"],
+                 "runningDispatchIds":[],"ownedDispatchIds":[55],"runningConversationTurnIds":[],"dispatchInventoryReady":true}
+                """);
+
+        verify(reconciler).request(100L, 1L, 10L, session.getSessionId());
+        router.route(session, """
+                {"type":"HEARTBEAT","maxConcurrentDispatches":1,"protocolFeatures":["dispatch_inventory_v1"],
+                 "runningDispatchIds":[],"ownedDispatchIds":[],"runningConversationTurnIds":[],"dispatchInventoryReady":true}
+                """);
+        verify(reconciler, times(2)).request(100L, 1L, 10L, session.getSessionId());
+        verify(dispatchService, never()).renewActiveLeases(anyLong(), anyLong(), any());
     }
 
     @Test
@@ -470,18 +619,20 @@ class InboundFrameRouterTest {
 
     @Test
     void heartbeatRecordsReportedRuntimeVersion() {
-        router.route(session(1L, 10L, 100L),
+        var es = session(1L, 10L, 100L);
+        router.route(es,
                 heartbeat("version", "0.2.152"));
 
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 anyCollection(), eq("0.2.152"), isNull());
     }
 
     @Test
     void heartbeatWithoutVersionPassesNullThroughToPresence() {
-        router.route(session(1L, 10L, 100L), heartbeat());
+        var es = session(1L, 10L, 100L);
+        router.route(es, heartbeat());
 
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 anyCollection(), isNull(), isNull());
     }
 
@@ -499,18 +650,20 @@ class InboundFrameRouterTest {
 
     @Test
     void heartbeatRecordsReportedModel() {
-        router.route(session(1L, 10L, 100L),
+        var es = session(1L, 10L, 100L);
+        router.route(es,
                 heartbeat("model", "qoder3-coder-plus"));
 
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 anyCollection(), isNull(), eq("qoder3-coder-plus"));
     }
 
     @Test
     void heartbeatWithoutModelPassesNullThroughToPresence() {
-        router.route(session(1L, 10L, 100L), heartbeat());
+        var es = session(1L, 10L, 100L);
+        router.route(es, heartbeat());
 
-        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), isNull(), any(),
+        verify(presenceManager).publishHeartbeat(eq(1L), eq(10L), eq(es.getSessionId()), any(),
                 anyCollection(), isNull(), isNull());
     }
 
@@ -537,19 +690,21 @@ class InboundFrameRouterTest {
     @Test
     void heartbeatWithStringifiedRunningDispatchIdsIsRejected() throws Exception {
         Session ws = mock(Session.class);
-        router.route(new ExecutorSession(1L, 10L, 100L, ws),
+        var es = new ExecutorSession(1L, 10L, 100L, ws);
+        router.route(es,
                 heartbeat("runningDispatchIds", "[]"));
         verify(ws).close();
-        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), isNull(), startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
+        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), eq(es.getSessionId()), startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
     }
 
     @Test
     void heartbeatWithNonnumericRunningDispatchIdIsRejected() throws Exception {
         Session ws = mock(Session.class);
-        router.route(new ExecutorSession(1L, 10L, 100L, ws),
+        var es = new ExecutorSession(1L, 10L, 100L, ws);
+        router.route(es,
                 heartbeat("runningDispatchIds", java.util.List.of("not-a-number")));
         verify(ws).close();
-        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), isNull(), startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
+        verify(presenceManager).recordProtocolError(eq(1L), eq(10L), eq(es.getSessionId()), startsWith("EXECUTOR_PROTOCOL_INCOMPATIBLE:"));
     }
 
     @Test
@@ -750,6 +905,17 @@ class InboundFrameRouterTest {
                 contains("正式工作流程创建失败"), isNull());
         verify(guidanceService, never()).acknowledge(anyLong(), anyLong(), anyLong(), eq("APPLIED"),
                 any(), any());
+    }
+
+    @Test
+    void managedTerminalProgressNeverDeliversQueuedGuidance() {
+        JSONObject report = JSONObject.parseObject("""
+                {"type":"TASK_PROGRESS","dispatchId":"55","runtimeEvent":{"eventType":"dispatch.failed"}}
+                """);
+        when(dispatchService.onProgress(eq(100L), eq(1L), eq(55L), any())).thenReturn(true);
+        router.recordTerminalProgress(session(1, 10, 100), report);
+        verify(dispatchService).onProgress(eq(100L), eq(1L), eq(55L), any());
+        verifyNoInteractions(guidanceService);
     }
 
     @Test
@@ -994,8 +1160,160 @@ class InboundFrameRouterTest {
 
 
 
+    private static final String REPLAYED_RESULT =
+            "{\"type\":\"TASK_RESULT\",\"dispatchId\":55,\"success\":true}";
+
+    @Test
+    void closedTransportBeforeCommitCallbackKeepsDecisionWithoutSendingAck() throws Exception {
+        var coordinator = stubAcceptedDecision();
+        var transport = ackTransport("closed-before-commit");
+        var committed = routeBeforeCommit(transport);
+        assertEquals(1, committed.size());
+        verify(coordinator).handle(eq(100L), eq(1L), any());
+        verifyNoInteractions(transport.remote());
+        transport.open().set(false);
+
+        var events = captureRouterEvents(() -> committed.forEach(TransactionSynchronization::afterCommit));
+
+        assertTrue(events.isEmpty(), "a closed transport cannot receive an ACK and is not a send failure");
+        verifyNoInteractions(transport.remote());
+        verify(coordinator, times(1)).handle(eq(100L), eq(1L), any());
+    }
+
+    @Test
+    void transportClosingDuringAckSendDoesNotCreateWarning() throws Exception {
+        var coordinator = stubAcceptedDecision();
+        var transport = ackTransport("close-during-send");
+        doAnswer(call -> {
+            transport.open().set(false);
+            throw new IllegalStateException("transport closed during send");
+        }).when(transport.remote()).sendText(anyString());
+        var committed = routeBeforeCommit(transport);
+        verifyNoInteractions(transport.remote());
+
+        var events = captureRouterEvents(() -> committed.forEach(TransactionSynchronization::afterCommit));
+
+        assertTrue(events.isEmpty());
+        verify(transport.remote(), times(1)).sendText(contains("TASK_RESULT_ACK"));
+        verify(coordinator, times(1)).handle(eq(100L), eq(1L), any());
+    }
+
+    @Test
+    void openTransportIllegalStateSendFailureStillWarns() throws Exception {
+        stubAcceptedDecision();
+        var transport = ackTransport("still-open");
+        var failure = new IllegalStateException("invalid write state on an open transport");
+        doThrow(failure).when(transport.remote()).sendText(anyString());
+        var committed = routeBeforeCommit(transport);
+
+        var events = captureRouterEvents(() -> committed.forEach(TransactionSynchronization::afterCommit));
+
+        assertTrue(transport.open().get());
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+        assertSame(failure, events.get(0).getThrown());
+        assertTrue(events.get(0).getMessage().getFormattedMessage().startsWith("result ack send failed"));
+    }
+
+    @Test
+    void ioFailureIsNotSilencedEvenWhenTheTransportCloses() throws Exception {
+        stubAcceptedDecision();
+        var transport = ackTransport("io-failure");
+        var failure = new IOException("unclassified transport write failed");
+        doAnswer(call -> {
+            transport.open().set(false);
+            throw failure;
+        }).when(transport.remote()).sendText(anyString());
+        var committed = routeBeforeCommit(transport);
+
+        var events = captureRouterEvents(() -> committed.forEach(TransactionSynchronization::afterCommit));
+
+        assertEquals(1, events.size());
+        assertEquals(Level.WARN, events.get(0).getLevel());
+        assertSame(failure, events.get(0).getThrown());
+    }
+
+    @Test
+    void closedTransportDoesNotSwallowResultHandlingFailure() {
+        var coordinator = stubAcceptedDecision();
+        var transport = ackTransport("closed-with-business-failure");
+        transport.open().set(false);
+        var failure = new IllegalStateException("durable result handling failed");
+        when(coordinator.handle(eq(100L), eq(1L), any())).thenThrow(failure);
+
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> router.route(transport.executor(), REPLAYED_RESULT)));
+
+        verify(coordinator).handle(eq(100L), eq(1L), any());
+        verifyNoInteractions(transport.remote());
+    }
+
+    @Test
+    void resultReplayUsesOnlyTheNewCurrentTransportAfterTheOldSendCloses() throws Exception {
+        var coordinator = stubAcceptedDecision();
+        var registry = new SessionRegistry();
+        router.setFrameScheduler(new InboundFrameScheduler(
+                registry, Runnable::run, Runnable::run, Runnable::run, 16));
+        var old = ackTransport("old-closing");
+        var replacement = ackTransport("replacement");
+        registry.register(old.executor());
+        doAnswer(call -> {
+            old.open().set(false);
+            throw new IllegalStateException("old transport closed during send");
+        }).when(old.remote()).sendText(anyString());
+        var committed = routeBeforeCommit(old);
+
+        assertTrue(captureRouterEvents(
+                () -> committed.forEach(TransactionSynchronization::afterCommit)).isEmpty());
+        registry.register(replacement.executor());
+        verifyNoInteractions(replacement.remote());
+
+        router.route(replacement.executor(), REPLAYED_RESULT);
+
+        verify(old.remote(), times(1)).sendText(anyString());
+        verify(replacement.remote(), times(1)).sendText(argThat(text -> {
+            JSONObject ack = JSONObject.parseObject(text);
+            return "TASK_RESULT_ACK".equals(ack.getString("type"))
+                    && ack.getLongValue("dispatchId") == 55L
+                    && Boolean.TRUE.equals(ack.getBoolean("accepted"));
+        }));
+        verify(coordinator, times(2)).handle(eq(100L), eq(1L),
+                argThat(frame -> frame.getLongValue("dispatchId") == 55L));
+    }
+
+    private AckTransport ackTransport(String id) {
+        var socket = mock(Session.class);
+        var remote = mock(RemoteEndpoint.Basic.class);
+        var open = new AtomicBoolean(true);
+        when(socket.getId()).thenReturn(id);
+        when(socket.isOpen()).thenAnswer(call -> open.get());
+        when(socket.getBasicRemote()).thenReturn(remote);
+        return new AckTransport(remote, open, new ExecutorSession(1L, 10L, 100L, socket));
+    }
+
+    private List<TransactionSynchronization> routeBeforeCommit(AckTransport transport) {
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        try {
+            router.route(transport.executor(), REPLAYED_RESULT);
+            return List.copyOf(TransactionSynchronizationManager.getSynchronizations());
+        } finally {
+            TransactionSynchronizationManager.clear();
+        }
+    }
+
+    private record AckTransport(RemoteEndpoint.Basic remote, AtomicBoolean open,
+                                ExecutorSession executor) {}
+
     /** 捕获 InboundFrameRouter 在 action 执行期间产生的 WARN 级格式化消息。 */
     private static List<String> captureRouterWarns(Runnable action) {
+        return captureRouterEvents(action).stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .map(event -> event.getMessage().getFormattedMessage())
+                .toList();
+    }
+
+    private static List<LogEvent> captureRouterEvents(Runnable action) {
         Logger logger = (Logger) LogManager.getLogger(InboundFrameRouter.class);
         Level previousLevel = logger.getLevel();
         CapturingAppender appender = new CapturingAppender();
@@ -1009,10 +1327,90 @@ class InboundFrameRouterTest {
             logger.setLevel(previousLevel);
             appender.stop();
         }
-        return appender.events.stream()
-                .filter(event -> event.getLevel() == Level.WARN)
-                .map(event -> event.getMessage().getFormattedMessage())
-                .toList();
+        return List.copyOf(appender.events);
+    }
+
+    private ExecutorSession managedDeliverySession(Long workerGeneration) {
+        Session ws = mock(Session.class);
+        when(ws.getId()).thenReturn("managed-delivery-session");
+        var session = new ExecutorSession(1L, 10L, 100L, 1, ws);
+        if (workerGeneration != null) {
+            session.setManagedPrincipal(new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(
+                    100L, 1L, 90L, workerGeneration, "test"));
+        }
+        return session;
+    }
+
+    private void stubManagedBinding() {
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(100L, 1L)).thenReturn(true);
+        router.setManagedExecution(ownership, null);
+    }
+
+    @Test
+    void managedTerminalDeliveryDiagnosticIsIngestedWithoutExecutionGrantForOwnActiveDispatch() {
+        stubManagedBinding();
+        ExecutorSession session = managedDeliverySession(2L);
+        when(dispatchService.artifactOwnerForInbound(100L, 55L)).thenReturn(
+                new ArtifactOwnerRef(ExecutionSourceType.WORKITEM, 200L));
+        when(dispatchService.ownsActiveDispatchForDiagnostic(100L, 1L, 55L)).thenReturn(true);
+        JSONObject frame = JSONObject.parseObject("{\"type\":\"TASK_PROGRESS\",\"dispatchId\":55,"
+                + "\"runtimeEvent\":{\"eventType\":\"upload.delivery_failed\","
+                + "\"eventId\":\"delivery-diagnostic:test\"}}");
+
+        ReflectionTestUtils.invokeMethod(router, "routeManagedFrame", session, frame);
+
+        verify(dispatchService).onProgress(eq(100L), eq(1L), eq(55L), any(JSONObject.class));
+    }
+
+    @Test
+    void managedTerminalDeliveryDiagnosticRejectsDispatchNotOwnedByThisExecutor() {
+        stubManagedBinding();
+        ExecutorSession session = managedDeliverySession(2L);
+        when(dispatchService.artifactOwnerForInbound(100L, 55L)).thenReturn(
+                new ArtifactOwnerRef(ExecutionSourceType.WORKITEM, 200L));
+        when(dispatchService.ownsActiveDispatchForDiagnostic(100L, 1L, 55L)).thenReturn(false);
+        JSONObject frame = JSONObject.parseObject("{\"type\":\"TASK_PROGRESS\",\"dispatchId\":55,"
+                + "\"runtimeEvent\":{\"eventType\":\"upload.delivery_failed\"}}");
+
+        assertThrows(SecurityException.class,
+                () -> ReflectionTestUtils.invokeMethod(router, "routeManagedFrame", session, frame));
+        verify(dispatchService, never()).onProgress(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @Test
+    void managedTerminalDeliveryDiagnosticRequiresDispatchTarget() {
+        stubManagedBinding();
+        ExecutorSession session = managedDeliverySession(2L);
+        JSONObject frame = JSONObject.parseObject("{\"type\":\"TASK_PROGRESS\","
+                + "\"runtimeEvent\":{\"eventType\":\"upload.delivery_failed\"}}");
+
+        SecurityException error = assertThrows(SecurityException.class,
+                () -> ReflectionTestUtils.invokeMethod(router, "routeManagedFrame", session, frame));
+        assertTrue(error.getMessage().contains("delivery diagnostic target required"));
+    }
+
+    @Test
+    void managedTerminalDeliveryDiagnosticRequiresManagedPrincipal() {
+        stubManagedBinding();
+        ExecutorSession session = managedDeliverySession(null);
+        JSONObject frame = JSONObject.parseObject("{\"type\":\"TASK_PROGRESS\",\"dispatchId\":55,"
+                + "\"runtimeEvent\":{\"eventType\":\"upload.delivery_failed\"}}");
+
+        assertThrows(SecurityException.class,
+                () -> ReflectionTestUtils.invokeMethod(router, "routeManagedFrame", session, frame));
+    }
+
+    @Test
+    void managedNonDiagnosticProgressStillRequiresExecutionGrant() {
+        stubManagedBinding();
+        ExecutorSession session = managedDeliverySession(2L);
+        JSONObject frame = JSONObject.parseObject("{\"type\":\"TASK_PROGRESS\",\"dispatchId\":55,"
+                + "\"runtimeEvent\":{\"eventType\":\"upload.started\"}}");
+
+        SecurityException error = assertThrows(SecurityException.class,
+                () -> ReflectionTestUtils.invokeMethod(router, "routeManagedFrame", session, frame));
+        assertTrue(error.getMessage().contains("managed execution proof required"));
     }
 
     private static final class CapturingAppender extends AbstractAppender {

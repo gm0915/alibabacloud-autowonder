@@ -1,6 +1,11 @@
+import { MobileRange } from '../MobileInsightControls';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
+import './StageDurationMobile.css';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Checkbox, Collapse, DatePicker, Empty, Segmented, Select, Typography } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Checkbox, Collapse, DatePicker, Empty, Segmented, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useAuthStore } from '@/shared/auth/store';
 import { getStageWorkers, getStageDuration, getStageVersions, getStageVersionSamples } from '../api';
@@ -15,6 +20,7 @@ function lastDays(days: number): [Dayjs, Dayjs] { const end = today(); return [e
 
 export function StageDurationTab() {
   const { t } = useTranslation('insights');
+  const { isMobile } = useDisplayMode();
   type View = StageComparisonView | 'workspace';
   const [view, setView] = useInsightPreference<View>('stages.cohorts.view', 'workspace',
     value => value === 'workspace' || value === 'daily' || value === 'versions');
@@ -26,16 +32,17 @@ export function StageDurationTab() {
 
   return <div className="insight-member-page stage-duration-page">
     <div className="stage-page-heading">
-      <Typography.Title level={4}>{t('timeline.title')}</Typography.Title>
+      {isMobile ? <div className="mi-stage-period"><MobileRange title={t('timeline.title')} value={range} end={today()}
+        earliest={null} maxDays={366} onChange={setRange}/></div> : <Typography.Title level={4}>{t('timeline.title')}</Typography.Title>}
       <div className="stage-page-filters">
-        <DatePicker.RangePicker aria-label={t('stages.range')} allowClear={false} value={range}
+        {!isMobile && <DatePicker.RangePicker aria-label={t('stages.range')} allowClear={false} value={range}
           onChange={values => { if (values?.[0] && values[1]) setRange([values[0], values[1]]); }}
           disabledDate={(date, info) => date.isAfter(today(), 'day') || (!!info.from && Math.abs(date.diff(info.from, 'day')) >= 366)}
-          presets={[7, 30, 90].map(days => ({ label: t('participation.lastDays', { count: days }), value: lastDays(days) }))} />
+          presets={[7, 30, 90].map(days => ({ label: t('participation.lastDays', { count: days }), value: lastDays(days) }))} />}
         <Checkbox checked={excludeCanceled} onChange={event => setExcludeCanceled(event.target.checked)}>{t('stages.excludeCanceled')}</Checkbox>
       </div>
     </div>
-    <Segmented<View> aria-label={t('cohorts.view')} value={view} onChange={setView}
+    <Segmented<View> className="stage-mode-picker" aria-label={t('cohorts.view')} value={view} onChange={setView}
       options={[{ value: 'workspace', label: t('stages.workspace') }, { value: 'versions', label: t('cohorts.versions') }, { value: 'daily', label: t('cohorts.daily') }]} />
     {workspace
       ? <WorkspaceStageDuration {...dates} excludeCanceled={excludeCanceled} />
@@ -47,6 +54,7 @@ function EmployeeStageDuration({ startDate, endDate, excludeCanceled, view }: {
   startDate: string; endDate: string; excludeCanceled: boolean; view: StageComparisonView;
 }) {
   const { t } = useTranslation('insights');
+  const { isMobile } = useDisplayMode();
   const workspaceId = useAuthStore(s => s.currentWorkspace?.id);
   const [status, setStatus] = useInsightPreference<string | undefined>('stages.status', undefined,
     value => typeof value === 'string' && Object.prototype.hasOwnProperty.call(DISPATCH_KEYS, value));
@@ -84,7 +92,8 @@ function EmployeeStageDuration({ startDate, endDate, excludeCanceled, view }: {
         onChange={setWorker} loading={workers.isLoading} options={workerList.map(row => ({ value: String(row.id), label: row.name || t('stages.agentFallback', { id: row.id }) }))} />
       {daily && <Select aria-label={t('stages.dispatchStatus')} value={status} placeholder={t('stages.allStatuses')} allowClear
         onChange={setStatus} options={Object.entries(DISPATCH_KEYS).map(([value, key]) => ({ value, label: t(key) }))} />}
-      <Button aria-label={t('stages.refresh')} onClick={refresh} loading={query.isFetching || workers.isFetching || versions.isFetching}>{t('stages.refresh')}</Button>
+      <Button aria-label={t('stages.refresh')} onClick={refresh} loading={query.isFetching || workers.isFetching || versions.isFetching}>
+        {isMobile ? <AwStrokeIcon name="refresh" /> : t('stages.refresh')}</Button>
     </div>
     {!daily && <div className="stage-scope-controls">
       <label>{t('cohorts.baseline')}<Select aria-label={t('cohorts.baseline')} value={baseline && String(baseline.agentVersionId)}

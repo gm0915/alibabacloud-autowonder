@@ -15,10 +15,14 @@ import { AgentReviewPage } from './AgentReviewPage';
 import { AgentsHubPage } from './AgentsHubPage';
 import { AgentStatCards } from './components/AgentStatCards';
 
-const agent = { id: 1, name: '<em>员工</em>', avatarUrl: null, status: 'ONLINE', onlineVersionId: 10,
-  editingVersionId: 11, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01T08:00:00Z', roleName: '测试工程师', roleCode: 'QA',
+const agent = { id: 1, name: '<em>员工</em>', avatarUrl: null, status: 'ONLINE', onlineVersionId: 11,
+  onlineVersionNo: 1, editingVersionId: 11, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01T08:00:00Z', roleName: '测试工程师', roleCode: 'QA',
   evolutionMode: 'ASSISTED', hasDraft: true, draftVersionNo: 3, executorOnlineCount: 1, executorTotalCount: 2,
   environmentVariables: [{ id: 4, name: '<em>变量</em>', description: null }] };
+const onlineVersion = { id: 11, agentId: 1, versionNo: 1, status: 'ONLINE', roleName: '产品经理', roleCode: 'PM_PRODUCT',
+  businessBackground: 'old background', responsibilities: 'old duties', sdlcId: null,
+  identityJson: null, evolutionMode: 'AUTO_PROPOSAL', reviewerId: null, reviewComment: null, reviewedAt: null,
+  version: 1, gmtCreate: '2026-06-01', repoPerms: [], skills: [], memoryRefs: [], environmentVariables: [] };
 const version = { id: 10, agentId: 1, versionNo: 2, status: 'PENDING_REVIEW', roleName: '测试工程师', roleCode: 'QA',
   businessBackground: '<strong>业务原文</strong>', responsibilities: '用户职责', sdlcId: null,
   identityJson: null, evolutionMode: 'ASSISTED', reviewerId: null, reviewComment: null, reviewedAt: null,
@@ -49,9 +53,10 @@ beforeEach(async () => {
   useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
   window.localStorage.removeItem('autowonder.agents.view');
   server.use(http.get('/api/agents', () => ok([agent])), http.get('/api/agents/reviews/count', () => ok(1)),
-    http.get('/api/agents/1', () => ok(agent)), http.get('/api/agents/1/versions/2', () => ok(version)),
+    http.get('/api/agents/1', () => ok(agent)), http.get('/api/agents/1/versions/1', () => ok(onlineVersion)),
+    http.get('/api/agents/1/versions/2', () => ok(version)),
     http.get('/api/agents/1/versions/3', () => ok({ ...version, roleName: '后端开发工程师', roleCode: 'BACKEND_DEV', evolutionMode: 'MANUAL' })),
-    http.get('/api/agents/1/versions', () => ok(historicalVersions)),
+    http.get('/api/agents/1/versions', () => ok({ list: historicalVersions, total: historicalVersions.length, pageNum: 1, pageSize: 10 })),
     http.get('/api/agents/1/memories', () => ok([])),
     http.get('/api/workitems', () => ok({ list: [], total: 0, pageNum: 1, pageSize: 100 })),
     http.get('/api/squads', () => ok({ list: [], total: 0, pageNum: 1, pageSize: 100 })));
@@ -121,7 +126,7 @@ it('translates list search, role choices, refresh, combined header and no-matche
 it('switches detail configuration, draft roles and historical row codes with missing/unknown raw fallbacks', async () => {
   const user = userEvent.setup();
   let historyRequests = 0;
-  server.use(http.get('/api/agents/1/versions', () => { historyRequests += 1; return ok(historicalVersions); }));
+  server.use(http.get('/api/agents/1/versions', () => { historyRequests += 1; return ok({ list: historicalVersions, total: historicalVersions.length, pageNum: 1, pageSize: 10 }); }));
   const { container } = renderRoute('/agents/1');
   await screen.findByText('<em>员工</em>');
   await language('en-US');

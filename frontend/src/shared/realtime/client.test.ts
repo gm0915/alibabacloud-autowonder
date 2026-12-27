@@ -97,6 +97,27 @@ describe('RealtimeClient', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it('registers runtime channels across connection recovery and removes the server subscription', () => {
+    const handler = vi.fn();
+    const subscription = client.subscribe('runtimes:10001', handler);
+    client.connect('t');
+    MockWebSocket.instances[0].simulateOpen();
+    expect(MockWebSocket.instances[0].send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'subscribe', channel: 'runtimes:10001' }),
+    );
+    client.disconnect();
+    client.connect('t');
+    const recovered = MockWebSocket.instances[1];
+    recovered.simulateOpen();
+    expect(recovered.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', channel: 'runtimes:10001' }));
+    recovered.simulateMessage({ channel: 'runtimes:10001', type: 'runtime.status.changed', payload: { runtimeInstanceId: '9' }, timestamp: 1000 });
+    expect(handler).toHaveBeenCalledTimes(1);
+    subscription.unsubscribe();
+    expect(recovered.send).toHaveBeenCalledWith(JSON.stringify({ type: 'unsubscribe', channel: 'runtimes:10001' }));
+    recovered.simulateMessage({ channel: 'runtimes:10001', type: 'runtime.status.changed' });
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it('registers notification channels with the server and unregisters on unsubscribe', () => {
     client.connect('t');
     MockWebSocket.instances[0].simulateOpen();
@@ -119,6 +140,19 @@ describe('RealtimeClient', () => {
     subscription.unsubscribe();
     expect(MockWebSocket.instances[0].send).toHaveBeenCalledWith(
       JSON.stringify({ type: 'unsubscribe', channel: 'notification:10002:10018' }),
+    );
+  });
+
+  it('registers office workspace channels with the server', () => {
+    client.connect('t');
+    MockWebSocket.instances[0].simulateOpen();
+    const subscription = client.subscribe('office:2048', vi.fn());
+    expect(MockWebSocket.instances[0].send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'subscribe', channel: 'office:2048' }),
+    );
+    subscription.unsubscribe();
+    expect(MockWebSocket.instances[0].send).toHaveBeenCalledWith(
+      JSON.stringify({ type: 'unsubscribe', channel: 'office:2048' }),
     );
   });
 

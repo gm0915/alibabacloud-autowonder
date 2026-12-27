@@ -36,7 +36,7 @@ export function TargetProjectSelector({ design, onConfirm, confirming, disabled 
             <Select aria-label={t('target.repoLabel')} value={repoId}
               placeholder={t('target.repoPlaceholder')} loading={repos.isFetching}
               disabled={disabled || confirming} onChange={setRepoId}
-              options={(repos.data ?? []).map(repo => ({ value: repo.id, label: repo.name }))} />
+              options={(repos.data?.list ?? []).map(repo => ({ value: repo.id, label: repo.name }))} />
           </Form.Item>
           <Form.Item label={t('target.directoryLabel')} required extra={t('target.directoryHint')}>
             <Input aria-label={t('target.directoryLabel')} value={appRoot} maxLength={512}

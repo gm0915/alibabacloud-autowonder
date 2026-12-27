@@ -196,10 +196,30 @@
         UPDATE agent_conversation_elicitation SET next_delivery_at = NULL
         WHERE id = #{id} AND answer_id = #{answerId} AND delivery_status IN ('UNKNOWN','UNAVAILABLE')
     </update>
+    <update id="confirmFailedAttempt">
+        UPDATE agent_conversation_elicitation
+        SET next_delivery_at = NULL,
+            delivery_status = CASE WHEN delivery_status IN ('SAVED','RECEIVED') THEN 'UNKNOWN' ELSE delivery_status END
+        WHERE tenant_id = #{tenantId} AND executor_id = #{executorId} AND conversation_id = #{conversationId}
+          AND turn_id = #{turnId} AND dispatch_attempt = #{attempt}
+          AND delivery_status IN ('SAVED','RECEIVED','UNKNOWN','UNAVAILABLE')
+    </update>
     <update id="finishAnswerDeliveriesForTurn">
         UPDATE agent_conversation_elicitation SET next_delivery_at = NULL
         WHERE tenant_id = #{tenantId} AND executor_id = #{executorId} AND conversation_id = #{conversationId}
           AND turn_id = #{turnId} AND dispatch_attempt = #{attempt}
           AND delivery_status IN ('UNKNOWN','UNAVAILABLE')
     </update>
+
+    <select id="recoveryQuestions" resultMap="BaseResultMap">
+        SELECT turn_id, status, delivery_status,
+               LEFT(message, 4096) AS message, LEFT(schema_json, 8192) AS schema_json,
+               CASE WHEN OCTET_LENGTH(answer_json) &lt;= 131072 THEN answer_json ELSE NULL END AS answer_json,
+               (CHAR_LENGTH(message) &gt; 4096 OR CHAR_LENGTH(schema_json) &gt; 8192
+                OR OCTET_LENGTH(answer_json) &gt; 131072) AS history_content_has_more
+        FROM agent_conversation_elicitation
+        WHERE tenant_id = #{tenantId} AND conversation_id = #{conversationId}
+          AND turn_id BETWEEN #{startId} AND #{endId}
+        ORDER BY id DESC LIMIT 100
+    </select>
 </mapper>

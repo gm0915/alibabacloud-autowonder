@@ -130,8 +130,8 @@ class ExecutorI18nBoundaryTest {
         boundary(() -> service.requireCompleteConfig(7, 1), "17006", 200,
                 "已保存的模型 <b>removed</b> 已不可用，请重新选择并保存启动配置",
                 "The saved model <b>removed</b> is no longer available. Select another model and save startup configuration.");
-        boundary(() -> ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(11), "10001", 400,
-                "最大并发任务数必须为 1 到 10 的整数", "Maximum concurrent tasks must be an integer from 1 to 10.");
+        boundary(() -> ExecutorLaunchConfigService.resolveMaxConcurrentDispatches(10000), "10001", 400,
+                "最大并发任务数必须为 1 到 9999 的整数", "Maximum concurrent tasks must be an integer from 1 to 9999.");
         verify(dao, never()).updateLaunchConfig(anyLong(), anyLong(), anyString(), anyInt(), anyLong());
     }
 

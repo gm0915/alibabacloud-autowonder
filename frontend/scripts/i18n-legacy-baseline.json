@@ -266,8 +266,6 @@
   {"file":"src/features/sdlc/SdlcDetailPage.tsx","kind":"literal","text":"object","reason":"JavaScript typeof discriminator for raw authored JSON preview."},
   {"file":"src/features/sdlc/SdlcDetailPage.tsx","kind":"literal","text":"string","reason":"JavaScript typeof discriminator for raw authored JSON preview."},
   {"file":"src/features/sdlc/SdlcDetailPage.tsx","kind":"jsx-text","text":":","reason":"Separator between raw authored JSON property and value, identical in both locales."},
-  {"file":"src/features/sdlc/SdlcDetailPage.tsx","kind":"literal","text":"[{\"id\": \"tests-pass\", \"text\": \"运行相关测试全部通过\"}]","reason":"Exact raw editable checklist JSON example; preserve its protocol keys, IDs and authored example values in both locales."},
-  {"file":"src/features/sdlc/SdlcDetailPage.tsx","kind":"literal","text":"[{\"id\":\"code-tests\",\"text\":\"代码测试通过\",\"allowNotApplicable\":true,\"notApplicableWhen\":\"本轮仅澄清需求，未进入代码实施分支\"}]","reason":"Exact raw editable checklist JSON example; preserve its protocol keys, IDs and authored example values in both locales."},
   {"file":"src/features/sdlc/SdlcListPage.tsx","kind":"literal","text":"DRAFT","reason":"Stable SDLC status comparison code; display uses the finite translated status mapping."},
   {"file":"src/features/sdlc/SdlcListPage.tsx","kind":"literal","text":"DISABLED","reason":"Stable SDLC status comparison code; display uses the finite translated status mapping."},
   {"file":"src/features/sdlc/SdlcListPage.tsx","kind":"literal","text":"ENABLED","reason":"Stable SDLC status comparison code; display uses the finite translated status mapping."},

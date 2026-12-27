@@ -8,6 +8,10 @@ history, not in the published community tree.
 
 ## Retained Documents
 
+- `docs/enterprise-identity-operations.md` covers identity providers and directory provisioning.
+- `docs/oss-presign-sts.md` covers optional short-lived OSS signing credentials.
+- `docs/mcp/workitem-reader.md` describes scoped work item access.
+
 - `docs/autowonder-schema.sql`: complete schema for a fresh installation.
 - `docs/migration/`: immutable, versioned SQL for incremental upgrades.
 - `docs/autowonder-community-templates.sql`: idempotent system squad-template seed.
@@ -37,7 +41,9 @@ history, not in the published community tree.
 - `docs/community/README.md`: community runtime entry point.
 - `CHANGELOG.md`: Community release history and upgrade highlights.
 - `docs/community/application.env.example`: runtime configuration inventory.
-- `docs/community/docker-compose.dependencies.yml`: local dependencies.
+- `docs/community/docker-compose.yml`: single-file local deployment (MySQL, Redis, server).
+- `docs/community/init-env.sh`: creates `.env` from the inventory with generated secrets.
+- `docs/community/docker-compose.dependencies.yml`: local dependencies for a host-run server.
 - `docs/community/verification.md`: release verification gates.
 - `docs/community/upstream-sync-guide.md`: master-to-community sync rules.
 - `docs/community/sync-quality-contract.md`: portable sync acceptance and evidence contract.

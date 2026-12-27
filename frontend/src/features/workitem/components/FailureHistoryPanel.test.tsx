@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FailureHistoryPanel } from './FailureHistoryPanel';
 import { copyTextToClipboard } from '@/shared/lib/clipboard';
-import type { RuntimeFailureHistory } from '@/shared/types/workitem';
+import { i18n } from '@/shared/i18n';
+import type { RuntimeFailureHistory, RuntimeFailureRound } from '@/shared/types/workitem';
 
 vi.mock('@/shared/lib/clipboard', () => ({ copyTextToClipboard: vi.fn().mockResolvedValue(true) }));
 
@@ -37,7 +38,10 @@ const incidentHistory: RuntimeFailureHistory = {
 
 describe('FailureHistoryPanel', () => {
   beforeEach(() => { vi.mocked(copyTextToClipboard).mockClear(); });
-  afterEach(() => cleanup());
+  afterEach(async () => {
+    cleanup();
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+  });
 
   it('summarizes and lists both incident rounds with model, duration, status and final error', () => {
     render(<FailureHistoryPanel history={incidentHistory} testId="failure-history-panel" />);
@@ -129,5 +133,67 @@ describe('FailureHistoryPanel', () => {
     render(<FailureHistoryPanel history={{ rounds: [{ attemptIndex: 1, status: 'failed', error: 'plain failure' }] }} />);
     fireEvent.click(screen.getByRole('button', { name: '展开第 1 轮失败详情' }));
     expect(screen.getByText('该轮没有结构化诊断')).toBeInTheDocument();
+  });
+
+  const qoderHintCases: Array<[string, string, string]> = [
+    ['login expired', 'qoder session/new failed: Login expired for account', '登录态已过期'],
+    ['407 proxy authentication', 'qoder turn failed: 407 Proxy Authentication Required', '代理认证失败'],
+    ['credits exhausted with 403', 'qoder turn failed: HTTP 403 credits exhausted', '额度已耗尽'],
+    ['queued with RESOURCE_LIMIT and 403', 'qoder turn failed: 403 RESOURCE_LIMIT 10605 model_queued Queuing failed', '模型排队失败'],
+    ['explicit model access denial', 'qoder turn failed: account does not have access to the model', '当前身份无该模型访问权限'],
+    ['HTTP 403 only', 'qoder turn failed: HTTP 403 Forbidden', '认证或访问请求失败，具体原因未确认'],
+    ['HTTP 401 only', 'qoder turn failed: status=401', '认证或访问请求失败，具体原因未确认'],
+    ['auth required fetch failed', 'qoder session/new failed: session/new: Authentication required: fetch failed (code=-32000)', '认证或访问请求失败，具体原因未确认'],
+  ];
+
+  for (const provider of ['qoder', 'qodercn']) {
+    for (const [label, error, expected] of qoderHintCases) {
+      it(`explains ${provider} terminal evidence: ${label}`, () => {
+        render(<FailureHistoryPanel history={{ rounds: [{ attemptIndex: 1, provider, status: 'failed', error }] }} />);
+        expect(screen.getByTestId('failure-history-round-hint-1')).toHaveTextContent(expected);
+        expect(screen.getByTestId('failure-history-round-error-1')).toHaveTextContent(error);
+      });
+    }
+  }
+
+  it('keeps ambiguous, conflicting, unrelated and non-failed rounds unexplained', () => {
+    const cases: RuntimeFailureRound[] = [
+      { attemptIndex: 1, provider: 'claude', status: 'failed', error: 'Login expired' },
+      { attemptIndex: 1, provider: 'qoder', status: 'succeeded', error: 'Login expired' },
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: 'fetch failed' },
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: 'qoder turn failed: RESOURCE_LIMIT 10605' },
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: 'qoder turn failed: requestId f20340310 rejected' },
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: 'Login expired; credits exhausted' },
+      { attemptIndex: 1, provider: 'qodercn', status: 'failed', error: 'qoder semantic inactivity timeout after 10m0s' },
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: '   ' },
+    ];
+    for (const round of cases) {
+      const { unmount } = render(<FailureHistoryPanel history={{ rounds: [round] }} />);
+      expect(screen.queryByTestId('failure-history-round-hint-1')).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('explains only the matching failed round and leaves the original error and copy text unchanged', () => {
+    render(<FailureHistoryPanel history={incidentHistory} />);
+    expect(screen.getByTestId('failure-history-round-hint-1')).toHaveTextContent('模型排队失败');
+    expect(screen.queryByTestId('failure-history-round-hint-2')).not.toBeInTheDocument();
+    expect(screen.getByTestId('failure-history-round-error-1'))
+      .toHaveTextContent('qoder turn failed: RESOURCE_LIMIT 10605 model_queued Queuing failed');
+    fireEvent.click(screen.getByRole('button', { name: '复制第 1 轮失败详情' }));
+    const copied = vi.mocked(copyTextToClipboard).mock.calls[0][0];
+    expect(copied).toContain('qoder turn failed: RESOURCE_LIMIT 10605 model_queued Queuing failed');
+    expect(copied).not.toContain('模型排队失败');
+  });
+
+  it('renders the added explanation in English using the same terminal evidence', async () => {
+    await act(async () => { await i18n.changeLanguage('en-US'); });
+    render(<FailureHistoryPanel history={{ rounds: [
+      { attemptIndex: 1, provider: 'qoder', status: 'failed', error: 'qoder session/new failed: Login expired' },
+      { attemptIndex: 2, provider: 'qodercn', status: 'failed', error: 'qoder turn failed: credits exhausted' },
+    ] }} />);
+    expect(screen.getByTestId('failure-history-round-hint-1')).toHaveTextContent('Login session expired');
+    expect(screen.getByTestId('failure-history-round-hint-2')).toHaveTextContent('Credits exhausted');
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
   });
 });

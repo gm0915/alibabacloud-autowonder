@@ -1339,7 +1339,9 @@ describe('WorkitemListPage 表格列与字段展示', () => {
     expect(screen.getByText('煊童')).toBeInTheDocument();
     expect(screen.queryByText(/440501/)).not.toBeInTheDocument();
     const fallbackRow = screen.getByText('后备').closest('tr')!;
-    expect(within(fallbackRow).getByText('-', { selector: 'td.aw-column-numeric' })).toBeInTheDocument();
+    const createdColumn = screen.getAllByRole('columnheader').indexOf(screen.getByRole('columnheader', { name: '创建时间' }));
+    const createdCell = within(fallbackRow).getAllByRole('cell')[createdColumn];
+    expect(createdCell).toHaveAccessibleName('-');
   });
 
   it('renders the create time as a two-line date and time', async () => {

@@ -1,12 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { useRef } from 'react';
+import { render, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { createMemoryRouter, MemoryRouter, Outlet, Route, RouterProvider, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { RepoDetailPage } from './RepoDetailPage';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
+import { MobileDetailFrame, detailScreen } from '@/app/mobile/MobileDetailFrame';
 import { message } from 'antd';
 
 vi.mock('@/shared/realtime/useRealtime', () => ({
@@ -38,6 +41,31 @@ const mockConclusion = {
 };
 
 describe('RepoDetailPage', () => {
+  it('opens token configuration from its metadata row and only patches the token', async () => {
+    let body: unknown;
+    server.use(
+      http.get('/api/repos/1', () => HttpResponse.json({ success: true, data: { ...mockRepo, hasAccessToken: false } })),
+      http.get('/api/repos/1/conclusion', () => HttpResponse.json({ success: true, data: null })),
+      http.get('/api/repos/relations', () => HttpResponse.json({ success: true, data: [] })),
+      http.get('/api/repos', () => HttpResponse.json({ success: true, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 } })),
+      http.put('/api/repos/1', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({ success: true, data: { ...mockRepo, hasAccessToken: true } });
+      }),
+    );
+    const user = userEvent.setup(); renderPage();
+    const action = await screen.findByRole('button', { name: '配置访问令牌' });
+    expect(action.closest('.aw-repo-meta-item')).toHaveTextContent('云端访问令牌');
+    await user.click(action);
+    expect(screen.getByRole('dialog', { name: '配置访问令牌' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('仓库名称')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('访问令牌（可选）'), 'synthetic-detail-token');
+    await user.click(screen.getByRole('button', { name: /^保\s*存$/ }));
+    await waitFor(() => expect(body).toEqual({ accessToken: 'synthetic-detail-token' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /编辑/ })).toBeInTheDocument();
+  });
+
   it('renders only info and relation tabs with retired project and scan entries hidden', async () => {
     server.use(
       http.get('/api/repos/1', () => HttpResponse.json({
@@ -50,7 +78,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
     );
     renderPage();
@@ -81,7 +109,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.post('/api/repos/1/scan', () => {
         legacyScanCalled = true;
@@ -123,7 +151,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [repo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [repo], total: 1, pageNum: 1, pageSize: 100 },
       })),
     );
 
@@ -157,7 +185,7 @@ describe('RepoDetailPage', () => {
         }],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [repo, peerRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [repo, peerRepo], total: 2, pageNum: 1, pageSize: 100 },
       })),
     );
 
@@ -184,7 +212,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo, peerRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo, peerRepo], total: 2, pageNum: 1, pageSize: 100 },
       })),
       http.post('/api/repos/relations', async ({ request }) => {
         postBody = (await request.json()) as Record<string, unknown>;
@@ -239,7 +267,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.post('/api/ai/sessions', () => {
         sessionRequests += 1;
@@ -272,7 +300,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.delete('/api/repos/1', () => {
         deleteCalled = true;
@@ -308,7 +336,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.put('/api/repos/1', async ({ request }) => {
         putBody = (await request.json()) as Record<string, unknown>;
@@ -352,7 +380,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.put('/api/repos/1', async ({ request }) => {
         putBody = (await request.json()) as Record<string, unknown>;
@@ -395,7 +423,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.put('/api/repos/1', () => {
         putRequests += 1;
@@ -431,7 +459,7 @@ describe('RepoDetailPage', () => {
         success: true, code: '0', message: '', traceId: null, data: [],
       })),
       http.get('/api/repos', () => HttpResponse.json({
-        success: true, code: '0', message: '', traceId: null, data: [mockRepo],
+        success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo], total: 1, pageNum: 1, pageSize: 100 },
       })),
       http.put('/api/repos/1', async ({ request }) => {
         putBody = (await request.json()) as Record<string, unknown>;
@@ -452,5 +480,166 @@ describe('RepoDetailPage', () => {
       expect(putBody).toMatchObject({ name: 'terraform-provider-alicloud' });
     });
     expect(screen.queryByText(/仓库名称必须为单级目录名/)).not.toBeInTheDocument();
+  });
+});
+
+const peerRepo = { ...mockRepo, id: 2, name: 'peer-repo' };
+
+function setupRepoHandlers() {
+  server.use(
+    http.get('/api/repos/1', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: mockRepo,
+    })),
+    http.get('/api/repos/1/conclusion', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: null,
+    })),
+    http.get('/api/repos/relations', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: [],
+    })),
+    http.get('/api/repos', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null, data: { list: [mockRepo, peerRepo], total: 2, pageNum: 1, pageSize: 100 },
+    })),
+  );
+}
+
+function clearDisplayModePreference() {
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith('autowonder.ui.layout.')) window.localStorage.removeItem(key);
+  }
+}
+
+function MobileDetailLayout() {
+  const ref = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  return (
+    <MobileDetailFrame workspace={1} screen={detailScreen(pathname)} scrollRef={ref} header={<header>Repo list</header>}>
+      <main ref={ref}><Outlet /></main>
+    </MobileDetailFrame>
+  );
+}
+
+function renderMobileDetailPage() {
+  useAuthStore.setState({ accessLevel: 'READ_WRITE' });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const router = createMemoryRouter([{
+    element: <MobileDetailLayout />,
+    children: [
+      { path: '/repos/:id', element: <RepoDetailPage /> },
+      { path: '/repos', element: <div>repo list route</div> },
+    ],
+  }], { initialEntries: ['/repos/1'] });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <DisplayModeProvider>
+        <RouterProvider router={router} />
+      </DisplayModeProvider>
+    </QueryClientProvider>,
+  );
+  return router;
+}
+
+function mockMobileUserAgent() {
+  clearDisplayModePreference();
+  return vi.spyOn(navigator, 'userAgent', 'get')
+    .mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile');
+}
+
+describe('RepoDetailPage cancellation and mobile navigation', () => {
+  it('closes the desktop repo editor from cancel without a discard prompt even after edits', async () => {
+    setupRepoHandlers();
+    const user = userEvent.setup();
+    renderPage('/repos/1');
+    await screen.findByRole('tab', { name: '信息' });
+
+    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    const nameInput = await screen.findByLabelText('仓库名称');
+    await user.type(nameInput, '-changed');
+    await user.click(screen.getByRole('button', { name: /^取\s*消$/ }));
+
+    await waitFor(() => expect(screen.queryByLabelText('仓库名称')).not.toBeInTheDocument());
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    expect(screen.getByText('主仓库')).toBeInTheDocument();
+  });
+
+  it('discards a dirty mobile repo edit through the discard confirmation and hides the tab bar while editing', async () => {
+    setupRepoHandlers();
+    const userAgent = mockMobileUserAgent();
+    try {
+      const user = userEvent.setup();
+      renderMobileDetailPage();
+      await screen.findByRole('tab', { name: '信息' });
+
+      await user.click(screen.getByRole('button', { name: /编辑/ }));
+      const nameInput = await screen.findByLabelText('仓库名称');
+      // mobileEditor 开启时 Tabs 使用自定义空 renderTabBar。
+      expect(screen.queryByRole('tab', { name: '信息' })).not.toBeInTheDocument();
+      await user.type(nameInput, '-draft');
+
+      await user.click(await screen.findByRole('button', { name: '取消' }));
+      expect((await screen.findAllByText('放弃未保存的修改？')).length).toBeGreaterThan(0);
+      await user.click(screen.getByRole('button', { name: '继续编辑' }));
+      await waitFor(() => expect(screen.queryAllByText('放弃未保存的修改？')).toHaveLength(0));
+      expect(screen.getByLabelText('仓库名称')).toBe(nameInput);
+
+      await user.click(screen.getByRole('button', { name: '取消' }));
+      await user.click(await screen.findByRole('button', { name: '放弃修改' }));
+      await waitFor(() => expect(screen.queryByLabelText('仓库名称')).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryAllByText('放弃未保存的修改？')).toHaveLength(0));
+      expect(screen.getByRole('tab', { name: '信息' })).toBeInTheDocument();
+      expect(screen.getByText('云端访问令牌')).toBeInTheDocument();
+    } finally {
+      userAgent.mockRestore();
+      clearDisplayModePreference();
+    }
+  });
+
+  it('closes the desktop add relation modal from cancel without a discard prompt', async () => {
+    setupRepoHandlers();
+    const user = userEvent.setup();
+    renderPage('/repos/1');
+    await screen.findByRole('tab', { name: '信息' });
+
+    await user.click(screen.getByRole('tab', { name: '关系' }));
+    await user.click(await screen.findByRole('button', { name: /新增关系/ }));
+    const dialog = await screen.findByRole('dialog', { name: '新增仓库关系' });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '新增仓库关系' })).not.toBeInTheDocument());
+    expect(screen.queryAllByText('放弃未保存的修改？')).toHaveLength(0);
+  });
+
+  it('switches to relations from the mobile button and discards a dirty relation draft on cancel', async () => {
+    setupRepoHandlers();
+    const userAgent = mockMobileUserAgent();
+    try {
+      const user = userEvent.setup();
+      renderMobileDetailPage();
+      await screen.findByRole('tab', { name: '信息' });
+
+      await user.click(screen.getByRole('button', { name: '查看关系' }));
+      await waitFor(() => expect(screen.getByRole('tab', { name: '关系' })).toHaveAttribute('aria-selected', 'true'));
+
+      await user.click(await screen.findByRole('button', { name: /新增关系/ }));
+      const dialog = await screen.findByRole('dialog', { name: '新增仓库关系' });
+      const selects = within(dialog).getAllByRole('combobox');
+      fireEvent.mouseDown(selects[0]);
+      const peerOption = await screen.findByText('peer-repo', { selector: '.ant-select-item-option-content' });
+      fireEvent.click(peerOption);
+      expect(dialog.querySelector('.ant-select-selection-item')).toHaveTextContent('peer-repo');
+
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+      expect((await screen.findAllByText('放弃未保存的修改？')).length).toBeGreaterThan(0);
+      await user.click(screen.getByRole('button', { name: '放弃修改' }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: '新增仓库关系' })).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryAllByText('放弃未保存的修改？')).toHaveLength(0));
+
+      await user.click(screen.getByRole('button', { name: /新增关系/ }));
+      const reopened = await screen.findByRole('dialog', { name: '新增仓库关系' });
+      expect(reopened.querySelectorAll('.ant-select-selection-item')).toHaveLength(0);
+    } finally {
+      userAgent.mockRestore();
+      clearDisplayModePreference();
+    }
   });
 });

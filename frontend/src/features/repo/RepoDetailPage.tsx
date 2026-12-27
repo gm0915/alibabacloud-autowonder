@@ -1,3 +1,5 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { DetailDock, DetailHeaderOverride, DetailTopAction, useConfirmDiscard, useDetailEditor, useMobileEditGuard } from '@/shared/ui/MobileDetail';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { formatDateTime } from '@/shared/i18n/format';
 import { useTranslation } from 'react-i18next';
@@ -5,9 +7,10 @@ import { i18n } from '@/shared/i18n';
 import { PageBackButton } from '@/shared/ui/PageBackButton';
 import { StatusTag } from '@/shared/ui/StatusTag';
 import { useState } from 'react';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Card, Descriptions, Button, Spin, Result, message, Tabs, Form, Input, Space,
-  Modal, Select, Popconfirm, Drawer} from 'antd';
+  Tag, Modal, Popconfirm, Drawer } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import { ScanOutlined, CloseCircleFilled } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
@@ -20,12 +23,13 @@ import {
 } from './api';
 import type { RepoRelation, CreateRelationRequest, UpdateRepoRequest } from './api';
 import type { ColumnsType } from 'antd/es/table';
-import { isValidRepoName, repoNameInvalidMessage } from './repoNameValidation';
+import { isValidRepoAccessToken, isValidRepoName, repoNameInvalidMessage } from './repoNameValidation';
 import { MarkdownView } from '@/shared/ui/MarkdownView';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { AiSessionPanel } from '@/shared/ui/AiSessionPanel';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
 import './RepoDetailPage.css';
+import { RepoAccessTokenModal } from './RepoAccessTokenModal';
 
 const { TextArea } = Input;
 
@@ -43,12 +47,25 @@ export function RepoDetailPage() {
   const repoId = id ?? '';
   const hasValidRepoId = /^\d+$/.test(repoId);
 
-  const [editingRepo, setEditingRepo] = useState(false);
+  const { isMobile } = useDisplayMode();
+  const confirmDiscard = useConfirmDiscard();
+  const [repoChanged, setRepoChanged] = useState(false);
+  const [relationChanged, setRelationChanged] = useState(false);
+  const [editingRepo, setEditingRepo] = useDetailEditor();
+  const [tokenModalOpen, setTokenModalOpen] = useState(false);
+  const [tokenAction, setTokenAction] = useState<'keep' | 'replace' | 'clear'>('keep');
+  const replacingToken = tokenAction === 'replace';
+  const clearingToken = tokenAction === 'clear';
   const [editingConclusion, setEditingConclusion] = useState(false);
   const [addRelationOpen, setAddRelationOpen] = useState(false);
+  const mobileEditor = isMobile && editingRepo;
+  const dirtyRepo = mobileEditor && (repoChanged || tokenAction !== 'keep');
+  const dirtyRelation = isMobile && addRelationOpen && relationChanged;
+  const releaseGuard = useMobileEditGuard(dirtyRepo || dirtyRelation);
   const [aiScanOpen, setAiScanOpen] = useState(false);
   const [deleteRepoOpen, setDeleteRepoOpen] = useState(false);
   const [activeTab, setActiveTab] = useState('info');
+  const relationsTab = 'relations';
   const [pendingRelationDeleteId, setPendingRelationDeleteId] = useState<string | number | null>(null);
   const [repoForm] = Form.useForm();
   const [conclusionForm] = Form.useForm();
@@ -74,15 +91,17 @@ export function RepoDetailPage() {
     enabled: hasValidRepoId,
   });
 
-  const { data: allRepos = [] } = useQuery({
+  const { data: allReposPage } = useQuery({
     queryKey: ['repos', 1, 100],
     queryFn: () => listRepos({ page: 1, size: 100 }),
   });
+  const allRepos = allReposPage?.list ?? [];
 
   const updateRepoMut = useMutation({
     mutationFn: (data: UpdateRepoRequest) => updateRepo(repoId, data),
     onSuccess: () => {
       message.success(i18n.t('repo:feedback.repoSaved'));
+      releaseGuard();
       setEditingRepo(false);
       queryClient.invalidateQueries({ queryKey: ['repo', repoId] });
       queryClient.invalidateQueries({ queryKey: ['repos'] });
@@ -105,6 +124,7 @@ export function RepoDetailPage() {
     onSuccess: () => {
       message.success(i18n.t('repo:feedback.relationCreated'));
       setAddRelationOpen(false);
+      setRelationChanged(false);
       relationForm.resetFields();
       queryClient.invalidateQueries({ queryKey: ['repo-relations'] });
     },
@@ -170,15 +190,43 @@ export function RepoDetailPage() {
 
   const handleStartRepoEdit = () => {
     runWithAccess('READ_WRITE', t('actions.editRepo'), () => {
-      setActiveTab('info');
+      if (!isMobile) setActiveTab('info');
+      setRepoChanged(false);
       repoForm.setFieldsValue({
         name: repo?.name || '',
         url: repo?.url || '',
         defaultBranch: repo?.defaultBranch || '',
         description: repo?.description || '',
       });
+      repoForm.setFieldValue('accessToken', undefined);
+      setTokenAction('keep');
       setEditingRepo(true);
     });
+  };
+
+  const cancelRepo = () => {
+    if (updateRepoMut.isPending) return;
+    const close = () => {
+      repoForm.resetFields();
+      setTokenAction('keep');
+      releaseGuard();
+      setEditingRepo(false);
+    };
+    if (dirtyRepo) confirmDiscard(close);
+    else close();
+  };
+
+  const cancelRelation = () => {
+    if (createRelationMut.isPending) return;
+    const close = () => {
+      if (isMobile) {
+        relationForm.resetFields();
+        setRelationChanged(false);
+      }
+      setAddRelationOpen(false);
+    };
+    if (dirtyRelation) confirmDiscard(close);
+    else close();
   };
 
   const handleSaveRepo = async () => {
@@ -193,6 +241,7 @@ export function RepoDetailPage() {
         url: values.url.trim(),
         defaultBranch: values.defaultBranch?.trim() ? values.defaultBranch.trim() : null,
         description: values.description?.trim() ? values.description.trim() : null,
+        ...(tokenAction === 'clear' ? { accessToken: null } : values.accessToken ? { accessToken: values.accessToken } : {}),
       });
     });
   };
@@ -242,7 +291,7 @@ export function RepoDetailPage() {
     },
     {
       // 固定 150px 容纳「客户端-服务端」等最长标签；再短会挤成省略号
-      title: t('fields.relationType'), dataIndex: 'relationType', width: 150, ellipsis: { showTitle: false },
+      title: t('fields.relationType'), align: 'center', dataIndex: 'relationType', width: 150, ellipsis: { showTitle: false },
       render: (value: string) => {
         const label = RELATION_TYPES.find(rt => rt.value === value)?.label || value;
         const tone = RELATION_TAG_COLORS[value];
@@ -258,7 +307,7 @@ export function RepoDetailPage() {
       render: (v: string | null) => (v ? <EllipsisText>{v}</EllipsisText> : MISSING),
     },
     {
-      title: t('fields.actions'), width: 72,
+      title: t('fields.actions'), align: 'center', width: 72,
       render: (_: unknown, r: RepoRelation) => (
         <Popconfirm
           title={t('confirm.deleteRelation')}
@@ -290,12 +339,20 @@ export function RepoDetailPage() {
     },
   ];
 
+  const addRelationButton = (
+    <Button size={isMobile ? 'middle' : 'small'} type={isMobile ? 'primary' : 'default'}
+      icon={<AwStrokeIcon name="plus" />}
+      onClick={() => runWithAccess('READ_WRITE', t('actions.addRepoRelation'), () => setAddRelationOpen(true))}>
+      {t('actions.addRelation')}
+    </Button>
+  );
+
   const tabItems = [
     {
       key: 'info',
       label: t('tabs.info'),
       children: editingRepo ? (
-        <Form form={repoForm} layout="vertical" className="aw-repo-form">
+        <Form form={repoForm} layout="vertical" className="aw-repo-form" onValuesChange={() => setRepoChanged(true)} disabled={updateRepoMut.isPending}>
           <Form.Item label={t('fields.repoName')} name="name"
             rules={[
               { required: true, message: t('validation.nameRequired') },
@@ -307,30 +364,62 @@ export function RepoDetailPage() {
                 ),
               },
             ]}>
-            <Input placeholder={t('fields.repoName')} />
+            {isMobile ? <Input.TextArea autoSize={{ maxRows: 6 }} placeholder={t('fields.repoName')} /> : <Input placeholder={t('fields.repoName')} />}
           </Form.Item>
-          <Form.Item label={t('fields.url')} name="url"
-            rules={[{ required: true, message: t('validation.urlRequired') }]}>
+          <Form.Item label={t('fields.url')} name="url" dependencies={['accessToken']}
+            rules={[{ required: true, message: t('validation.urlRequired') },
+              ({ getFieldValue }) => ({ validator: (_, value) => (
+                tokenAction === 'clear' || (!repo.hasAccessToken && !getFieldValue('accessToken')) || /^https:\/\//i.test(value?.trim() || '')
+                  ? Promise.resolve() : Promise.reject(new Error(t('token.httpsRequired')))
+              ) }),
+            ]}>
             <Input placeholder={t('placeholders.repoUrl')} />
           </Form.Item>
           <Form.Item label={t('fields.branch')} name="defaultBranch">
             <Input placeholder={t('placeholders.clearBranch')} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('actions.clearBranch')} /> }} />
           </Form.Item>
+          <Form.Item label={t('token.label')} extra={t('token.help')}>
+            {!repo.hasAccessToken || replacingToken ? (
+              <>
+                <Form.Item name="accessToken" noStyle preserve={false}
+                  rules={[{ validator: (_, value) => (isValidRepoAccessToken(value))
+                    ? Promise.resolve() : Promise.reject(new Error(t('token.invalid'))) }]}>
+                  <Input.Password autoComplete="new-password" aria-label={t('token.label')}
+                    placeholder={t(repo.hasAccessToken ? 'token.replacementPlaceholder' : 'token.placeholder')} />
+                </Form.Item>
+                {repo.hasAccessToken && <Button type="link" onClick={() => { repoForm.setFieldValue('accessToken', undefined); setTokenAction('keep'); }}>{t('token.cancelReplacement')}</Button>}
+              </>
+            ) : clearingToken ? (
+              <Space wrap><Tag color="warning">{t('token.pendingClear')}</Tag><span>{t('token.clearHelp')}</span>
+                <Button type="link" onClick={() => setTokenAction('keep')}>{t('token.undo')}</Button></Space>
+            ) : (
+              <Space wrap><Tag color="success">{t('token.configured')}</Tag>
+                {repo.accessTokenUpdatedAt && <span>{t('token.updated', { time: formatDateTime(repo.accessTokenUpdatedAt) })}</span>}
+                <Button type="link" onClick={() => setTokenAction('replace')}>{t('token.replace')}</Button>
+                <Button type="link" danger onClick={() => setTokenAction('clear')}>{t('token.clear')}</Button>
+              </Space>
+            )}
+          </Form.Item>
           <Form.Item label={t('fields.description')} name="description">
             <TextArea rows={3} placeholder={t('placeholders.clearDescription')} allowClear={{ clearIcon: <CloseCircleFilled aria-label={t('actions.clearDescription')} /> }} />
           </Form.Item>
-          <Space>
+          {mobileEditor ? <>
+            <DetailHeaderOverride title={t('actions.editRepo')} backLabel={t('actions.cancel')} onBack={cancelRepo} />
+            <DetailTopAction>
+              <Button type="primary" onClick={handleSaveRepo} loading={updateRepoMut.isPending}>{t('actions.save')}</Button>
+            </DetailTopAction>
+          </> : <Space>
             <Button type="primary" icon={<AwStrokeIcon name="check" />} onClick={handleSaveRepo}
               loading={updateRepoMut.isPending}>{t('actions.save')}</Button>
-            <Button onClick={() => setEditingRepo(false)}>{t('actions.cancel')}</Button>
-          </Space>
+            <Button onClick={cancelRepo}>{t('actions.cancel')}</Button>
+          </Space>}
         </Form>
       ) : (
         <div className="aw-repo-meta">
-          <div className="aw-repo-meta-item">
+          {!isMobile && <div className="aw-repo-meta-item">
             <div className="aw-repo-meta-label">{t('fields.repoName')}</div>
             <div className="aw-repo-meta-value">{repo.name}</div>
-          </div>
+          </div>}
           <div className="aw-repo-meta-item">
             <div className="aw-repo-meta-label">{t('fields.branch')}</div>
             <div className="aw-repo-meta-value aw-repo-meta-value--mono">{repo.defaultBranch || MISSING}</div>
@@ -359,6 +448,19 @@ export function RepoDetailPage() {
               <div className="aw-repo-meta-value">{formatDateTime(conclusion.gmtCreate)}</div>
             </div>
           )}
+          <div className="aw-repo-meta-item aw-repo-meta-item--wide">
+            <div className="aw-repo-meta-label">{t('token.detailLabel')}</div>
+            <div className="aw-repo-meta-value">
+              <Space wrap>
+                <StatusTag label={t(repo.hasAccessToken ? 'token.configured' : 'token.notConfigured')} colorKey={repo.hasAccessToken ? 'green' : 'gray'} />
+                {repo.hasAccessToken && repo.accessTokenUpdatedAt ? t('token.updated', { time: formatDateTime(repo.accessTokenUpdatedAt) }) : !repo.hasAccessToken ? t('token.publicOnly') : null}
+                <Button type="link" size="small" onClick={() => runWithAccess(
+                  'READ_WRITE', t(repo.hasAccessToken ? 'token.manageAction' : 'token.configureAction'),
+                  () => setTokenModalOpen(true),
+                )}>{t(repo.hasAccessToken ? 'token.manageAction' : 'token.configureAction')}</Button>
+              </Space>
+            </div>
+          </div>
           <div className="aw-repo-meta-item aw-repo-meta-item--wide">
             <div className="aw-repo-meta-label">{t('fields.url')}</div>
             <div className="aw-repo-meta-value aw-repo-meta-value--mono aw-repo-meta-value--url">{repo.url}</div>
@@ -426,19 +528,7 @@ export function RepoDetailPage() {
       label: t('tabs.relations'),
       children: (
         <div>
-          <div style={{ marginBottom: 12, textAlign: 'right' }}>
-            <Button
-              size="small"
-              icon={<AwStrokeIcon name="plus" />}
-              onClick={() => runWithAccess(
-                'READ_WRITE',
-                t('actions.addRepoRelation'),
-                () => setAddRelationOpen(true),
-              )}
-            >
-              {t('actions.addRelation')}
-            </Button>
-          </div>
+          {!isMobile && <div style={{ marginBottom: 12, textAlign: 'right' }}>{addRelationButton}</div>}
           <Table rowKey="id" columns={relationColumns} dataSource={repoRelations} pagination={false} size="small" scroll={{ x: 760 }} />
         </div>
       ),
@@ -447,8 +537,9 @@ export function RepoDetailPage() {
 
   return (
     <div className="aw-repo-detail">
+      {tokenModalOpen && <RepoAccessTokenModal repo={repo} onClose={() => setTokenModalOpen(false)} />}
 
-      <div className="aw-repo-head">
+      {!mobileEditor && <div className="aw-repo-head">
         <div className="aw-detail-title" style={{ gap: 10 }}>
           <PageBackButton to="/repos" label={t('actions.backList')} />
           <span className="aw-repo-title">{repo.name}</span>
@@ -459,51 +550,54 @@ export function RepoDetailPage() {
               {t('actions.scan')}
             </Button>
           )}
-          {!editingRepo && (
-            <Button
-              size="small"
-              icon={<AwStrokeIcon name="edit" />}
-              onClick={handleStartRepoEdit}
-            >
+          {!editingRepo && <DetailDock>
+            <Button size={isMobile ? 'middle' : 'small'} icon={<AwStrokeIcon name="edit" />} onClick={handleStartRepoEdit}>
               {t('actions.edit')}
             </Button>
-          )}
-          <Popconfirm
-            title={t('confirm.deleteRepo', { name: repo.name })}
-            description={t('confirm.deleteHint')}
-            open={deleteRepoOpen}
-            onOpenChange={(open) => setDeleteRepoOpen(open)}
-            onConfirm={() => runWithAccess(
-              'READ_WRITE',
-              t('actions.deleteRepo'),
-              () => deleteRepoMut.mutate(),
-            )}
-            okText={t('actions.delete')}
-            okButtonProps={{ danger: true, loading: deleteRepoMut.isPending }}
-            cancelText={t('actions.cancel')}
-          >
-            <Button
-              size="small"
-              danger
-              icon={<AwStrokeIcon name="trash" />}
-              onClick={() => runWithAccess(
+            {isMobile && (activeTab === relationsTab ? addRelationButton :
+              <Button type="primary" onClick={() => setActiveTab(relationsTab)}>{t('actions.viewRelations')}</Button>)}
+          </DetailDock>}
+          <DetailTopAction>
+            <Popconfirm
+              title={t('confirm.deleteRepo', { name: repo.name })}
+              description={t('confirm.deleteHint')}
+              open={deleteRepoOpen}
+              onOpenChange={(open) => setDeleteRepoOpen(open)}
+              onConfirm={() => runWithAccess(
                 'READ_WRITE',
                 t('actions.deleteRepo'),
-                () => setDeleteRepoOpen(true),
+                () => deleteRepoMut.mutate(),
               )}
+              okText={t('actions.delete')}
+              okButtonProps={{ danger: true, loading: deleteRepoMut.isPending }}
+              cancelText={t('actions.cancel')}
             >
-              {t('actions.delete')}
-            </Button>
-          </Popconfirm>
+              <Button
+                size="small"
+                danger
+                type={isMobile ? 'text' : 'default'}
+                aria-label={t('actions.delete')}
+                icon={<AwStrokeIcon name="trash" />}
+                onClick={() => runWithAccess(
+                  'READ_WRITE',
+                  t('actions.deleteRepo'),
+                  () => setDeleteRepoOpen(true),
+                )}
+              >
+                {!isMobile && t('actions.delete')}
+              </Button>
+            </Popconfirm>
+          </DetailTopAction>
         </Space>
-      </div>
+      </div>}
 
-      <Tabs className="aw-repo-tabs" activeKey={activeTab} onChange={setActiveTab} items={tabItems} />
+      <Tabs className="aw-repo-tabs" activeKey={mobileEditor ? 'info' : activeTab} onChange={setActiveTab}
+        renderTabBar={mobileEditor ? () => <></> : undefined} items={tabItems} />
 
-      <Modal title={t('actions.addRepoRelation')} open={addRelationOpen}
-        onOk={handleAddRelation} onCancel={() => setAddRelationOpen(false)}
+      <Modal className="aw-mobile-edit-modal" title={t('actions.addRepoRelation')} open={addRelationOpen}
+        onOk={handleAddRelation} onCancel={cancelRelation}
         confirmLoading={createRelationMut.isPending}>
-        <Form form={relationForm} layout="vertical">
+        <Form form={relationForm} layout="vertical" onValuesChange={() => setRelationChanged(true)} disabled={createRelationMut.isPending}>
           <Form.Item label={t('fields.source')}>
             <Input value={repo.name} disabled />
           </Form.Item>
@@ -528,9 +622,9 @@ export function RepoDetailPage() {
               placeholder={t('placeholders.type')}
               options={RELATION_TYPES.map(type => ({ value: type.value, label: type.label, title: type.label }))}
               optionRender={(option) => (
-                <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '18px', padding: '2px 0' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 'var(--aw-lh-table)', padding: '2px 0' }}>
                   <span>{option.data.label as string}</span>
-                  <span style={{ fontSize: 12, color: 'var(--aw-text-3)' }}>
+                  <span style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)' }}>
                     {relationHintOf(option.data.value as string, t('fields.source'), t('fields.target'))}
                   </span>
                 </div>

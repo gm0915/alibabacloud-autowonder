@@ -15,11 +15,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -92,7 +90,8 @@ class WorkitemCommentDeliveryClosedHttpTest {
     void plainCommentWithoutAgentsKeepsTheSuccessContract() throws Exception {
         CommentVO comment = new CommentVO();
         comment.setId(600L);
-        when(workitemService.addComment(eq(50L), anyString(), isNull(), eq(100L), eq(7L)))
+        when(guidanceService.addCommentWithInteraction(eq(100L), eq(50L), anyString(),
+                isNull(), isNull(), eq(7L)))
                 .thenReturn(comment);
 
         http.perform(post("/api/workitems/50/comments").contentType("application/json")
@@ -103,12 +102,8 @@ class WorkitemCommentDeliveryClosedHttpTest {
     }
 
     private void stubCommentSavedThen(RuntimeException guidanceFailure) {
-        CommentVO comment = new CommentVO();
-        comment.setId(600L);
-        when(workitemService.addComment(eq(50L), anyString(), isNull(), eq(100L), eq(7L)))
-                .thenReturn(comment);
-        doThrow(guidanceFailure).when(guidanceService).createForComment(
-                eq(100L), eq(50L), eq(600L), anyString(), anyList(), eq(7L));
+        when(guidanceService.addCommentWithInteraction(eq(100L), eq(50L), anyString(),
+                isNull(), org.mockito.ArgumentMatchers.anyList(), eq(7L))).thenThrow(guidanceFailure);
     }
 
     private static BizException closedDeliveryRejection() {

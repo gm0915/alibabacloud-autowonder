@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.im.notification;
 
 import com.aliyun.autowonder.dispatch.ExecutionSourceType;
+import com.aliyun.autowonder.im.ImProviderType;
 import com.aliyun.autowonder.notification.NotificationLink;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -44,6 +45,7 @@ public record ImNotificationTask(
     public static final String TYPE_WORKSPACE_ACCESS_REQUEST = "WORKSPACE_ACCESS_REQUEST";
     public static final String TYPE_WORKSPACE_ACCESS_REVIEWED = "WORKSPACE_ACCESS_REVIEWED";
     public static final String TYPE_DUPLICATE_INTENT = "DUPLICATE_INTENT";
+    public static final String TYPE_WORKITEM_EXECUTION_ABNORMAL = "WORKITEM_EXECUTION_ABNORMAL";
     public static final String SOURCE_SCHEDULED_TASK_RUN = ExecutionSourceType.SCHEDULED_TASK_RUN.name();
     /** Marks a workspace-access task as the cancellation variant so the formatter picks its own copy. */
     public static final String SOURCE_ACCESS_CANCELLED = "CANCELLED";
@@ -105,7 +107,18 @@ public record ImNotificationTask(
     public static ImNotificationTask systemNotification(String notificationKey, Long notificationId, long tenantId,
             long recipientUserId, String notificationType, String recipientLocale, String title, String content,
             String link, List<NotificationLink> relatedLinks) {
-        return new ImNotificationTask(notificationKey, 0L, tenantId, 0L, recipientUserId, "SYSTEM", 0L,
+        return systemNotification(notificationKey, notificationId, tenantId, 0L, recipientUserId, notificationType,
+                recipientLocale, title, content, link, relatedLinks);
+    }
+
+    /**
+     * Snapshot task bound to a work item. Older generic snapshots keep {@code workitemId = 0}; the execution
+     * issue notification carries its work item so the IM copy can revalidate access at send time.
+     */
+    public static ImNotificationTask systemNotification(String notificationKey, Long notificationId, long tenantId,
+            long workitemId, long recipientUserId, String notificationType, String recipientLocale, String title,
+            String content, String link, List<NotificationLink> relatedLinks) {
+        return new ImNotificationTask(notificationKey, 0L, tenantId, workitemId, recipientUserId, "SYSTEM", 0L,
                 null, null, null, notificationType, null, null, recipientLocale, null, null, relatedLinks,
                 notificationId, title, content, link, Boolean.TRUE);
     }
@@ -147,7 +160,16 @@ public record ImNotificationTask(
     public String provider() {
         // Existing queue keys encode provider immediately before recipient id.
         String[] parts = notificationKey == null ? new String[0] : notificationKey.split(":");
-        return parts.length >= 3 && "FEISHU".equals(parts[parts.length - 2]) ? "FEISHU" : "DINGTALK";
+        if (parts.length >= 3) {
+            String channel = parts[parts.length - 2];
+            for (ImProviderType type : ImProviderType.values()) {
+                if (type.getKey().equals(channel)) {
+                    return channel;
+                }
+            }
+        }
+        // Legacy keys without a recognized channel were issued for DingTalk.
+        return ImProviderType.DINGTALK.getKey();
     }
 
     @JsonIgnore

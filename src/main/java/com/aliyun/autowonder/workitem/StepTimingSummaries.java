@@ -54,6 +54,8 @@ final class StepTimingSummaries {
         if (timing.getDurationMs() == null || latest.isEmpty()) return;
         long remaining = Math.max(0, timing.getDurationMs() - timing.getOtherWaitMs());
         long external = 0, processing = 0, other = 0, delay = 0;
+        long humanApproval = 0;
+        boolean approvalPartial = false;
         long unallocated = remaining;
         boolean summariesFit = true;
         for (JSONObject summary : latest.values()) {
@@ -75,7 +77,15 @@ final class StepTimingSummaries {
             }
             accepted = true;
             external += summary.getLongValue("externalWaitMs");
-            other += summary.getLongValue("otherWaitMs");
+            long segmentOther = summary.getLongValue("otherWaitMs");
+            other += segmentOther;
+            Object approval = summary.get("humanApprovalWaitMs");
+            if (nonnegativeInteger(approval) && ((Number) approval).longValue() <= segmentOther) {
+                humanApproval += ((Number) approval).longValue();
+            } else if (segmentOther > 0) {
+                // A legacy nonzero wait may include approvals. A measured zero cannot.
+                approvalPartial = true;
+            }
             processing += summary.getLongValue("processingMs");
             remaining -= summary.getLongValue("externalWaitMs") + summary.getLongValue("otherWaitMs") + summary.getLongValue("processingMs");
             delay += summary.getLongValue("observationDelayMs");
@@ -108,6 +118,8 @@ final class StepTimingSummaries {
         timing.setInstrumented(true);
         timing.setExternalWaitMs(external);
         timing.setOtherWaitMs(timing.getOtherWaitMs() + other);
+        timing.setHumanApprovalWaitMs(approvalPartial && humanApproval == 0 ? null : humanApproval);
+        timing.setHumanApprovalWaitPartial(approvalPartial);
         timing.setProcessingMs(processing);
         timing.setUnknownMs(remaining);
         timing.setAfterKnownWaitMs(processing + remaining);

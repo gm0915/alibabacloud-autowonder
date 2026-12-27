@@ -1,8 +1,10 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { useEffect, useRef, useState } from 'react';
-import { Button, Modal, Form, Select, Input, Empty, Spin, message, Popconfirm, theme } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, Modal, Form, Input, Empty, Spin, message, Popconfirm, theme } from 'antd';
 import { FullscreenExitOutlined, ExclamationCircleFilled, LoadingOutlined } from '@ant-design/icons';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -110,6 +112,8 @@ export function getRepoMapLayout(width: number, height: number, nodeCount: numbe
 }
 
 export function RepoMapPage() {
+  const { isMobile } = useDisplayMode();
+  const [centerId, setCenterId] = useState<number>();
   const { t } = useTranslation('repo');
   const { token } = theme.useToken();
   const frameRef = useRef<HTMLDivElement>(null);
@@ -130,10 +134,11 @@ export function RepoMapPage() {
   const relationFromValue = Form.useWatch('fromRepoId', relationForm);
   const relationToValue = Form.useWatch('toRepoId', relationForm);
 
-  const { data: repos = [], isLoading: reposLoading } = useQuery({
+  const { data: reposPage, isLoading: reposLoading } = useQuery({
     queryKey: ['repos', 1, 100],
     queryFn: () => listRepos({ page: 1, size: 100 }),
   });
+  const repos = reposPage?.list ?? [];
 
   const { data: relations = [], isLoading: relationsLoading } = useQuery({
     queryKey: ['repo-relations'],
@@ -383,6 +388,8 @@ export function RepoMapPage() {
   const isLoading = reposLoading || relationsLoading;
   const hasGraphData = repos.length > 0 || relations.length > 0;
 
+  const center = repos.find(repo => repo.id === centerId) ?? repos[0];
+  const neighbors = relations.filter(rel => rel.fromRepoId === center?.id || rel.toRepoId === center?.id);
   const repoNameOf = (id: unknown) => repos.find(r => String(r.id) === String(id))?.name;
   const relationHintOf = (value: string, source: string, target: string) => {
     const key = relationHintKey(value);
@@ -400,8 +407,17 @@ export function RepoMapPage() {
 
   return (
     <div ref={frameRef} data-testid="repo-map-frame" data-fullscreen={fullscreen} style={{ position: fullscreen ? 'fixed' : undefined, inset: fullscreen ? 0 : undefined, zIndex: fullscreen ? 1000 : undefined, height: fullscreen ? 'auto' : '100%', width: '100%', padding: fullscreen ? 12 : 0, boxSizing: 'border-box', background: token.colorBgContainer, display: 'flex', flexDirection: 'column' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
-        <span style={{ marginRight: 'auto', fontSize: 12, color: 'var(--aw-text-3)' }}>{t('map.help')}</span>
+      {isMobile && center && !fullscreen && <div className="ms-repo-links">
+        <Select aria-label={t('fields.name')} value={center.id} onChange={setCenterId}
+          options={repos.map(repo => ({ value:repo.id, label:repo.name }))}/>
+        {neighbors.map(rel => <button type="button" key={rel.id} onClick={() => setSelectedRelation(rel)}>
+          {repoNameOf(rel.fromRepoId)} <AwStrokeIcon name="chev-r"/> {repoNameOf(rel.toRepoId)}
+          <small>{RELATION_TYPES.find(type => type.value === rel.relationType)?.label ?? rel.relationType}</small>
+        </button>)}
+        {!neighbors.length && <small>{t('map.emptyHint')}</small>}
+      </div>}
+      <div className="repo-map-toolbar" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 }}>
+        <span style={{ marginRight: 'auto', fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)' }}>{t('map.help')}</span>
         <Button type="text" size="small" aria-label={t('map.zoomOut')} icon={<AwStrokeIcon name="zoom-out" />} onClick={() => { const graph = graphRef.current; if (graph) void graph.zoomTo(graph.getZoom() / 1.2, false); }} />
         <Button type="text" size="small" aria-label={t('map.zoomIn')} icon={<AwStrokeIcon name="zoom-in" />} onClick={() => { const graph = graphRef.current; if (graph) void graph.zoomTo(graph.getZoom() * 1.2, false); }} />
         <Button type="text" size="small" icon={fullscreen ? <FullscreenExitOutlined aria-hidden="true" /> : <AwStrokeIcon name="fullscreen" />} onClick={() => setFullscreen(value => !value)}>{fullscreen ? t('map.exitFullscreen') : t('map.fullscreen')}</Button>
@@ -480,9 +496,9 @@ export function RepoMapPage() {
               placeholder={t('placeholders.type')}
               options={RELATION_TYPES.map(type => ({ value: type.value, label: type.label, title: type.label }))}
               optionRender={(option) => (
-                <div style={{ display: 'flex', flexDirection: 'column', lineHeight: '18px', padding: '2px 0' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 'var(--aw-lh-table)', padding: '2px 0' }}>
                   <span>{option.data.label as string}</span>
-                  <span style={{ fontSize: 12, color: 'var(--aw-text-3)' }}>
+                  <span style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-text-3)' }}>
                     {relationHintOf(option.data.value as string, t('fields.source'), t('fields.target'))}
                   </span>
                 </div>
@@ -550,3 +566,4 @@ export function RepoMapPage() {
     </div>
   );
 }
+import './repoMap.css';

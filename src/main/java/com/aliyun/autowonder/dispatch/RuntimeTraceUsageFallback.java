@@ -22,6 +22,7 @@ import java.util.Map;
 public class RuntimeTraceUsageFallback {
 
     static final String TOKEN_PROXY_SOURCE = "TOKEN_PROXY";
+    static final String QODER_NATIVE_SOURCE = "QODER_NATIVE";
 
     private final DispatchAiUsageDao usageDao;
 
@@ -29,16 +30,65 @@ public class RuntimeTraceUsageFallback {
         this.usageDao = usageDao;
     }
 
+    public RuntimeTraceVO.TokenUsage dispatchTotal(long tenantId, long dispatchId) {
+        DispatchAiUsageDO row = usageDao.sumForDispatch(tenantId, dispatchId);
+        if (row == null) return null;
+        RuntimeTraceVO.TokenUsage total = newUsage();
+        add(total, row);
+        return total;
+    }
+
     public void apply(long tenantId, long dispatchId, RuntimeTraceVO trace) {
+        if (trace == null || trace.getTokenUsage() == null) {
+            return;
+        }
+        if (trace.getTokenUsage().isAvailable()) {
+            // A killed prompt can reconcile billing after its final event was
+            // lost. The two views describe the same spend: never add them, never
+            // decrease an event total while accounting delivery is still pending,
+            // and do not invent attribution for the missing turn events.
+            if (QODER_NATIVE_SOURCE.equals(trace.getTokenUsage().getSource())) {
+                Double reconciled = reconciledNativeCredits(trace.getTokenUsage(),
+                        dispatchTotal(tenantId, dispatchId));
+                if (reconciled != null) {
+                    trace.getTokenUsage().setCredits(reconciled);
+                }
+            }
+            return;
+        }
+        apply(trace, rows(tenantId, dispatchId));
+    }
+
+    /**
+     * Dispatch accounting can reconcile credits left behind by an archived native trace whose final
+     * event was lost; the two views describe the same spend, so accounting may only raise the
+     * observed credits and never invent attribution for missing turn events.
+     */
+    static Double reconciledNativeCredits(RuntimeTraceVO.TokenUsage observed, RuntimeTraceVO.TokenUsage recorded) {
+        if (recorded == null || recorded.getCredits() == null || !Double.isFinite(recorded.getCredits())) {
+            return null;
+        }
+        Double observedCredits = observed == null ? null : observed.getCredits();
+        if (observedCredits == null || recorded.getCredits() > observedCredits) {
+            return recorded.getCredits();
+        }
+        return null;
+    }
+
+    /** Proxy usage rows attributed to the dispatch, never null; late reports append here. */
+    public List<DispatchAiUsageDO> rows(long tenantId, long dispatchId) {
+        List<DispatchAiUsageDO> rows = usageDao.listByDispatchIds(tenantId, List.of(dispatchId));
+        return rows == null ? List.of() : rows;
+    }
+
+    public void apply(RuntimeTraceVO trace, List<DispatchAiUsageDO> rows) {
         if (trace == null || trace.getTokenUsage() == null || trace.getTokenUsage().isAvailable()) {
             return;
         }
-        List<DispatchAiUsageDO> rows = usageDao.listByDispatchIds(tenantId, List.of(dispatchId));
         if (rows == null || rows.isEmpty()) {
             return;
         }
         RuntimeTraceVO.TokenUsage total = newUsage();
-        Map<String, RuntimeTraceVO.TokenUsage> byStep = new LinkedHashMap<>();
         boolean recorded = false;
         for (DispatchAiUsageDO row : rows) {
             if (row == null) {
@@ -46,16 +96,29 @@ public class RuntimeTraceUsageFallback {
             }
             recorded = true;
             add(total, row);
+        }
+        if (!recorded) {
+            return;
+        }
+        attachToTurns(trace, usageByStep(rows));
+        trace.setTokenUsage(total);
+    }
+
+    public Map<String, RuntimeTraceVO.TokenUsage> usageByStep(List<DispatchAiUsageDO> rows) {
+        Map<String, RuntimeTraceVO.TokenUsage> byStep = new LinkedHashMap<>();
+        if (rows == null) {
+            return byStep;
+        }
+        for (DispatchAiUsageDO row : rows) {
+            if (row == null) {
+                continue;
+            }
             String stepId = row.getStepId();
             if (stepId != null && !stepId.isBlank()) {
                 add(byStep.computeIfAbsent(stepId, key -> newUsage()), row);
             }
         }
-        if (!recorded) {
-            return;
-        }
-        attachToTurns(trace, byStep);
-        trace.setTokenUsage(total);
+        return byStep;
     }
 
     private static void attachToTurns(RuntimeTraceVO trace, Map<String, RuntimeTraceVO.TokenUsage> byStep) {
@@ -111,7 +174,7 @@ public class RuntimeTraceUsageFallback {
         return session == null || session.getTurns() == null ? List.of() : session.getTurns();
     }
 
-    private static RuntimeTraceVO.TokenUsage reportedUsage(RuntimeTraceVO.Turn turn) {
+    static RuntimeTraceVO.TokenUsage reportedUsage(RuntimeTraceVO.Turn turn) {
         if (turn.getTokenUsage() != null && turn.getTokenUsage().isAvailable()) {
             return turn.getTokenUsage();
         }

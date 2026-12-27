@@ -156,6 +156,7 @@ export function DingTalkBindingPanel({ platformReady = true }: { platformReady?:
     },
     {
       title: t('status'),
+      align: 'center',
       dataIndex: 'status',
       width: 170,
       render: (status: DingTalkBinding['status']) => {
@@ -166,6 +167,7 @@ export function DingTalkBindingPanel({ platformReady = true }: { platformReady?:
     },
     {
       title: t('health'),
+      align: 'center',
       key: 'health',
       width: 170,
       render: (_, record) => (
@@ -178,6 +180,7 @@ export function DingTalkBindingPanel({ platformReady = true }: { platformReady?:
     },
     {
       title: t('actions'),
+      align: 'center',
       key: 'actions',
       width: 150,
       render: (_, record) => (

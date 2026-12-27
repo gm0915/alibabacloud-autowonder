@@ -35,6 +35,8 @@ public class EmailVerificationTokenService {
             + "if value then redis.call('del', KEYS[1]) end "
             + "return value";
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.auth.directory.DirectoryLifecycleService directoryLifecycleService;
     private final RedisManager redisManager;
 
     public EmailVerificationTokenService(RedisManager redisManager) {
@@ -42,9 +44,16 @@ public class EmailVerificationTokenService {
     }
 
     public String issueRestricted(Long userId) {
+        return issueRestricted(userId, new java.util.Date());
+    }
+
+    public String issueRestricted(Long userId, java.util.Date originalAuthenticationAt) {
         String token = randomToken(RESTRICTED_PREFIX);
         redisManager.setWithExpire(RESTRICTED_KEY_PREFIX + token, String.valueOf(userId),
                 RESTRICTED_TTL_SECONDS);
+        redisManager.setWithExpire(RESTRICTED_KEY_PREFIX + "issued:" + token,
+                Long.toString(originalAuthenticationAt == null ? System.currentTimeMillis()
+                        : originalAuthenticationAt.getTime()), RESTRICTED_TTL_SECONDS);
         return token;
     }
 
@@ -57,8 +66,24 @@ public class EmailVerificationTokenService {
             return null;
         }
         try {
-            return Long.valueOf(value);
+            Long userId = Long.valueOf(value);
+            if (directoryLifecycleService != null
+                    && (directoryLifecycleService.isSuspended(userId)
+                        || directoryLifecycleService.revoked(userId, restrictedIssuedAt(token)))) {
+                return null;
+            }
+            return userId;
         } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    public java.util.Date restrictedIssuedAt(String token) {
+        String value = redisManager.getString(RESTRICTED_KEY_PREFIX + "issued:" + token);
+        if (value == null) return null;
+        try {
+            return new java.util.Date(Long.parseLong(value));
+        } catch (NumberFormatException exception) {
             return null;
         }
     }
@@ -66,6 +91,7 @@ public class EmailVerificationTokenService {
     public void revokeRestricted(String token) {
         if (token != null && token.startsWith(RESTRICTED_PREFIX)) {
             redisManager.del(RESTRICTED_KEY_PREFIX + token);
+            redisManager.del(RESTRICTED_KEY_PREFIX + "issued:" + token);
         }
     }
 

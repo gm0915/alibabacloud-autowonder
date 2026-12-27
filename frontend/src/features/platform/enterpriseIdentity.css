@@ -1,0 +1,36 @@
+.identity-wizard {
+  margin-bottom: 16px;
+}
+.identity-source-row {
+  display: flex;
+  margin-bottom: 16px;
+}
+.identity-wizard-body {
+  margin-top: 24px;
+}
+.identity-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+.identity-wizard .ant-table-cell {
+  vertical-align: top;
+}
+.identity-wizard .ant-steps {
+  overflow-x: auto;
+}
+.identity-wizard .ant-card-head {
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .identity-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .identity-source-row .ant-radio-group {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .identity-wizard .ant-card-body {
+    padding: 16px;
+  }
+}

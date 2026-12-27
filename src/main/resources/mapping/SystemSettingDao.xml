@@ -25,6 +25,14 @@
                 #{credentialRef}, #{creatorId}, #{modifierId}, 0)
     </insert>
 
+    <insert id="insertIfAbsent" parameterType="com.aliyun.autowonder.setting.SystemSettingDO">
+        INSERT INTO system_setting (tenant_id, setting_group, setting_key, value_json, is_secret,
+                                    credential_ref, creator_id, modifier_id, is_deleted)
+        VALUES (#{tenantId}, #{settingGroup}, #{settingKey}, #{valueJson}, #{isSecret},
+                #{credentialRef}, #{creatorId}, #{modifierId}, 0)
+        ON DUPLICATE KEY UPDATE id = id
+    </insert>
+
     <select id="findByUk" resultMap="SystemSettingResultMap">
         SELECT * FROM system_setting
         WHERE tenant_id = #{tenantId} AND setting_group = #{settingGroup} AND setting_key = #{settingKey} AND is_deleted = 0

@@ -489,4 +489,63 @@ class InsightsParticipationServiceTest {
             com.aliyun.autowonder.context.AutoWonderContext.destroy();
         }
     }
+
+    @Test
+    void getParticipationEmbedsWorkingHoursSummaryWhenServiceIsWired() {
+        var workHours = mock(com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService.class);
+        var summary = new com.aliyun.autowonder.insights.dto.InsightsWorkHoursVO();
+        summary.setWorkStart("08:30");
+        summary.setWorkEnd("17:30");
+        summary.setTimezone("Asia/Shanghai");
+        summary.setCalendarScope("CALENDAR_2026");
+        assertEquals("08:30", summary.getWorkStart());
+        assertEquals("17:30", summary.getWorkEnd());
+        assertEquals("Asia/Shanghai", summary.getTimezone());
+        assertEquals("CALENDAR_2026", summary.getCalendarScope());
+        when(workHours.getSummary(1L)).thenReturn(summary);
+        when(workHours.effectiveZone(1L)).thenReturn(ZONE);
+        InsightsService wired = new InsightsService(insightsDao, usageService, refreshService,
+                properties, completionFactQuery, workHours);
+        Instant completedAt = Instant.parse("2026-07-15T10:00:00Z");
+        ParsedSnapshot snapshot = new ParsedSnapshot("2026-08-05T03:00:00Z", "2026-08-04",
+                List.of(new HumanAgentParticipationFact(1L, "Task A", completedAt, 3600, 1800, 1800)));
+        when(refreshService.read(1L)).thenReturn(Optional.of(snapshot));
+
+        HumanAgentParticipationVO vo = wired.getParticipation(1L, LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31));
+
+        assertSame(summary, vo.getWorkHours());
+    }
+
+    @Test
+    void fallsBackWhenParticipationTimezoneIsNull() {
+        properties.setTimezone(null);
+        Instant completedAt = Instant.parse("2026-07-15T10:00:00Z");
+        ParsedSnapshot snapshot = new ParsedSnapshot("2026-08-05T03:00:00Z", "2026-08-04",
+                List.of(new HumanAgentParticipationFact(1L, "Task A", completedAt, 3600, 1800, 1800)));
+        when(refreshService.read(1L)).thenReturn(Optional.of(snapshot));
+
+        HumanAgentParticipationVO vo = service.getParticipation(
+                1L, LocalDate.of(2026, 7, 1), LocalDate.of(2026, 7, 31));
+
+        assertTrue(vo.isAvailable());
+        assertEquals(1, vo.getSampleSize());
+    }
+
+    @Test
+    void todayWindowDoesNotMarkRealtimeTailWhenFactQueryExcludesIt() {
+        LocalDate today = LocalDate.now(ZONE);
+        CompletionFactQuery factQuery = mock(CompletionFactQuery.class);
+        ParsedSnapshot snapshot = new ParsedSnapshot("2026-08-05T03:00:00Z", today.minusDays(1).toString(), List.of());
+        when(factQuery.ensureSnapshot(1L)).thenReturn(Optional.of(snapshot));
+        when(factQuery.range(any(), eq(1L), eq(today), eq(today), isNull())).thenReturn(List.of());
+        when(factQuery.includesRealtimeTail(1L, today)).thenReturn(false);
+        InsightsService mockedQueryService = new InsightsService(insightsDao, usageService, refreshService,
+                properties, factQuery);
+
+        HumanAgentParticipationVO vo = mockedQueryService.getParticipation(1L, today, today);
+
+        assertTrue(vo.isAvailable());
+        assertFalse(vo.isRealtimeTail());
+        assertEquals(snapshot.dataThrough(), vo.getDataThrough());
+    }
 }

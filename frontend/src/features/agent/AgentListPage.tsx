@@ -3,7 +3,8 @@ import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
 import { AGENT_ROLE_PRESETS, getAgentRoleLabel, getAgentStatusLabel } from './constants';
 import { useEffect, useMemo, useState } from 'react';
-import { Avatar, Button, Empty, Input, Popconfirm, Popover, Segmented, Select, Space, Spin, Tag, Tooltip, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Avatar, Button, Empty, Input, Popconfirm, Popover, Segmented, Space, Spin, Tag, Tooltip, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { Link, useNavigate } from 'react-router-dom';
@@ -13,6 +14,7 @@ import { TableCard, TableFooter } from '@/shared/ui/TableCard';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { StatusTag, type StatusColorKey } from '@/shared/ui/StatusTag';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useAgentList, useAgentSdlcOptions, useDeleteAgent } from './hooks';
 import { useAuthStore } from '@/shared/auth/store';
 import { AgentTagList } from './components/AgentTagList';
@@ -29,6 +31,8 @@ const AGENTS_VIEW_OPTIONS = ['list', 'grouped'] as const;
 const agentGroupBodyId = (key: string) => `agent-group-body-${key}`;
 
 const FILTER_SELECT_STYLE = { width: 140 };
+// 小队名可能很长（如「全链路研发协作小队-JSZX」），单独放宽，避免筛选框截断名称。
+const SQUAD_FILTER_SELECT_STYLE = { width: 220 };
 
 const statusColorMap: Record<string, StatusColorKey> = {
   DRAFT: 'gray',
@@ -47,6 +51,7 @@ interface AgentRowActions {
 
 export function AgentListPage() {
   const { t } = useTranslation('agent');
+  const { isMobile } = useDisplayMode();
   const navigate = useNavigate();
   const accessCommand = useAccessCommand();
   const remove = useDeleteAgent();
@@ -55,10 +60,11 @@ export function AgentListPage() {
   const sdlcText = (agent: Agent) => agentSdlcText(agent, sdlcNameById);
   const canEditTags = useAuthStore((state) => state.hasAccess('READ_WRITE')
     && (state.accessLevel === 'ADMIN' || !state.readOnlyDomains.includes('AGENT')));
-  const agentColumns = getAgentColumns({
+  const openAgent = (agent: Agent) => navigate(`/agents/${agent.id}`);
+  const agentColumns = isMobile ? getMobileAgentColumns(canEditTags) : getAgentColumns({
     sdlcText,
     canEditTags,
-    onView: (agent) => navigate(`/agents/${agent.id}`),
+    onView: openAgent,
     onEdit: (agent) => accessCommand('READ_WRITE', t('display.editAction'), () => navigate(`/agents/${agent.id}/edit`)),
     onDelete: (agent) => accessCommand('READ_WRITE', t('display.deleteAction'), () => {
       remove.mutate(agent.id, {
@@ -118,6 +124,20 @@ export function AgentListPage() {
     return next;
   });
 
+  const renderAgentTable = (items: Agent[]) => (
+    <Table<Agent>
+      className="agent-list-table"
+      rowKey="id"
+      columns={agentColumns}
+      dataSource={items}
+      pagination={false}
+      locale={{ emptyText: t('display.emptyFilteredAgents') }}
+      tableLayout="fixed"
+      scroll={{ x: 1392 }}
+      mobileOpen={openAgent}
+    />
+  );
+
   return (
     <section className="agent-card-page">
       <Toolbar
@@ -151,7 +171,7 @@ export function AgentListPage() {
             value={squadFilter}
             onChange={setSquadFilter}
             loading={squadsLoading}
-            style={FILTER_SELECT_STYLE}
+            style={SQUAD_FILTER_SELECT_STYLE}
           />
           <Select
             allowClear
@@ -212,7 +232,7 @@ export function AgentListPage() {
             <div className="agent-squad-groups">
               {squadGroups.map((group) => {
                 const bodyId = agentGroupBodyId(group.key);
-                const expanded = !collapsedGroups.has(group.key);
+                const expanded = isMobile || !collapsedGroups.has(group.key);
                 return (
                   <section
                     key={group.key}
@@ -220,12 +240,12 @@ export function AgentListPage() {
                   >
                     <header
                       className="agent-squad-group-header"
-                      onClick={(event) => {
+                      onClick={isMobile ? undefined : (event) => {
                         if ((event.target as HTMLElement).closest('a, button')) return;
                         toggleGroup(group.key);
                       }}
                     >
-                      <button
+                      {!isMobile && <button
                         type="button"
                         className="agent-squad-group-caret"
                         aria-expanded={expanded}
@@ -234,7 +254,7 @@ export function AgentListPage() {
                         onClick={(event) => { event.stopPropagation(); toggleGroup(group.key); }}
                       >
                         <AwStrokeIcon name={expanded ? 'chev-d' : 'chev-r'} size={14} />
-                      </button>
+                      </button>}
                       <strong>
                         {group.squadId == null ? (
                           group.label
@@ -245,7 +265,7 @@ export function AgentListPage() {
                       <span className="agent-squad-group-count">{t('display.groupCount', { count: group.items.length })}</span>
                     </header>
                     <div id={bodyId} className="agent-squad-group-body">
-                      {expanded && (
+                      {isMobile ? renderAgentTable(group.items) : expanded && (
                         <div className="agent-card-grid">
                           {group.items.map((agent) => (
                             <AgentCard key={agent.id} agent={agent} sdlc={sdlcText(agent)} />
@@ -266,7 +286,7 @@ export function AgentListPage() {
                 total={filteredAgents.length}
                 page={1}
                 pageSize={Math.max(filteredAgents.length, 1)}
-                totalText={t('display.listSummary', {
+                totalText={isMobile ? undefined : t('display.listSummary', {
                   count: filteredAgents.length,
                   active: filteredAgents.filter((agent) => agent.status === 'ONLINE').length,
                   review: filteredAgents.filter((agent) => agent.status === 'PENDING_REVIEW').length,
@@ -274,16 +294,7 @@ export function AgentListPage() {
               />
             )}
           >
-            <Table<Agent>
-              className="agent-list-table"
-              rowKey="id"
-              columns={agentColumns}
-              dataSource={filteredAgents}
-              pagination={false}
-              locale={{ emptyText: t('display.emptyFilteredAgents') }}
-              tableLayout="fixed"
-              scroll={{ x: 1392 }}
-            />
+            {renderAgentTable(filteredAgents)}
           </TableCard>
         )}
       </Spin>
@@ -295,14 +306,44 @@ function agentRoleFilterValue(agent: Pick<Agent, 'roleCode' | 'roleName'>): stri
   return agent.roleCode ? `code:${agent.roleCode}` : agent.roleName ? `name:${agent.roleName}` : undefined;
 }
 
+function renderAgentStatus(_: unknown, agent: Agent) {
+  return (
+    <Space className="agent-status-stack" direction="vertical" align="center" size={2}>
+      <AgentStatusTag status={agent.status} />
+      <PendingPublishBadge agent={agent} />
+    </Space>
+  );
+}
+
+function getMobileAgentColumns(canEditTags: boolean): ColumnsType<Agent> {
+  const t = i18n.getFixedT(null, 'agent');
+  return [
+    {
+      title: t('fields.name'), dataIndex: 'name',
+      render: (name: string, agent) => <Link className="agent-cell-name" to={`/agents/${agent.id}`}>{name}</Link>,
+    },
+    { title: t('display.statusTitle'), key: 'status', render: renderAgentStatus },
+    {
+      title: t('display.squads'), key: 'mobileMeta',
+      render: (_, agent) => (
+        <div className="agent-mobile-meta">
+          <span>{getAgentRoleLabel(agent.roleCode, agent.roleName) || i18n.t('workbench:fields.idWithHash', { id: agent.id })}</span>
+          <SquadLinks squadIds={agent.squadIds} squadNames={agent.squadNames} />
+          {canEditTags && agent.kind !== 'PLATFORM' && <AgentTagsCell agent={agent} canEdit compact />}
+        </div>
+      ),
+    },
+  ];
+}
+
 function getAgentColumns({ sdlcText, onView, onEdit, onDelete, canEditTags }: AgentRowActions): ColumnsType<Agent> {
   const t = i18n.getFixedT(null, 'agent');
   return [
-    { title: 'ID', dataIndex: 'id', width: 92, render: (id: number) => <span className="agent-mono">{id}</span> },
+    { title: 'ID', align: 'center', dataIndex: 'id', width: 92, render: (id: number) => <span className="agent-mono">{id}</span> },
     {
       title: t('display.nameAndRole'),
       dataIndex: 'name',
-      align: 'left',
+      align: 'center',
       width: 220,
       render: (_, agent) => (
         <div className="agent-cell">
@@ -325,15 +366,21 @@ function getAgentColumns({ sdlcText, onView, onEdit, onDelete, canEditTags }: Ag
     {
       title: t('tags.columnTitle'),
       width: 190,
-      align: 'left',
+      align: 'center',
       render: (_, agent) => <AgentTagsCell agent={agent} canEdit={canEditTags} />,
     },
-    { title: t('display.statusTitle'), width: 92, render: (_, agent) => <AgentStatusTag status={agent.status} /> },
-    { title: t('display.executor'), width: 110, render: (_, agent) => <ExecutorState agent={agent} short /> },
+    {
+      key: 'status',
+      title: t('display.statusTitle'),
+      align: 'center',
+      width: 108,
+      render: renderAgentStatus,
+    },
+    { title: t('display.executor'), align: 'center', width: 110, render: (_, agent) => <ExecutorState agent={agent} short /> },
     {
       title: t('fields.sdlc'),
       width: 130,
-      align: 'left',
+      align: 'center',
       render: (_, agent) => {
         const sdlc = sdlcText(agent);
         return sdlc && agent.sdlcId != null
@@ -348,15 +395,16 @@ function getAgentColumns({ sdlcText, onView, onEdit, onDelete, canEditTags }: Ag
     {
       title: t('display.squads'),
       width: 160,
-      align: 'left',
+      align: 'center',
       render: (_, agent) => <SquadLinks squadIds={agent.squadIds} squadNames={agent.squadNames} />,
     },
-    { title: t('display.skills'), width: 64, render: (_, agent) => <NumPill value={agent.skillCount ?? 0} highlight /> },
-    { title: t('display.memories'), width: 64, render: (_, agent) => <NumPill value={agent.memoryCount ?? 0} /> },
-    { title: t('fields.repository'), width: 64, render: (_, agent) => <NumPill value={agent.repoPermCount ?? 0} /> },
-    { title: t('fields.version'), width: 88, render: (_, agent) => <span className="agent-mono">{versionText(agent)}</span> },
+    { title: t('display.skills'), align: 'center', width: 64, render: (_, agent) => <NumPill value={agent.skillCount ?? 0} highlight /> },
+    { title: t('display.memories'), align: 'center', width: 64, render: (_, agent) => <NumPill value={agent.memoryCount ?? 0} /> },
+    { title: t('fields.repository'), align: 'center', width: 64, render: (_, agent) => <NumPill value={agent.repoPermCount ?? 0} /> },
+    { title: t('fields.version'), align: 'center', width: 88, render: (_, agent) => <span className="agent-mono">{versionText(agent)}</span> },
     {
       title: t('fields.actions'),
+      align: 'center',
       width: 118,
       render: (_, agent) => (
         <Space size={4}>
@@ -406,7 +454,7 @@ function getAgentColumns({ sdlcText, onView, onEdit, onDelete, canEditTags }: Ag
   ];
 }
 
-function AgentTagsCell({ agent, canEdit }: { agent: Agent; canEdit: boolean }) {
+function AgentTagsCell({ agent, canEdit, compact }: { agent: Agent; canEdit: boolean; compact?: boolean }) {
   const { t } = useTranslation('agent');
   const [open, setOpen] = useState(false);
   const platform = agent.kind === 'PLATFORM';
@@ -439,11 +487,19 @@ function AgentTagsCell({ agent, canEdit }: { agent: Agent; canEdit: boolean }) {
       trigger="click"
       open={open}
       onOpenChange={setOpen}
-      placement="bottomLeft"
+      placement={compact ? 'bottom' : 'bottomLeft'}
       destroyOnHidden
       content={open ? <AgentTagsEditor agent={agent} onClose={() => setOpen(false)} /> : null}
     >
-      <div
+      {compact ? (
+        <Button
+          className="agent-tags-cell"
+          type="text"
+          icon={<AwStrokeIcon name="tag" />}
+          aria-label={t('tags.editNamed', { name: agent.name })}
+          onClick={() => setOpen(previous => !previous)}
+        />
+      ) : <div
         className="agent-tags-cell is-editable"
         role="button"
         tabIndex={0}
@@ -458,7 +514,7 @@ function AgentTagsCell({ agent, canEdit }: { agent: Agent; canEdit: boolean }) {
         }}
       >
         {tags}
-      </div>
+      </div>}
     </Popover>
   );
 }
@@ -488,6 +544,7 @@ function AgentCard({ agent, sdlc }: { agent: Agent; sdlc: string | null }) {
           <div className="agent-card-status">
             <AgentStatusTag status={agent.status} />
             {agent.kind === 'PLATFORM' && <Tag color="gold">{t('display.platform')}</Tag>}
+            <PendingPublishBadge agent={agent} />
           </div>
         </div>
         <ExecutorState agent={agent} />
@@ -562,6 +619,26 @@ function Metric({ label, value }: { label: string; value: number }) {
 
 function NumPill({ value, highlight = false }: { value: number; highlight?: boolean }) {
   return <span className={`agent-num-pill${highlight && value > 0 ? ' is-on' : ''}`}>{value}</span>;
+}
+
+/** Badge for an unpublished version: a draft or a version currently under review. */
+function PendingPublishBadge({ agent }: { agent: Agent }) {
+  const { t } = useTranslation('agent');
+  if (agent.hasDraft) {
+    return (
+      <Tooltip title={t('display.draftPendingHint')}>
+        <Tag color="orange" className="agent-draft-pending">{t('display.draftPending')}</Tag>
+      </Tooltip>
+    );
+  }
+  if (agent.status === 'PENDING_REVIEW') {
+    return (
+      <Tooltip title={t('display.reviewPendingHint')}>
+        <Tag color="orange" className="agent-draft-pending">{t('display.reviewPending')}</Tag>
+      </Tooltip>
+    );
+  }
+  return null;
 }
 
 function AgentStatusTag({ status }: { status: string }) {

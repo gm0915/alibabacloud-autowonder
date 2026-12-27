@@ -12,7 +12,7 @@ export function EmailSuffixHint({ policy }: { policy?: EmailVerificationPolicy }
   return (
     <Typography.Text data-testid="email-suffix-hint" role="group" aria-label={t('restricted.allowedSuffixes')}
       type={domains.length ? 'secondary' : 'warning'}
-      style={{ display: 'block', marginTop: 8, fontSize: 14, lineHeight: '22px', overflowWrap: 'anywhere' }}>
+      style={{ display: 'block', marginTop: 8, fontSize: 'var(--aw-fs-card)', lineHeight: 'calc(22px + var(--aw-line-boost))', overflowWrap: 'anywhere' }}>
       {domains.length ? <>
         {t('restricted.suffixHintPrefix')}
         {domains.map((domain, index) => (

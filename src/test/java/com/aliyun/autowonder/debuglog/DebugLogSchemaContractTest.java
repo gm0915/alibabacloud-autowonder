@@ -94,10 +94,20 @@ class DebugLogSchemaContractTest {
         String migration = Files.readString(MIGRATION);
         String canonical = Files.readString(CANONICAL_SCHEMA);
 
-        // Migration and canonical debug_log definitions must be identical after normalization
+        // V101 adds optional managed publication metadata. All V049 columns and constraints
+        // must remain byte-for-byte equivalent after whitespace normalization.
+        String managedMigration = normalize(Files.readString(
+                Path.of("docs/migration/V153__managed_debug_storage.sql")));
+        assertTrue(managedMigration.contains(
+                "ALTER TABLE debug_log ADD COLUMN managed_storage JSON NULL"),
+                "V101 must leave managed storage optional for legacy rows");
+        String managedColumn = "`managed_storage` JSON NULL COMMENT 'managed origin and private storage references', ";
+        String current = normalize(tableDefinition(canonical, "debug_log"));
+        assertTrue(current.contains(managedColumn),
+                "canonical schema must declare the nullable V101 managed storage column");
         assertEquals(normalize(tableDefinition(migration, "debug_log")),
-                normalize(tableDefinition(canonical, "debug_log")),
-                "canonical schema must declare debug_log exactly as V049 does");
+                current.replace(managedColumn, ""),
+                "canonical schema must preserve every V049 column and constraint after V101");
 
         // Decision 5: squad.debug_log_enabled TINYINT (not TINYINT(1))
         assertTrue(normalize(tableDefinition(canonical, "squad"))

@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Isolated mobile acceptance</title><script>
+// Keep concurrent source edits from reloading history-replaced fixture URLs into the live app.
+// This executes before deferred Vite module scripts; all sockets remain in this browser only.
+window.WebSocket=class extends EventTarget{static CONNECTING=0;static OPEN=1;static CLOSING=2;static CLOSED=3;readyState=1;onopen=null;onclose=null;onerror=null;onmessage=null;constructor(url){super();this.url=url;setTimeout(()=>{const event=new Event('open');this.dispatchEvent(event);this.onopen?.(event)},0)}send(){}close(){this.readyState=3;const event=new Event('close');this.dispatchEvent(event);this.onclose?.(event)}};
+</script></head><body><div id="root"></div><script type="module" src="./mobile-adaptation.tsx"></script></body></html>

@@ -1,7 +1,7 @@
 package com.aliyun.autowonder.audit;
 
+import com.aliyun.autowonder.audit.dto.AuditLogPageVO;
 import com.aliyun.autowonder.audit.dto.AuditLogQuery;
-import com.aliyun.autowonder.audit.dto.AuditLogVO;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.result.Result;
@@ -9,8 +9,6 @@ import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
 import com.aliyun.autowonder.access.RequireWorkspaceAccess;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/audit-logs")
@@ -24,7 +22,7 @@ public class AuditLogController {
     }
 
     @GetMapping
-    public Result<List<AuditLogVO>> search(
+    public Result<AuditLogPageVO> search(
             @RequestParam(value = "module", required = false) String module,
             @RequestParam(value = "action", required = false) String action,
             @RequestParam(value = "riskLevel", required = false) String riskLevel,
@@ -36,7 +34,8 @@ public class AuditLogController {
             @RequestParam(value = "endTime", required = false) String endTime,
             @RequestParam(value = "keyword", required = false) String keyword,
             @RequestParam(value = "page", defaultValue = "1") int page,
-            @RequestParam(value = "size", defaultValue = "20") int size) {
+            @RequestParam(value = "size", defaultValue = "20") int size,
+            @RequestParam(value = "cursor", required = false) String cursor) {
         AuditLogQuery query = new AuditLogQuery();
         query.setModule(module);
         query.setAction(action);
@@ -48,7 +47,7 @@ public class AuditLogController {
         query.setStartTime(startTime);
         query.setEndTime(endTime);
         query.setKeyword(keyword);
-        return Result.ok(auditLogService.search(query, currentWorkspaceId(), page, size));
+        return Result.ok(auditLogService.searchPage(query, currentWorkspaceId(), page, size, cursor));
     }
 
     @GetMapping("/count")

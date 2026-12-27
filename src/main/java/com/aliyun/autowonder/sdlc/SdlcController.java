@@ -18,9 +18,11 @@ import java.util.List;
 public class SdlcController {
 
     private final SdlcService sdlcService;
+    private final SdlcVersionService sdlcVersionService;
 
-    public SdlcController(SdlcService sdlcService) {
+    public SdlcController(SdlcService sdlcService, SdlcVersionService sdlcVersionService) {
         this.sdlcService = sdlcService;
+        this.sdlcVersionService = sdlcVersionService;
     }
 
     @PostMapping
@@ -108,6 +110,49 @@ public class SdlcController {
     public Result<Void> disable(@PathVariable("id") Long id) {
         sdlcService.disable(id, currentWorkspaceId(), currentUserId());
         return Result.ok(null);
+    }
+
+    @GetMapping("/{id}/versions")
+    public Result<PageResult<SdlcVersionSummaryVO>> listVersions(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "10") int size) {
+        return Result.ok(sdlcVersionService.list(id, currentWorkspaceId(), page, size));
+    }
+
+    @GetMapping("/{id}/versions/{versionNo}")
+    public Result<SdlcVersionVO> getVersion(@PathVariable("id") Long id,
+                                            @PathVariable("versionNo") int versionNo) {
+        return Result.ok(sdlcVersionService.get(id, versionNo, currentWorkspaceId()));
+    }
+
+    @GetMapping("/{id}/versions/diff")
+    public Result<SdlcVersionDiffVO> diffVersions(@PathVariable("id") Long id,
+                                                  @RequestParam(value = "base", required = false) Integer base,
+                                                  @RequestParam(value = "target", required = false) Integer target) {
+        if (base == null || target == null) {
+            throw BizException.keyed(ErrorCode.PARAM_INVALID, "sdlc.diff.params_required",
+                    null, "base and target version numbers are required");
+        }
+        return Result.ok(sdlcVersionService.diff(id, base, target, currentWorkspaceId()));
+    }
+
+    /** 导出为可移植 JSON；读取操作沿用类级 READ_ONLY 权限。 */
+    @GetMapping("/{id}/export")
+    public Result<SdlcExportVO> exportConfiguration(@PathVariable("id") Long id) {
+        return Result.ok(sdlcService.exportConfiguration(id, currentWorkspaceId()));
+    }
+
+    @PostMapping("/import")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "导入SDLC流程", actionKey = "access.action.import_an_sdlc_workflow")
+    public Result<SdlcVO> importSdlc(@RequestBody ImportSdlcRequest req) {
+        return Result.ok(sdlcService.importSdlc(req, currentWorkspaceId(), currentUserId()));
+    }
+
+    @PostMapping("/{id}/rollback")
+    @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "回退SDLC流程", actionKey = "access.action.rollback_an_sdlc_workflow")
+    public Result<SdlcVO> rollback(@PathVariable("id") Long id, @RequestBody RollbackRequest req) {
+        return Result.ok(sdlcService.rollback(id, req.getVersionNo(), currentWorkspaceId(), currentUserId()));
     }
 
     private long currentUserId() {

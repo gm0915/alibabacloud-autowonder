@@ -6,6 +6,7 @@ public enum ErrorCode {
     SYSTEM_ERROR("10000", "系统内部错误"),
     PARAM_INVALID("10001", "参数不合法"),
     UNAUTHORIZED("10401", "未登录或登录已失效"),
+    MACHINE_AUTH_INVALID("10402", "机器凭据无效、已过期或已被使用，请返回运行时实例详情页点击「重新初始化」生成新命令"),
     NO_PERMISSION("10403", "无权限"),
     NOT_FOUND("10404", "资源不存在"),
     CONFLICT("10409", "数据冲突"),
@@ -97,6 +98,7 @@ public enum ErrorCode {
     SQUAD_NAME_REQUIRED("15002", "小队名称不能为空"),
     SQUAD_MEMBER_DUPLICATE("15003", "该成员已在小队中"),
     SQUAD_MEMBER_AGENT_INVALID("15004", "数字员工不存在或已删除，无法加入小队：{0}"),
+    SQUAD_MEMBER_LIMIT_EXCEEDED("15005", "一次最多可提交 {0} 个成员"),
     SQUAD_TEMPLATE_NOT_FOUND("15010", "小队模版不存在"),
     // 16xxx SDLC 编排
     SDLC_NOT_FOUND("16001", "SDLC流程不存在"),
@@ -112,6 +114,8 @@ public enum ErrorCode {
     SDLC_STEP_ORDER_EXHAUSTED("16015", "没有可用的步骤序号。"),
     SDLC_STEP_ORDER_DUPLICATE("16012", "步骤序号重复"),
     SDLC_VERSION_CONFLICT("16013", "流程已被修改,请重试"),
+    SDLC_VERSION_NOT_FOUND("16016", "该SDLC流程版本不存在"),
+    SDLC_ROLLBACK_NO_STEPS("16017", "目标版本没有可用步骤，无法回退到启用中的流程"),
     // 17xxx 执行器/产物/任务包
     EXECUTOR_NOT_FOUND("17001", "执行器不存在"),
     EXECUTOR_NAME_REQUIRED("17002", "执行器名称不能为空"),
@@ -125,6 +129,8 @@ public enum ErrorCode {
     EXECUTOR_CLIENT_KIND_INVALID("17009", "客户端类型不合法，仅支持 QODER_CLI/QODER_CN_CLI"),
     ARTIFACT_NOT_FOUND("17010", "产物不存在"),
     EXECUTOR_CLIENT_KIND_MISSING("17011", "执行器缺少客户端类型，无法生成启动命令"),
+    SESSION_IDENTITY_MISMATCH("17012", "会话的执行环境身份不匹配，请恢复原执行环境或显式重建会话。"),
+    EXECUTOR_BINDING_PINNED("17013", "执行器仍被托管会话或运行资源引用，暂时无法退役。"),
     PACKAGE_BUILD_FAILED("17020", "任务包打包失败"),
     STORAGE_ERROR("17021", "对象存储操作失败"),
     // 1703x 调度
@@ -262,6 +268,16 @@ public enum ErrorCode {
     FEDERATION_USERNAME_CONFLICT("36016", "映射用户名已被其他账号占用，无法自动创建账号"),
     FEDERATION_AUTO_BIND_REJECTED("36017", "本地同名账号不满足自动绑定条件，请使用账号密码手动绑定"),
     FEDERATION_AUTO_BIND_IDENTITY_CONFLICT("36018", "同名账号已绑定其他企业身份，无法自动绑定，请使用账号密码手动绑定或联系管理员"),
+    FEDERATION_PASSWORD_LOGIN_DISABLED("36019", "平台已关闭普通用户密码登录，请使用企业身份登录"),
+    FEDERATION_EMAIL_MANAGED_BY_IDP("36020", "企业身份登录的邮箱由身份提供方维护，不能在平台修改或验证"),
+    FEDERATION_AUTO_REDIRECT_REQUIRES_DEFAULT("36021", "开启自动跳转前必须选择一个可用的默认登录连接"),
+    FEDERATION_DIRECTORY_SOURCE_NOT_FOUND("36022", "目录来源不存在或不可见"),
+    FEDERATION_PASSWORD_LOGIN_REQUIRES_LOGIN_PATH("36023", "关闭普通用户密码登录前，必须至少保留一个可用的企业登录方式"),
+    FEDERATION_EMERGENCY_RECOVERY_REJECTED("36024", "管理员救援验证失败，请确认平台管理员账号与本地密码"),
+    FEDERATION_DIRECTORY_SOURCE_NAME_INVALID("36025", "目录来源名称不能为空且不能超过 128 个字符"),
+    FEDERATION_DIRECTORY_SOURCE_STATUS_INVALID("36026", "目录来源启停状态不合法"),
+    FEDERATION_DIRECTORY_SOURCE_LINK_CONFLICT("36027", "关联的登录连接不存在或已被其他目录来源占用"),
+    FEDERATION_CONNECTION_LINKED_TO_DIRECTORY("36028", "该登录方式被目录来源关联，请先在目录来源中解除关联"),
     // 37xxx 平台用户管理
     USER_REGISTRATION_DISABLED("37011", "平台已关闭自行注册"),
     USER_ADMIN_DELETE_SELF_FORBIDDEN("37001", "不能删除当前登录用户自己"),
@@ -374,7 +390,11 @@ public enum ErrorCode {
     EMAIL_POLICY_FORCE_REQUIRES_VERIFICATION("51014", "开启存量强制验证前需先开启邮箱验证"),
     EMAIL_RESTRICTED_CREDENTIAL_REQUIRED("51015", "请使用受限验证凭证完成邮箱验证"),
     EMAIL_POLICY_INVALID("51016", "邮箱验证策略不合法"),
-    EMAIL_VERIFICATION_TOKEN_INVALID("51017", "验证会话已过期，请重新登录");
+    EMAIL_VERIFICATION_TOKEN_INVALID("51017", "验证会话已过期，请重新登录"),
+    // 51xxx 登录页自助找回密码
+    PASSWORD_RESET_DISABLED("51018", "平台未开启邮箱验证，无法通过邮箱重置密码"),
+    PASSWORD_RESET_ENABLED("51019", "邮箱验证码已开启，请通过邮箱验证码重置密码"),
+    PASSWORD_RESET_NOT_ALLOWED("51020", "此账号无法通过邮箱重置密码，请联系平台管理员");
 
 
     private final String code;

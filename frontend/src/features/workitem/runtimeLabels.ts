@@ -1,5 +1,5 @@
 import { i18n } from '@/shared/i18n';
-import type { Workitem, TimelineItem, SubStep, ProcessGraphNode, LiveActivityAction, ProcessGraphEdge, ExternalPrincipalNameFallback } from '@/shared/types/workitem';
+import type { Workitem, TimelineItem, SubStep, ProcessGraphNode, LiveActivityAction, LiveActivityFailure, ProcessGraphEdge, ExternalPrincipalNameFallback } from '@/shared/types/workitem';
 
 // Mirrors the source's String.isBlank predicate, including its non-breaking-space distinction.
 // eslint-disable-next-line no-control-regex -- Java isBlank includes the U+001C through U+001F separators.
@@ -30,7 +30,7 @@ export function runtimeStatusLabel(status?: string | null): string {
   const key = statusKeys[(status ?? 'UNKNOWN') as keyof typeof statusKeys];
   return key ? i18n.t(`workitem:${key}`) : status!;
 }
-const edgeKeys = { HANDOFF: 'runtime.handoff', COMMENT_REWORK: 'runtime.commentRework', CONTINUE: 'runtime.continue', HUMAN_HANDOFF: 'runtime.humanHandoff', RESTART: 'runtime.restart' } as const;
+const edgeKeys = { HANDOFF: 'runtime.handoff', COMMENT_REWORK: 'runtime.commentRework', CONTINUE: 'runtime.continue', HUMAN_HANDOFF: 'runtime.humanHandoff', HUMAN_RETURN: 'runtime.humanReturn', RESTART: 'runtime.restart' } as const;
 export function runtimeEdgeLabel(edge: Pick<ProcessGraphEdge, 'type' | 'label' | 'commentId'>, sourceStatus?: string | null): string {
   if (edge.type === 'HANDOFF' && ['FAILED', 'TIMEOUT', 'CANCELED', 'PAUSE_FAILED'].includes(sourceStatus ?? '')) return i18n.t('workitem:projection.failedHandoff');
   if (edge.type === 'COMMENT_REWORK' && edge.commentId != null) return i18n.t('workitem:runtime.commentReworkId', { id: edge.commentId });
@@ -286,6 +286,13 @@ const activityEventKeys = {
   "MODEL_TURN:turn.failed": "projection.activity.turn_failed",
   "MODEL_TURN:turn.interrupted": "projection.activity.turn_interrupted"
 } as const;
+/** Headline for a model/credential failure, replacing a stale running-action label. */
+export function liveActivityFailureTitle(failure: LiveActivityFailure): string {
+  return failure.catalogEmpty
+    ? i18n.t('workitem:live.failure.catalogEmptyTitle')
+    : i18n.t('workitem:live.failure.modelTitle');
+}
+
 export function liveActivitySummary(action: LiveActivityAction): string | null {
   if (action.summaryOrigin !== 'SYSTEM_FALLBACK' || !Object.prototype.hasOwnProperty.call(activityKeys, action.actionType)) return action.summary;
   const type = action.actionType as keyof typeof activityKeys;

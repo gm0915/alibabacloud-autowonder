@@ -41,6 +41,29 @@ try {
         $uploaded+=$object
         Invoke-UpgradeOss $session upload $object $control $paths[$item.name]
     }
+    Update-JsonFileAtomic $Manifest {param($document)$document.upgrade.staging=@{status='checking';planFingerprint=$planFingerprint};$document}
+    # Check the entire inventory before the first environment or unit replacement.
+    $checker=Join-Path $PSScriptRoot 'identity_preflight.py'
+    $jarSha=[string]$release.artifacts['auto-wonder.jar'].sha256
+    $envSha=[string]$data.upgrade.environmentSha256
+    $python=Get-Command python -ErrorAction SilentlyContinue
+    if (-not $python) { $python=Get-Command python3 -ErrorAction Stop }
+    $preflight=& $python.Source -B $checker inspect $paths['auto-wonder.jar'] $jarSha $data.releaseVersion
+    if ($LASTEXITCODE -ne 0 -or $preflight -notin @('required','legacy')) { throw 'Cannot verify target identity preflight capability' }
+    if ($preflight -eq 'required') {
+        foreach ($instanceId in Get-ManifestInstanceIds $data) {
+            $data=Refresh-ApprovedUpgradeTargets -Manifest $Manifest
+            if ($data.upgrade.planFingerprint -ne $planFingerprint) { throw 'Approved plan changed during identity preflight' }
+            $jarUrl=Invoke-UpgradeOss $session sign "oss://$bucket/$prefix/auto-wonder.jar" $runtime
+            $envUrl=Invoke-UpgradeOss $session sign "oss://$bucket/$prefix/autowonder.env" $runtime
+            $probe=@($jarUrl,$envUrl) | & $python.Source -B $checker render $jarSha $envSha
+            if ($LASTEXITCODE -ne 0 -or -not $probe -or $probe.Length -gt 24000) { throw 'Cannot prepare identity preflight' }
+            $result=Invoke-AutoWonderCloudCommand -ManifestData $data -InstanceId $instanceId -Script $probe -ManifestPath $Manifest -Operation 'identity-preflight'
+            $result.output | & $python.Source -B $checker verify
+            if ($LASTEXITCODE -ne 0) { throw "Identity preflight blocked staging on $instanceId" }
+        }
+        $preflight='passed'
+    }
     foreach ($instanceId in Get-ManifestInstanceIds $data) {
         $data=Refresh-ApprovedUpgradeTargets -Manifest $Manifest
         if ($data.upgrade.planFingerprint -ne $planFingerprint) { throw 'Approved plan changed during staging' }
@@ -55,7 +78,15 @@ try {
         $nodes+=@{instanceId=$instanceId;invocationId=$result.invocationId;status='verified';commit=$commit}
         Update-JsonFileAtomic $Manifest {param($document)$document.upgrade.staging=@{status='running';commit=$commit;planFingerprint=$document.upgrade.planFingerprint;nodes=$nodes};$document}
     }
-    Update-JsonFileAtomic $Manifest {param($document)$document.upgrade.staging.status='verified';$document.upgrade.staging.verifiedAt=[DateTime]::UtcNow.ToString('o');$document.phase='upgrade-stage';$document.status='staged';$document}
+    Update-JsonFileAtomic $Manifest {
+        param($document)
+        $document.upgrade.staging.identityPreflight=$preflight
+        $document.upgrade.staging.jarSha256=$jarSha
+        $document.upgrade.staging.envSha256=$envSha
+        $document.upgrade.staging.status='verified'
+        $document.upgrade.staging.verifiedAt=[DateTime]::UtcNow.ToString('o')
+        $document.phase='upgrade-stage';$document.status='staged';$document
+    }
 } finally {
     foreach ($object in $uploaded) {
         try { $null=Refresh-ApprovedUpgradeTargets -Manifest $Manifest; Invoke-UpgradeOss $session remove $object $control } catch { $cleanupFailed=$true }

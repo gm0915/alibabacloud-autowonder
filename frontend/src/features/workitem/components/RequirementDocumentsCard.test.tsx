@@ -40,15 +40,15 @@ function exportArtifact(name: string): Artifact {
 
 describe('RequirementDocumentsCard', () => {
   beforeEach(() => {
-    uploadMutate.mockClear();
+    uploadMutate.mockReset();
   });
 
-  it('shows attachment terminology and limit guidance', () => {
+  it('shows attachment terminology and the platform limit guidance', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
 
     expect(screen.getByText('附件')).toBeInTheDocument();
     expect(screen.getByText(/暂无附件/)).toBeInTheDocument();
-    expect(screen.getByText(/最多 10 个.*20 MB/)).toBeInTheDocument();
+    expect(screen.getByText(/数量不限.*100 MB/)).toBeInTheDocument();
   });
 
   it('uploads a selected PNG file', async () => {
@@ -59,19 +59,19 @@ describe('RequirementDocumentsCard', () => {
 
     await user.upload(input, file);
 
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('accepts vector.svg through change', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
     const file = new File(['payload'], 'vector.svg', { type: 'image/svg+xml' });
     fireEvent.change(screen.getByTestId('requirement-document-file-input'), { target: { files: [file] } });
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
-  it('allows every file type in the picker and explains the limits', () => {
+  it('allows every file type in the picker and explains the platform limit', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
-    expect(screen.getByText(/最多 10 个文件/)).toBeInTheDocument();
+    expect(screen.getByText(/数量不限；单文件受平台 100 MB 限制/)).toBeInTheDocument();
     expect(screen.getByTestId('requirement-document-file-input')).not.toHaveAttribute('accept');
   });
 
@@ -87,18 +87,16 @@ describe('RequirementDocumentsCard', () => {
     const input = screen.getByTestId('requirement-document-file-input') as HTMLInputElement;
     const file = new File(['payload'], name, { type });
 
-    // userEvent.upload honours the accept attribute, so reaching the mutation
-    // proves the picker itself offers the format.
     await user.upload(input, file);
 
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('accepts notes.xlsx through change', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
     const file = new File(['payload'], 'notes.xlsx', { type: 'application/vnd.ms-excel' });
     fireEvent.change(screen.getByTestId('requirement-document-file-input'), { target: { files: [file] } });
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('highlights the upload area while a file drag hovers and uploads dropped files', () => {
@@ -112,7 +110,7 @@ describe('RequirementDocumentsCard', () => {
     fireEvent.drop(zone, { dataTransfer: droppedFiles([file]) });
 
     expect(zone).toHaveAttribute('data-drag-active', 'false');
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('clears the drag highlight when the pointer leaves without dropping', () => {
@@ -148,7 +146,7 @@ describe('RequirementDocumentsCard', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
     const file = new File(['payload'], 'report.custom', { type: 'application/octet-stream' });
     fireEvent.drop(screen.getByTestId('requirement-document-dropzone'), { dataTransfer: droppedFiles([file]) });
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('rejects a dropped file whose name already exists', () => {
@@ -214,7 +212,7 @@ describe('RequirementDocumentsCard', () => {
     render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
     const file = new File(['payload'], 'legacy.xls', { type: 'application/vnd.ms-excel' });
     fireEvent.paste(screen.getByTestId('requirement-document-dropzone'), { clipboardData: pastedImages(file) });
-    expect(uploadMutate).toHaveBeenCalledWith({ files: [file] });
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [file], onProgress: expect.any(Function) });
   });
 
   it('leaves plain-text paste untouched', () => {
@@ -236,5 +234,51 @@ describe('RequirementDocumentsCard', () => {
       dataTransfer: { types: ['Files'], files: [new File(['# Plan'], 'plan.md', { type: 'text/markdown' })] },
     })).toBe(false);
     expect(uploadMutate).not.toHaveBeenCalled();
+  });
+
+  it('keeps the upload button enabled when ten or more attachments already exist', async () => {
+    const user = userEvent.setup();
+    const existing = Array.from({ length: 12 }, (_, index) => ({
+      ...exportArtifact(`requirements/doc-${index}.md`),
+      id: index + 1,
+    }));
+    render(<RequirementDocumentsCard workitemId={1} documents={existing} />);
+
+    const uploadButton = screen.getByRole('button', { name: /上传/ });
+    expect(uploadButton).toBeEnabled();
+
+    const input = screen.getByTestId('requirement-document-file-input') as HTMLInputElement;
+    const extra = new File(['payload'], 'doc-12.md', { type: 'text/markdown' });
+    await user.upload(input, extra);
+
+    expect(uploadMutate).toHaveBeenCalledWith({ files: [extra], onProgress: expect.any(Function) });
+  });
+
+  it('uploads a selection of more than ten files in one mutation call', () => {
+    render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
+    const files = Array.from({ length: 12 }, (_, index) => new File(['x'], `bulk-${index}.md`, { type: 'text/markdown' }));
+
+    fireEvent.change(screen.getByTestId('requirement-document-file-input'), { target: { files } });
+
+    expect(uploadMutate).toHaveBeenCalledTimes(1);
+    expect((uploadMutate.mock.calls[0][0] as { files: File[] }).files).toHaveLength(12);
+  });
+
+  it('shows batch upload progress reported by the upload mutation', async () => {
+    const user = userEvent.setup();
+    uploadMutate.mockImplementation((variables: { onProgress?: (progress: unknown) => void }) => {
+      variables.onProgress?.({ uploadedCount: 12, totalCount: 25, batchIndex: 2, totalBatches: 3 });
+    });
+    render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
+    const input = screen.getByTestId('requirement-document-file-input') as HTMLInputElement;
+
+    await user.upload(input, new File(['x'], 'progress.md', { type: 'text/markdown' }));
+
+    expect(screen.getByTestId('requirement-document-upload-progress')).toHaveTextContent('正在上传 第 2/3 批 · 已上传 12/25');
+  });
+
+  it('uses the scrollable dropzone container class', () => {
+    render(<RequirementDocumentsCard workitemId={1} documents={[]} />);
+    expect(screen.getByTestId('requirement-document-dropzone')).toHaveClass('aw-req-dropzone');
   });
 });

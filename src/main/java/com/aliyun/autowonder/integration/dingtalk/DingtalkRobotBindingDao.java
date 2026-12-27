@@ -27,6 +27,9 @@ public interface DingtalkRobotBindingDao {
     DingtalkRobotBindingDO findSharedByConfigAndGroup(@Param("platformConfigId") Long platformConfigId,
             @Param("groupId") String groupId);
 
+    /** Number of workspace group bindings that follow this shared platform configuration. */
+    long countSharedByConfig(@Param("platformConfigId") Long platformConfigId);
+
     List<DingtalkRobotBindingDO> listByTenant(@Param("tenantId") Long tenantId);
 
     List<DingtalkRobotBindingDO> listEnabledByTransportMode(@Param("transportMode") String transportMode);
@@ -34,6 +37,10 @@ public interface DingtalkRobotBindingDao {
     int update(DingtalkRobotBindingDO row);
 
     int updateShared(DingtalkRobotBindingDO row);
+
+    /** A changed platform group application invalidates every shared binding until it is re-confirmed. */
+    int markSharedNeedsRebind(@Param("platformConfigId") Long platformConfigId,
+            @Param("modifierId") Long modifierId);
 
     int updateHealth(@Param("tenantId") Long tenantId, @Param("id") Long id,
             @Param("lastSuccessAt") Date lastSuccessAt, @Param("lastError") String lastError);

@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Card, Form, Input, Modal, Radio, Select, Space, Switch, Tag, message } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Alert, Button, Card, Form, Input, Modal, Radio, Space, Switch, Tag, message } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocale } from '@/shared/i18n/LocaleProvider';
 import { formatDateTime } from '@/shared/i18n/format';

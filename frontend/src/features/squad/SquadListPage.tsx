@@ -5,9 +5,10 @@ import { useLocalizedValidation } from '@/shared/i18n/useLocalizedValidation';
 import { getAgentRoleLabel } from '@/features/agent/constants';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
-  Button, Modal, Form, Input, Popconfirm, message, Tag, Select, Spin, Empty, Switch, Tooltip,
-} from 'antd';
+  Button, Modal, Form, Input, Popconfirm, message, Tag, Spin, Empty, Switch, Tooltip,
+ } from 'antd';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import { MarkdownView } from '@/shared/ui/MarkdownView';
 import { EllipsisText } from '@/shared/ui/EllipsisText';
@@ -16,16 +17,20 @@ import {
   listAllSquads, createSquad, updateSquad, deleteSquad, getSquad,
   getSquadMembers, addSquadMember, removeSquadMember,
 } from './api';
-import { listAgents } from '@/features/agent/api';
+import { listAllAgents } from '@/features/agent/api';
 import type { Squad, SquadExecutorSummary, SquadMember, SquadSdlcStep } from './api';
 import { useAccessCommand } from '@/shared/auth/useAccessCommand';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { Toolbar } from '@/shared/ui/Toolbar';
 import { PageHead } from '@/shared/ui/PageHead';
 import { SquadCopyModal } from './SquadCopyModal';
+import { SquadPlanning } from './SquadPlanning';
+import { useAuthStore } from '@/shared/auth/store';
 import './SquadListPage.css';
 
 export function SquadListPage() {
   const { t } = useTranslation('squad');
+  const { isMobile } = useDisplayMode();
   const queryClient = useQueryClient();
   const accessCommand = useAccessCommand();
 
@@ -43,6 +48,9 @@ export function SquadListPage() {
   const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set());
   const [copySquad, setCopySquad] = useState<Squad | null>(null);
   const [searchParams, setSearchParams] = useSearchParams();
+  const workspaceId = useAuthStore(state => state.currentWorkspace?.id);
+  const userId = useAuthStore(state => state.user?.id);
+  const planId = Number(searchParams.get('plan'));
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['squads'],
@@ -97,6 +105,9 @@ export function SquadListPage() {
     queryKey: ['squad-detail-members', detailSquad?.id],
     queryFn: () => getSquadMembers(detailSquad!.id),
     enabled: detailOpen && !!detailSquad,
+    // 全局 staleTime 30s 会让重开的详情弹窗直接吃旧缓存；每次打开都向服务端校验。
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   // Only GET /api/squads/{id} derives the SDLC flows and executors the squad owns; the list rows omit them.
@@ -104,20 +115,56 @@ export function SquadListPage() {
     queryKey: ['squad-detail', detailSquad?.id],
     queryFn: () => getSquad(detailSquad!.id),
     enabled: detailOpen && !!detailSquad,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   const { data: agentsData } = useQuery({
     queryKey: ['agents-for-squad'],
-    queryFn: () => listAgents({ page: 1, size: 100 }),
+    queryFn: () => listAllAgents({}),
     enabled: membersOpen,
   });
 
   const invalidateSquads = () => queryClient.invalidateQueries({ queryKey: ['squads'] });
   const invalidateMembers = () => queryClient.invalidateQueries({ queryKey: ['squad-members', membersSquadId] });
 
+  // 先失效再预取：失效只把缓存标记过期，详情弹窗关闭时两条查询不活跃、不会自动重拉，
+  // 因此需要主动预取，重开时首屏才是最新数据；同 key 的请求由 React Query 去重。
+  const refreshSquadDetail = (squadId: number) => {
+    void queryClient.invalidateQueries({ queryKey: ['squad-detail', squadId] });
+    void queryClient.invalidateQueries({ queryKey: ['squad-detail-members', squadId] });
+    void queryClient.prefetchQuery({
+      queryKey: ['squad-detail', squadId],
+      queryFn: () => getSquad(squadId),
+      staleTime: 0,
+    });
+    void queryClient.prefetchQuery({
+      queryKey: ['squad-detail-members', squadId],
+      queryFn: () => getSquadMembers(squadId),
+      staleTime: 0,
+    });
+  };
+
+  // 删除后小队 id 不再复用；先取消在途请求再清缓存，避免预取把已删小队写回。
+  const forgetSquadDetail = (squadId: number) => {
+    void queryClient.cancelQueries({ queryKey: ['squad-detail', squadId] });
+    void queryClient.cancelQueries({ queryKey: ['squad-detail-members', squadId] });
+    queryClient.removeQueries({ queryKey: ['squad-detail', squadId] });
+    queryClient.removeQueries({ queryKey: ['squad-detail-members', squadId] });
+  };
+
   const createMut = useMutation({
     mutationFn: createSquad,
-    onSuccess: () => { invalidateSquads(); setFormOpen(false); form.resetFields(); message.success(i18n.t('created', { ns: 'squad' })); },
+    onMutate: () => ({ workspaceId, userId }),
+    onSuccess: (squad, _, scope) => {
+      const auth = useAuthStore.getState();
+      if (auth.currentWorkspace?.id !== scope?.workspaceId || auth.user?.id !== scope?.userId) return;
+      invalidateSquads();
+      setFormOpen(false);
+      form.resetFields();
+      message.success(i18n.t('plan.entered', { ns: 'squad' }));
+      setSearchParams({ plan: String(squad.id) });
+    },
   });
 
   const updateMut = useMutation({
@@ -125,22 +172,22 @@ export function SquadListPage() {
       id: number;
       data: { name?: string; description?: string; ownerId?: number | null; debugLogEnabled?: boolean };
     }) => updateSquad(id, d),
-    onSuccess: () => { invalidateSquads(); setFormOpen(false); setEditingSquad(null); form.resetFields(); message.success(i18n.t('saved', { ns: 'squad' })); },
+    onSuccess: (_data, { id }) => { invalidateSquads(); refreshSquadDetail(id); setFormOpen(false); setEditingSquad(null); form.resetFields(); message.success(i18n.t('saved', { ns: 'squad' })); },
   });
 
   const deleteMut = useMutation({
     mutationFn: deleteSquad,
-    onSuccess: () => { invalidateSquads(); message.success(i18n.t('deleted', { ns: 'squad' })); },
+    onSuccess: (_data, id) => { forgetSquadDetail(id); invalidateSquads(); message.success(i18n.t('deleted', { ns: 'squad' })); },
   });
 
   const addMemberMut = useMutation({
     mutationFn: (agentId: number) => addSquadMember(membersSquadId!, agentId),
-    onSuccess: () => { invalidateMembers(); invalidateSquads(); setAddAgentId(undefined); message.success(i18n.t('added', { ns: 'squad' })); },
+    onSuccess: () => { invalidateMembers(); invalidateSquads(); refreshSquadDetail(membersSquadId!); setAddAgentId(undefined); message.success(i18n.t('added', { ns: 'squad' })); },
   });
 
   const removeMemberMut = useMutation({
     mutationFn: (agentId: number) => removeSquadMember(membersSquadId!, agentId),
-    onSuccess: () => { invalidateMembers(); invalidateSquads(); message.success(i18n.t('removed', { ns: 'squad' })); },
+    onSuccess: () => { invalidateMembers(); invalidateSquads(); refreshSquadDetail(membersSquadId!); message.success(i18n.t('removed', { ns: 'squad' })); },
   });
 
   const openCreate = () => {
@@ -148,7 +195,7 @@ export function SquadListPage() {
       setEditingSquad(null);
       form.resetFields();
       setFormOpen(true);
-    });
+    }, 'SQUAD');
   };
 
   const openEdit = (squad: Squad) => {
@@ -181,7 +228,9 @@ export function SquadListPage() {
     setDetailOpen(true);
   };
 
-  const handleFormSubmit = (values: { name: string; description?: string; debugLogEnabled?: boolean }) => {
+  const handleFormSubmit = (values: {
+    name: string; description?: string; debugLogEnabled?: boolean;
+  }) => {
     accessCommand('READ_WRITE', editingSquad ? t('editSquad') : t('create'), () => {
       if (editingSquad) {
         // 后端 update 混合 PUT/PATCH 语义：name/description/owner_id 无条件覆盖，
@@ -197,10 +246,20 @@ export function SquadListPage() {
           },
         });
       } else {
-        createMut.mutate(values);
+        if (!createMut.isPending) createMut.mutate({
+          name: values.name,
+          description: values.description,
+          initialPlanning: true,
+        });
       }
-    });
+    }, 'SQUAD');
   };
+
+  if (Number.isSafeInteger(planId) && planId > 0) {
+    const scope = `${workspaceId}:${userId}:${planId}`;
+    return <SquadPlanning key={scope} id={planId} scope={scope}
+      onExit={() => setSearchParams({}, { replace: true })} />;
+  }
 
   const availableAgents = (agentsData || []).filter(
     (agent) => !members.some((member) => member.agentId === agent.id),
@@ -330,19 +389,28 @@ export function SquadListPage() {
         closable={{ 'aria-label': t('close'), closeIcon: <AwStrokeIcon name="x" /> }}
         title={editingSquad ? t('editSquad') : t('create')}
         open={formOpen}
-        okText={t('confirm')}
+        okText={editingSquad ? t('confirm') : t('plan.create')}
         cancelText={t('cancel')}
         onOk={() => form.submit()}
-        onCancel={() => { setFormOpen(false); setEditingSquad(null); }}
+        onCancel={() => {
+          if (createMut.isPending) return;
+          setFormOpen(false);
+          setEditingSquad(null);
+        }}
         confirmLoading={createMut.isPending || updateMut.isPending}
       >
-        <Form form={form} layout="vertical" onFinish={handleFormSubmit}>
-          <Form.Item name="name" label={t('name')} rules={[{ required: true, message: t('nameRequired') }]}>
-            <Input placeholder={t('namePlaceholder')} />
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleFormSubmit}
+        >
+          <Form.Item name="name" label={t('name')} rules={[{ required: true, whitespace: true, message: t('nameRequired') }]}>
+            <Input maxLength={128} placeholder={t('namePlaceholder')} />
           </Form.Item>
           <Form.Item name="description" label={t('description')}>
-            <Input.TextArea rows={3} placeholder={t('descriptionPlaceholder')} />
+            <Input.TextArea rows={3} maxLength={512} placeholder={t('descriptionPlaceholder')} />
           </Form.Item>
+          {!editingSquad && <p className="squad-planning-hint">{t('plan.createHint')}</p>}
           {editingSquad ? (
             <Form.Item
               name="debugLogEnabled"
@@ -379,6 +447,9 @@ export function SquadListPage() {
               {detail?.debugLogEnabled ? <Tag color="orange">{t('debug')}</Tag> : null}
             </div>
             <div className="squad-detail-desc">{detail?.description || t('noDescription')}</div>
+            {isMobile && detail?.gmtCreate && (
+              <div className="squad-detail-desc">{t('createdAt', { date: formatDateTime(detail.gmtCreate, { dateStyle: 'medium' }) })}</div>
+            )}
           </div>
           <Button
             type="text"

@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -48,6 +49,70 @@ class DispatchAdmissionServiceTest {
         agentDao = mock(AgentDao.class);
         sdlcDao = mock(SdlcDao.class);
         service = new DispatchAdmissionService(dispatchDao, agentDao, sdlcDao);
+    }
+
+    @Test
+    void managedBindingCannotDowngradeWhenPreparationIsOmitted() {
+        var ownership=mock(ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(TENANT,EXECUTOR)).thenReturn(true);
+        service.setExecutionOwnership(ownership);
+        var result=service.admit(dispatch("WORKITEM",3),null,EXECUTOR,OSS);
+        assertEquals(DispatchAdmissionService.Outcome.DEFERRED,result.outcome());
+        verify(dispatchDao,never()).updateStatus(anyLong(),anyLong(),anyString(),any(),any(),any(),any(),any(),any(),anyLong());
+    }
+
+    @Test
+    void legacyBindingStillAdmitsWithoutManagedPreparation() {
+        ExecutionOwnershipService ownership = mock(ExecutionOwnershipService.class);
+        when(ownership.isManagedBinding(TENANT, EXECUTOR)).thenReturn(false);
+        service.setExecutionOwnership(ownership);
+        DispatchDO dispatch = dispatch("WORKITEM", 3);
+        when(dispatchDao.updateStatus(DISPATCH_ID, TENANT, DispatchStatus.DISPATCHED,
+                null, EXECUTOR, OSS, null, null, 3, 0L)).thenReturn(1);
+
+        DispatchAdmissionService.Result result = service.admit(dispatch, null, EXECUTOR, OSS);
+
+        assertEquals(DispatchAdmissionService.Outcome.ADMITTED, result.outcome());
+        verify(ownership).isManagedBinding(TENANT, EXECUTOR);
+        org.mockito.Mockito.verifyNoMoreInteractions(ownership);
+    }
+
+    @Test
+    void approvalDenialRejectsBeforeAgentAndSdlcReads() {
+        com.aliyun.autowonder.approval.ApprovalAdmissionGuard guard =
+                mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        when(guard.authorizePackagedDispatch(TENANT, 200L, DISPATCH_ID, null)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(false, "APPROVAL_MISSING"));
+        service.setApprovalGuard(guard);
+        DispatchDO dispatch = dispatch("WORKITEM", 3);
+
+        DispatchAdmissionService.Result result = service.admit(dispatch, SDLC, EXECUTOR, OSS);
+
+        assertEquals(DispatchAdmissionService.Outcome.REJECTED, result.outcome());
+        assertEquals(DispatchFailureReason.APPROVAL_NOT_GRANTED, result.failureReason());
+        verify(agentDao, never()).findByIdForUpdate(anyLong(), anyLong());
+        verify(sdlcDao, never()).findByIdForUpdate(anyLong(), anyLong());
+    }
+
+    @Test
+    void approvedWorkitemAdmitsAndScheduledSourceSkipsApproval() {
+        com.aliyun.autowonder.approval.ApprovalAdmissionGuard guard =
+                mock(com.aliyun.autowonder.approval.ApprovalAdmissionGuard.class);
+        when(guard.authorizePackagedDispatch(TENANT, 200L, DISPATCH_ID, null)).thenReturn(
+                new com.aliyun.autowonder.approval.ApprovalAdmissionGuard.Decision(true, null));
+        service.setApprovalGuard(guard);
+        when(agentDao.findByIdForUpdate(TENANT, AGENT)).thenReturn(agent("ONLINE"));
+        when(sdlcDao.findByIdForUpdate(SDLC, TENANT)).thenReturn(sdlc("ENABLED"));
+        when(dispatchDao.updateStatus(anyLong(), anyLong(), anyString(), any(), any(),
+                any(), any(), any(), any(), anyLong())).thenReturn(1);
+
+        assertEquals(DispatchAdmissionService.Outcome.ADMITTED,
+                service.admit(dispatch("WORKITEM", 3), SDLC, EXECUTOR, OSS).outcome());
+        clearInvocations(guard);
+
+        assertEquals(DispatchAdmissionService.Outcome.ADMITTED,
+                service.admit(dispatch("SCHEDULED_TASK_RUN", 3), SDLC, EXECUTOR, OSS).outcome());
+        verifyNoInteractions(guard);
     }
 
     @Test

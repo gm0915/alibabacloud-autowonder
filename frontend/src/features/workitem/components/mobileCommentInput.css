@@ -1,0 +1,79 @@
+/* Keep suggestions inside the fixed dock so its scroll container cannot clip a popup. */
+.aw-detail-dock:has(.aw-wi-composer) { max-height: 65%; }
+.aw-wi-composer { container-type: inline-size; min-width: 0; }
+.aw-wi-composer .aw-mm { margin-bottom: 6px; box-shadow: none; }
+.aw-wi-composer .aw-mm-body {
+  max-height: min(230px, calc(var(--aw-mobile-viewport-height, 100dvh) * .3));
+  overscroll-behavior: contain;
+}
+.aw-wi-composer .aw-mm-foot { display: none; }
+.aw-wi-composer .aw-attachment-scroll { margin-bottom: 6px; }
+.aw-wi-composer .aw-attachment-scroll > div { flex: none; max-width: 100%; }
+.aw-wi-composer .aw-attachment-scroll > div > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.aw-wi-comment-line, .aw-wi-comment-field {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.aw-wi-comment-field {
+  flex: 1;
+  gap: 0;
+  border: 1px solid var(--aw-border);
+  border-radius: 15px;
+  background: var(--aw-gray-bg);
+}
+.aw-wi-comment-field:focus-within { border-color: var(--aw-primary); background: var(--aw-field); }
+.aw-wi-comment-field textarea.workitem-comment-mentions.ant-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--aw-lh-body);
+  outline: none;
+  box-shadow: none;
+  background: transparent;
+  resize: none;
+}
+.aw-wi-comment-field textarea::placeholder { color: var(--aw-muted); font-size: var(--aw-fs-table); }
+.aw-wi-comment-line button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 20px;
+  color: var(--aw-text-2);
+  background: transparent;
+  cursor: pointer;
+}
+.aw-wi-comment-line button:disabled { cursor: default; }
+.aw-wi-comment-line .aw-wi-comment-send {
+  color: var(--aw-primary-ink);
+  background: var(--aw-primary);
+  box-shadow: inset 0 0 0 4px var(--aw-field);
+  border-radius: 15px;
+}
+.aw-wi-comment-line .aw-wi-comment-send:disabled,
+.aw-wi-comment-line .aw-wi-comment-transition {
+  background: var(--aw-primary-weak);
+  color: var(--aw-accent-text);
+}
+.aw-wi-comment-line .aw-wi-comment-transition {
+  height: 46px;
+  max-width: 43%;
+  padding: 0 12px;
+  gap: 6px;
+  font-size: var(--aw-fs-table);
+  line-height: 1.3;
+  font-weight: 550;
+}
+@container (max-width: 320px) {
+  .aw-wi-comment-transition svg { display: none; }
+  .aw-wi-comment-line .aw-wi-comment-transition { padding-inline: 8px; }
+}

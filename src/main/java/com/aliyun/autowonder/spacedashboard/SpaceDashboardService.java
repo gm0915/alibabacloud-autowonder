@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -35,6 +36,8 @@ public class SpaceDashboardService {
     static final List<String> ALL_WORK_TYPES = List.of("REQ", "BUG", "TASK");
     /** 窗口最长 181 个自然日（近 180 天 + 当天，与 insights 页 RangePicker 一致）。 */
     static final int MAX_WINDOW_DAYS = 181;
+    /** 四张空间排行卡统一最多返回 10 条；total 单独记录参与排序的空间数。 */
+    static final int RANK_LIMIT = 10;
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
@@ -205,47 +208,44 @@ public class SpaceDashboardService {
     }
 
     /**
-     * 并列全部返回（前端只展示前 10 条，完整清单放在 tooltip）。以 scope 为基准补 0，
-     * 因此窗口内 0 完成的空间会出现在「最少」排行里。
+     * 参与排序的空间按完成数排序：最多榜只列完成数 &gt; 0 的空间并降序，最少榜包含全部
+     * scope 空间（含 0 单）并升序。同值按空间 ID 升序保证稳定，最多返回 {@link #RANK_LIMIT} 条；
+     * total 为参与排序的空间数，可大于列表长度。
      */
     private static CompletedRank completedRank(List<ScopedWorkspace> scope, Map<Long, Long> completed, boolean max) {
-        long target = max
-                ? scope.stream().mapToLong(ws -> completed.getOrDefault(ws.getId(), 0L)).max().orElse(0L)
-                : scope.stream().mapToLong(ws -> completed.getOrDefault(ws.getId(), 0L)).min().orElse(0L);
-        List<SpaceDashboardVO.CompletedRankItem> items = new ArrayList<>();
-        int tied = 0;
+        List<SpaceDashboardVO.CompletedRankItem> ranked = new ArrayList<>();
         for (ScopedWorkspace workspace : scope) {
             long value = completed.getOrDefault(workspace.getId(), 0L);
-            if (value != target) {
+            if (max && value == 0) {
                 continue;
             }
-            tied++;
-            items.add(new SpaceDashboardVO.CompletedRankItem(workspace.getId(), workspace.getName(), value));
+            ranked.add(new SpaceDashboardVO.CompletedRankItem(workspace.getId(), workspace.getName(), value));
         }
-        return new CompletedRank(items, tied);
+        Comparator<SpaceDashboardVO.CompletedRankItem> byValue = Comparator.comparingLong(
+                SpaceDashboardVO.CompletedRankItem::value);
+        ranked.sort((max ? byValue.reversed() : byValue)
+                .thenComparingLong(SpaceDashboardVO.CompletedRankItem::workspaceId));
+        return new CompletedRank(ranked.stream().limit(RANK_LIMIT).toList(), ranked.size());
     }
 
-    /** 同上，但按 Credits 取最大/最小；0 消耗的空间同样参与「最少」排行。 */
+    /**
+     * 同上，但按 Credits 排序：两张卡都只列有消耗（&gt; 0）的空间，避免 0 消耗空间挤满
+     * 「最少」榜；同值按空间 ID 升序，最多返回 {@link #RANK_LIMIT} 条。
+     */
     private static CreditsRank creditsRank(List<ScopedWorkspace> scope, Map<Long, BigDecimal> credits, boolean max) {
-        // scope 在 resolveScope 后保证非空，首个空间即可作为比较基准。
-        BigDecimal target = credits.getOrDefault(scope.get(0).getId(), BigDecimal.ZERO);
+        List<SpaceDashboardVO.CreditsRankItem> ranked = new ArrayList<>();
         for (ScopedWorkspace workspace : scope) {
             BigDecimal value = credits.getOrDefault(workspace.getId(), BigDecimal.ZERO);
-            if (max ? value.compareTo(target) > 0 : value.compareTo(target) < 0) {
-                target = value;
-            }
-        }
-        List<SpaceDashboardVO.CreditsRankItem> items = new ArrayList<>();
-        int tied = 0;
-        for (ScopedWorkspace workspace : scope) {
-            BigDecimal value = credits.getOrDefault(workspace.getId(), BigDecimal.ZERO);
-            if (value.compareTo(target) != 0) {
+            if (value.signum() == 0) {
                 continue;
             }
-            tied++;
-            items.add(new SpaceDashboardVO.CreditsRankItem(workspace.getId(), workspace.getName(), value));
+            ranked.add(new SpaceDashboardVO.CreditsRankItem(workspace.getId(), workspace.getName(), value));
         }
-        return new CreditsRank(items, tied);
+        Comparator<SpaceDashboardVO.CreditsRankItem> byValue = Comparator.comparing(
+                SpaceDashboardVO.CreditsRankItem::value);
+        ranked.sort((max ? byValue.reversed() : byValue)
+                .thenComparingLong(SpaceDashboardVO.CreditsRankItem::workspaceId));
+        return new CreditsRank(ranked.stream().limit(RANK_LIMIT).toList(), ranked.size());
     }
 
     private record CompletedRank(List<SpaceDashboardVO.CompletedRankItem> items, int total) {

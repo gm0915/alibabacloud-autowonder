@@ -1,9 +1,13 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileNote } from './MobileInsightControls';
+import './mobileInsights.css';
 import { useTranslation } from 'react-i18next';
 import { DeliveryAnalysis } from './delivery/DeliveryAnalysis';
 import { PageHead } from '@/shared/ui/PageHead';
 import { useEffect, useMemo } from 'react';
 import { Navigate } from 'react-router-dom';
-import { Result, Segmented, Select, Spin, Tabs } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Result, Segmented, Spin, Tabs } from 'antd';
 import { useInsightAudit, useInsightMetrics, useInsightWorkers } from './hooks';
 import { buildInsightModel } from './insightModel';
 import { MetricCards } from './components/MetricCards';
@@ -26,6 +30,7 @@ const ANALYSIS_TAB_ID = 'deliveryAnalysis';
 const STAGES_TAB_ID = 'stages';
 
 export function InsightsPage() {
+  const { isMobile } = useDisplayMode();
   const { t } = useTranslation('insights');
   const { t: dt } = useTranslation('deliveryInsights');
   const [tab, setTab] = useInsightPreference<'deliveryAnalysis' | 'realtime' | 'metrics' | 'audit' | 'participation' | 'members' | 'delivery' | 'stages'>('tab', ANALYSIS_TAB_ID, v => typeof v === 'string' && [ANALYSIS_TAB_ID, 'realtime', 'audit', 'participation', 'members', LEGACY_DELIVERY_TAB_ID, STAGES_TAB_ID].includes(v));
@@ -56,7 +61,7 @@ export function InsightsPage() {
 
   const auditFilters = (
     <div className="insight-filter-group">
-      <span style={{ fontSize: 12, color: 'var(--aw-muted)' }}>{t('analytics.agent')}</span>
+      <span style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)' }}>{t('analytics.agent')}</span>
       <Select
         aria-label={t('analytics.agent')}
         placeholder={t('analytics.allAgents')}
@@ -67,7 +72,7 @@ export function InsightsPage() {
         style={{ width: 220 }}
         optionLabelProp="label"
       />
-      <span style={{ fontSize: 12, color: 'var(--aw-muted)' }}>{t('analytics.date')}</span>
+      <span style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)' }}>{t('analytics.date')}</span>
       <Segmented
         options={(['7d', '30d', '90d'] as const).map(value => ({ value, label: t('participation.lastDays', { count: Number(value.slice(0, -1)) }) }))}
         value={timeRange}
@@ -83,7 +88,7 @@ export function InsightsPage() {
     { label: t('analytics.participation'), value: 'participation' },
     { label: t('analytics.members'), value: 'members' },
     { label: t('stages.title'), value: STAGES_TAB_ID },
-  ];
+  ] as const;
 
   // 执行审计 tab 已下线，带 audit 偏好的旧入口按等价筛选重定向到审计日志页。
   if (tab === 'audit') {
@@ -95,6 +100,16 @@ export function InsightsPage() {
       {/* 页头与主体同一张白卡（页签下方全宽分割线），与原型 07 的 frame 结构一致。 */}
       <section className="insights-shell">
         <div className="insights-head">
+          {isMobile ? <><div className="mi-head">
+            <h1>{t('analytics.title')}</h1>
+            <MobileNote title={t('mobile.about')}><p>{t('analytics.description')}</p>
+              {tabOptions.map(option=><p key={option.value}><b>{t(`mobile.${option.value}`)}</b> {option.label}</p>)}
+            </MobileNote>
+          </div>
+          <nav className="mi-tabs" aria-label={t('analytics.title')}>
+            {tabOptions.map(({label,value})=><button type="button" key={value} aria-label={label}
+              aria-current={effectiveTab===value?'page':undefined} onClick={()=>setTab(value)}>{t(`mobile.${value}`)}</button>)}
+          </nav></> : <>
           <PageHead title={t('analytics.title')} description={t('analytics.description')} />
           {/* Tabs 不挂 children：各 tab 内容仍按条件挂载/卸载，实时看板切走即停轮询。 */}
           <Tabs
@@ -102,7 +117,7 @@ export function InsightsPage() {
             activeKey={effectiveTab}
             onChange={(key) => { setTab(key as typeof tab); }}
             items={tabOptions.map((option) => ({ key: option.value, label: option.label }))}
-          />
+          /></>}
         </div>
 
         <div className="insights-body">

@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.insights.participation;
 
 import com.aliyun.autowonder.insights.participation.HumanAgentParticipationSnapshotStore.ParsedSnapshot;
+import com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -73,7 +74,7 @@ public class CompletionFactQuery {
         if (startInclusive == null || endInclusive == null || startInclusive.isAfter(endInclusive)) {
             return Collections.emptyList();
         }
-        ZoneId zone = ZoneId.of(properties.getTimezone());
+        ZoneId zone = zoneFor(tenantId);
         LocalDate today = LocalDate.now(zone);
         Map<Long, HumanAgentParticipationFact> merged = new LinkedHashMap<>();
         snapshot.ifPresent(s -> {
@@ -165,9 +166,18 @@ public class CompletionFactQuery {
                 eligible(range(tenantId, startInclusive, endInclusive)));
     }
 
-    public boolean includesRealtimeTail(LocalDate endInclusive) {
-        ZoneId zone = ZoneId.of(properties.getTimezone());
-        return endInclusive != null && !endInclusive.isBefore(LocalDate.now(zone));
+    public boolean includesRealtimeTail(long tenantId, LocalDate endInclusive) {
+        return endInclusive != null && !endInclusive.isBefore(LocalDate.now(zoneFor(tenantId)));
+    }
+
+    private ZoneId zoneFor(long tenantId) {
+        ZoneId zone = refreshService.zoneFor(tenantId);
+        if (zone != null) {
+            return zone;
+        }
+        String timezone = properties.getTimezone();
+        return ZoneId.of(timezone == null || timezone.isBlank()
+                ? InsightsWorkHoursService.DEFAULT_TIMEZONE : timezone.trim());
     }
 
     private static List<HumanAgentParticipationFact> eligible(List<HumanAgentParticipationFact> facts) {

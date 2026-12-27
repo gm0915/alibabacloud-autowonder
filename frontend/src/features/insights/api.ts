@@ -1,5 +1,5 @@
 import { apiClient } from '@/shared/api/client';
-import type { InsightMetrics, InsightAuditPage, InsightWorker, TimeRange, HumanAgentParticipation, HumanAgentSlowTail, MemberDeliveryReport, StageDurationReport, StageDurationPlan, StageDurationAgentVersion } from './types';
+import type { InsightMetrics, InsightAuditPage, InsightWorker, TimeRange, HumanAgentParticipation, HumanAgentSlowTail, MemberDeliveryReport, SquadDeliveryReport, StageDurationReport, StageDurationPlan, StageDurationAgentVersion, WorkHoursSummary } from './types';
 
 export async function getInsightMetrics(params: {
   workerId?: number;
@@ -130,6 +130,21 @@ export async function getMemberDelivery(params: {
   return resp.data;
 }
 
+/** 小队表无统计区，不接受 work_type：口径与成员表「类型筛选不影响表格」一致。 */
+export async function getSquadDelivery(params: {
+  startDate: string;
+  endDate: string;
+}): Promise<SquadDeliveryReport> {
+  const query: Record<string, string> = { start_date: params.startDate, end_date: params.endDate };
+  const resp = await apiClient.get<SquadDeliveryReport>('/api/insights/squad-delivery', { params: query });
+  return resp.data;
+}
+
 export async function forceRefreshParticipation(): Promise<void> {
   await apiClient.post('/api/insights/human-agent-participation/refresh');
+}
+
+export async function getInsightsWorkHours(): Promise<WorkHoursSummary> {
+  const resp = await apiClient.get<WorkHoursSummary>('/api/insights/work-hours');
+  return resp.data;
 }

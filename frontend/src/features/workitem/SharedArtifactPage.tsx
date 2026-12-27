@@ -72,7 +72,7 @@ export function SharedArtifactPage() {
   const errorText = error && ('key' in error ? t(`public.${error.key}`) : error.message);
 
   return <>
-    <PageHeader actions={<><span style={{ color: 'var(--aw-muted)', fontSize: 13 }}><AwStrokeIcon name="shield" /> {t('public.readonly')}</span><LanguageSwitch /><AppearanceSwitch /></>} />
+    <PageHeader actions={<><span style={{ color: 'var(--aw-muted)', fontSize: 'var(--aw-fs-body)' }}><AwStrokeIcon name="shield" /> {t('public.readonly')}</span><LanguageSwitch /><AppearanceSwitch /></>} />
     <main className="shared-artifact-page">
     <article className="shared-artifact-card">
       <div className="shared-artifact-heading">

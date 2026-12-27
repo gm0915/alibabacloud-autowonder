@@ -35,6 +35,11 @@ class PlatformSkillCatalogWorkbenchCreateTest {
         assertTrue(names.contains("autowonder.create_workitem"));
         assertTrue(names.contains("autowonder.assign_workitem"));
         assertTrue(names.contains("autowonder.list_workitems"));
-        assertEquals(12, names.size());
+        assertEquals(Set.of("autowonder.create_workitem", "autowonder.list_workitems",
+                "autowonder.get_workitem", "autowonder.list_workitem_comments",
+                "autowonder.add_workitem_comment", "autowonder.configure_workitem_delivery",
+                "autowonder.assign_workitem", "autowonder.list_squads", "autowonder.get_squad",
+                "autowonder.list_agents", "autowonder.get_agent", "autowonder.list_repos",
+                "autowonder.get_repo"), names);
     }
 }

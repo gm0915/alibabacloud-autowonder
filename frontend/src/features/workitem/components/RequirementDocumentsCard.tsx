@@ -6,13 +6,13 @@ import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import type { Artifact } from '@/shared/types/workitem';
 import {
   DOCUMENT_ACCEPT_ATTRIBUTE,
-  DOCUMENT_MAX_DOCUMENTS,
   DOCUMENT_UPLOAD_MESSAGES,
   documentsFromDataTransfer,
   filesFromClipboard,
   pastedFileForUpload,
   transferContainsFiles,
   validateDocumentSelection,
+  type DocumentUploadProgress,
 } from '@/shared/lib/documentUpload';
 import { getArtifactDownloadUrl } from '../api';
 import { useDeleteRequirementDocument, useUploadRequirementDocuments } from '../hooks';
@@ -51,6 +51,7 @@ export function RequirementDocumentsCard({ workitemId, documents, loading, child
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<Artifact['id'] | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<DocumentUploadProgress | null>(null);
   const dragDepth = useRef(0);
   const accessCommand = useAccessCommand();
   const uploadMutation = useUploadRequirementDocuments(workitemId);
@@ -67,19 +68,22 @@ export function RequirementDocumentsCard({ workitemId, documents, loading, child
     };
   }, []);
 
+  // 上传成功或失败后清掉进度；已成功批次由 hooks 里的查询失效刷新到列表。
+  useEffect(() => {
+    if (!uploadMutation.isPending) setUploadProgress(null);
+  }, [uploadMutation.isPending]);
+
   const submitFiles = (incoming: File[]) => {
     accessCommand('READ_WRITE', t('documents.uploadCommand'), () => {
       if (incoming.length === 0) return;
       const verdict = validateDocumentSelection(incoming, {
-        existingCount: documents.length,
         existingNames: documents.map((document) => displayName(document.name)),
-        existingTotalBytes: documents.reduce((total, document) => total + (document.size ?? 0), 0),
       });
       if (!verdict.ok) {
         message.error(verdict.message);
         return;
       }
-      uploadMutation.mutate({ files: incoming });
+      uploadMutation.mutate({ files: incoming, onProgress: setUploadProgress });
     });
   };
 
@@ -156,7 +160,7 @@ export function RequirementDocumentsCard({ workitemId, documents, loading, child
           className="aw-card-head-btn aw-req-context-upload"
           icon={<AwStrokeIcon name="upload" />}
           loading={uploadMutation.isPending}
-          disabled={uploadMutation.isPending || documents.length >= DOCUMENT_MAX_DOCUMENTS}
+          disabled={uploadMutation.isPending}
           onClick={() => accessCommand(
             'READ_WRITE',
             t('documents.uploadCommand'),
@@ -166,6 +170,11 @@ export function RequirementDocumentsCard({ workitemId, documents, loading, child
           {t('documents.upload')}
         </Button>
       </div>
+      {uploadProgress ? (
+        <div className="aw-req-upload-progress" data-testid="requirement-document-upload-progress" role="status">
+          {DOCUMENT_UPLOAD_MESSAGES.uploadProgress(uploadProgress)}
+        </div>
+      ) : null}
       {children}
       <div
         data-testid="requirement-document-dropzone"

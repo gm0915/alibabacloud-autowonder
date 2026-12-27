@@ -19,7 +19,7 @@ export function SdlcLinkIssues({ findings }: SdlcLinkIssuesProps) {
     <div style={{ background: 'var(--aw-panel)', border: '1px solid var(--aw-border)', borderRadius: 10, padding: '18px 20px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14 }}>
         <span style={{ color: 'var(--aw-warning-deep)', display: 'inline-flex' }}><AwStrokeIcon name="apartment" /></span>
-        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--aw-text)' }}>{t('panels.sdlcIssues')}</span>
+        <span style={{ fontSize: 'var(--aw-fs-card)', fontWeight: 700, color: 'var(--aw-text)' }}>{t('panels.sdlcIssues')}</span>
       </div>
       <div style={{ display: 'grid', gap: 9 }}>
         {findings.map((item) => {
@@ -28,12 +28,12 @@ export function SdlcLinkIssues({ findings }: SdlcLinkIssuesProps) {
             <div key={`${item.worker}-${item.link}`} style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, borderBottom: '1px solid var(--aw-border)', paddingBottom: 9 }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--aw-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.worker}</span>
+                  <span style={{ fontSize: 'var(--aw-fs-table)', fontWeight: 700, color: 'var(--aw-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.worker}</span>
                   <Tag style={{ margin: 0, borderRadius: 4, color: style.color, borderColor: style.border, background: style.bg }}>{item.link}</Tag>
                 </div>
-                <div style={{ fontSize: 12, color: 'var(--aw-muted)', lineHeight: '18px' }}>{t('panels.issueImpact', { issue: item.issue, impact: item.impact })}</div>
+                <div style={{ fontSize: 'var(--aw-fs-table)', color: 'var(--aw-muted)', lineHeight: 'var(--aw-lh-table)' }}>{t('panels.issueImpact', { issue: item.issue, impact: item.impact })}</div>
               </div>
-              <span style={{ alignSelf: 'start', fontSize: 11, color: style.color, fontWeight: 700 }}>{item.signal}</span>
+              <span style={{ alignSelf: 'start', fontSize: 'var(--aw-fs-micro)', color: style.color, fontWeight: 700 }}>{item.signal}</span>
             </div>
           );
         })}

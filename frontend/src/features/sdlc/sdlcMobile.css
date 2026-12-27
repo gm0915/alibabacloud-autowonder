@@ -1,0 +1,30 @@
+.sdlc-generate-page { padding: 24px; min-width: 0; }
+html[data-ui-layout='mobile'] .sdlc-generate-page { padding: 0; }
+html[data-ui-layout='mobile'] .sdlc-form-row { flex-direction: column; gap: 0 !important; }
+html[data-ui-layout='mobile'] .sdlc-form-row > .ant-form-item {
+  flex: none !important;
+  width: 100% !important;
+  min-width: 0;
+  max-width: 100%;
+}
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-sdlc-sheet { border-radius: 14px; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-sdlc-head { padding: 14px 14px 0; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-sdlc-body { padding: 0 14px 14px; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-detail-title { flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-detail-title h5 { order: 1; flex-basis: 100%; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail :is(.aw-card-head, .aw-sdlc-section-head) { flex-wrap: wrap; gap: 6px 12px; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-card-extra > .ant-space { flex-wrap: wrap; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr);
+  gap: 12px;
+  align-items: center;
+  padding-block: 10px;
+}
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-item + .aw-desc-item { border-top: 1px solid var(--aw-border); }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-dk { font-size: var(--aw-fs-table); color: var(--aw-text-2); }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-item:not(.aw-desc-item--full) .aw-dv { text-align: end; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-item--full { display: block; }
+html[data-ui-layout='mobile'] .aw-sdlc-detail .aw-desc-item--full .aw-dv { white-space: pre-wrap; }
+html[data-ui-layout='mobile'] .aw-sdlc-editor-anchor { scroll-margin-block-start: 8px; }

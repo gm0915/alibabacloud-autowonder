@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.im;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,6 +16,7 @@ import java.util.Map;
 @Component
 public class FeishuImProvider implements ImProvider {
     static final String DEFAULT_BASE_URL = "https://open.feishu.cn/open-apis";
+    private static final int MAX_ERROR_RESPONSE_BYTES = 16 * 1024;
     private final PlatformImChannelConfigService configs;
     private final ObjectMapper json;
     private final OkHttpClient http;
@@ -42,7 +44,11 @@ public class FeishuImProvider implements ImProvider {
         if (config == null || config.getAppKey() == null || config.getAppKey().isBlank()) {
             throw failure(false, "channelNotReady");
         }
-        String secret = configs.decryptSecret(config);
+        String secret = null;
+        ImGroupChatCredentials credentials = configs.decryptNotifyCredentials(config);
+        if (credentials != null) {
+            secret = credentials.appSecret();
+        }
         if (secret == null || secret.isBlank()) throw failure(false, "channelNotReady");
         String base = resolveBase(config.getBaseUrl());
         try {
@@ -71,7 +77,9 @@ public class FeishuImProvider implements ImProvider {
                 .post(RequestBody.create(json.writeValueAsString(body), MediaType.get("application/json; charset=utf-8")));
         if (token != null) request.header("Authorization", "Bearer " + token);
         try (Response response = http.newCall(request.build()).execute()) {
-            if (!response.isSuccessful()) throw failure(response.code() == 429 || response.code() >= 500, "http" + response.code());
+            if (!response.isSuccessful()) {
+                throw failure(response.code() == 429 || response.code() >= 500, errorCode(response));
+            }
             if (response.body() == null) throw failure(false, "emptyResponse");
             JsonNode result = json.readTree(response.body().string());
             if (result == null || !result.path("code").isIntegralNumber()) throw failure(false, "invalidResponse");
@@ -79,6 +87,23 @@ public class FeishuImProvider implements ImProvider {
             if (code != 0) throw failure(code == 99991400 || code == 230020, Integer.toString(code));
             return result;
         }
+    }
+
+    private String errorCode(Response response) {
+        String fallback = "http" + response.code();
+        if (response.body() == null) return fallback;
+        try {
+            byte[] body = response.body().byteStream().readNBytes(MAX_ERROR_RESPONSE_BYTES + 1);
+            if (body.length > MAX_ERROR_RESPONSE_BYTES) return fallback;
+            JsonNode result = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(body);
+            JsonNode code = result == null ? null : result.get("code");
+            if (code != null && code.isIntegralNumber() && code.canConvertToInt() && code.intValue() != 0) {
+                return Integer.toString(code.intValue());
+            }
+        } catch (IOException ignored) {
+            // Parsing failures may include private response content; keep only the HTTP category.
+        }
+        return fallback;
     }
 
     private ImDeliveryException failure(boolean retryable, String code) {

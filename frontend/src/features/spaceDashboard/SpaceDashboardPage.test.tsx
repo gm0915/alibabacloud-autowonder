@@ -28,9 +28,9 @@ function payload(overrides: Partial<SpaceDashboardOverview> = {}): SpaceDashboar
       completedCount: 180,
       inProgressCount: 95,
       topCompleted: [{ workspaceId: 2, workspaceName: '自动化平台', value: 62 }],
-      topCompletedTotal: 1,
+      topCompletedTotal: 3,
       bottomCompleted: [{ workspaceId: 3, workspaceName: '运维小组', value: 0 }],
-      bottomCompletedTotal: 1,
+      bottomCompletedTotal: 5,
     },
     cost: {
       window: { start: '2026-09-27', end: '2026-10-26' },
@@ -39,9 +39,9 @@ function payload(overrides: Partial<SpaceDashboardOverview> = {}): SpaceDashboar
       completedWorkitemCount: 180,
       perCompletedWorkitem: 267.85,
       topCredits: [{ workspaceId: 2, workspaceName: '自动化平台', value: 18234.11 }],
-      topCreditsTotal: 1,
-      bottomCredits: [{ workspaceId: 3, workspaceName: '运维小组', value: 0 }],
-      bottomCreditsTotal: 1,
+      topCreditsTotal: 2,
+      bottomCredits: [{ workspaceId: 3, workspaceName: '运维小组', value: 120.5 }],
+      bottomCreditsTotal: 2,
     },
     ...overrides,
   };
@@ -111,6 +111,12 @@ describe('SpaceDashboardPage', () => {
     expect(screen.getByTestId('stat-per-workitem')).toHaveTextContent('267.85');
     expect(screen.getByTestId('rank-top-completed-item-2')).toHaveTextContent('自动化平台');
     expect(screen.getByTestId('rank-bottom-completed-item-3')).toHaveTextContent('运维小组');
+    expect(screen.getByTestId('rank-top-completed-total')).toHaveTextContent('共 3 个空间有已完成工单');
+    expect(screen.getByTestId('rank-bottom-completed-total')).toHaveTextContent('共 5 个空间纳入统计（含 0 单）');
+    expect(screen.getByTestId('rank-top-credits-total')).toHaveTextContent('共 2 个空间有 Credits 消耗');
+    expect(screen.getByTestId('rank-bottom-credits-total')).toHaveTextContent('共 2 个空间有 Credits 消耗');
+    expect(screen.getByTestId('rank-top-completed-item-2').querySelector('.space-dashboard-rank-index'))
+      .toHaveTextContent('1');
 
     const params = lastParams();
     expect(params.get('deliveryStart')).toBe(dayjs().subtract(30, 'day').format('YYYY-MM-DD'));
@@ -264,6 +270,24 @@ describe('SpaceDashboardPage', () => {
     expect(screen.getByTestId('rank-bottom-completed-item-3')).toHaveTextContent('0');
   });
 
+  it('shows card-specific empty texts when a ranking window has no participants', async () => {
+    const base = payload();
+    mockOverview({
+      ...base,
+      delivery: { ...base.delivery, topCompleted: [], topCompletedTotal: 0, bottomCompleted: [], bottomCompletedTotal: 0 },
+      cost: { ...base.cost, topCredits: [], topCreditsTotal: 0, bottomCredits: [], bottomCreditsTotal: 0 },
+    });
+
+    renderPage();
+
+    await screen.findByTestId('space-dashboard-page');
+    expect(screen.getAllByText('窗口内暂无已完成工单')).toHaveLength(2);
+    expect(screen.getAllByText('窗口内暂无 Credits 消耗')).toHaveLength(2);
+    expect(screen.getByTestId('rank-top-completed-total')).toHaveTextContent('共 0 个空间有已完成工单');
+    expect(screen.getByTestId('rank-bottom-completed-total')).toHaveTextContent('共 0 个空间纳入统计（含 0 单）');
+    expect(screen.getByTestId('rank-top-credits-total')).toHaveTextContent('共 0 个空间有 Credits 消耗');
+  });
+
   it('provides the full formatted long numeric value without shrinking or losing digits', async () => {
     const base = payload();
     mockOverview({ ...base, cost: { ...base.cost, totalCredits: 123456789012345.67 } });
@@ -292,15 +316,13 @@ describe('SpaceDashboardPage', () => {
     await screen.findByTestId('space-dashboard-page');
   });
 
-  it('renders the platform-wide scope copy for a platform admin', async () => {
+  it('shows platform-wide statistics without a scope banner for a platform admin', async () => {
     mockOverview(payload({ platformAdmin: true, workspaceCount: 32 }));
 
     renderPage();
 
-    const scope = await screen.findByTestId('space-dashboard-scope');
-    expect(scope).toHaveTextContent('统计范围：全平台 32 个空间');
-    expect(scope).toHaveTextContent('已排除停用空间与回收站空间');
-    expect(scope).not.toHaveTextContent('你管理的');
+    expect(await screen.findByTestId('stat-agent-count')).toHaveTextContent('37');
+    expect(screen.queryByTestId('space-dashboard-scope')).toBeNull();
   });
 
   it('narrows the delivery section by work type while the cost section stays unchanged', async () => {

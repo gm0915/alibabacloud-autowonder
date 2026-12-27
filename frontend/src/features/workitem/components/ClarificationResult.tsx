@@ -25,7 +25,7 @@ export function ClarificationResult({ clarification }: ClarificationResultProps)
         marginTop: 12,
       }}
     >
-      <Text strong style={{ display: 'block', marginBottom: 12, fontSize: 14, color: 'var(--aw-accent-text)' }}>
+      <Text strong style={{ display: 'block', marginBottom: 12, fontSize: 'var(--aw-fs-card)', color: 'var(--aw-accent-text)' }}>
         {t('detail.clarificationResult')}
       </Text>
       <MarkdownView content={clarification.contentMd} />

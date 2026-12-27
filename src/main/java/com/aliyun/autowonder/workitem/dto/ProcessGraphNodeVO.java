@@ -20,5 +20,7 @@ public class ProcessGraphNodeVO {
     private Date startedAt;
     private Long durationMs;
     private String error;
+    /** Localized handoff rejection explanation; when set, the raw error is shown only as detail. */
+    private String failureMessage;
     private Long triggerCommentId;
 }

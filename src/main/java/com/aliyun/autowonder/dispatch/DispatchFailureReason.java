@@ -17,6 +17,8 @@ public final class DispatchFailureReason {
     public static final String SDLC_DISABLED = "SDLC_DISABLED";
     /** Management-state rejection: the workspace is logically deleted, so no new execution may start. */
     public static final String WORKSPACE_DELETED = "WORKSPACE_DELETED";
+    /** Management-state rejection: execution approval is missing, stale, or Chief is not ready. */
+    public static final String APPROVAL_NOT_GRANTED = "APPROVAL_NOT_GRANTED";
 
     private DispatchFailureReason() {}
 }

@@ -55,13 +55,10 @@ public class FederationAuthController {
         return Result.ok(registryService.listLoginProviders());
     }
 
-    /** 登录页公开配置：只给注册开关与默认连接 ID，供自动发起和注册入口控制。 */
+    /** 登录页公开配置：注册/密码登录/自动跳转开关与默认连接 ID，供登录页门控使用。 */
     @GetMapping("/config")
     public Result<SsoLoginConfigVO> loginConfig() {
-        SsoLoginConfigVO config = new SsoLoginConfigVO();
-        config.setRegistrationEnabled(authConfigService.registrationEnabled());
-        config.setDefaultProviderId(authConfigService.defaultProviderId());
-        return Result.ok(config);
+        return Result.ok(authConfigService.publicConfig());
     }
 
     @GetMapping("/{providerId}/start")
@@ -77,6 +74,16 @@ public class FederationAuthController {
         }
     }
 
+    @GetMapping("/{providerId}/start/workbench")
+    public ResponseEntity<Void> startWorkbench(@PathVariable("providerId") Long providerId,
+            @RequestParam(value = "next", required = false) String next) {
+        try {
+            return seeOther(loginService.startWorkbenchBrowser(providerId, next));
+        } catch (BizException e) {
+            return failedToCompletePage(e, "workbench start providerId=" + providerId);
+        }
+    }
+
     /** SAML 的 HTTP-POST 绑定：IdP 以表单 POST 回传 SAMLResponse。 */
     @PostMapping("/{providerId}/acs")
     public ResponseEntity<Void> assertionConsumerService(@PathVariable("providerId") Long providerId,
@@ -87,6 +94,13 @@ public class FederationAuthController {
         callbackParameters.remove("state");
         if (parameters.containsKey("RelayState")) {
             callbackParameters.put("state", parameters.get("RelayState"));
+        }
+        if (!callbackParameters.containsKey("state")) {
+            try {
+                return seeOther(loginService.handleIdpInitiated(providerId, callbackParameters));
+            } catch (BizException e) {
+                return failedToCompletePage(e, "unsolicited SAML providerId=" + providerId);
+            }
         }
         return callback(providerId, callbackParameters);
     }

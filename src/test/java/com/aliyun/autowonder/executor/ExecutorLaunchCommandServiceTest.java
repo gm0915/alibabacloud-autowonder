@@ -56,22 +56,42 @@ class ExecutorLaunchCommandServiceTest {
         ExecutorLaunchCommandVO vo = build("awexec_plain", "QODER_CLI", "platform", "qmodel_latest",
                 "medium", "260000", "posix", false, null);
 
-        assertEquals("npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                 + " --ws-url " + WS_URL
                 + " --token awexec_plain"
                 + " --executor-id 9"
                 + " --provider qoder"
-                + " --memory-mode platform --max-tasks 5"
+                + " --memory-mode platform --max-tasks 10"
                 + " --model qmodel_latest"
                 + " --reasoning-effort medium"
-                + " --context-window 260000"
-                + " --token-aware-enable", vo.getCommand());
+                + " --context-window 260000", vo.getCommand());
         assertEquals(WS_URL, vo.getWsUrl());
         assertEquals(RUNTIME_VERSION, vo.getRuntimeVersion());
         assertEquals("qoder", vo.getProvider());
         assertEquals("posix", vo.getOs());
         assertFalse(vo.isDebug());
         assertNull(vo.getShell());
+    }
+
+    @Test
+    void systemCaIsEnabledForEveryProviderAndCommandFormat() {
+        for (String kind : new String[]{"QODER_CLI", "QODER_CN_CLI", "CLAUDE_CODE"}) {
+            for (String os : new String[]{"posix", "windows"}) {
+                for (boolean debug : new boolean[]{false, true}) {
+                    for (String shell : new String[]{"bash", "powershell"}) {
+                        var vo = build("awexec_plain", kind, "platform", "auto", "medium", "260000",
+                                os, debug, shell);
+                        boolean powershell = debug ? "powershell".equals(shell) : "windows".equals(os);
+                        if (powershell) {
+                            assertTrue(decode(vo.getCommand()).startsWith(PREAMBLE
+                                    + "$env:NODE_USE_SYSTEM_CA='1'; npx -y "));
+                        } else {
+                            assertTrue(vo.getCommand().startsWith("NODE_USE_SYSTEM_CA=1 npx -y "));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test
@@ -93,16 +113,15 @@ class ExecutorLaunchCommandServiceTest {
         assertEquals("windows", vo.getOs());
         assertNull(vo.getShell());
         assertTrue(vo.getCommand().startsWith("powershell -NoProfile -EncodedCommand "));
-        assertEquals(PREAMBLE + "npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals(PREAMBLE + "$env:NODE_USE_SYSTEM_CA='1'; npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                         + " --ws-url " + WS_URL
                         + " --token awexec_plain"
                         + " --executor-id 9"
                         + " --provider qoder"
-                        + " --memory-mode platform --max-tasks 5"
+                        + " --memory-mode platform --max-tasks 10"
                         + " --model qmodel_latest"
                         + " --reasoning-effort medium"
-                        + " --context-window 260000"
-                        + " --token-aware-enable",
+                        + " --context-window 260000",
                 decode(vo.getCommand()));
     }
 
@@ -112,7 +131,7 @@ class ExecutorLaunchCommandServiceTest {
                 "medium", "260000", "posix", true, null);
 
         assertEquals("bash", vo.getShell());
-        assertTrue(vo.getCommand().endsWith(" --token-aware-enable --debug"), vo.getCommand());
+        assertTrue(vo.getCommand().endsWith(" --context-window 260000 --debug"), vo.getCommand());
         assertFalse(vo.getCommand().contains("tee"), vo.getCommand());
     }
 
@@ -122,7 +141,7 @@ class ExecutorLaunchCommandServiceTest {
                 "medium", "260000", "windows", true, null);
 
         assertEquals("powershell", vo.getShell());
-        assertTrue(decode(vo.getCommand()).endsWith(" --token-aware-enable --debug"), decode(vo.getCommand()));
+        assertTrue(decode(vo.getCommand()).endsWith(" --context-window 260000 --debug"), decode(vo.getCommand()));
         assertFalse(decode(vo.getCommand()).contains("Tee-Object"), decode(vo.getCommand()));
     }
 
@@ -132,7 +151,7 @@ class ExecutorLaunchCommandServiceTest {
                 "medium", "260000", "windows", true, "bash");
 
         assertEquals("bash", vo.getShell());
-        assertTrue(vo.getCommand().endsWith(" --token-aware-enable --debug"), vo.getCommand());
+        assertTrue(vo.getCommand().endsWith(" --context-window 260000 --debug"), vo.getCommand());
         assertFalse(vo.getCommand().contains("tee"), vo.getCommand());
     }
 
@@ -151,13 +170,12 @@ class ExecutorLaunchCommandServiceTest {
                 null, null, "posix", false, null);
 
         assertEquals("qoder", vo.getProvider());
-        assertEquals("npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                 + " --ws-url " + WS_URL
                 + " --token awexec_plain"
                 + " --executor-id 9"
                 + " --provider qoder"
-                + " --memory-mode platform --max-tasks 5"
-                + " --token-aware-enable", vo.getCommand());
+                + " --memory-mode platform --max-tasks 10", vo.getCommand());
         assertNull(vo.getModel());
         assertNull(vo.getReasoningEffort());
         assertNull(vo.getContextWindow());
@@ -169,12 +187,12 @@ class ExecutorLaunchCommandServiceTest {
                 "medium", "260000", "posix", false, null);
 
         assertEquals("claude", vo.getProvider());
-        assertEquals("npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                 + " --ws-url " + WS_URL
                 + " --token awexec_plain"
                 + " --executor-id 9"
                 + " --provider claude"
-                + " --memory-mode provider-local --max-tasks 5", vo.getCommand());
+                + " --memory-mode provider-local --max-tasks 10", vo.getCommand());
         assertNull(vo.getModel());
         assertNull(vo.getReasoningEffort());
         assertNull(vo.getContextWindow());
@@ -491,16 +509,15 @@ class ExecutorLaunchCommandServiceTest {
 
         ExecutorLaunchCommandVO vo = wiredService.buildForExecutor(9L, TENANT, "posix", false, null);
 
-        assertEquals("npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals("NODE_USE_SYSTEM_CA=1 npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                 + " --ws-url " + WS_URL
                 + " --token awexec_db"
                 + " --executor-id 9"
                 + " --provider qoder"
-                + " --memory-mode platform --max-tasks 5"
+                + " --memory-mode platform --max-tasks 10"
                 + " --model qmodel_latest"
                 + " --reasoning-effort medium"
-                + " --context-window 260000"
-                + " --token-aware-enable", vo.getCommand());
+                + " --context-window 260000", vo.getCommand());
         assertEquals(9L, vo.getExecutorId());
         assertEquals("QODER_CLI", vo.getClientKind());
         assertEquals("qmodel_latest", vo.getModel());
@@ -521,16 +538,16 @@ class ExecutorLaunchCommandServiceTest {
         assertTrue(vo.isDebug());
         assertEquals("powershell", vo.getShell());
         assertTrue(vo.getCommand().startsWith("powershell -NoProfile -EncodedCommand "));
-        assertEquals(PREAMBLE + "npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
+        assertEquals(PREAMBLE + "$env:NODE_USE_SYSTEM_CA='1'; npx -y @alicloud/autowonder@" + RUNTIME_VERSION + " connect"
                         + " --ws-url " + WS_URL
                         + " --token awexec_db"
                         + " --executor-id 9"
                         + " --provider qodercn"
-                        + " --memory-mode none --max-tasks 5"
+                        + " --memory-mode none --max-tasks 10"
                         + " --model auto"
                         + " --reasoning-effort high"
                         + " --context-window 1000000"
-                        + " --token-aware-enable --debug",
+                        + " --debug",
                 decode(vo.getCommand()));
         verify(launchConfigService, never()).updateConfig(anyLong(), anyLong(), any(), anyLong());
     }
@@ -581,6 +598,51 @@ class ExecutorLaunchCommandServiceTest {
 
         assertEquals("10000", ex.getCode());
         assertTrue(ex.getMessage().contains("执行器能力不可用"));
+    }
+
+    @Test
+    void savedConcurrencyAboveTheExecutorCeilingIsCappedInTheCommand() {
+        ExecutorVO executor = new ExecutorVO();
+        executor.setId(9L);
+        executor.setClientKind("QODER_CLI");
+        executor.setMaxConcurrentDispatchesCeiling(10);
+        when(executorService.getDetail(9L, TENANT)).thenReturn(executor);
+        when(executorService.getToken(9L, TENANT)).thenReturn("awexec_db");
+        ExecutorLaunchConfigService.LaunchConfig config = new ExecutorLaunchConfigService.LaunchConfig();
+        config.memoryMode = "platform";
+        config.model = "auto";
+        config.reasoningEffort = "medium";
+        config.contextWindow = "260000";
+        config.maxConcurrentDispatches = 9999;
+        when(launchConfigService.requireCompleteConfig(9L, TENANT)).thenReturn(config);
+
+        ExecutorLaunchCommandVO vo = wiredService.buildForExecutor(9L, TENANT, "posix", false, null);
+
+        assertEquals(10, vo.getMaxConcurrentDispatches());
+        assertTrue(vo.getCommand().contains("--max-tasks 10"), vo.getCommand());
+        assertFalse(vo.getCommand().contains("--max-tasks 9999"), vo.getCommand());
+    }
+
+    @Test
+    void savedConcurrencyWithinTheExecutorCeilingIsKept() {
+        ExecutorVO executor = new ExecutorVO();
+        executor.setId(9L);
+        executor.setClientKind("QODER_CLI");
+        executor.setMaxConcurrentDispatchesCeiling(9999);
+        when(executorService.getDetail(9L, TENANT)).thenReturn(executor);
+        when(executorService.getToken(9L, TENANT)).thenReturn("awexec_db");
+        ExecutorLaunchConfigService.LaunchConfig config = new ExecutorLaunchConfigService.LaunchConfig();
+        config.memoryMode = "platform";
+        config.model = "auto";
+        config.reasoningEffort = "medium";
+        config.contextWindow = "260000";
+        config.maxConcurrentDispatches = 9999;
+        when(launchConfigService.requireCompleteConfig(9L, TENANT)).thenReturn(config);
+
+        ExecutorLaunchCommandVO vo = wiredService.buildForExecutor(9L, TENANT, "posix", false, null);
+
+        assertEquals(9999, vo.getMaxConcurrentDispatches());
+        assertTrue(vo.getCommand().contains("--max-tasks 9999"), vo.getCommand());
     }
 
     private ExecutorLaunchCommandVO build(String token, String clientKind, String memoryMode, String model,

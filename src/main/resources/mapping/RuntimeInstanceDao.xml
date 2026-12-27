@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDao">
+<resultMap id="managedMap" type="com.aliyun.autowonder.runtimeinstance.RuntimeInstanceDO">
+  <id column="id" property="id"/>
+  <result column="workspace_id" property="tenantId"/>
+  <result column="installation_id" property="installationId"/>
+  <result column="display_name" property="displayName"/>
+  <result column="credential_ref" property="credentialRef"/>
+  <result column="bootstrap_manifest" property="bootstrapManifest"/>
+  <result column="target_os" property="targetOs"/>
+  <result column="workspace_authorization" property="workspaceAuthorization"/>
+  <result column="desired_release" property="desiredRelease"/>
+  <result column="observed_release" property="observedRelease"/>
+  <result column="manager_epoch" property="managerEpoch"/>
+  <result column="desired_revision" property="desiredRevision"/>
+  <result column="observed_revision" property="observedRevision"/>
+  <result column="commit_revision" property="commitRevision"/>
+  <result column="admission_state" property="admissionState"/>
+  <result column="lifecycle_state" property="lifecycleState"/>
+  <result column="active_operation_id" property="activeOperationId"/>
+  <result column="last_seen" property="lastSeen"/>
+  <result column="capabilities" property="capabilities"/>
+  <result column="resource_summary" property="resourceSummary"/>
+  <result column="gmt_create" property="gmtCreate"/>
+  <result column="gmt_modified" property="gmtModified"/>
+</resultMap>
+<insert id="insert" useGeneratedKeys="true" keyProperty="id">
+INSERT INTO runtime_instance (workspace_id, installation_id, display_name, credential_ref, bootstrap_manifest, workspace_authorization, desired_release, observed_release, manager_epoch, desired_revision, observed_revision, commit_revision, admission_state, lifecycle_state, last_seen, capabilities, resource_summary)
+VALUES (#{tenantId}, #{installationId}, #{displayName}, #{credentialRef}, #{bootstrapManifest}, #{workspaceAuthorization}, #{desiredRelease}, #{observedRelease}, #{managerEpoch}, #{desiredRevision}, #{observedRevision}, #{commitRevision}, #{admissionState}, #{lifecycleState}, #{lastSeen}, #{capabilities}, #{resourceSummary})
+</insert>
+<select id="findById" resultMap="managedMap">SELECT * FROM runtime_instance WHERE workspace_id=#{tenantId} AND id=#{id}</select>
+<select id="listByIds" resultMap="managedMap">
+    SELECT * FROM runtime_instance WHERE workspace_id=#{tenantId} AND id IN
+    <choose>
+        <when test="ids != null and ids.size() > 0">
+            <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        </when>
+        <otherwise>(NULL)</otherwise>
+    </choose>
+</select>
+<select id="listByStatus" resultMap="managedMap">SELECT * FROM runtime_instance WHERE workspace_id=#{tenantId} AND lifecycle_state=#{status} AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}</select>
+<update id="compareAndSetManagerEpoch">UPDATE runtime_instance SET manager_epoch=manager_epoch+1 WHERE workspace_id=#{tenantId} AND id=#{id} AND manager_epoch=#{expectedEpoch} AND manager_epoch &lt; 9223372036854775807</update>
+<update id="compareAndSetActiveOperation">
+UPDATE runtime_instance i LEFT JOIN runtime_instance_operation o ON o.id=#{operationId} AND o.workspace_id=i.workspace_id AND o.runtime_instance_id=i.id
+SET i.active_operation_id=#{operationId}
+WHERE i.workspace_id=#{tenantId} AND i.id=#{id} AND i.manager_epoch=#{managerEpoch}
+AND i.active_operation_id &lt;=&gt; #{expectedOperationId}
+AND (#{operationId} IS NULL OR (o.id IS NOT NULL AND o.finished_at IS NULL))
+</update>
+<update id="updateState">UPDATE runtime_instance SET display_name=#{row.displayName}, credential_ref=#{row.credentialRef}, bootstrap_manifest=#{row.bootstrapManifest}, workspace_authorization=#{row.workspaceAuthorization}, desired_release=#{row.desiredRelease}, observed_release=#{row.observedRelease}, desired_revision=#{row.desiredRevision}, observed_revision=#{row.observedRevision}, commit_revision=#{row.commitRevision}, admission_state=#{row.admissionState}, lifecycle_state=#{row.lifecycleState}, last_seen=#{row.lastSeen}, capabilities=#{row.capabilities}, resource_summary=#{row.resourceSummary} WHERE workspace_id=#{row.tenantId} AND id=#{row.id} AND manager_epoch=#{expectedEpoch} AND desired_revision=#{expectedRevision} AND #{row.desiredRevision} &gt;= desired_revision AND #{row.observedRevision} &gt;= observed_revision AND #{row.commitRevision} &gt;= commit_revision</update>
+
+    <select id="listByTenant" resultMap="managedMap">
+        SELECT id, workspace_id, workspace_authorization, installation_id, display_name, lifecycle_state,
+               admission_state, desired_release, observed_release, desired_revision, observed_revision,
+               last_seen, resource_summary, credential_ref,
+               CASE WHEN JSON_VALID(bootstrap_manifest) THEN JSON_UNQUOTE(JSON_EXTRACT(bootstrap_manifest, '$.os')) ELSE NULL END AS target_os
+        FROM runtime_instance WHERE workspace_id=#{tenantId} AND lifecycle_state&lt;&gt;'DELETED' AND id &gt; #{afterId} ORDER BY id LIMIT #{limit}
+    </select>
+<select id="lockById" resultMap="managedMap">SELECT * FROM runtime_instance WHERE workspace_id=#{tenantId} AND id=#{id} FOR UPDATE</select>
+<select id="findByInstallation" resultMap="managedMap">SELECT * FROM runtime_instance WHERE workspace_id=#{tenantId} AND installation_id=#{installationId}</select>
+</mapper>

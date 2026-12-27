@@ -5,11 +5,15 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.agent.dto.AgentVO;
 import com.aliyun.autowonder.agent.dto.AgentVersionVO;
 import com.aliyun.autowonder.agent.dto.CreateAgentRequest;
+import com.aliyun.autowonder.agent.dto.RepoPermRequest;
 import com.aliyun.autowonder.agent.dto.UpdateAgentRequest;
 import com.aliyun.autowonder.agent.dto.UpdateConfigRequest;
+import com.aliyun.autowonder.environment.EnvironmentVariableDO;
+import com.aliyun.autowonder.environment.EnvironmentVariableDao;
 import com.aliyun.autowonder.executor.ExecutorDO;
 import com.aliyun.autowonder.executor.ExecutorDao;
 import com.aliyun.autowonder.executor.ExecutorRegistry;
+import com.aliyun.autowonder.executor.ManagedExecutorAvailability;
 import com.aliyun.autowonder.memory.MemoryDO;
 import com.aliyun.autowonder.memory.MemoryDao;
 import com.aliyun.autowonder.repo.RepoDO;
@@ -27,7 +31,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -44,6 +50,8 @@ class AgentServiceTest {
     ExecutorRegistry executorRegistry;
     SkillDao capabilityDao;
     RepoDao repoDao;
+    EnvironmentVariableDao environmentVariableDao;
+    AgentEnvironmentVariableRefDao environmentVariableRefDao;
     SquadMemberDao squadMemberDao;
     SdlcDao sdlcDao;
     AgentService service;
@@ -60,10 +68,21 @@ class AgentServiceTest {
         executorRegistry = mock(ExecutorRegistry.class);
         capabilityDao = mock(SkillDao.class);
         repoDao = mock(RepoDao.class);
+        environmentVariableDao = mock(EnvironmentVariableDao.class);
+        environmentVariableRefDao = mock(AgentEnvironmentVariableRefDao.class);
         squadMemberDao = mock(SquadMemberDao.class);
         sdlcDao = mock(SdlcDao.class);
         service = new AgentService(agentDao, versionDao, repoPermDao, skillDao, memoryRefDao, workspaceDao,
                 executorDao, executorRegistry);
+    }
+
+    /** Production wiring for the initial binding slice: repositories, capabilities and environment variables. */
+    private AgentService serviceWithInitialBindings() {
+        AgentService withBindings = new AgentService(agentDao, versionDao, repoPermDao, skillDao,
+                memoryRefDao, workspaceDao, executorDao, executorRegistry, capabilityDao,
+                environmentVariableRefDao, environmentVariableDao, sdlcDao);
+        withBindings.setRepoDao(repoDao);
+        return withBindings;
     }
 
     /** Creation-time SDLC binding needs the reference resolver; production wires it through the same constructor. */
@@ -259,6 +278,304 @@ class AgentServiceTest {
         verifyNoInteractions(agentDao, versionDao);
     }
 
+    private RepoDO repo(long id, long tenantId) {
+        RepoDO row = new RepoDO();
+        row.setId(id);
+        row.setTenantId(tenantId);
+        row.setName("仓库-" + id);
+        return row;
+    }
+
+    private SkillDO capability(long id, long tenantId) {
+        SkillDO row = new SkillDO();
+        row.setId(id);
+        row.setTenantId(tenantId);
+        row.setName("能力-" + id);
+        row.setType("SKILL");
+        return row;
+    }
+
+    private EnvironmentVariableDO activeVariable(long id) {
+        EnvironmentVariableDO row = new EnvironmentVariableDO();
+        row.setId(id);
+        row.setName("VAR_" + id);
+        return row;
+    }
+
+    private RepoPermRequest repoPerm(Long repoId, String permLevel, List<String> patterns) {
+        RepoPermRequest request = new RepoPermRequest();
+        request.setRepoId(repoId);
+        request.setPermLevel(permLevel);
+        request.setAllowedBranchPatterns(patterns);
+        return request;
+    }
+
+    /** 四项配置一次性写入初始 v1：identityJson、仓库权限、能力与环境变量都挂在同一版本。 */
+    @Test
+    void create_writes_evolution_mode_and_initial_bindings_to_draft_version() {
+        stubInserts();
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 100L));
+        when(capabilityDao.findById(3L)).thenReturn(capability(3L, 100L));
+        when(environmentVariableDao.findActiveByIdForUpdate(100L, 9L)).thenReturn(activeVariable(9L));
+
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("一次配齐");
+        req.setEvolutionMode("assisted");
+        req.setRepoPerms(List.of(repoPerm(11L, "WRITE", List.of("master", "release/*"))));
+        req.setSkillIds(List.of(3L));
+        req.setEnvironmentVariableIds(List.of(9L));
+
+        serviceWithInitialBindings().create(req, 100L, 7L);
+
+        verify(versionDao).insert(argThat((AgentVersionDO v) ->
+                "ASSISTED".equals(com.aliyun.autowonder.json.JSON.parseObject(v.getIdentityJson())
+                        .getString("evolutionMode"))));
+        verify(repoPermDao).insert(argThat((AgentRepoPermDO p) ->
+                Long.valueOf(2L).equals(p.getAgentVersionId())
+                        && Long.valueOf(100L).equals(p.getTenantId())
+                        && Long.valueOf(11L).equals(p.getRepoId())
+                        && "WRITE".equals(p.getPermLevel())
+                        && List.of("master", "release/*").equals(
+                                BranchPatternPolicy.decode(p.getAllowedBranchPatterns()))));
+        verify(skillDao).insert(argThat((AgentSkillDO s) ->
+                Long.valueOf(2L).equals(s.getAgentVersionId()) && Long.valueOf(3L).equals(s.getSkillId())));
+        verify(environmentVariableRefDao).insert(argThat((AgentEnvironmentVariableRefDO r) ->
+                Long.valueOf(2L).equals(r.getAgentVersionId())
+                        && Long.valueOf(9L).equals(r.getEnvironmentVariableId())));
+    }
+
+    /** 旧客户端不传新字段时保持原行为：不写 identityJson，不查也不写任何绑定。 */
+    @Test
+    void create_without_new_fields_keeps_legacy_draft_and_skips_binding_lookups() {
+        stubInserts();
+
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("旧客户端");
+        req.setEvolutionMode("   ");
+
+        serviceWithInitialBindings().create(req, 100L, 7L);
+
+        verify(versionDao).insert(argThat((AgentVersionDO v) -> v.getIdentityJson() == null));
+        verifyNoInteractions(repoDao, capabilityDao, environmentVariableDao,
+                environmentVariableRefDao, repoPermDao, skillDao);
+    }
+
+    @Test
+    void create_rejects_invalid_evolution_mode_without_residue() {
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("非法模式");
+        req.setEvolutionMode("ROGUE");
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        verifyNoInteractions(agentDao, versionDao);
+    }
+
+    @Test
+    void create_rejects_unknown_repository_without_residue() {
+        when(repoDao.findById(11L)).thenReturn(null);
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("未知仓库");
+        req.setRepoPerms(List.of(repoPerm(11L, "READ", null)));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("20001", ex.getCode());
+        verifyNoInteractions(agentDao, versionDao, repoPermDao);
+    }
+
+    @Test
+    void create_rejects_cross_tenant_repository_without_residue() {
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 200L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("跨空间仓库");
+        req.setRepoPerms(List.of(repoPerm(11L, "READ", null)));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("20001", ex.getCode());
+        verifyNoInteractions(agentDao, versionDao, repoPermDao);
+    }
+
+    @Test
+    void create_rejects_missing_repository_id_with_keyed_error() {
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("缺仓库 id");
+        req.setRepoPerms(java.util.Arrays.asList((RepoPermRequest) null));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        assertEquals("agent.repo_perm.repo_id_required", ex.getMessageKey());
+        verifyNoInteractions(agentDao, versionDao);
+    }
+
+    @Test
+    void create_rejects_invalid_permission_level_without_residue() {
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 100L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("非法权限级别");
+        req.setRepoPerms(List.of(repoPerm(11L, "OWNER", null)));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        assertEquals("agent.repo_perm.perm_level_invalid", ex.getMessageKey());
+        verifyNoInteractions(agentDao, versionDao, repoPermDao);
+    }
+
+    @Test
+    void create_defaults_blank_permission_level_to_read() {
+        stubInserts();
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 100L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("默认只读");
+        req.setRepoPerms(List.of(repoPerm(11L, " ", List.of())));
+
+        serviceWithInitialBindings().create(req, 100L, 7L);
+
+        verify(repoPermDao).insert(argThat((AgentRepoPermDO p) ->
+                "READ".equals(p.getPermLevel()) && p.getAllowedBranchPatterns() == null));
+    }
+
+    @Test
+    void create_rejects_invalid_branch_pattern_without_residue() {
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 100L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("非法分支规则");
+        req.setRepoPerms(List.of(repoPerm(11L, "READ", List.of("release/**"))));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        assertEquals("agent.branch_pattern.wildcard", ex.getMessageKey());
+        verifyNoInteractions(agentDao, versionDao, repoPermDao);
+    }
+
+    @Test
+    void create_rejects_unknown_capability_without_residue() {
+        when(capabilityDao.findById(3L)).thenReturn(null);
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("未知能力");
+        req.setSkillIds(List.of(3L));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("22001", ex.getCode());
+        verifyNoInteractions(agentDao, versionDao, skillDao);
+    }
+
+    @Test
+    void create_rejects_missing_capability_id_with_keyed_error() {
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("缺能力 id");
+        req.setSkillIds(java.util.Arrays.asList((Long) null));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        assertEquals("agent.skill.id_required", ex.getMessageKey());
+        verifyNoInteractions(agentDao, versionDao);
+    }
+
+    @Test
+    void create_rejects_disabled_environment_variable_without_residue() {
+        when(environmentVariableDao.findActiveByIdForUpdate(100L, 9L)).thenReturn(null);
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("停用变量");
+        req.setEnvironmentVariableIds(List.of(9L));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("33001", ex.getCode());
+        verifyNoInteractions(agentDao, versionDao, environmentVariableRefDao);
+    }
+
+    @Test
+    void create_rejects_missing_environment_variable_id_with_keyed_error() {
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("缺变量 id");
+        req.setEnvironmentVariableIds(java.util.Arrays.asList((Long) null));
+
+        BizException ex = assertThrows(BizException.class,
+                () -> serviceWithInitialBindings().create(req, 100L, 7L));
+
+        assertEquals("10001", ex.getCode());
+        assertEquals("agent.environment_variable.id_required", ex.getMessageKey());
+        verifyNoInteractions(agentDao, versionDao);
+    }
+
+    @Test
+    void create_dedupes_bindings_and_keeps_last_repository_entry() {
+        stubInserts();
+        when(repoDao.findById(11L)).thenReturn(repo(11L, 100L));
+        when(capabilityDao.findById(3L)).thenReturn(capability(3L, 100L));
+        when(environmentVariableDao.findActiveByIdForUpdate(100L, 9L)).thenReturn(activeVariable(9L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("去重");
+        req.setRepoPerms(List.of(
+                repoPerm(11L, "READ", List.of()),
+                repoPerm(11L, "ADMIN", List.of("main"))));
+        req.setSkillIds(List.of(3L, 3L));
+        req.setEnvironmentVariableIds(List.of(9L, 9L));
+
+        serviceWithInitialBindings().create(req, 100L, 7L);
+
+        verify(repoPermDao, times(1)).insert(argThat((AgentRepoPermDO p) ->
+                "ADMIN".equals(p.getPermLevel())
+                        && List.of("main").equals(
+                                BranchPatternPolicy.decode(p.getAllowedBranchPatterns()))));
+        verify(skillDao, times(1)).insert(any());
+        verify(environmentVariableRefDao, times(1)).insert(any());
+        verify(environmentVariableDao, times(1)).findActiveByIdForUpdate(100L, 9L);
+    }
+
+    /** 环境变量按 id 升序加锁，避免并发创建时反序持锁导致死锁。 */
+    @Test
+    void create_locks_environment_variables_in_ascending_id_order() {
+        stubInserts();
+        when(environmentVariableDao.findActiveByIdForUpdate(100L, 5L)).thenReturn(activeVariable(5L));
+        when(environmentVariableDao.findActiveByIdForUpdate(100L, 9L)).thenReturn(activeVariable(9L));
+        CreateAgentRequest req = new CreateAgentRequest();
+        req.setName("升序加锁");
+        req.setEnvironmentVariableIds(List.of(9L, 5L));
+
+        serviceWithInitialBindings().create(req, 100L, 7L);
+
+        InOrder inOrder = inOrder(environmentVariableDao);
+        inOrder.verify(environmentVariableDao).findActiveByIdForUpdate(100L, 5L);
+        inOrder.verify(environmentVariableDao).findActiveByIdForUpdate(100L, 9L);
+    }
+
+    /** 未装配校验依赖时拒绝绑定，而不是写入未经校验的引用。 */
+    @Test
+    void create_rejects_initial_bindings_when_reference_dependencies_are_missing() {
+        CreateAgentRequest repoRequest = new CreateAgentRequest();
+        repoRequest.setName("缺仓库目录");
+        repoRequest.setRepoPerms(List.of(repoPerm(11L, "READ", null)));
+        CreateAgentRequest skillRequest = new CreateAgentRequest();
+        skillRequest.setName("缺能力目录");
+        skillRequest.setSkillIds(List.of(3L));
+        CreateAgentRequest envRequest = new CreateAgentRequest();
+        envRequest.setName("缺变量目录");
+        envRequest.setEnvironmentVariableIds(List.of(9L));
+
+        assertThrows(IllegalStateException.class, () -> service.create(repoRequest, 100L, 7L));
+        assertThrows(IllegalStateException.class, () -> service.create(skillRequest, 100L, 7L));
+        assertThrows(IllegalStateException.class, () -> service.create(envRequest, 100L, 7L));
+        verifyNoInteractions(agentDao, versionDao);
+    }
+
     @Test
     void get_not_found_throws() {
         when(agentDao.findById(9L)).thenReturn(null);
@@ -304,6 +621,46 @@ class AgentServiceTest {
         List<AgentVO> vos = service.list(100L, "DRAFT", null, null, 1, 20);
         assertEquals(1, vos.size());
         assertEquals("test", vos.get(0).getName());
+    }
+
+    @Test
+    void listWithDetails_attachesEffectiveVersionAndHistoryWithoutChangingTheSummaryShape() {
+        AgentDO agent = agentRow(1L, "ONLINE", 30L, null);
+        when(agentDao.list(eq(100L), isNull(), isNull(), isNull(), eq(0), eq(20))).thenReturn(List.of(agent));
+        AgentVersionDO published = versionRow(30L, 2, "APPROVED");
+        AgentVersionDO older = versionRow(29L, 1, "APPROVED");
+        when(versionDao.findById(30L)).thenReturn(published);
+        when(versionDao.listByAgent(1L)).thenReturn(List.of(published, older));
+
+        List<AgentVO> detailed = service.listWithDetails(100L, null, null, null, 1, 20);
+
+        assertEquals(1, detailed.size());
+        AgentVO vo = detailed.get(0);
+        assertEquals(30L, vo.getEffectiveVersion().getId());
+        assertEquals(2, vo.getEffectiveVersion().getVersionNo());
+        assertEquals("bg", vo.getEffectiveVersion().getBusinessBackground());
+        assertEquals(List.of(2, 1), vo.getVersions().stream().map(v -> v.getVersionNo()).toList());
+        assertEquals("APPROVED", vo.getVersions().get(0).getStatus());
+
+        clearInvocations(versionDao);
+        List<AgentVO> summary = service.list(100L, null, null, null, 1, 20);
+        assertNull(summary.get(0).getEffectiveVersion());
+        assertNull(summary.get(0).getVersions());
+        verify(versionDao, never()).listByAgent(anyLong());
+    }
+
+    @Test
+    void listWithDetails_leavesEffectiveVersionNullWhenNoVersionIsResolvable() {
+        AgentDO agent = agentRow(2L, "OFFLINE", null, null);
+        when(agentDao.list(eq(100L), isNull(), isNull(), isNull(), eq(0), eq(20))).thenReturn(List.of(agent));
+        when(versionDao.listApprovedByAgent(2L)).thenReturn(List.of());
+        when(versionDao.listByAgent(2L)).thenReturn(List.of());
+
+        List<AgentVO> detailed = service.listWithDetails(100L, null, null, null, 1, 20);
+
+        assertEquals(1, detailed.size());
+        assertNull(detailed.get(0).getEffectiveVersion());
+        assertTrue(detailed.get(0).getVersions().isEmpty());
     }
 
     @Test
@@ -402,7 +759,7 @@ class AgentServiceTest {
         ExecutorDO offlineExecutor = new ExecutorDO();
         offlineExecutor.setId(92L);
         offlineExecutor.setAgentId(1L);
-        when(executorDao.listByAgent(100L, 1L)).thenReturn(List.of(onlineExecutor, offlineExecutor));
+        when(executorDao.listByAgentIds(100L, List.of(1L))).thenReturn(List.of(onlineExecutor, offlineExecutor));
         when(executorRegistry.isOnline(91L)).thenReturn(true);
         when(executorRegistry.isOnline(92L)).thenReturn(false);
 
@@ -416,6 +773,114 @@ class AgentServiceTest {
         assertEquals(1, vo.getSkillCount());
         assertEquals(1, vo.getMemoryCount());
         assertEquals(2, vo.getExecutorTotalCount());
+        assertEquals(1, vo.getExecutorOnlineCount());
+    }
+
+    @Test
+    void list_excludesManagedOnlineExecutorWhenRuntimeCannotDispatch() {
+        AgentDO agent = new AgentDO();
+        agent.setId(1L);
+        agent.setTenantId(100L);
+        agent.setName("Alpha");
+        agent.setStatus("ONLINE");
+        agent.setLatestVersionNo(1);
+        when(agentDao.list(eq(100L), isNull(), isNull(), isNull(), eq(0), eq(20))).thenReturn(List.of(agent));
+
+        ExecutorDO pausedManaged = new ExecutorDO();
+        pausedManaged.setId(91L);
+        pausedManaged.setAgentId(1L);
+        pausedManaged.setManagementMode("managed");
+        pausedManaged.setRuntimeInstanceId(11L);
+        ExecutorDO unlistedManaged = new ExecutorDO();
+        unlistedManaged.setId(93L);
+        unlistedManaged.setAgentId(1L);
+        unlistedManaged.setManagementMode("managed");
+        unlistedManaged.setRuntimeInstanceId(12L);
+        ExecutorDO legacy = new ExecutorDO();
+        legacy.setId(92L);
+        legacy.setAgentId(1L);
+        ExecutorDO noId = new ExecutorDO();
+        noId.setAgentId(1L);
+        when(executorDao.listByAgentIds(100L, List.of(1L)))
+                .thenReturn(Arrays.asList(pausedManaged, unlistedManaged, legacy, noId));
+        when(executorRegistry.isOnline(91L)).thenReturn(true);
+        when(executorRegistry.isOnline(92L)).thenReturn(true);
+        when(executorRegistry.isOnline(93L)).thenReturn(true);
+
+        ManagedExecutorAvailability availability = mock(ManagedExecutorAvailability.class);
+        service.setManagedAvailability(availability);
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                91L, new ManagedExecutorAvailability.Availability(false,
+                        ManagedExecutorAvailability.REASON_RUNTIME_MANAGER_OFFLINE, false, "DEGRADED", "CLOSED")));
+
+        AgentVO paused = service.list(100L, null, null, null, 1, 20).get(0);
+        assertEquals(4, paused.getExecutorTotalCount());
+        assertEquals(1, paused.getExecutorOnlineCount());
+
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                91L, new ManagedExecutorAvailability.Availability(true, null, true, "READY", "OPEN")));
+        AgentVO recovered = service.list(100L, null, null, null, 1, 20).get(0);
+        assertEquals(2, recovered.getExecutorOnlineCount());
+    }
+
+    @Test
+    void get_excludesManagedOnlineExecutorWhenRuntimeCannotDispatchAndRecovers() {
+        when(agentDao.findById(1L)).thenReturn(agentRow(1L, "ONLINE", null, null));
+        ExecutorDO managed = new ExecutorDO();
+        managed.setId(91L);
+        managed.setAgentId(1L);
+        managed.setManagementMode("managed");
+        managed.setRuntimeInstanceId(11L);
+        ExecutorDO legacy = new ExecutorDO();
+        legacy.setId(92L);
+        legacy.setAgentId(1L);
+        when(executorDao.listByAgent(100L, 1L)).thenReturn(List.of(managed, legacy));
+        when(executorRegistry.isOnline(91L)).thenReturn(true);
+        when(executorRegistry.isOnline(92L)).thenReturn(true);
+
+        ManagedExecutorAvailability availability = mock(ManagedExecutorAvailability.class);
+        service.setManagedAvailability(availability);
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                91L, new ManagedExecutorAvailability.Availability(false,
+                        ManagedExecutorAvailability.REASON_RUNTIME_MANAGER_OFFLINE, false, "DEGRADED", "CLOSED")));
+
+        AgentVO paused = service.get(1L, 100L);
+        assertEquals(2, paused.getExecutorTotalCount());
+        assertEquals(1, paused.getExecutorOnlineCount());
+
+        when(availability.evaluate(eq(100L), anyCollection())).thenReturn(Map.of(
+                91L, new ManagedExecutorAvailability.Availability(true, null, true, "READY", "OPEN")));
+        AgentVO recovered = service.get(1L, 100L);
+        assertEquals(2, recovered.getExecutorOnlineCount());
+    }
+
+    @Test
+    void get_withNullExecutorListYieldsZeroOnlineCount() {
+        when(agentDao.findById(1L)).thenReturn(agentRow(1L, "ONLINE", null, null));
+        when(executorDao.listByAgent(100L, 1L)).thenReturn(null);
+
+        AgentVO vo = service.get(1L, 100L);
+
+        assertEquals(0, vo.getExecutorTotalCount());
+        assertEquals(0, vo.getExecutorOnlineCount());
+    }
+
+    @Test
+    void list_skipsInvalidExecutorRowsWhenCounting() {
+        AgentDO agent = agentRow(1L, "ONLINE", null, null);
+        when(agentDao.list(eq(100L), isNull(), isNull(), isNull(), eq(0), eq(20))).thenReturn(List.of(agent));
+        ExecutorDO orphan = new ExecutorDO();
+        orphan.setId(93L);
+        ExecutorDO legacy = new ExecutorDO();
+        legacy.setId(92L);
+        legacy.setAgentId(1L);
+        when(executorDao.listByAgentIds(100L, List.of(1L))).thenReturn(Arrays.asList(null, orphan, legacy));
+        when(executorRegistry.isOnline(92L)).thenReturn(true);
+        when(executorRegistry.isOnline(93L)).thenReturn(true);
+
+        AgentVO vo = service.list(100L, null, null, null, 1, 20).get(0);
+
+        assertEquals(1, vo.getExecutorTotalCount());
         assertEquals(1, vo.getExecutorOnlineCount());
     }
 

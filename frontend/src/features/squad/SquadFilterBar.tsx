@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { useMemo, type CSSProperties } from 'react';
-import { Segmented, Select, Space } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Segmented, Space } from 'antd';
 import { useQuery } from '@tanstack/react-query';
 import { listAllSquads } from './api';
 import { buildSquadNameById, type SquadOption } from './squadGrouping';
@@ -60,6 +61,8 @@ export function SquadSelect({ options, value, onChange, loading, style, single }
         optionFilterProp="label"
         placeholder={t('filter')}
         style={style ?? { minWidth: 220 }}
+        // 小队名普遍较长：弹出层不锁定选择框宽度，按内容自适应以免选项被截断。
+        popupMatchSelectWidth={false}
         loading={loading}
         value={value[0]}
         onChange={(next) => onChange(next == null ? [] : [next])}
@@ -76,6 +79,8 @@ export function SquadSelect({ options, value, onChange, loading, style, single }
       optionFilterProp="label"
       placeholder={t('filter')}
       style={style ?? { minWidth: 220 }}
+      // 小队名普遍较长：弹出层不锁定选择框宽度，按内容自适应以免选项被截断。
+      popupMatchSelectWidth={false}
       loading={loading}
       value={value}
       onChange={onChange}

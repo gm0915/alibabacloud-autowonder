@@ -7,6 +7,7 @@ import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.i18n.SystemMessages;
 import com.aliyun.autowonder.user.UserDO;
+import com.aliyun.autowonder.user.EnterpriseUserDisplayService;
 import com.aliyun.autowonder.user.UserDao;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,6 +18,9 @@ import java.util.Objects;
 
 @Service
 public class SystemAdminService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private EnterpriseUserDisplayService enterpriseDisplay;
+
 
     private static final String SYSTEM_ADMIN_DENIED_PREFIX = "仅平台管理员可以";
     private static final String SELF_REMOVAL_DENIED = "平台管理员不可移除自己";
@@ -115,15 +119,26 @@ public class SystemAdminService {
 
         PlatformAdminListVO result = new PlatformAdminListVO();
         result.setCanManage(canManage);
+        var displays = enterpriseDisplay == null
+                ? java.util.Map.<Long, EnterpriseUserDisplayService.Display>of()
+                : enterpriseDisplay.resolve(admins);
         for (UserDO admin : admins) {
-            result.getAdmins().add(toAdminVO(admin, operatorId, moreThanOneAdmin));
+            result.getAdmins().add(toAdminVO(admin, operatorId, moreThanOneAdmin,
+                    displays.getOrDefault(admin.getId(), EnterpriseUserDisplayService.local(admin))));
         }
         return result;
     }
 
     public List<PlatformAdminCandidateVO> searchPlatformAdminCandidates(String keyword) {
         String normalizedKeyword = keyword == null ? "" : keyword.trim();
-        List<UserDO> users = userDao.searchSystemAdminCandidates(normalizedKeyword, ADMIN_CANDIDATE_LIMIT);
+        List<Long> enterpriseIds = enterpriseDisplay == null ? List.of()
+                : enterpriseDisplay.searchUserIds(normalizedKeyword);
+        List<UserDO> users = enterpriseIds.isEmpty()
+                ? userDao.searchSystemAdminCandidates(normalizedKeyword, ADMIN_CANDIDATE_LIMIT)
+                : userDao.searchSystemAdminCandidates(normalizedKeyword, ADMIN_CANDIDATE_LIMIT, enterpriseIds);
+        var displays = enterpriseDisplay == null
+                ? java.util.Map.<Long, EnterpriseUserDisplayService.Display>of()
+                : enterpriseDisplay.resolve(users);
         List<PlatformAdminCandidateVO> result = new ArrayList<>();
         for (UserDO user : users) {
             PlatformAdminCandidateVO value = new PlatformAdminCandidateVO();
@@ -131,6 +146,11 @@ public class SystemAdminService {
             value.setUsername(user.getUsername());
             value.setNickname(user.getNickname());
             value.setEmail(user.getEmail());
+            var display = displays.getOrDefault(user.getId(),
+                    EnterpriseUserDisplayService.local(user));
+            value.setDisplayUsername(display.username());
+            value.setDisplayEmail(display.email());
+            value.setEnterpriseIdentity(display.enterpriseIdentity());
             result.add(value);
         }
         return result;
@@ -176,13 +196,17 @@ public class SystemAdminService {
         userDao.revokeSystemAdmin(targetUserId);
     }
 
-    private PlatformAdminVO toAdminVO(UserDO admin, Long operatorId, boolean moreThanOneAdmin) {
+    private PlatformAdminVO toAdminVO(UserDO admin, Long operatorId, boolean moreThanOneAdmin,
+            EnterpriseUserDisplayService.Display display) {
         boolean self = Objects.equals(admin.getId(), operatorId);
         PlatformAdminVO value = new PlatformAdminVO();
         value.setUserId(admin.getId());
         value.setUsername(admin.getUsername());
         value.setNickname(admin.getNickname());
         value.setEmail(admin.getEmail());
+        value.setDisplayUsername(display.username());
+        value.setDisplayEmail(display.email());
+        value.setEnterpriseIdentity(display.enterpriseIdentity());
         value.setActive(Integer.valueOf(0).equals(admin.getStatus()));
         value.setSelf(self);
         value.setRemovable(canManageRemoval(self, moreThanOneAdmin));

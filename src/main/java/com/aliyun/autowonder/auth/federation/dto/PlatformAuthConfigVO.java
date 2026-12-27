@@ -7,6 +7,9 @@ import lombok.Setter;
 @Getter
 @Setter
 public class PlatformAuthConfigVO {
+    private Long version;
     private Boolean registrationEnabled;
+    private Boolean allowPasswordLogin;
+    private Boolean autoRedirectEnabled;
     private Long defaultProviderId;
 }

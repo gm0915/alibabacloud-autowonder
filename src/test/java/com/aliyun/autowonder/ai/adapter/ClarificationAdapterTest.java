@@ -37,6 +37,7 @@ class ClarificationAdapterTest {
     private RepoConclusionDao repoConclusionDao;
     private WorkspaceMemberDao workspaceMemberDao;
     private ClarificationAdapter adapter;
+    private com.aliyun.autowonder.approval.ExecutionInputAuthorService inputAuthors;
 
     @BeforeEach
     void setUp() {
@@ -46,9 +47,10 @@ class ClarificationAdapterTest {
         repoDao = mock(RepoDao.class);
         repoConclusionDao = mock(RepoConclusionDao.class);
         workspaceMemberDao = mock(WorkspaceMemberDao.class);
+        inputAuthors = mock(com.aliyun.autowonder.approval.ExecutionInputAuthorService.class);
         adapter = new ClarificationAdapter(clarificationDao, workitemDao,
                 workitemCommentDao, repoDao, repoConclusionDao,
-                new WorkspaceDomainGuard(workspaceMemberDao));
+                new WorkspaceDomainGuard(workspaceMemberDao), inputAuthors);
         AutoWonderContext.get().setUserId(7L);
     }
 
@@ -144,6 +146,7 @@ class ClarificationAdapterTest {
         AiSessionDO session = new AiSessionDO();
         session.setTenantId(100L);
         session.setBizRefId(10L);
+        session.setCreatorId(8L);
         when(clarificationDao.findByWorkitem(10L)).thenReturn(null);
 
         String json = "{\"clarificationMd\":\"# Result\"}";
@@ -153,6 +156,7 @@ class ClarificationAdapterTest {
         verify(clarificationDao).insert(cap.capture());
         assertEquals("# Result", cap.getValue().getContentMd());
         assertEquals(100L, cap.getValue().getTenantId());
+        verify(inputAuthors).recordClarificationAuthors(100L, 10L, "# Result", 8L, 7L);
     }
 
     @Test

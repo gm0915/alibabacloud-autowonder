@@ -60,6 +60,13 @@ describe('delivery label density', () => {
   it('falls back to a readable density before the container is measured', () => {
     expect(labelDensity(0, 14)).toEqual({ interval: 0, fontSize: 9, valueFontSize: 10, showValue: true });
   });
+
+  it('reserves proportionally more room for labels when the font scale grows', () => {
+    expect(labelDensity(340, 10, 2)).toEqual({ interval: 1, fontSize: 9, valueFontSize: 10, showValue: false });
+    expect(labelDensity(440, 10, 2).fontSize).toBe(9);
+    expect(labelDensity(480, 10, 2).valueFontSize).toBe(10);
+    expect(labelDensity(600, 10, 2)).toEqual({ interval: 0, fontSize: 10, valueFontSize: 11, showValue: true });
+  });
 });
 
 describe('partial bucket points', () => {

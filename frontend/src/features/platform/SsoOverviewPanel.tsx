@@ -49,11 +49,12 @@ export function SsoOverviewPanel() {
     {
       title: t('ssoIdpName'),
       dataIndex: 'name',
-      align: 'left',
+      align: 'center',
       render: (name: string) => <Text strong>{name}</Text>,
     },
     {
       title: t('ssoIdpStatus'),
+      align: 'center',
       key: 'status',
       width: 180,
       render: (_, idp) => (
@@ -68,17 +69,18 @@ export function SsoOverviewPanel() {
     {
       title: t('ssoConnectionName'),
       dataIndex: 'name',
-      align: 'left',
+      align: 'center',
       render: (name: string) => <Text strong>{name}</Text>,
     },
     {
       title: t('ssoIdp'),
       dataIndex: 'idpName',
-      align: 'left',
+      align: 'center',
       render: (idpName: string | null) => idpName || t('ssoValueMissing'),
     },
     {
       title: t('ssoProtocol'),
+      align: 'center',
       dataIndex: 'protocol',
       width: 120,
       render: (protocol: string) => {
@@ -88,6 +90,7 @@ export function SsoOverviewPanel() {
     },
     {
       title: t('ssoConnectionStatus'),
+      align: 'center',
       key: 'status',
       width: 160,
       render: (_, connection) => (
@@ -98,6 +101,7 @@ export function SsoOverviewPanel() {
     },
     {
       title: t('ssoSecretStatus'),
+      align: 'center',
       key: 'clientSecret',
       width: 180,
       // SAML 连接不使用客户端密钥，显示占位符而不是误导性的「未配置」。

@@ -8,6 +8,9 @@ import java.util.List;
 public interface SystemSettingDao {
     void insert(SystemSettingDO setting);
 
+    /** Preserve the first row, including soft-deleted history. */
+    int insertIfAbsent(SystemSettingDO setting);
+
     SystemSettingDO findByUk(@Param("tenantId") Long tenantId,
                              @Param("settingGroup") String settingGroup,
                              @Param("settingKey") String settingKey);

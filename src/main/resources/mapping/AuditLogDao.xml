@@ -26,7 +26,21 @@
             <if test="module != null">AND al.module = #{module}</if>
             <if test="action != null">AND al.action = #{action}</if>
             <if test="riskLevel != null and riskLevel != ''">
-                AND <include refid="riskLevelCase"/> = #{riskLevel}
+                <choose>
+                    <!-- 与 riskLevelCase 等价的可索引写法：已知等级按 action 精确集合过滤，未知值仍走原 CASE。 -->
+                    <when test="riskLevel == 'high'">
+                        AND al.action IN ('DELETE', 'FORCE_PUBLISH', 'ROLE_CHANGE')
+                    </when>
+                    <when test="riskLevel == 'medium'">
+                        AND al.action IN ('UPDATE', 'REJECT', 'RETRY')
+                    </when>
+                    <when test="riskLevel == 'low'">
+                        AND al.action NOT IN ('DELETE', 'FORCE_PUBLISH', 'ROLE_CHANGE', 'UPDATE', 'REJECT', 'RETRY')
+                    </when>
+                    <otherwise>
+                        AND <include refid="riskLevelCase"/> = #{riskLevel}
+                    </otherwise>
+                </choose>
             </if>
             <!-- 历史数据 detail_json 无 actorType 时按 HUMAN 归集，与执行审计口径一致。 -->
             <if test="actorType != null and actorType != ''">
@@ -47,7 +61,20 @@
                <include refid="riskLevelCase"/> AS risk_level
         FROM audit_log al
         <include refid="searchCondition"/>
-        ORDER BY al.gmt_create DESC LIMIT #{offset}, #{limit}
+        ORDER BY al.gmt_create DESC, al.id DESC LIMIT #{offset}, #{limit}
+    </select>
+
+    <!-- 键集分页：按 (gmt_create, id) 倒序，翻页范围由上一页最后一行决定，不随页码增长。 -->
+    <select id="searchByCursor" resultType="com.aliyun.autowonder.audit.AuditLogDO">
+        SELECT al.id, al.tenant_id, al.actor_id, al.module, al.action,
+               al.target_type, al.target_id, al.detail_json, al.gmt_create,
+               <include refid="riskLevelCase"/> AS risk_level
+        FROM audit_log al
+        <include refid="searchCondition"/>
+        AND (al.gmt_create &lt; #{cursorTime}
+             OR (al.gmt_create = #{cursorTime} AND al.id &lt; #{cursorId}))
+        ORDER BY al.gmt_create DESC, al.id DESC
+        LIMIT #{limit}
     </select>
 
     <select id="countSearch" resultType="int">

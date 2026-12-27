@@ -2,6 +2,7 @@ package com.aliyun.autowonder.dispatch;
 
 import com.aliyun.autowonder.executor.ExecutorRegistry;
 import com.aliyun.autowonder.executor.ExecutorDispatchSnapshot;
+import com.aliyun.autowonder.conversation.ConversationProtocolFeatures;
 import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.websocket.PresenceManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,8 +12,10 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 
 class ExecutorSelectorTest {
@@ -46,6 +49,153 @@ class ExecutorSelectorTest {
             return java.util.Optional.of(snapshot(presenceManager.capacity(executorId), true,
                     Set.of(), Set.of()));
         });
+    }
+
+    @Test void noNewAssignmentsRejectsNewWorkButSelectsExactContinuation() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10","11"));
+        when(executorRegistry.isAvailable(anyLong())).thenReturn(true);
+        when(presenceManager.capacity(anyLong())).thenReturn(3);
+        when(policy.currentWorker(anyLong(),isNull())).thenReturn(true);
+        when(policy.eligible(10L,false,Set.of("task"))).thenReturn(false);
+        when(policy.eligible(11L,false,Set.of("task"))).thenReturn(true);
+        when(policy.eligible(10L,true,Set.of("conversation"))).thenReturn(true);
+        assertEquals(11L,selector.select(1L,10L));
+        assertEquals(10L,selector.selectContinuation(1L,10L,null));
+        when(executorRegistry.isAvailable(10L)).thenReturn(false);
+        assertNull(selector.selectContinuation(1L,10L,null));
+    }
+    @Test void unsupportedCapabilitiesRejectedBeforeDispatch() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);when(presenceManager.capacity(10L)).thenReturn(3);
+        when(policy.currentWorker(anyLong(),isNull())).thenReturn(true);
+        when(policy.eligible(10L,false,Set.of("task"))).thenReturn(true);
+        assertNull(selector.selectNewExecution(new ExecutorSelector.TaskRequirements(1L,null,null,Set.of("remote-browser"))));
+        verify(policy).eligible(10L,false,Set.of("remote-browser"));
+        verify(redisManager,never()).exIncrBy(anyString(),anyLong(),anyLong());
+    }
+    @Test void queuedPlatformAdmissionKeepsLegacyChiefReadyWhileItsOnlySlotIsOccupied() {
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,true,Set.of(),Set.of(80L))));
+        var requirements=new ExecutorSelector.TaskRequirements(1L,null,null,Set.of("conversation"));
+        assertTrue(selector.canStartNewExecution(requirements));
+        verify(dispatchDao,never()).listCapacityOccupyingIds(anyLong());
+        assertNull(selector.selectNewExecution(requirements),"queued admission must not allocate an occupied slot");
+    }
+    @Test void newChiefOwnerQueueDoesNotBorrowContinuationOnlyEligibility() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,true,Set.of(),Set.of(80L)).withAuthenticatedGeneration(4L)));
+        when(policy.currentWorker(10L,4L)).thenReturn(true);
+        when(policy.eligible(10L,true,Set.of("conversation"))).thenReturn(true);
+        when(policy.eligible(10L,false,Set.of("conversation"))).thenReturn(false);
+        assertTrue(selector.canQueueOnOwner(1L,10L,null));
+        assertFalse(selector.canQueueNewOnOwner(1L,10L,null));
+        when(policy.eligible(10L,false,Set.of("conversation"))).thenReturn(true);
+        assertTrue(selector.canQueueNewOnOwner(1L,10L,null));
+        verify(dispatchDao,never()).listCapacityOccupyingIds(anyLong());
+        verify(redisManager,never()).exIncrBy(anyString(),anyLong(),anyLong());
+    }
+    @Test void newChiefOwnerQueueRetainsOnlineInventoryCapacityAndProtocolGates() {
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,true,Set.of(),Set.of(80L))));
+        when(presenceManager.supportsProtocolFeature(10L,ConversationProtocolFeatures.TURN_EVENT)).thenReturn(true);
+        assertTrue(selector.canQueueNewOnOwner(1L,10L,ConversationProtocolFeatures.TURN_EVENT));
+        when(presenceManager.supportsProtocolFeature(10L,ConversationProtocolFeatures.TURN_EVENT)).thenReturn(false);
+        assertFalse(selector.canQueueNewOnOwner(1L,10L,ConversationProtocolFeatures.TURN_EVENT));
+        when(presenceManager.supportsProtocolFeature(10L,ConversationProtocolFeatures.TURN_EVENT)).thenReturn(true);
+        when(executorRegistry.isAvailable(10L)).thenReturn(false);
+        assertFalse(selector.canQueueNewOnOwner(1L,10L,ConversationProtocolFeatures.TURN_EVENT));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,false,Set.of(),Set.of(80L))));
+        assertFalse(selector.canQueueNewOnOwner(1L,10L,ConversationProtocolFeatures.TURN_EVENT));
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(0,true,Set.of(),Set.of())));
+        assertFalse(selector.canQueueNewOnOwner(1L,10L,ConversationProtocolFeatures.TURN_EVENT));
+        assertFalse(selector.canQueueNewOnOwner(1L,null,ConversationProtocolFeatures.TURN_EVENT));
+        assertFalse(selector.canQueueNewOnOwner(1L,11L,ConversationProtocolFeatures.TURN_EVENT));
+    }
+    @Test void queuedManagedAdmissionKeepsAllNewWorkGatesWithoutRequiringAnEmptySlot() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,true,Set.of(),Set.of(80L)).withAuthenticatedGeneration(4L)));
+        when(policy.currentWorker(10L,4L)).thenReturn(true);
+        when(policy.eligible(10L,false,Set.of("conversation"))).thenReturn(true);
+        var requirements=new ExecutorSelector.TaskRequirements(1L,null,null,Set.of("conversation"));
+        assertTrue(selector.canStartNewExecution(requirements));
+        assertNull(selector.selectNewExecution(requirements));
+        when(policy.eligible(10L,false,Set.of("conversation"))).thenReturn(false);
+        assertFalse(selector.canStartNewExecution(requirements),"NO_NEW_ASSIGNMENTS cannot admit a new queued request");
+        when(policy.eligible(10L,false,Set.of("conversation"))).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(1,false,Set.of(),Set.of(80L)).withAuthenticatedGeneration(4L)));
+        assertFalse(selector.canStartNewExecution(requirements),"unknown inventory cannot admit queued work");
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(0,true,Set.of(),Set.of()).withAuthenticatedGeneration(4L)));
+        assertFalse(selector.canStartNewExecution(requirements),"a disabled executor cannot admit queued work");
+    }
+    @Test void authenticatedManagedWorkerStillRequiresReadyInventory() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(executorRegistry.currentDispatchSnapshot(10L)).thenReturn(java.util.Optional.of(
+                snapshot(3,false,false,Set.of(),Set.of()).withAuthenticatedGeneration(4L)));
+        when(policy.currentWorker(10L,4L)).thenReturn(true);
+        when(policy.eligible(anyLong(),anyBoolean(),anySet())).thenReturn(true);
+        assertNull(selector.selectNewExecution(new ExecutorSelector.TaskRequirements(1,null,null)));
+        assertNull(selector.selectContinuation(1,10,null));
+    }
+    private com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy capacityPolicy(boolean fullDispatchCapacity) {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);when(presenceManager.capacity(10L)).thenReturn(2);
+        when(policy.currentWorker(anyLong(),isNull())).thenReturn(true);
+        when(policy.eligible(anyLong(),anyBoolean(),anySet())).thenReturn(true);
+        when(policy.usesFullDispatchCapacity(10L)).thenReturn(fullDispatchCapacity);
+        return policy;
+    }
+    @Test void managedQcaFormalDispatchesUseExactlyTheConfiguredCapacity() {
+        capacityPolicy(true);
+        var task=new ExecutorSelector.TaskRequirements(1L,null,null);
+        when(dispatchDao.listCapacityOccupyingIds(10L)).thenReturn(java.util.List.of(1L));
+        org.junit.jupiter.api.Assertions.assertTrue(selector.canStartNewExecution(task), "capacity 2 admits a second formal dispatch");
+        assertEquals(10L,selector.selectNewExecution(task));
+        when(dispatchDao.listCapacityOccupyingIds(10L)).thenReturn(java.util.List.of(1L,2L));
+        org.junit.jupiter.api.Assertions.assertFalse(selector.canStartNewExecution(task), "never more than the configured number");
+        assertNull(selector.selectNewExecution(task));
+        assertNull(selector.selectForInteraction(1L,null));
+    }
+    @Test void nonQcaExecutorsStillReserveOneSlotForInteractions() {
+        var policy=capacityPolicy(false);
+        var task=new ExecutorSelector.TaskRequirements(1L,null,null);
+        when(dispatchDao.listCapacityOccupyingIds(10L)).thenReturn(java.util.List.of(1L));
+        org.junit.jupiter.api.Assertions.assertFalse(selector.canStartNewExecution(task));
+        assertNull(selector.selectNewExecution(task));
+        assertEquals(10L,selector.selectForInteraction(1L,null), "the reserved slot remains available to interactions");
+        verify(policy,atLeastOnce()).usesFullDispatchCapacity(10L);
+    }
+    @Test void staleWorkerCannotEnterSelectionEvenWithCapacity() {
+        var policy=mock(com.aliyun.autowonder.runtimeinstance.ProviderBindingPolicy.class);
+        selector.setBindingPolicy(policy);
+        when(redisManager.smembers(ExecutorSelector.execsKey(1L))).thenReturn(Set.of("10"));
+        when(executorRegistry.isAvailable(10L)).thenReturn(true);
+        when(presenceManager.capacity(10L)).thenReturn(3);
+        when(policy.eligible(anyLong(),anyBoolean(),anySet())).thenReturn(true);
+        assertNull(selector.select(1L));
+        assertNull(selector.selectContinuation(1L,10L,null));
     }
 
     @Test

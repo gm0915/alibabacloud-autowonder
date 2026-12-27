@@ -23,6 +23,7 @@ import java.util.Map;
 @Service
 public class EvolutionProposalService {
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final EvolutionProposalDao proposalDao;
     private final BayesianEvidenceLiteService evidenceService;
     private final RepoService repoService;
@@ -42,7 +43,17 @@ public class EvolutionProposalService {
         this.domainGuard = domainGuard;
     }
 
+
+    @org.springframework.transaction.annotation.Transactional
     public EvolutionProposalDO propose(EvolutionProposalCommand cmd, long tenantId, long userId) {
+        if(managedWrites!=null) managedWrites.verifyForCommit(tenantId);
+        return proposeCommitted(cmd, tenantId, userId);
+    }
+    public EvolutionProposalDO proposeCompletion(EvolutionProposalCommand cmd, long tenantId, long userId, com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.EvolutionReceipt permit) {
+        permit.requireAgent(com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.PublicationEffect.EVOLUTION_DELTA,tenantId,userId);
+        return permit.commitEvolution(tenantId,userId,()->proposeCommitted(cmd, tenantId, userId));
+    }
+    private EvolutionProposalDO proposeCommitted(EvolutionProposalCommand cmd, long tenantId, long userId) {
         if (cmd == null || blank(cmd.getAssetType()) || blank(cmd.getTriggerType())) {
             throw new BizException(ErrorCode.PARAM_INVALID);
         }

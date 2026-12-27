@@ -26,6 +26,12 @@ public interface SdlcDao {
     int updateStatus(@Param("id") Long id, @Param("tenantId") Long tenantId,
                      @Param("status") String status, @Param("entryStepId") Long entryStepId,
                      @Param("version") Integer version, @Param("modifierId") Long modifierId);
+    /** Rollback writes base info and the rebuilt entry step in one optimistic-lock update. */
+    int updateContentAndEntry(@Param("id") Long id, @Param("tenantId") Long tenantId,
+                              @Param("name") String name, @Param("description") String description,
+                              @Param("workType") String workType, @Param("stageTimingEnabled") boolean stageTimingEnabled,
+                              @Param("entryStepId") Long entryStepId,
+                              @Param("version") Integer version, @Param("modifierId") Long modifierId);
     int softDelete(@Param("id") Long id, @Param("tenantId") Long tenantId,
                    @Param("version") Integer version, @Param("modifierId") Long modifierId);
     SdlcDO findDefault(@Param("workType") String workType);

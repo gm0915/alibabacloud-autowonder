@@ -11,6 +11,7 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.redis.RedisManager;
 import com.aliyun.autowonder.repo.RepoDO;
 import com.aliyun.autowonder.repo.RepoDao;
+import com.aliyun.autowonder.sdlc.SdlcVersionService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ class AiSessionServiceTest {
     private AiUsageService aiUsageService;
     private RepoDao repoDao;
     private com.aliyun.autowonder.workspace.WorkspaceMemberDao workspaceMemberDao;
+    private SdlcVersionService sdlcVersionService;
     private AiSessionService service;
 
     @BeforeEach
@@ -44,9 +46,11 @@ class AiSessionServiceTest {
         aiUsageService = mock(AiUsageService.class);
         repoDao = mock(RepoDao.class);
         workspaceMemberDao = mock(com.aliyun.autowonder.workspace.WorkspaceMemberDao.class);
+        sdlcVersionService = mock(SdlcVersionService.class);
         service = new AiSessionService(sessionDao, messageDao, sceneRegistry,
                 redisManager, aiUsageService, repoDao,
-                new com.aliyun.autowonder.access.WorkspaceDomainGuard(workspaceMemberDao));
+                new com.aliyun.autowonder.access.WorkspaceDomainGuard(workspaceMemberDao),
+                sdlcVersionService);
     }
 
     @AfterEach
@@ -254,9 +258,9 @@ class AiSessionServiceTest {
     static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> ownedValidationCases() {
         var agent = new com.aliyun.autowonder.ai.adapter.AgentConfigGenAdapter();
         var memory = new com.aliyun.autowonder.ai.adapter.MemoryImportAdapter(null, null);
-        var sdlc = new com.aliyun.autowonder.ai.adapter.SdlcGenAdapter(null, null, null);
+        var sdlc = new com.aliyun.autowonder.ai.adapter.SdlcGenAdapter(null, null, null, null);
         var repo = new com.aliyun.autowonder.ai.adapter.RepoScanAdapter(null, null, null);
-        var clarification = new com.aliyun.autowonder.ai.adapter.ClarificationAdapter(null, null, null, null, null, null);
+        var clarification = new com.aliyun.autowonder.ai.adapter.ClarificationAdapter(null, null, null, null, null, null, null);
         return java.util.stream.Stream.of(
             org.junit.jupiter.params.provider.Arguments.of(agent, "null", "null result", "结果为空", "The result is null"),
             org.junit.jupiter.params.provider.Arguments.of(agent, "{\"name\":7}", "name must be a string", "name 必须是字符串", "name must be a string"),
@@ -322,6 +326,71 @@ class AiSessionServiceTest {
         assertNull(error.getMessageKey());
         assertEquals("null result", com.aliyun.autowonder.common.i18n.SystemMessages.render(
                 error.getMessageKey(), error.getMessageArgs(), error.getMessage(), java.util.Locale.US));
+    }
+
+    @Test
+    void createSdlcSessionCapturesTheSourceFlowVersionAtCreation() {
+        SceneAdapter adapter = mock(SceneAdapter.class);
+        when(adapter.scene()).thenReturn(AiConstants.Scene.SDLC_GEN);
+        when(sceneRegistry.get(AiConstants.Scene.SDLC_GEN)).thenReturn(adapter);
+        when(sdlcVersionService.latestVersionNo(42L, 100L)).thenReturn(5);
+        doAnswer(inv -> { ((AiSessionDO) inv.getArgument(0)).setId(7L); return null; })
+                .when(sessionDao).insert(any(AiSessionDO.class));
+
+        CreateSessionRequest req = new CreateSessionRequest();
+        req.setScene(AiConstants.Scene.SDLC_GEN);
+        req.setBizRefType("SDLC");
+        req.setBizRefId(42L);
+        req.setInput("在这个流程基础上优化评审步骤");
+
+        service.create(req, 100L, 1L);
+        flushAfterCommit();
+
+        verify(sdlcVersionService).latestVersionNo(42L, 100L);
+        org.mockito.ArgumentCaptor<AiSessionDO> captured = org.mockito.ArgumentCaptor.forClass(AiSessionDO.class);
+        verify(sessionDao).insert(captured.capture());
+        assertEquals(Integer.valueOf(5), captured.getValue().getBizRefVersionNo());
+    }
+
+    @Test
+    void createSessionWithoutSdlcSourceDoesNotCaptureVersion() {
+        SceneAdapter adapter = mock(SceneAdapter.class);
+        when(adapter.scene()).thenReturn(AiConstants.Scene.SDLC_GEN);
+        when(sceneRegistry.get(AiConstants.Scene.SDLC_GEN)).thenReturn(adapter);
+
+        CreateSessionRequest req = new CreateSessionRequest();
+        req.setScene(AiConstants.Scene.SDLC_GEN);
+        req.setBizRefType("ORG");
+        req.setBizRefId(0L);
+        doAnswer(inv -> { ((AiSessionDO) inv.getArgument(0)).setId(8L); return null; })
+                .when(sessionDao).insert(any(AiSessionDO.class));
+
+        service.create(req, 100L, 1L);
+        flushAfterCommit();
+
+        verify(sdlcVersionService, never()).latestVersionNo(anyLong(), anyLong());
+    }
+
+    @Test
+    void createSdlcSessionWithoutASourceFlowIdDoesNotCaptureVersion() {
+        SceneAdapter adapter = mock(SceneAdapter.class);
+        when(adapter.scene()).thenReturn(AiConstants.Scene.SDLC_GEN);
+        when(sceneRegistry.get(AiConstants.Scene.SDLC_GEN)).thenReturn(adapter);
+        doAnswer(inv -> { ((AiSessionDO) inv.getArgument(0)).setId(9L); return null; })
+                .when(sessionDao).insert(any(AiSessionDO.class));
+
+        CreateSessionRequest req = new CreateSessionRequest();
+        req.setScene(AiConstants.Scene.SDLC_GEN);
+        req.setBizRefType("SDLC");
+        req.setBizRefId(null);
+
+        service.create(req, 100L, 1L);
+        flushAfterCommit();
+
+        verify(sdlcVersionService, never()).latestVersionNo(anyLong(), anyLong());
+        org.mockito.ArgumentCaptor<AiSessionDO> captured = org.mockito.ArgumentCaptor.forClass(AiSessionDO.class);
+        verify(sessionDao).insert(captured.capture());
+        assertNull(captured.getValue().getBizRefVersionNo());
     }
 
 }

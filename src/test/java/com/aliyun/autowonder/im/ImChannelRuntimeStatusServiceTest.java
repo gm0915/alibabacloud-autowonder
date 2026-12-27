@@ -158,6 +158,19 @@ class ImChannelRuntimeStatusServiceTest {
         assertEquals(0L, status.unknownCount());
     }
 
+    @Test
+    void feishuLongConnectionIsReadyWithoutAVerificationToken() {
+        PlatformImChannelConfigDO config = config("FEISHU", 1);
+        config.setRobotCode(null);
+        config.setSubscriptionMode("LONG_CONNECTION");
+        when(configDao.findByProviderAndPurpose("FEISHU", "GROUP_CHAT")).thenReturn(config);
+        when(secretCrypto.decrypt("kms://ref")).thenReturn("{\"v\":1,\"appSecret\":\"s\"}");
+        when(configDao.selectedProvider()).thenReturn("FEISHU");
+
+        assertEquals(ImChannelRuntimeStatusService.Status.ACTIVE,
+                service.status("FEISHU").status());
+    }
+
     private static PlatformImChannelConfigDO config(String provider, int enabled) {
         PlatformImChannelConfigDO config = new PlatformImChannelConfigDO();
         config.setProvider(provider);
@@ -167,5 +180,68 @@ class ImChannelRuntimeStatusServiceTest {
         config.setRobotCode("robot");
         config.setCredentialRef("kms://ref");
         return config;
+    }
+
+    @Test
+    void wecomCallbackNeedsTokenAndValidAesKeyButNotBotIdOrLongConnectionSecret() {
+        PlatformImChannelConfigDO config = config("WECOM", 1);
+        config.setSubscriptionMode("HTTP");
+        config.setAppKey(null);
+        when(configDao.findByProviderAndPurpose("WECOM", "NOTIFY")).thenReturn(config);
+        when(configDao.selectedProvider()).thenReturn("WECOM");
+        when(secretCrypto.decrypt("kms://ref")).thenReturn(
+                new ImGroupChatCredentials(null, "token", "A".repeat(43)).toJson(json),
+                new ImGroupChatCredentials("secret", "token", "bad").toJson(json), "legacy");
+
+        assertEquals(ImChannelRuntimeStatusService.Status.ACTIVE, service.status("WECOM").status());
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+    }
+
+    @Test
+    void wecomLongConnectionNeedsBothBotIdAndCredentialReference() {
+        PlatformImChannelConfigDO config = config("WECOM", 1);
+        config.setRobotCode(null);
+        when(configDao.findByProviderAndPurpose("WECOM", "NOTIFY")).thenReturn(config);
+        when(configDao.selectedProvider()).thenReturn("WECOM");
+        config.setAppKey(null);
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+        config.setAppKey("bot");
+        config.setCredentialRef(null);
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+    }
+
+    @Test
+    void wecomCallbackReadinessRequiresCredentialReferenceAndDecryptableCredentials() {
+        PlatformImChannelConfigDO config = config("WECOM", 1);
+        config.setRobotCode(null);
+        config.setSubscriptionMode("HTTP");
+        config.setCredentialRef(null);
+        when(configDao.findByProviderAndPurpose("WECOM", "NOTIFY")).thenReturn(config);
+        when(configDao.selectedProvider()).thenReturn("WECOM");
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+
+        config.setCredentialRef("kms://ref");
+        when(secretCrypto.decrypt("kms://ref")).thenThrow(new IllegalStateException("kms down"));
+        assertEquals(ImChannelRuntimeStatusService.Status.ERROR, service.status("WECOM").status());
+    }
+
+    @Test
+    void wecomUsesTheNotificationRowAndCountsItsInbox() {
+        PlatformImChannelConfigDO config = config("WECOM", 1);
+        config.setRobotCode(null);
+        when(configDao.findByProviderAndPurpose("WECOM", "NOTIFY")).thenReturn(config);
+        when(configDao.selectedProvider()).thenReturn("WECOM");
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        service.setJdbcTemplate(jdbc);
+        when(jdbc.queryForObject(anyString(), eq(Long.class))).thenReturn(2L);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any())).thenReturn(0L);
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any())).thenReturn(0L);
+
+        var status = service.status("WECOM");
+
+        assertEquals(ImChannelRuntimeStatusService.Status.DRAINING, status.status());
+        assertEquals(2L, status.drainingCount());
+        verify(configDao, never()).findByProviderAndPurpose("WECOM", "GROUP_CHAT");
     }
 }

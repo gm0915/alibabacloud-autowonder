@@ -188,6 +188,39 @@ class ConversationQuestionExpiryTest {
         verify(transport).sendCancelWithAttempt(any(),eq(100L),eq(2));
         verify(transport,never()).send(any(),anyLong(),anyString(),anyString(),any()); noAnswers();
     }
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void managedRestartRecoveryFinalizesPersistedExpiryWithoutReadmission(boolean acceptedStop) throws Exception {
+        var ownership = mock(com.aliyun.autowonder.dispatch.ExecutionOwnershipService.class);
+        var admission = mock(com.aliyun.autowonder.websocket.ManagedAdmissionCoordinator.class);
+        service.setManagedExecution(admission, ownership);
+        when(ownership.isManagedBinding(1L, 9L)).thenReturn(true);
+        when(ownership.mayPrepareTurn(1L, 100L)).thenReturn(acceptedStop);
+        when(ownership.hasAcceptedStop(1L, null, 100L)).thenReturn(acceptedStop);
+        turn.setSourceContext("{\"questionExpiryStop\":{\"attempt\":2,\"executorId\":9,\"requestedAt\":1}}");
+        when(turns.listStaleProcessingInboundByExecutor(eq(1L), eq(9L), any(), eq(100))).thenReturn(List.of(turn));
+        when(turns.updateInboundStatusIfProcessing(1L, 10L, 100L, "CANCELED", null)).thenAnswer(call -> {
+            turn.setStatus("CANCELED");
+            return 1;
+        });
+        var pending = AgentConversationService.class.getDeclaredField("pendingCancels");
+        pending.setAccessible(true);
+        assertTrue(((Map<?, ?>) pending.get(service)).isEmpty(), "restart has no live timer");
+
+        service.recoverStaleTurnsForExecutor(1L, 9L, Set.of(), true, new Date(), 100);
+        verifyNoInteractions(transport);
+        commit();
+        assertEquals("CANCELED", turn.getStatus());
+        assertEquals(2, turn.getDispatchAttempt());
+        verify(turns).updateInboundStatusIfProcessing(1L, 10L, 100L, "CANCELED", null);
+        verify(transport).sendCancelWithAttempt(any(), eq(100L), eq(2));
+        verify(turns, never()).touchManagedPreparationIfStale(anyLong(), anyLong(), anyLong(), any());
+        verify(turns, never()).claimStaleDispatchAttemptIfProcessing(anyLong(), anyLong(), anyLong(), any());
+        verifyNoInteractions(admission);
+        verify(transport, never()).send(any(), anyLong(), anyString(), anyString(), any());
+        noAnswers();
+    }
+
     @ParameterizedTest @ValueSource(strings={"same-second","new-attempt","unknown"})
     void legacyIdentityRequiresDispatchEvidence(String timing) {
         question.setAnswerProtocolVersion(null);question.setDispatchAttempt(null);question.setExecutorId(null);

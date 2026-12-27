@@ -12,12 +12,27 @@ import static org.mockito.Mockito.*;
 
 class FeishuImProviderTest {
     @Test
+    void missingNotificationCredentialsFailWithoutCallingTheApi() {
+        var configs = mock(PlatformImChannelConfigService.class);
+        var config = new PlatformImChannelConfigDO();
+        config.setAppKey("cli_test");
+        when(configs.findEnabled("FEISHU")).thenReturn(config);
+        when(configs.decryptNotifyCredentials(config)).thenReturn(null);
+        var provider = new FeishuImProvider(configs, new ObjectMapper());
+
+        var error = assertThrows(ImDeliveryException.class,
+                () -> provider.send(new ImSendCommand("FEISHU", "user-123", "t", "m")));
+
+        assertEquals("channelNotReady", error.getProviderCode());
+    }
+
+    @Test
     void authenticatesAndSendsRichTextToUserId() throws Exception {
         var configs = mock(PlatformImChannelConfigService.class);
         var config = new PlatformImChannelConfigDO();
         config.setAppKey("cli_test");
         when(configs.findEnabled("FEISHU")).thenReturn(config);
-        when(configs.decryptSecret(config)).thenReturn("test-secret");
+        when(configs.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("test-secret", null, null));
         var json = new ObjectMapper();
         var authBody = new AtomicReference<String>();
         var messageBody = new AtomicReference<String>();
@@ -54,7 +69,7 @@ class FeishuImProviderTest {
         var configs = mock(PlatformImChannelConfigService.class);
         var config = new PlatformImChannelConfigDO(); config.setAppKey("cli_test");
         when(configs.findEnabled("FEISHU")).thenReturn(config);
-        when(configs.decryptSecret(config)).thenReturn("secret");
+        when(configs.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("secret", null, null));
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var code = new java.util.concurrent.atomic.AtomicInteger(429);
         server.createContext("/auth/v3/tenant_access_token/internal", e -> respond(e, code.get(), "{\"code\":10003,\"msg\":\"private secret\"}"));
@@ -68,6 +83,80 @@ class FeishuImProviderTest {
             assertFalse(error.isRetryable()); assertEquals("10003", error.getProviderCode());
             assertFalse(error.toString().contains("private"));
         } finally { server.stop(0); }
+    }
+
+    @Test
+    void messageHttp400RetainsNumericBusinessCodeWithoutPrivateResponseData() throws Exception {
+        var error = messageFailure(400,
+                "{\"code\":230034,\"msg\":\"private-recipient\",\"error\":{\"details\":\"private-token\"}}");
+
+        assertEquals("230034", error.getProviderCode());
+        assertFalse(error.isRetryable());
+        assertNull(error.getCause());
+        assertNull(error.getProviderRequestId());
+        assertFalse(error.toString().contains("private-recipient"));
+        assertFalse(error.toString().contains("private-token"));
+    }
+
+    @Test
+    void invalidErrorResponsesFallBackToHttpStatusWithoutRetainingParseFailures() throws Exception {
+        for (String body : new String[]{
+                "private non-json response", "{}", "{\"code\":230034,\"msg\":\"private-truncated",
+                "{\"code\":0}", "{\"code\":\"230034\"}", "{\"code\":230034.5}",
+                "{\"code\":2147483648}", "{\"code\":null}", "{\"code\":true}",
+                "null", "[]", "{\"code\":230034} private-trailing"
+        }) {
+            var error = messageFailure(400, body);
+
+            assertEquals("http400", error.getProviderCode());
+            assertFalse(error.isRetryable());
+            assertNull(error.getCause());
+            assertFalse(error.toString().contains("private"));
+        }
+    }
+
+    @Test
+    void oversizedErrorResponseFallsBackInsteadOfExtractingCodeFromPrefix() throws Exception {
+        var error = messageFailure(400,
+                "{\"code\":230034,\"msg\":\"" + "private".repeat(10_000) + "\"}");
+
+        assertEquals("http400", error.getProviderCode());
+        assertNull(error.getCause());
+        assertFalse(error.toString().contains("private"));
+    }
+
+    @Test
+    void messageRateLimitAndServerFailureRemainRetryableWithBusinessCodes() throws Exception {
+        for (int status : new int[]{429, 500}) {
+            var error = messageFailure(status, "{\"code\":230034,\"msg\":\"private\"}");
+
+            assertEquals("230034", error.getProviderCode());
+            assertTrue(error.isRetryable());
+            assertNull(error.getCause());
+            assertFalse(error.toString().contains("private"));
+        }
+    }
+
+    private static ImDeliveryException messageFailure(int status, String body) throws Exception {
+        var configs = mock(PlatformImChannelConfigService.class);
+        var config = new PlatformImChannelConfigDO();
+        config.setAppKey("cli_test");
+        when(configs.findEnabled("FEISHU")).thenReturn(config);
+        when(configs.decryptNotifyCredentials(config))
+                .thenReturn(new ImGroupChatCredentials("test-secret", null, null));
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/auth/v3/tenant_access_token/internal", e ->
+                respond(e, 200, "{\"code\":0,\"tenant_access_token\":\"test-token\"}"));
+        server.createContext("/im/v1/messages", e -> respond(e, status, body));
+        server.start();
+        try {
+            var provider = new FeishuImProvider(configs, new ObjectMapper(), new OkHttpClient(),
+                    "http://127.0.0.1:" + server.getAddress().getPort());
+            return assertThrows(ImDeliveryException.class,
+                    () -> provider.send(new ImSendCommand("FEISHU", "user-123", "title", "body")));
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -92,7 +181,7 @@ class FeishuImProviderTest {
             config.setAppKey("cli_custom");
             config.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/open-apis/");
             when(configs.findEnabled("FEISHU")).thenReturn(config);
-            when(configs.decryptSecret(config)).thenReturn("custom-secret");
+            when(configs.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("custom-secret", null, null));
             // The constructor value stays the fallback; the configured address must win.
             var provider = new FeishuImProvider(configs, new ObjectMapper(), new OkHttpClient(), "http://127.0.0.1:1");
 
@@ -127,7 +216,7 @@ class FeishuImProviderTest {
             var config = new PlatformImChannelConfigDO();
             config.setAppKey("cli_custom");
             when(configs.findEnabled("FEISHU")).thenReturn(config);
-            when(configs.decryptSecret(config)).thenReturn("secret");
+            when(configs.decryptNotifyCredentials(config)).thenReturn(new ImGroupChatCredentials("secret", null, null));
             var provider = new FeishuImProvider(configs, new ObjectMapper(), new OkHttpClient(),
                     "http://127.0.0.1:" + defaultServer.getAddress().getPort());
             var command = new ImSendCommand("FEISHU", "user-1", "title", "body");

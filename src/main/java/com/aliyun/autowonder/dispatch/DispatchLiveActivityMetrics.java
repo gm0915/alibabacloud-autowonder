@@ -47,6 +47,16 @@ public class DispatchLiveActivityMetrics {
         }
     }
 
+    /**
+     * A bounded first-page read whose history extends past the returned window, even when no
+     * displayable action had to be dropped from the projected set. Counted separately from
+     * {@link #truncated(int)} so the dropped-action counter keeps its per-action semantics while
+     * dashboards can still see window-bounded reads.
+     */
+    public void windowBounded() {
+        registry.meter("dispatch_live_activity_window_bounded_total").mark();
+    }
+
     /** Runtime-reported events dropped at ingestion, before any realtime fan-out. */
     public void filteredIngest(String eventType) {
         registry.meter(MetricUtils.name("dispatch_live_activity_filtered_ingest_total",

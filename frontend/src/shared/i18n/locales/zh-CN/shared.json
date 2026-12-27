@@ -49,12 +49,13 @@
     "manual": "请手动复制以下内容：#{key}"
   },
   "upload": {
-    "fileTooLarge": "单个附件大小不能超过 5 MB",
-    "totalTooLarge": "需求/设计上下文总大小不能超过 20 MB",
+    "fileTooLarge": "单个附件不能超过平台限制 100 MB",
+    "failed": "上传失败",
+    "progress": "正在上传 第 {{batch}}/{{total}} 批 · 已上传 {{uploaded}}/{{totalCount}}",
+    "partialFailure": "已成功上传 {{uploaded}} 个，第 {{batch}} 批失败：{{reason}}",
     "directory": "不支持上传文件夹，请拖入文件",
     "noLocalFile": "未识别到可上传的文件，请拖入本地文件",
     "unsupportedType": "仅支持上传 {{extensions}} 文件",
-    "tooMany": "最多上传 {{max}} 个需求/设计上下文附件",
     "duplicate": "附件已存在：{{name}}",
     "extensionSeparator": "、"
   },
@@ -85,6 +86,7 @@
   "copy": {
     "title": "复制内容",
     "failed": "复制失败，请检查浏览器剪贴板权限",
+    "linkCopied": "链接已复制到剪贴板",
     "plainCopied": "已复制纯文本",
     "markdownCopied": "已复制原始 Markdown",
     "markdown": "复制原始 Markdown",
@@ -240,6 +242,16 @@
     "retrying": "重试中…"
   },
   "table": {
+    "pagination": "分页",
+    "previous": "上一页",
+    "next": "下一页",
+    "sizeLabel": "每页条数",
+    "perPage": "{{size}} 条/页",
+    "pageSuffix": " / {{pages}}",
+    "jumpLabel": "第 {{current}} 页，共 {{pages}} 页，轻点输入页码或拖动选页",
+    "jumpTitle": "跳转页码（1 至 {{pages}}）",
+    "jump": "跳转",
+    "selectAll": "全选",
     "total_other": "共 {{count}} 条"
   }
 }

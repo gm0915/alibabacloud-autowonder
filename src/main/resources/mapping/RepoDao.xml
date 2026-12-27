@@ -4,10 +4,12 @@
 <mapper namespace="com.aliyun.autowonder.repo.RepoDao">
     <insert id="insert" parameterType="com.aliyun.autowonder.repo.RepoDO"
             useGeneratedKeys="true" keyProperty="id">
-        INSERT INTO repo (tenant_id, name, url, default_branch,
-                          description, scan_status, creator_id, is_deleted, version)
-        VALUES (#{tenantId}, #{name}, #{url}, #{defaultBranch},
-                #{description}, #{scanStatus}, #{creatorId}, 0, 0)
+        INSERT INTO repo (tenant_id, name, url, default_branch, design_base_branch,
+                          description, scan_status, creator_id, is_deleted, version
+                          <if test="accessTokenRef != null">, access_token_ref, access_token_updated_at</if>)
+        VALUES (#{tenantId}, #{name}, #{url}, #{defaultBranch}, #{designBaseBranch},
+                #{description}, #{scanStatus}, #{creatorId}, 0, 0
+                <if test="accessTokenRef != null">, #{accessTokenRef}, #{accessTokenUpdatedAt}</if>)
     </insert>
 
     <select id="findById" resultType="com.aliyun.autowonder.repo.RepoDO">
@@ -16,6 +18,10 @@
 
     <select id="list" resultType="com.aliyun.autowonder.repo.RepoDO">
         SELECT * FROM repo WHERE tenant_id = #{tenantId} AND is_deleted = 0 ORDER BY id DESC LIMIT #{offset}, #{limit}
+    </select>
+
+    <select id="countByTenant" resultType="long">
+        SELECT COUNT(*) FROM repo WHERE tenant_id = #{tenantId} AND is_deleted = 0
     </select>
 
     <select id="listAllByTenant" resultType="com.aliyun.autowonder.repo.RepoDO">
@@ -28,13 +34,19 @@
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
     </update>
 
+    <update id="updateAccessToken">
+        UPDATE repo SET access_token_ref = #{accessTokenRef}, access_token_updated_at = #{updatedAt}
+        WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
+    </update>
+
     <update id="updateScanStatus">
         UPDATE repo SET scan_status = #{scanStatus}, version = version + 1, modifier_id = #{modifierId}
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
     </update>
 
     <update id="softDelete">
-        UPDATE repo SET is_deleted = 1, version = version + 1, modifier_id = #{modifierId}
+        UPDATE repo SET is_deleted = 1, version = version + 1, modifier_id = #{modifierId},
+            access_token_ref = NULL, access_token_updated_at = NULL
         WHERE id = #{id} AND tenant_id = #{tenantId} AND version = #{version} AND is_deleted = 0
     </update>
 </mapper>

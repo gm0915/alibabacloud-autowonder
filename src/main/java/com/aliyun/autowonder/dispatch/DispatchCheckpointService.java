@@ -16,6 +16,7 @@ import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -41,6 +42,7 @@ public class DispatchCheckpointService {
     private static final String REPO_STATE_SUFFIX = ".repo-state.json";
     private static final String SESSION_PINNED_EVENT = "agent.session_pinned";
 
+    @org.springframework.beans.factory.annotation.Autowired private ManagedWriteGuard managedWrites;
     private final DispatchCheckpointDao checkpointDao;
     private final DispatchRuntimeEventDao runtimeEventDao;
     private final DispatchDao dispatchDao;
@@ -66,6 +68,82 @@ public class DispatchCheckpointService {
     @org.springframework.beans.factory.annotation.Autowired
     private DispatchResultStore resultStore;
 
+    @org.springframework.beans.factory.annotation.Autowired private ExecutionFenceVerifier executionFences;
+    public DispatchCheckpointDO storeCompletionReceipt(ExecutionWorkerAuthFilter.WorkerPrincipal worker,String capsule,DispatchDO dispatch,long sequence,
+            String provider,String session,String runtime,String step,byte[] archive,String resultId) {
+        return storeManagedCompletionReceipt(worker,capsule,dispatch,sequence,provider,session,runtime,step,archive,resultId).checkpoint();
+    }
+
+    public record ManagedCompletionReceipt(DispatchCheckpointDO checkpoint, boolean dispatchCanceled) {}
+
+    public ManagedCompletionReceipt storeManagedCompletionReceipt(ExecutionWorkerAuthFilter.WorkerPrincipal worker,String capsule,DispatchDO dispatch,long sequence,
+            String provider,String session,String runtime,String step,byte[] archive,String resultId) {
+        if(!DispatchResultCoordinator.validResultId(resultId) || resultStore==null)throw new IllegalStateException("completion identity unavailable");
+        resultStore.requireReady();
+        String digest=sha256(archive);
+        var witness=new com.aliyun.autowonder.runtimeinstance.RuntimeWorkerLifecycleService.PendingCompletionCheckpoint(
+                capsule==null?null:ManagedGenerationReceiptVerifier.sha(capsule),resultId,com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(sequence),
+                digest,com.aliyun.autowonder.runtimeinstance.ManagedProtocol.Decimal.of(archive.length),provider,session,runtime,step);
+        executionFences.preflightCompletionReceipt(worker,capsule,dispatch.getId(),witness);
+        byte[] metadata = extractCheckpointJson(archive);
+        String key="t/"+dispatch.getTenantId()+"/workitem/"+dispatch.getWorkitemId()+"/recovery/dispatch/"+dispatch.getId()+"/checkpoint-"+sequence+"-"+digest
+                +(lightweightMetadata(metadata) ? LIGHTWEIGHT_OBJECT_SUFFIX : ".tar.gz");
+        StoredObject prepared=storage.put(checkpointBucket,key,archive);
+        DispatchCheckpointDO preparation=new DispatchCheckpointDO();preparation.setOssRef(prepared.getOssRef());preparation.setDispatchId(dispatch.getId());preparation.setCheckpointSeq(sequence);
+        ensureRepoRevisionSidecar(preparation,metadata);
+        var result=new java.util.concurrent.atomic.AtomicReference<ManagedCompletionReceipt>();
+        executionFences.executeCompletionReceipt(worker,capsule,dispatch.getId(),witness,()->{
+            var current=dispatchDao.findByIdForUpdate(worker.tenantId(),dispatch.getId());
+            var checkpoint=storeLocked(current,sequence,provider,session,runtime,step,archive,resultId,prepared);
+            result.set(new ManagedCompletionReceipt(checkpoint,DispatchStatus.CANCELED.equals(current.getStatus())));
+        });
+        return result.get();
+    }
+
+    DispatchCheckpointDO storePausedReplay(ExecutionWorkerAuthFilter.WorkerPrincipal worker, String capsule,
+                                            DispatchDO dispatch, long sequence, byte[] archive) {
+        String digest = sha256(archive);
+        var result = new java.util.concurrent.atomic.AtomicReference<DispatchCheckpointDO>();
+        Runnable readConfirmed = () -> result.set(confirmedPauseArchive(worker.tenantId(), dispatch.getWorkitemId(),
+                worker.executorId(), dispatch.getId(), sequence, "sha256:" + digest));
+        executionFences.executePausedCheckpointReplay(worker, capsule, dispatch.getId(), alreadyConfirmed -> {
+            if (alreadyConfirmed) readConfirmed.run();
+        });
+        if (result.get() != null) return result.get();
+        var metadata = extractCheckpointJson(archive);
+        if (metadata == null) throw new SecurityException("pause checkpoint metadata missing");
+        com.fasterxml.jackson.databind.JsonNode identity;
+        try {
+            identity = new com.fasterxml.jackson.databind.ObjectMapper().readTree(metadata);
+        } catch (java.io.IOException malformed) { throw new SecurityException("invalid pause checkpoint metadata"); }
+        if (identity == null || !Set.of(CHECKPOINT_SCHEMA, "autowonder.runtimeCheckpoint.v2", LIGHTWEIGHT_SCHEMA).contains(identity.path("schemaVersion").asText())
+                || !String.valueOf(dispatch.getId()).equals(identity.path("dispatchId").asText())
+                || !identity.path("checkpointSeq").isIntegralNumber()
+                || !identity.path("checkpointSeq").canConvertToLong() || sequence != identity.path("checkpointSeq").longValue()
+                || !identity.path("stateSha256").asText().matches("sha256:[0-9a-f]{64}"))
+            throw new SecurityException("pause checkpoint identity mismatch");
+        String key = "t/" + dispatch.getTenantId() + "/workitem/" + dispatch.getWorkitemId() + "/recovery/dispatch/"
+                + dispatch.getId() + "/checkpoint-" + sequence + "-" + digest
+                + (lightweightMetadata(metadata) ? LIGHTWEIGHT_OBJECT_SUFFIX : ".tar.gz");
+        var prepared = storage.put(checkpointBucket, key, archive);
+        var preparation = new DispatchCheckpointDO();
+        preparation.setDispatchId(dispatch.getId());
+        preparation.setCheckpointSeq(sequence);
+        preparation.setOssRef(prepared.getOssRef());
+        ensureRepoRevisionSidecar(preparation, metadata);
+        executionFences.executePausedCheckpointReplay(worker, capsule, dispatch.getId(), alreadyConfirmed -> {
+            if (alreadyConfirmed) {
+                readConfirmed.run();
+                return;
+            }
+            var current = dispatchDao.findByIdForUpdate(worker.tenantId(), dispatch.getId());
+            result.set(storeLocked(current, sequence, identity.path("provider").asText(null),
+                    identity.path("sessionId").asText(null), identity.path("runtimeId").asText(null),
+                    identity.path("activeStepId").asText(null), archive, null, prepared));
+        });
+        return result.get();
+    }
+
     public DispatchCheckpointDO store(DispatchDO dispatch, long checkpointSeq,
             String provider, String providerSessionId, String runtimeId,
             String activeStepId, byte[] archive) {
@@ -75,6 +153,26 @@ public class DispatchCheckpointService {
     public DispatchCheckpointDO store(DispatchDO dispatch, long checkpointSeq,
             String provider, String providerSessionId, String runtimeId,
             String activeStepId, byte[] archive, String resultId) {
+        if(managedWrites!=null && managedWrites.hasContext()) {
+            if(resultStore==null) throw new IllegalStateException("RESULT_SCHEMA_NOT_READY");
+            resultStore.requireReady();
+            String digest=sha256(archive);
+            byte[] metadata = extractCheckpointJson(archive);
+            String key="t/"+dispatch.getTenantId()+"/workitem/"+dispatch.getWorkitemId()+"/recovery/dispatch/"+dispatch.getId()+"/checkpoint-"+checkpointSeq+"-"+digest
+                    +(lightweightMetadata(metadata) ? LIGHTWEIGHT_OBJECT_SUFFIX : ".tar.gz");
+            StoredObject prepared=storage.put(checkpointBucket,key,archive);
+            DispatchCheckpointDO preparation=new DispatchCheckpointDO();preparation.setOssRef(prepared.getOssRef());
+            preparation.setDispatchId(dispatch.getId());preparation.setCheckpointSeq(checkpointSeq);
+            ensureRepoRevisionSidecar(preparation,metadata);
+            DispatchCheckpointDO receipt = managedWrites.commit(dispatch.getTenantId(),()->{
+                DispatchDO current=dispatchDao.findByIdForUpdate(dispatch.getTenantId(),dispatch.getId());
+                if(current==null || !java.util.Objects.equals(current.getAttempt(),dispatch.getAttempt())
+                        || !java.util.Objects.equals(current.getExecutorId(),dispatch.getExecutorId())) throw new SecurityException("checkpoint owner changed");
+                return storeLocked(current,checkpointSeq,provider,providerSessionId,runtimeId,activeStepId,archive,resultId,prepared);
+            });
+            if (resultId == null) compactManagedRecovery(dispatch, receipt);
+            return receipt;
+        }
         if (resultStore == null) {
             if (resultId != null) throw new IllegalStateException("RESULT_SCHEMA_NOT_READY");
             return storeLocked(dispatch, checkpointSeq, provider, providerSessionId, runtimeId, activeStepId, archive, null);
@@ -90,6 +188,12 @@ public class DispatchCheckpointService {
     private DispatchCheckpointDO storeLocked(DispatchDO dispatch, long checkpointSeq,
             String provider, String providerSessionId, String runtimeId,
             String activeStepId, byte[] archive, String resultId) {
+        return storeLocked(dispatch,checkpointSeq,provider,providerSessionId,runtimeId,activeStepId,archive,resultId,null);
+    }
+    private DispatchCheckpointDO storeLocked(DispatchDO dispatch,long checkpointSeq,String provider,String providerSessionId,
+            String runtimeId,String activeStepId,byte[] archive,String resultId,StoredObject prepared) {
+        // Managed preparation means this callback holds canonical owner locks. Retention may
+        // access storage, so leave it to the existing compensation reconcileRetention sweep.
         DispatchCheckpointDO existing = checkpointDao.findByDispatchAndSeq(
                 dispatch.getTenantId(), dispatch.getId(), checkpointSeq);
         if (existing != null) {
@@ -106,8 +210,8 @@ public class DispatchCheckpointService {
                 }
                 existing.setCompletionResultId(resultId);
             }
-            ensureRepoRevisionSidecar(existing, extractCheckpointJson(archive));
-            pruneBestEffort(dispatch);
+            if (prepared == null) ensureRepoRevisionSidecar(existing, extractCheckpointJson(archive));
+            if (prepared == null) pruneBestEffort(dispatch);
             return existing;
         }
         if (DispatchStatus.PAUSED.equals(dispatch.getStatus())
@@ -120,7 +224,7 @@ public class DispatchCheckpointService {
                 + "/recovery/dispatch/" + dispatch.getId() + "/checkpoint-"
                 + checkpointSeq + "-" + sha256
                 + (lightweightMetadata(metadata) ? LIGHTWEIGHT_OBJECT_SUFFIX : ".tar.gz");
-        StoredObject stored = storage.put(checkpointBucket, key, archive);
+        StoredObject stored = prepared == null ? storage.put(checkpointBucket, key, archive) : prepared;
         DispatchCheckpointDO checkpoint = new DispatchCheckpointDO();
         checkpoint.setTenantId(dispatch.getTenantId());
         checkpoint.setWorkitemId(dispatch.getWorkitemId());
@@ -136,17 +240,17 @@ public class DispatchCheckpointService {
         checkpoint.setOssRef(stored.getOssRef());
         checkpoint.setSha256(sha256);
         checkpoint.setSizeBytes(stored.getSize());
-        ensureRepoRevisionSidecar(checkpoint, metadata);
+        if (prepared == null) ensureRepoRevisionSidecar(checkpoint, metadata);
         try {
             checkpointDao.insert(checkpoint);
-            pruneBestEffort(dispatch);
+            if (prepared == null) pruneBestEffort(dispatch);
             return checkpoint;
         } catch (DuplicateKeyException race) {
             if (resultId != null) throw new CheckpointConflictException();
             DispatchCheckpointDO winner = checkpointDao.findByDispatchAndSeq(
                     dispatch.getTenantId(), dispatch.getId(), checkpointSeq);
             if (winner != null) {
-                pruneBestEffort(dispatch);
+                if (prepared == null) pruneBestEffort(dispatch);
                 return winner;
             }
             throw race;
@@ -181,6 +285,32 @@ public class DispatchCheckpointService {
         return true;
     }
 
+    // Read an existing positive acknowledgement without manufacturing one during GC.
+    DispatchCheckpointDO confirmedPauseArchive(long tenant, long workitem, long executor, long dispatch,
+            long seq, String hash) {
+        byte[] identity = ("pause:" + tenant + ":" + executor + ":" + dispatch + ":" + seq + ":" + hash)
+                .getBytes(StandardCharsets.UTF_8);
+        var decision = resultStore.find(tenant, dispatch, java.util.UUID.nameUUIDFromBytes(identity).toString());
+        if (decision == null || decision.executorId() != executor || !sha256(identity).equals(decision.hash())
+                || decision.ack() == null || !Boolean.TRUE.equals(decision.ack().getBoolean("accepted"))
+                || !"ACCEPTED".equals(decision.ack().getString("disposition"))
+                || !"PAUSE_CONFIRMED".equals(decision.ack().getString("reasonCode")))
+            throw new SecurityException("exact pause decision required");
+        var row = checkpointDao.findByDispatchAndSeq(tenant, dispatch, seq);
+        if (row == null || row.isGcPending() || row.getCompletionResultId() != null
+                || !Objects.equals(row.getTenantId(),tenant) || !Objects.equals(row.getWorkitemId(),workitem)
+                || !Objects.equals(row.getDispatchId(),dispatch) || !Objects.equals(row.getExecutorId(),executor)
+                || !Objects.equals(row.getCheckpointSeq(),seq) || !hash.equals("sha256:" + row.getSha256())
+                || row.getOssRef() == null || row.getOssRef().isBlank())
+            throw new SecurityException("retained pause archive required");
+        return row;
+    }
+
+    CheckpointDownloadLink signRecordedCheckpoint(DispatchCheckpointDO row) {
+        return new CheckpointDownloadLink(row.getCheckpointSeq(),storage.presignGet(row.getOssRef(), DOWNLOAD_TTL_SECONDS),
+                Instant.now().plusSeconds(DOWNLOAD_TTL_SECONDS).toString(), "sha256:" + row.getSha256(), DOWNLOAD_TTL_SECONDS);
+    }
+
     private void pruneBestEffort(DispatchDO dispatch) {
         try {
             prune(dispatch);
@@ -192,22 +322,62 @@ public class DispatchCheckpointService {
     }
 
     private void prune(DispatchDO dispatch) {
-        if (hasLiveReferences(dispatch)) return;
+        markObsolete(dispatch, null);
+    }
+
+    private List<DispatchCheckpointDO> markObsolete(DispatchDO dispatch, Long preserveId) {
+        if (hasLiveReferences(dispatch)) return List.of();
         boolean paused = isPauseBoundary(dispatch);
         boolean replacement = paused && hasDurablePauseReplacement(dispatch);
         List<DispatchCheckpointDO> latest = paused && !replacement
                 ? checkpointDao.listLatestByDispatch(dispatch.getTenantId(), dispatch.getId(), RETAIN_CHECKPOINTS) : List.of();
         DispatchCheckpointDO pausePin = paused
                 ? checkpointDao.findPauseCheckpoint(dispatch.getTenantId(), dispatch.getId(), dispatch.getExecutorId()) : null;
-        if (paused && !replacement && pausePin == null) return;
+        if (paused && !replacement && pausePin == null) return List.of();
         checkpointDao.releaseResolvedPins(dispatch.getTenantId(), dispatch.getId());
+        List<DispatchCheckpointDO> marked = new ArrayList<>();
         for (DispatchCheckpointDO obsolete : checkpointDao.listObsolete(
                 dispatch.getTenantId(), dispatch.getId(), RETAIN_CHECKPOINTS)) {
+            if (preserveId != null && preserveId.equals(obsolete.getId())) continue;
             if (paused && !replacement && ((pausePin != null && Objects.equals(pausePin.getId(), obsolete.getId()))
                     || latest.stream().anyMatch(row -> Objects.equals(row.getId(), obsolete.getId())))) continue;
             // A committed tombstone removes the checkpoint from all materializable receipt queries.
             // Object deletion belongs to a later transaction; rollback never damages a live object.
-            checkpointDao.markGarbage(dispatch.getTenantId(), dispatch.getId(), obsolete.getId());
+            if (checkpointDao.markGarbage(dispatch.getTenantId(), dispatch.getId(), obsolete.getId()) == 1) {
+                marked.add(obsolete);
+            }
+        }
+        return marked;
+    }
+
+    private void compactManagedRecovery(DispatchDO owner, DispatchCheckpointDO receipt) {
+        // Never perform storage I/O inside the fenced publication, including a caller's outer transaction.
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) return;
+        try {
+            if (checkpointDao.listLatestByDispatch(owner.getTenantId(), owner.getId(), RETAIN_CHECKPOINTS + 1)
+                    .size() <= RETAIN_CHECKPOINTS) return;
+            List<DispatchCheckpointDO> pending = resultStore.transaction(() -> {
+                resultStore.lockSubject(owner);
+                DispatchDO current = dispatchDao.findByIdForUpdate(owner.getTenantId(), owner.getId());
+                if (current == null || !DispatchStatus.RUNNING.equals(current.getStatus())
+                        || !Objects.equals(owner.getExecutorId(), current.getExecutorId())
+                        || !Objects.equals(owner.getAttempt(), current.getAttempt())) return List.of();
+                return markObsolete(current, receipt.getId());
+            });
+            for (DispatchCheckpointDO row : pending) {
+                resultStore.transaction(() -> {
+                    resultStore.lockSubject(owner);
+                    DispatchDO current = dispatchDao.findByIdForUpdate(owner.getTenantId(), owner.getId());
+                    if (current != null && Objects.equals(owner.getExecutorId(), current.getExecutorId())
+                            && Objects.equals(owner.getAttempt(), current.getAttempt())) {
+                        collectLocked(current, row);
+                    }
+                    return null;
+                });
+            }
+        } catch (RuntimeException failure) {
+            // Publication already committed. The normal compensation sweep retries any remaining tombstone.
+            log.warn("managed checkpoint retention deferred dispatchId={}", owner.getId(), failure);
         }
     }
 
@@ -254,14 +424,26 @@ public class DispatchCheckpointService {
     }
 
     private boolean hasDurablePauseReplacement(DispatchDO source) {
+        return hasDurablePauseReplacement(source,null);
+    }
+
+    private boolean hasDurablePauseReplacement(DispatchDO source,DispatchCheckpointDO originalCandidate) {
         List<DispatchDO> rows = dispatchDao.listBySource(source.getTenantId(),
                 source.executionSourceType().name(), source.getWorkitemId());
         if (rows == null) return false;
         for (DispatchDO newer : rows) {
-            if (newer.getId() <= source.getId() || !Objects.equals(newer.getAgentId(), source.getAgentId())
+            if (DispatchService.isInteractionDispatchValue(newer) || newer.getId() <= source.getId() || !Objects.equals(newer.getAgentId(), source.getAgentId())
                     || !Objects.equals(newer.getTenantId(), source.getTenantId())
                     || !Objects.equals(newer.getWorkitemId(), source.getWorkitemId())
                     || newer.executionSourceType() != source.executionSourceType()) continue;
+            // An unrelated/fresh QCA pause is not evidence that the original
+            // native session's workflow and progress were inherited. Retain its
+            // recovery boundary until a later formal execution succeeds.
+            var originalBoundary = originalCandidate;
+            if(originalBoundary==null) originalBoundary=checkpointDao.findPauseCheckpoint(source.getTenantId(),source.getId(),source.getExecutorId());
+            if (originalBoundary == null) originalBoundary = checkpointDao.findLatestByDispatch(source.getTenantId(), source.getId());
+            if (DispatchStatus.PAUSED.equals(newer.getStatus()) && originalBoundary != null
+                    && "qca".equals(originalBoundary.getProvider())) continue;
             DispatchCheckpointDO boundary = DispatchStatus.PAUSED.equals(newer.getStatus())
                     ? checkpointDao.findPauseCheckpoint(source.getTenantId(), newer.getId(), newer.getExecutorId())
                     : DispatchStatus.SUCCEEDED.equals(newer.getStatus())
@@ -296,20 +478,7 @@ public class DispatchCheckpointService {
                     DispatchDO dispatch = dispatchDao.findById(pending.getDispatchId());
                     if (dispatch != null) resultStore.lockSubject(dispatch);
                     resultStore.lockDispatch(pending.getTenantId(), pending.getDispatchId());
-                    if (dispatch != null && (hasLiveReferences(dispatch)
-                            || (isPauseBoundary(dispatch) && !hasDurablePauseReplacement(dispatch)))) {
-                        checkpointDao.restoreGarbage(pending.getTenantId(), pending.getDispatchId(), pending.getId());
-                        return null;
-                    }
-                    if (checkpointDao.restoreReferencedGarbage(pending.getTenantId(), pending.getDispatchId(), pending.getId()) == 1)
-                        return null;
-                    DispatchCheckpointDO garbage = checkpointDao.findGarbageById(pending.getId());
-                    if (garbage == null) return null;
-                    storage.delete(garbage.getOssRef());
-                    storage.delete(repoStateRef(garbage.getOssRef()));
-                    storage.delete(LegacyCheckpointNormalizer.compatibilityRef(garbage.getOssRef()));
-                    storage.delete(LegacyCheckpointNormalizer.legacyCompatibilityRef(garbage.getOssRef()));
-                    checkpointDao.deleteById(garbage.getTenantId(), garbage.getDispatchId(), garbage.getId());
+                    collectLocked(dispatch, pending);
                     return null;
                 });
             } catch (RuntimeException failure) {
@@ -317,6 +486,23 @@ public class DispatchCheckpointService {
                 log.warn("checkpoint object collection deferred checkpointId={}", pending.getId(), failure);
             }
         }
+    }
+
+    private void collectLocked(DispatchDO dispatch, DispatchCheckpointDO pending) {
+        if (dispatch != null && (hasLiveReferences(dispatch)
+                || (isPauseBoundary(dispatch) && !hasDurablePauseReplacement(dispatch, pending)))) {
+            checkpointDao.restoreGarbage(pending.getTenantId(), pending.getDispatchId(), pending.getId());
+            return;
+        }
+        if (checkpointDao.restoreReferencedGarbage(pending.getTenantId(), pending.getDispatchId(), pending.getId()) == 1)
+            return;
+        DispatchCheckpointDO garbage = checkpointDao.findGarbageById(pending.getId());
+        if (garbage == null) return;
+        storage.delete(garbage.getOssRef());
+        storage.delete(repoStateRef(garbage.getOssRef()));
+        storage.delete(LegacyCheckpointNormalizer.compatibilityRef(garbage.getOssRef()));
+        storage.delete(LegacyCheckpointNormalizer.legacyCompatibilityRef(garbage.getOssRef()));
+        checkpointDao.deleteById(garbage.getTenantId(), garbage.getDispatchId(), garbage.getId());
     }
 
     /**
@@ -404,9 +590,13 @@ public class DispatchCheckpointService {
                 || !resumableCheckpointMode(dispatch.getResumeMode())) {
             return false;
         }
-        return resolveResumeSource(dispatch.getTenantId(), dispatch.getResumeFromDispatchId(), false,
-                allowedRecoverySource(dispatch))
-                .checkpoints().stream().anyMatch(DispatchCheckpointService::isLightweightCheckpoint);
+        ResumeSource source = resolveResumeSource(dispatch.getTenantId(), dispatch.getResumeFromDispatchId(), false,
+                allowedRecoverySource(dispatch));
+        String sourceProvider = sourceProvider(source);
+        if (freshQcaComment(dispatch, sourceProvider) || freshQcaCommentRework(dispatch, sourceProvider)) {
+            return false;
+        }
+        return source.checkpoints().stream().anyMatch(DispatchCheckpointService::isLightweightCheckpoint);
     }
 
     private String putRepoStateSidecar(String checkpointRef, byte[] normalized) {
@@ -633,6 +823,23 @@ public class DispatchCheckpointService {
         List<DispatchCheckpointDO> checkpoints = source.checkpoints();
         DispatchCheckpointDO checkpoint = checkpoints.isEmpty() ? null : checkpoints.get(0);
         ProviderSession providerSession = source.providerSession();
+        String sourceProvider = sourceProvider(source);
+        if (freshQcaComment(dispatch, sourceProvider)) {
+            // A new comment is a separate interaction, not recovery of a frozen
+            // formal turn. QCA retires terminal dispatch sessions and has no
+            // native fork. Keep the source for authorized task context only.
+            return new ResumeDescriptor("SIDE_INTERACTION", "FRESH", source.dispatchId(),
+                    "qca", null, null, null, null, List.of(), false);
+        }
+        if (freshQcaCommentRework(dispatch, sourceProvider)) {
+            // Comment rework starts a new formal round whose package carries updated
+            // deliveryBranch, accepted conclusions, and interaction-context.md. QCA
+            // retires terminal dispatch sessions and freezes repository/supplemental
+            // mounts at session admission, so start a fresh QCA session without
+            // importing retired native session state or checkpoints.
+            return new ResumeDescriptor("COMMENT_REWORK", null, source.dispatchId(),
+                    "qca", null, null, null, null, List.of(), false);
+        }
         // A continuous Run may continue on a different executor after its
         // affinity deadline. Checkpoints are portable, provider-native session
         // ids are not; never leak one to the replacement executor.
@@ -682,7 +889,32 @@ public class DispatchCheckpointService {
                 canonical ? "SIDE_INTERACTION" : dispatch.getResumeMode(),
                 canonical ? "CANONICAL" : ("SIDE_INTERACTION".equals(dispatch.getResumeMode()) ? "FORK" : null),
                 sourceDispatchId, provider, providerSessionId,
-                checkpointDownloadUrl, checkpointSha256, checkpointSeq, checkpointCandidates);
+                checkpointDownloadUrl, checkpointSha256, checkpointSeq, checkpointCandidates,
+                dispatch.getIdempotencyKey() != null && dispatch.getIdempotencyKey().contains(":restore:"));
+    }
+
+    private static String sourceProvider(ResumeSource source) {
+        ProviderSession providerSession = source.providerSession();
+        if (providerSession != null) {
+            return providerSession.provider();
+        }
+        List<DispatchCheckpointDO> checkpoints = source.checkpoints();
+        return checkpoints.isEmpty() ? null : checkpoints.get(0).getProvider();
+    }
+
+    private static boolean freshQcaComment(DispatchDO dispatch, String provider) {
+        String key = dispatch.getIdempotencyKey();
+        return "qca".equals(provider) && key != null && !key.contains(":restore:")
+                && (key.startsWith("guidance:") || key.startsWith("scheduled-run-guidance:"))
+                && ("SIDE_INTERACTION".equals(dispatch.getResumeMode())
+                    || "CANONICAL_INTERACTION".equals(dispatch.getResumeMode()));
+    }
+
+    private static boolean freshQcaCommentRework(DispatchDO dispatch, String provider) {
+        String key = dispatch.getIdempotencyKey();
+        return "qca".equals(provider)
+                && "COMMENT_REWORK".equals(dispatch.getResumeMode())
+                && (key == null || !key.contains(":restore:"));
     }
 
     /**
@@ -701,6 +933,10 @@ public class DispatchCheckpointService {
         LongPredicate allowedSource = allowedRecoverySource(dispatch);
         ResumeSource source = resolveResumeSource(dispatch.getTenantId(),
                 dispatch.getResumeFromDispatchId(), false, allowedSource);
+        String sourceProvider = sourceProvider(source);
+        if (freshQcaComment(dispatch, sourceProvider) || freshQcaCommentRework(dispatch, sourceProvider)) {
+            throw new CheckpointNotRestorableException();
+        }
         DispatchCheckpointDO recorded = findCheckpoint(source.recordedCheckpoints(), checkpointSeq);
         if (recorded == null) {
             DispatchCheckpointDO lineageRow = findCheckpointInLineage(dispatch, checkpointSeq, allowedSource);
@@ -721,13 +957,11 @@ public class DispatchCheckpointService {
         if (checkpoint.getOssRef() == null || checkpoint.getOssRef().isBlank()) {
             throw new CheckpointObjectMissingException();
         }
-        String downloadUrl = storage.presignGet(checkpoint.getOssRef(), DOWNLOAD_TTL_SECONDS);
+        CheckpointDownloadLink link = signRecordedCheckpoint(checkpoint);
         log.info("checkpoint download url refreshed dispatchId={} sourceDispatchId={} checkpointSeq={}"
                         + " ttlSeconds={}",
                 dispatch.getId(), source.dispatchId(), checkpointSeq, DOWNLOAD_TTL_SECONDS);
-        return new CheckpointDownloadLink(checkpointSeq, downloadUrl,
-                Instant.now().plusSeconds(DOWNLOAD_TTL_SECONDS).toString(),
-                "sha256:" + checkpoint.getSha256(), DOWNLOAD_TTL_SECONDS);
+        return link;
     }
 
     private static boolean resumableCheckpointMode(String mode) {
@@ -845,6 +1079,11 @@ public class DispatchCheckpointService {
                     checkpoint.getDispatchId(), checkpoint.getCheckpointSeq(), storageCheckFailed);
             return true;
         }
+    }
+
+    public String pinnedQcaSession(long tenantId, long dispatchId) {
+        var pinned = providerSession(tenantId, dispatchId, null);
+        return pinned != null && "qca".equals(pinned.provider()) ? pinned.sessionId() : null;
     }
 
     private ProviderSession providerSession(long tenantId, long dispatchId,

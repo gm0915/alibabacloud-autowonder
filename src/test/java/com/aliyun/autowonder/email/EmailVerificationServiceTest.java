@@ -1,5 +1,6 @@
 package com.aliyun.autowonder.email;
 
+import com.aliyun.autowonder.auth.federation.PlatformAuthConfigService;
 import com.aliyun.autowonder.auth.session.SessionIssuanceService;
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.user.UserDO;
@@ -33,6 +34,7 @@ class EmailVerificationServiceTest {
     private EmailVerificationTokenService tokenService;
     private UserDao userDao;
     private SessionIssuanceService sessionIssuanceService;
+    private PlatformAuthConfigService authConfigService;
     private EmailVerificationService service;
 
     @BeforeEach
@@ -42,8 +44,10 @@ class EmailVerificationServiceTest {
         tokenService = mock(EmailVerificationTokenService.class);
         userDao = mock(UserDao.class);
         sessionIssuanceService = mock(SessionIssuanceService.class);
+        authConfigService = mock(PlatformAuthConfigService.class);
+        when(authConfigService.allowPasswordLogin()).thenReturn(true);
         service = new EmailVerificationService(policy, codeService, tokenService, userDao,
-                sessionIssuanceService);
+                sessionIssuanceService, authConfigService);
     }
 
     private UserDO user(String email) {
@@ -53,6 +57,23 @@ class EmailVerificationServiceTest {
         user.setStatus(0);
         user.setGmtCreate(new Date());
         return user;
+    }
+
+    @Test
+    void restrictedCompletionLocksPolicyAndLifecycleBeforeConsumingCode() {
+        var lifecycle = mock(com.aliyun.autowonder.auth.directory.DirectoryLifecycleService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "directoryLifecycleService", lifecycle);
+        Date original = new Date(12345L);
+        org.mockito.Mockito.doThrow(new BizException(
+                com.aliyun.autowonder.common.error.ErrorCode.DEACTIVATION_ACCOUNT_DISABLED))
+                .when(lifecycle).lockForCredentialOperation(USER_ID, original);
+
+        assertThrows(BizException.class, () -> service.completeRestricted(USER_ID,
+                "user@example.com", "challenge", "123456", original));
+        var order = org.mockito.Mockito.inOrder(authConfigService, lifecycle);
+        order.verify(authConfigService).lockPasswordResetGeneration();
+        order.verify(lifecycle).lockForCredentialOperation(USER_ID, original);
+        org.mockito.Mockito.verifyNoInteractions(codeService);
     }
 
     @Test
@@ -124,7 +145,7 @@ class EmailVerificationServiceTest {
         when(userDao.findById(USER_ID)).thenReturn(existing, updated);
         when(policy.isEmailCompliant("new@example.com")).thenReturn(true);
         LoginResponse session = new LoginResponse(USER_ID, "access", "refresh", new UserVO());
-        when(sessionIssuanceService.issue(updated)).thenReturn(session);
+        when(sessionIssuanceService.issue(eq(updated), eq(com.aliyun.autowonder.auth.session.AuthMethod.PASSWORD), any(Date.class))).thenReturn(session);
         when(userDao.updateEmailWithVerification(eq(USER_ID), eq("new@example.com"),
                 eq("new@example.com"), any(Date.class), any(Date.class))).thenReturn(1);
 
@@ -153,7 +174,7 @@ class EmailVerificationServiceTest {
 
         assertEquals("10409", assertThrows(BizException.class, () -> service.completeRestricted(
                 USER_ID, "taken@example.com", "c", "123456")).getCode());
-        verify(sessionIssuanceService, never()).issue(any());
+        verify(sessionIssuanceService, never()).issue(any(), any(), any());
     }
 
     @Test
@@ -171,5 +192,37 @@ class EmailVerificationServiceTest {
     void revokeRestrictedDelegates() {
         service.revokeRestricted("awev_abc");
         verify(tokenService).revokeRestricted("awev_abc");
+    }
+
+    @Test
+    void restrictedSendCodeIsRejectedWhenPasswordLoginIsDisabled() {
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+
+        assertEquals("36019", assertThrows(BizException.class, () -> service.sendCode(
+                EmailVerificationPurpose.RESTRICTED, "user@example.com", USER_ID, "1.1.1.1")).getCode());
+        org.mockito.Mockito.verifyNoInteractions(codeService, policy);
+    }
+
+    @Test
+    void restrictedCompletionIsRejectedWhenPasswordLoginIsDisabled() {
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+
+        assertEquals("36019", assertThrows(BizException.class, () -> service.completeRestricted(
+                USER_ID, "new@example.com", "c", "123456")).getCode());
+        org.mockito.Mockito.verifyNoInteractions(userDao, codeService, sessionIssuanceService);
+    }
+
+    @Test
+    void nonRestrictedSendCodeStillWorksWhenPasswordLoginIsDisabled() {
+        when(authConfigService.allowPasswordLogin()).thenReturn(false);
+        when(policy.verificationEnabled()).thenReturn(true);
+        when(policy.isEmailCompliant("user@example.com")).thenReturn(true);
+        EmailCodeService.Challenge challenge =
+                new EmailCodeService.Challenge("c", new Date(), new Date());
+        when(codeService.send(EmailVerificationPurpose.REGISTER, "user@example.com", null, "1.1.1.1"))
+                .thenReturn(challenge);
+
+        assertSame(challenge, service.sendCode(EmailVerificationPurpose.REGISTER,
+                "user@example.com", null, "1.1.1.1"));
     }
 }

@@ -11,6 +11,7 @@ import org.slf4j.MDC;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.mock.web.MockAsyncContext;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.util.StreamUtils;
 
@@ -20,6 +21,7 @@ import javax.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.servlet.AsyncEvent;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -297,5 +299,60 @@ class BizLoggerFilterTest {
         ArgumentCaptor<BizLog> captor = ArgumentCaptor.forClass(BizLog.class);
         verify(producer).send(captor.capture());
         assertEquals(Boolean.FALSE, captor.getValue().getSuccess());
+    }
+
+    @Test
+    void asyncRequestRecordsItsFinalOutcomeOnceAndReleasesTheInitialThreadContext() throws Exception {
+        BizLoggerFilter filter = new BizLoggerFilter();
+        BizLogProducer producer = mock(BizLogProducer.class);
+        ReflectionTestUtils.setField(filter, "metricRegistry", new MetricRegistry());
+        ReflectionTestUtils.setField(filter, "bizLogProducer", producer);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/workitem-approval/classify");
+        request.addHeader(BizLoggerFilter.REQUEST_ID_HEADER, "rid-async");
+        request.setAsyncSupported(true);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (req, resp) -> req.startAsync(req, resp));
+        org.mockito.Mockito.verifyNoInteractions(producer);
+        assertNull(AutoWonderContext.get().getUserId());
+        assertNull(MDC.get(BizLoggerFilter.REQUEST_ID_KEY));
+        BizLog log = (BizLog) request.getAttribute(BizLoggerFilter.BIZ_LOG_ATTRIBUTE);
+        log.setSuccess(false);
+        log.setErrorCode("10409");
+        log.setErrorMsg("original diagnostic");
+        response.setStatus(409);
+        MockAsyncContext context = (MockAsyncContext) request.getAsyncContext();
+        MDC.put("other-request", "untouched");
+        var listeners = java.util.List.copyOf(context.getListeners());
+        context.complete();
+        for (var listener : listeners) listener.onComplete(new AsyncEvent(context));
+        ArgumentCaptor<BizLog> captured = ArgumentCaptor.forClass(BizLog.class);
+        verify(producer).send(captured.capture());
+        assertEquals(409, captured.getValue().getHttpStatus());
+        assertEquals(Boolean.FALSE, captured.getValue().getSuccess());
+        assertEquals("10409", captured.getValue().getErrorCode());
+        assertEquals("original diagnostic", captured.getValue().getErrorMsg());
+        assertEquals("untouched", MDC.get("other-request"));
+        assertNull(MDC.get(BizLoggerFilter.REQUEST_ID_KEY));
+    }
+
+    @Test
+    void asyncTransportErrorCannotBeRecordedAsSuccessEvenWithHttp200() throws Exception {
+        BizLoggerFilter filter = new BizLoggerFilter();
+        BizLogProducer producer = mock(BizLogProducer.class);
+        ReflectionTestUtils.setField(filter, "metricRegistry", new MetricRegistry());
+        ReflectionTestUtils.setField(filter, "bizLogProducer", producer);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/discussions/key/chief");
+        request.setAsyncSupported(true);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(request, response, (req, resp) -> req.startAsync(req, resp));
+        MockAsyncContext context = (MockAsyncContext) request.getAsyncContext();
+        for (var listener : context.getListeners()) {
+            listener.onError(new AsyncEvent(context, request, response, new IOException("closed")));
+        }
+        context.complete();
+        ArgumentCaptor<BizLog> captured = ArgumentCaptor.forClass(BizLog.class);
+        verify(producer).send(captured.capture());
+        assertEquals(200, captured.getValue().getHttpStatus());
+        assertEquals(Boolean.FALSE, captured.getValue().getSuccess());
     }
 }

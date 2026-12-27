@@ -28,8 +28,14 @@ public class InMemoryObjectStorage implements ObjectStorage {
     }
 
     @Override
+    public java.io.InputStream openStream(String ossRef) {
+        byte[] v = store.get(ossRef);
+        return v == null ? null : new java.io.ByteArrayInputStream(v);
+    }
+
+    @Override
     public long maxPutFileBytes() {
-        return 64L << 20;
+        return 128L << 20;
     }
 
     @Override
@@ -62,5 +68,14 @@ public class InMemoryObjectStorage implements ObjectStorage {
     @Override
     public void delete(String ossRef) {
         store.remove(ossRef);
+    }
+    @Override public boolean supportsListing() { return true; }
+    @Override public ObjectPage listPage(String bucket,String prefix,String cursor,int limit) {
+        if(limit<1 || limit>100) throw new IllegalArgumentException("invalid object page bound");
+        String start=bucket+"/";
+        var keys=store.keySet().stream().filter(k->k.startsWith(start+prefix)).map(k->k.substring(start.length()))
+                .filter(k->cursor==null || k.compareTo(cursor)>0).sorted().limit(limit+1L).toList();
+        boolean more=keys.size()>limit;var page=keys.subList(0,Math.min(limit,keys.size()));
+        return new ObjectPage(page,more?page.get(page.size()-1):null);
     }
 }

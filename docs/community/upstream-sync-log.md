@@ -6,7 +6,57 @@ This file records the exact verified upstream baseline and sync history for the
 long-lived `community` branch. Follow the constraints and procedure in the
 [upstream sync guide](upstream-sync-guide.md) for every sync.
 
-## Current Baseline
+## 2026-12-21 · 1.5.2 candidate
+
+- Previous upstream `ed86296ffdce0b913c3e4a57560ed50419644569`, pre-sync Community
+  `fe0981a83d761474b42d579beebd283438312161`, frozen upstream
+  `2b81722e1fce8161a4204b697c64d5c5ddf3388e`, merge
+  `e652e64ed561b7ec4cf8c49824c1099a94768a58`.
+- Integrated Managed Runtime binding isolation and credential guidance, SDLC
+  previews, Autopilot counts, email templates and onboarding/MCP fixes.
+  In overlapping runtime forms and tests, retained QCA credential protection
+  and added local client guidance. Adapted mail settings and tests to
+  SecretCrypto. Kept Community translations, configuration, tests, runtime
+  storage and MCP boundaries alongside upstream behavior.
+- Preserved Community E2E tree `9ea423742597bc4bf40daa6c22fe49f330abc67f`
+  without importing upstream scenarios. No new migration or schema change.
+- The Managed recommendation in application.yml moves from 0.4.15 to 0.4.20
+  via AUTOWONDER_NEW_RUNTIME_RECOMMENDED_VERSION. The upgrade planner already
+  reads this placeholder. Legacy keeps its separate source value 0.3.63.
+  No new deployment input is needed for this runtime change. For identity
+  safeguards, the environment inventory adds the optional endpoint allowlist
+  and upgrade scripts run the target login preflight before migration.
+- See the [release notes](../../releases/release_v1.5.2_20261221.md). The
+  candidate requires independent review and acceptance before publication.
+
+## 2026-12-20 · 1.5.0 candidate
+
+- Previous verified upstream from the 1.4.0 acceptance chain: `40f5879c5c0bebf2762859ff3b287a86a7121603`.
+- Community before merge, including the 1.4.1 fixes: `6a1577433f0fc72ab843853a9c90d7e2329ef5b2`.
+- Candidate upstream: `ed86296ffdce0b913c3e4a57560ed50419644569`.
+- Merge: `0cd1232711bdec20ad335def42247f9cbb8c1890`. The source stayed frozen for this round.
+- Integrated runtime management, SDLC history, approval and delivery controls,
+  identity and directory support, bots, document workflows and mobile updates.
+  Both sides changed the branding service, storage and settings, integrations,
+  test fixtures and frontend. Retained public storage, inline encryption,
+  Community version defaults, optional legacy Aone integration and Qoder CLI
+  creation restrictions. Kept the license, both READMEs and image assets.
+- The merge retains the exact pre-sync `e2e-tests/` Git tree
+  `d940b1e1183e912907e5f31d208efc1bf857542c`. No upstream E2E imports.
+- Preserved published migrations. See the [release notes](../../releases/release_v1.5.0_20261220.md)
+  for V131–V170, credential capacity, data changes and recovery.
+- Reviewed configuration consumers, the protected environment template and
+  deployment scripts. Legacy version resolution remains source driven.
+  Managed settings, alerts, polling, long connections and optional STS use
+  YAML placeholders discovered by the upgrade planner. The production storage
+  requirements are unchanged. Internal profiles and Aone-specific settings
+  stay outside the public template. No new mandatory deployment input.
+- At candidate freeze, build, boundary checks, upgrade rehearsal, real runtime
+  acceptance, cleanup and independent review are PENDING. See the quality
+  manifest and native reports tied to the tested tree for the actual results.
+  This entry does not advance the verified baseline.
+
+## Historical baseline record
 
 - Synchronized `origin/master`: `25371cb104ac019fb26674f0c495c410c01e5041`
 - Community merge commit: `6db0fad6906e6892258f9ebf4ba8cc0760617f10`

@@ -1,5 +1,6 @@
 {
   "actions": {
+    "more": "More actions",
     "create": "Create an agent",
     "backList": "Back to list",
     "cancel": "Cancel",
@@ -54,6 +55,7 @@
     "version": "Version",
     "variableName": "Variable name",
     "description": "Description",
+    "bindingStatus": "Binding status",
     "agentName": "Agent name",
     "sdlc": "SDLC workflow",
     "evolution": "Evolution mode",
@@ -104,6 +106,10 @@
     "libraryLoad": "Could not load the environment variable library"
   },
   "edit": {
+    "identity": "{{type}} #{{id}}",
+    "changes_one": "{{count}} change",
+    "changes_other": "{{count}} changes",
+    "reviewHint": "Saved names and avatars take effect immediately. Submit role changes for approval.",
     "mountPendingSave": "Environment variable bindings are being updated. Save after they finish.",
     "nameConfigSaved": "Name and configuration saved",
     "configSaved": "Configuration saved as a draft",
@@ -144,7 +150,15 @@
     "allMounted": "All variables are already mounted",
     "confirmUnbind": "Unbind {{name}}?",
     "unbindLabel": "Unbind {{name}}",
-    "variableOption": "{{name}} — {{description}}"
+    "variableOption": "{{name}} — {{description}}",
+    "statusPublished": "Published",
+    "statusPending": "Pending publish",
+    "savedToDraft": "Saved to draft; effective after publishing",
+    "removedToDraft": "Unbound from draft; effective after publishing",
+    "pendingPublishTitle": "Unpublished environment variable binding changes",
+    "pendingPublishDetail": "Version v{{version}} is not published yet: {{added}} added, {{removed}} unbound; changes take effect only after review and publishing.",
+    "pendingReviewDetail": "Version v{{version}} is under review: {{added}} added, {{removed}} unbound; changes take effect only after approval and publishing.",
+    "submitForPublish": "Submit to publish"
   },
   "evolutionDescription": {
     "MANUAL": "Save artifacts only; do not create memories or proposals automatically.",
@@ -388,6 +402,10 @@
     "draftAgentHint": "Edit the configuration and complete SOUL.md and AGENT.md before submitting for review.",
     "unpublishedDraft": "Unpublished draft v{{version}} exists",
     "unpublishedHint": "The effective configuration is shown below. Draft changes take effect only after submission and approval.",
+    "draftPending": "Draft pending publish",
+    "draftPendingHint": "Unpublished draft changes exist; bindings such as environment variables take effect only after review and publishing.",
+    "reviewPending": "Pending publish",
+    "reviewPendingHint": "The version is under review; bindings such as environment variables take effect only after approval and publishing.",
     "hideDiff": "Hide differences",
     "showDiff": "View draft differences",
     "editDraft": "Edit draft",
@@ -486,5 +504,33 @@
       "REQ_CLARIFY": "Requirement Clarification",
       "PROTOTYPE_DESIGN": "Prototype Design"
     }
+  },
+  "skillDeepLink": {
+    "targetTitle": "{{name}} · {{status}} v{{version}} · {{skill}}",
+    "statusPending": "In review",
+    "statusDraft": "Draft",
+    "statusOnline": "Live",
+    "calloutConfirmRemoval": "Confirm removal of the highlighted capability, then refresh references in the original tab.",
+    "calloutDraftWithOnline": "Removal updates the draft. The live reference clears after approval.",
+    "calloutWaitReview": "This version is in review. Await the review result; editing is not available.",
+    "statusWaitReview": "Awaiting review",
+    "removedInDraftSubmit": "Removed from the draft. Submit it for review. Once approved, refresh references in the original tab.",
+    "removalInReview": "Removal is in review. Await the review result, then refresh references in the original tab.",
+    "alreadyRemoved": "The target capability has been removed from the current configuration. Refresh references in the original tab.",
+    "confirmRemovedFailed": "Could not confirm the latest references. Refresh and try again.",
+    "retry": "Retry",
+    "invalidSkillId": "The capability link is invalid, so the target capability cannot be located. Go back to the original page, refresh, and try again.",
+    "invalidWorkspace": "The workspace identifier in the link is invalid, so targeting stopped. Go back to the original page, refresh, and try again.",
+    "workspaceMismatch": "The current workspace does not match the link. Switch back to the original workspace and refresh.",
+    "noValidVersion": "No usable configuration version was found, so the target capability cannot be located. Go back to the original page, refresh, and try again.",
+    "versionMismatch": "The version does not match this digital worker, so targeting stopped. Go back to the original page, refresh, and try again.",
+    "agentDeleted": "This digital worker has been deleted. Go back to the original page and refresh references.",
+    "agentLoadFailed": "Could not load the digital worker. Refresh and try again.",
+    "versionLoadFailed": "Could not load the version, so the target capability cannot be located. Go back to the original page, refresh, and try again.",
+    "forbiddenReadOnly": "Your account is read-only and cannot unbind capabilities. Go back to the original page, refresh, or contact a member with permission.",
+    "agentDomainReadOnly": "Your role can only view digital workers and cannot unbind capabilities. Contact a member with permission.",
+    "loadingVersion": "Locating the target version…",
+    "onlineStillReferenced": "The live version still references this capability. Return to the original tab, refresh, and follow its guidance.",
+    "stateChanged": "The configuration changed. Refresh and try again."
   }
 }

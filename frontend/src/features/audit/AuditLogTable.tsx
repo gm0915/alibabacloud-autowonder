@@ -1,3 +1,4 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
 import { useTranslation } from 'react-i18next';
 import { Spin, Tooltip } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
@@ -34,6 +35,7 @@ function DetailCell({ text }: { text: string }) {
 
 export function AuditLogTable({ rows, total, loading, page, size, onPageChange, onSelect }: AuditLogTableProps) {
   const { t } = useTranslation('audit');
+  const { isMobile } = useDisplayMode();
   // 03b ④：首屏加载表头常驻、正文区居中「加载」+ 旋转图标；非首屏刷新走表格加载遮罩保留旧行。
   const firstLoadPending = loading && rows.length === 0;
   const emptyText = firstLoadPending ? (
@@ -50,13 +52,15 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
 
   const columns: ColumnsType<AuditLog> = [
     {
-      title: t('time'),
+      title: t('time'), className: 'aw-mobile-meta',
+      align: 'center',
       dataIndex: 'gmtCreate',
       width: 168,
       render: (value: string) => <span className="audit-mono">{auditTime(value)}</span>,
     },
     {
       title: t('actor'),
+      key: 'actor',
       width: 168,
       render: (_, record) => {
         const name = record.actorName || (record.actorId != null ? `#${record.actorId}` : '-');
@@ -71,6 +75,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
     },
     {
       title: t('moduleAction'),
+      key: 'eventTitle',
       width: 188,
       render: (_, record) => {
         const moduleLabel = record.module in MODULE_KEYS
@@ -85,6 +90,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
       },
     },
     {
+      key: 'mobileStatus',
       title: (
         <span className="audit-risk-head">
           {t('risk')}
@@ -93,6 +99,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
           </Tooltip>
         </span>
       ),
+      align: 'center',
       width: 90,
       render: (_, record) => {
         const risk = record.riskLevel ?? '';
@@ -101,7 +108,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
       },
     },
     {
-      title: t('target'),
+      title: t('target'), className: 'aw-mobile-meta',
       width: 176,
       render: (_, record) => {
         const typeLabel = record.targetType
@@ -114,7 +121,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
       },
     },
     {
-      title: t('triggerEvent'),
+      title: t('triggerEvent'), hidden: isMobile,
       width: 184,
       render: (_, record) => {
         const eventType = parseDetail(record).eventType;
@@ -129,7 +136,7 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
       },
     },
     {
-      title: t('summary'),
+      title: t('summary'), hidden: isMobile,
       render: (_, record) => <DetailCell text={detailText(record)} />,
     },
   ];
@@ -151,7 +158,6 @@ export function AuditLogTable({ rows, total, loading, page, size, onPageChange, 
         pageSizeOptions: PAGE_SIZE_OPTIONS,
         showSizeChanger: true,
         onChange: onPageChange,
-        showTotal: (count) => t('total', { count }),
       }}
       locale={{ emptyText }}
     />

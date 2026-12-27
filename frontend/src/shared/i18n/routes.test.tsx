@@ -28,8 +28,8 @@ it('updates a routed login form in place and preserves entered credentials acros
   const appearanceSwitch = screen.getByRole('button', { name: '切换外观' });
   expect(languageSwitch.closest('.login-topbar-right')).not.toBeNull();
   expect(languageSwitch.closest('.login-topbar-right')).toBe(appearanceSwitch.closest('.login-topbar-right'));
-  const username = screen.getByLabelText(/^用户名\*?$/);
-  const password = screen.getByLabelText(/^密码\*?$/);
+  const username = await screen.findByLabelText(/^用户名\*?$/);
+  const password = await screen.findByLabelText(/^密码\*?$/);
   fireEvent.change(username, { target: { value: '用户名' } });
   fireEvent.change(password, { target: { value: 'secret-draft' } });
   await act(async () => { await i18n.changeLanguage('en-US'); });
@@ -88,7 +88,7 @@ it('updates an existing preview error in place without reloading the artifact', 
 it('refreshes existing login validation errors when the routed form changes language', async () => {
   const router = createMemoryRouter([{ path: '/login', element: <LoginPage /> }], { initialEntries: ['/login'] });
   render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><RouterProvider router={router} /></QueryClientProvider>);
-  const username = screen.getByLabelText(/^用户名\*?$/);
+  const username = await screen.findByLabelText(/^用户名\*?$/);
   fireEvent.change(username, { target: { value: 'draft' } });
   fireEvent.change(username, { target: { value: '' } });
   expect(await screen.findByText('请输入用户名')).toBeInTheDocument();

@@ -65,7 +65,8 @@ class SessionIssuanceRestrictedTest {
     void unverifiedUserGetsRestrictedCredentialInsteadOfSession() {
         UserDO user = user();
         when(policy.requiresVerification(user)).thenReturn(true);
-        when(tokenService.issueRestricted(10000L)).thenReturn("awev_restricted");
+        when(tokenService.issueRestricted(org.mockito.ArgumentMatchers.eq(10000L), any(java.util.Date.class)))
+                .thenReturn("awev_restricted");
 
         LoginResponse response = service.issue(user);
 
@@ -74,7 +75,7 @@ class SessionIssuanceRestrictedTest {
         assertNull(response.getAccessToken());
         assertNull(response.getRefreshToken());
         assertNotNull(response.getRestrictedExpiresAt());
-        verify(sessionService, never()).storeRefresh(any(), anyLong(), anyInt());
+        verify(sessionService, never()).storeRefresh(any(), anyLong(), any(AuthMethod.class), anyInt(), any(java.util.Date.class));
         verify(jwtService, never()).signAccess(any());
     }
 
@@ -88,7 +89,7 @@ class SessionIssuanceRestrictedTest {
         assertNull(response.getSessionPurpose());
         assertEquals("access-1", response.getAccessToken());
         assertNotNull(response.getRefreshToken());
-        verify(sessionService).storeRefresh(any(), anyLong(), anyInt());
+        verify(sessionService).storeRefresh(any(), anyLong(), org.mockito.ArgumentMatchers.eq(AuthMethod.PASSWORD), anyInt(), any(java.util.Date.class));
     }
 
     @Test

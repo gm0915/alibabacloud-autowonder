@@ -257,3 +257,29 @@ it('only saves Feishu settings and preferences when the platform selects Feishu'
   await waitFor(() => expect(saved.prefs?.items[0]).toEqual({ type: 'WORKITEM_ASSIGNED', inApp: true, feishu: true, dingtalk: false }));
   expect(saved.settings?.items).toEqual([{ key: 'feishu_enabled', valueJson: 'true', secret: false }]);
 });
+
+it('only saves WeCom settings and hides the per-type channel toggle', async () => {
+  const saved: { prefs?: { items: NotifyPrefItem[] }; settings?: { items: SettingItem[] } } = {};
+  useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'ADMIN');
+  useCommonSettingsHandlers([
+    http.get('/api/platform/im-channels', () => HttpResponse.json(apiOk([{ provider: 'WECOM', selected: true, enabled: true }]))),
+    http.get('/api/settings/NOTIFY', () => HttpResponse.json(apiOk([{ key: 'wecom_enabled', valueJson: 'true', secret: false }]))),
+    http.get('/api/notifications/prefs', () => HttpResponse.json(apiOk([{ type: 'WORKITEM_ASSIGNED', inApp: true, dingtalk: false }]))),
+    http.put('/api/notifications/prefs', async ({ request }) => { saved.prefs = await request.json() as { items: NotifyPrefItem[] }; return HttpResponse.json(apiOk(null)); }),
+    http.put('/api/settings/NOTIFY', async ({ request }) => { saved.settings = await request.json() as { items: SettingItem[] }; return HttpResponse.json(apiOk(null)); }),
+  ]);
+  renderPage();
+  await userEvent.click(await screen.findByRole('tab', { name: '通知配置' }));
+  expect(await screen.findByLabelText('启用企业微信通知')).toBeInTheDocument();
+  expect(screen.queryByRole('columnheader', { name: '企业微信' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: /保存通知配置/ }));
+  await waitFor(() => expect(saved.settings?.items).toEqual([{ key: 'wecom_enabled', valueJson: 'true', secret: false }]));
+  expect(saved.prefs).toBeUndefined();
+});
+
+it('no longer exposes the working hours tab in settings', async () => {
+  useCommonSettingsHandlers([]);
+  renderPage();
+  expect(await screen.findByRole('tab', { name: 'AI 配置' })).toBeInTheDocument();
+  expect(screen.queryByRole('tab', { name: '工作时间段' })).not.toBeInTheDocument();
+});

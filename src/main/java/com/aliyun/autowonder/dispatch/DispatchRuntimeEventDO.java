@@ -25,4 +25,7 @@ public class DispatchRuntimeEventDO {
     private String detailJson;
     private Date eventTime;
     private Date gmtCreate;
+    // Read-side metadata for a bounded trace page.
+    private Long olderId;
+    private Long omittedPayloadBytes;
 }

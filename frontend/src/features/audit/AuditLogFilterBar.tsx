@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Button, DatePicker, Input, Select } from 'antd';
+import { Select } from '@/shared/ui/AdaptiveSelect';
+import { Button, DatePicker, Input } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { AwStrokeIcon } from '@/shared/ui/AwStrokeIcon';
 import type { Agent } from '@/features/agent/api';
@@ -21,13 +22,13 @@ interface AuditLogFilterBarProps {
   value: AuditFilterState;
   keywordInput: string;
   agents: Agent[];
-  total: number;
+  loadedCount: number;
   onChange: (next: AuditFilterState) => void;
   onKeywordChange: (keyword: string) => void;
   onReset: () => void;
 }
 
-export function AuditLogFilterBar({ value, keywordInput, agents, total, onChange, onKeywordChange, onReset }: AuditLogFilterBarProps) {
+export function AuditLogFilterBar({ value, keywordInput, agents, loadedCount, onChange, onKeywordChange, onReset }: AuditLogFilterBarProps) {
   const { t } = useTranslation('audit');
   const activeClass = (active: boolean) => (active ? 'audit-filter is-active' : 'audit-filter');
   const showAgentFilter = value.actorType === 'AGENT';
@@ -63,7 +64,7 @@ export function AuditLogFilterBar({ value, keywordInput, agents, total, onChange
       <div className="audit-filter-primary">
         <Input
           aria-label={t('keywords')}
-          className={activeClass(keywordInput.trim() !== '') + ' audit-filter-kw'}
+          className={activeClass(keywordInput.trim() !== '') + ' audit-filter-kw aw-list-search'}
           allowClear
           prefix={<AwStrokeIcon name="search" size={14} />}
           placeholder={t('keywordPlaceholder')}
@@ -90,7 +91,7 @@ export function AuditLogFilterBar({ value, keywordInput, agents, total, onChange
           />
         </span>
         <div className="audit-filter-meta">
-          <span className="audit-count-chip" aria-live="polite">{t('countChip', { count: total })}</span>
+          <span className="audit-count-chip" aria-live="polite">{t('loadedChip', { count: loadedCount })}</span>
           <Button className="audit-filter-reset" onClick={onReset}>{t('resetFilters')}</Button>
         </div>
       </div>

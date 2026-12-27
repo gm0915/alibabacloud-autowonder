@@ -578,6 +578,39 @@ class Saml2FederationAdapterTest {
         verify(stateStore).claimAssertion(eq(7L), eq("_assertion-1"), eq(86400));
     }
 
+    @Test
+    void unsolicitedSamlRequiresExplicitOptInAndStillUsesAssertionReplayProtection() throws Exception {
+        SamlResponseFixture fixture = new SamlResponseFixture();
+        fixture.inResponseTo = null;
+        String encoded = fixture.encodedPayload(keyPair.getPrivate());
+        FederationCallbackContext context = new FederationCallbackContext(CALLBACK, Map.of("SAMLResponse", encoded));
+        assertAssertionInvalid(() -> adapter.verifyCallback(connection, context, Map.of("idpInitiated", "true")));
+        connection.setProtocolConfig("{\"samlIdpInitiatedEnabled\":\"true\"}");
+        assertEquals("alice@corp.example.com", adapter.verifyCallback(connection, context, Map.of("idpInitiated", "true")).subject());
+        when(stateStore.claimAssertion(anyLong(), anyString(), anyInt())).thenReturn(false);
+        assertEquals("36004", assertThrowsBizException(() -> adapter.verifyCallback(connection, context,
+                Map.of("idpInitiated", "true"))).getCode());
+    }
+
+    @Test
+    void secondaryCertificateOverlapAcceptsTheOldSignerAndRemovalImmediatelyRejectsIt() throws Exception {
+        connection.setSamlCert(FederationTestKeys.unrelatedCertificatePem());
+        connection.setProtocolConfig(com.aliyun.autowonder.json.JSON.toJSONString(
+                Map.of("samlSecondaryCert", FederationTestKeys.certificatePem())));
+        assertEquals("alice@corp.example.com", identify(new SamlResponseFixture()).subject());
+        connection.setProtocolConfig("{\"samlSecondaryCert\":\"\"}");
+        assertAssertionInvalid(() -> identify(new SamlResponseFixture()));
+    }
+
+    @Test
+    void legacyHttpSsoRedirectRemainsUsableWhileNewConnectionsRequireHttps() {
+        adapter.setEndpointPolicy(new FederationEndpointPolicy(new FederationProperties()));
+        connection.setSamlSsoUrl("http://127.0.0.1:29871/sso");
+        assertTrue(adapter.buildAuthorizationRedirect(connection, CALLBACK, "legacy-state").url().startsWith("http://"));
+        connection.setProtocolConfig("{\"strictIssuer\":\"true\"}");
+        assertConfigInvalid(() -> adapter.buildAuthorizationRedirect(connection, CALLBACK, "new-state"));
+    }
+
     private ExternalIdentity identify(SamlResponseFixture fixture) throws Exception {
         return adapter.verifyCallback(connection,
                 new FederationCallbackContext(CALLBACK, Map.of("SAMLResponse",

@@ -1,5 +1,7 @@
 package com.aliyun.autowonder.insights.participation;
 
+import com.aliyun.autowonder.insights.delivery.MainlandWorkCalendar;
+import com.aliyun.autowonder.insights.workhours.WorkHoursWindow;
 import com.aliyun.autowonder.json.JSON;
 import com.aliyun.autowonder.json.JSONObject;
 
@@ -10,6 +12,21 @@ import java.util.stream.Collectors;
 public class HumanAgentParticipationCalculator {
 
     static final int SLOW_TAIL_SIZE = 10;
+    private static final ZoneId DEFAULT_ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final WorkHoursWindow defaultWindow;
+
+    public HumanAgentParticipationCalculator() {
+        this(new WorkHoursWindow(WorkHoursWindow.DEFAULT_START, WorkHoursWindow.DEFAULT_END,
+                DEFAULT_ZONE, new MainlandWorkCalendar()));
+    }
+
+    public HumanAgentParticipationCalculator(WorkHoursWindow defaultWindow) {
+        this.defaultWindow = defaultWindow == null
+                ? new WorkHoursWindow(WorkHoursWindow.DEFAULT_START, WorkHoursWindow.DEFAULT_END,
+                        DEFAULT_ZONE, new MainlandWorkCalendar())
+                : defaultWindow;
+    }
 
     private static final Comparator<HumanAgentParticipationFact> SLOW_TAIL_ORDER =
             Comparator.comparingLong(HumanAgentParticipationFact::totalDurationSeconds).reversed()
@@ -85,19 +102,30 @@ public class HumanAgentParticipationCalculator {
 
     public List<HumanAgentParticipationFact> reconstruct(
             List<HumanAgentParticipationRawEventRow> rows, Instant cutoff) {
-        return reconstructWithQuality(rows, cutoff).stream()
+        return reconstruct(rows, cutoff, defaultWindow);
+    }
+
+    public List<HumanAgentParticipationFact> reconstruct(
+            List<HumanAgentParticipationRawEventRow> rows, Instant cutoff, WorkHoursWindow window) {
+        return reconstructWithQuality(rows, cutoff, window).stream()
                 .filter(f -> f.exclusionReason() == null).collect(Collectors.toList());
     }
 
     public List<HumanAgentParticipationFact> reconstructWithQuality(
             List<HumanAgentParticipationRawEventRow> rows, Instant cutoff) {
+        return reconstructWithQuality(rows, cutoff, defaultWindow);
+    }
+
+    public List<HumanAgentParticipationFact> reconstructWithQuality(
+            List<HumanAgentParticipationRawEventRow> rows, Instant cutoff, WorkHoursWindow window) {
+        WorkHoursWindow effectiveWindow = window == null ? defaultWindow : window;
         Map<Long, List<HumanAgentParticipationRawEventRow>> grouped = rows.stream()
                 .collect(Collectors.groupingBy(HumanAgentParticipationRawEventRow::getWorkitemId,
                         LinkedHashMap::new, Collectors.toList()));
 
         List<HumanAgentParticipationFact> facts = new ArrayList<>();
         for (Map.Entry<Long, List<HumanAgentParticipationRawEventRow>> entry : grouped.entrySet()) {
-            HumanAgentParticipationFact fact = reconstructOne(entry.getValue(), cutoff);
+            HumanAgentParticipationFact fact = reconstructOne(entry.getValue(), cutoff, effectiveWindow);
             if (fact != null) {
                 facts.add(fact);
             } else {
@@ -119,17 +147,19 @@ public class HumanAgentParticipationCalculator {
     }
 
     private HumanAgentParticipationFact reconstructOne(
-            List<HumanAgentParticipationRawEventRow> events, Instant cutoff) {
+            List<HumanAgentParticipationRawEventRow> events, Instant cutoff, WorkHoursWindow window) {
         if (events.isEmpty()) return null;
 
         HumanAgentParticipationRawEventRow first = events.get(0);
         if (!"CREATE".equals(first.getEventType())) return null;
 
         Instant createdAt = first.getEventAt().toInstant();
-        String owner = "HUMAN";
+        // 初始待分配段（UNASSIGNED）不计入人工、Agent 或总时长，只进入 excludedSeconds。
+        String owner = null;
         Instant cursor = createdAt;
         long agentSeconds = 0;
         long humanSeconds = 0;
+        long excludedSeconds = 0;
         boolean foundTerminal = false;
         Instant terminalAt = null;
         boolean agentParticipated = false;
@@ -152,8 +182,12 @@ public class HumanAgentParticipationCalculator {
                 long intervalSeconds = Duration.between(cursor, eventAt).getSeconds();
                 if ("AGENT".equals(owner)) {
                     agentSeconds += intervalSeconds;
+                } else if ("HUMAN".equals(owner)) {
+                    long working = Math.min(intervalSeconds, window.workingSeconds(cursor, eventAt));
+                    humanSeconds += working;
+                    excludedSeconds += Math.max(0L, intervalSeconds - working);
                 } else {
-                    humanSeconds += intervalSeconds;
+                    excludedSeconds += intervalSeconds;
                 }
                 owner = toType;
                 cursor = eventAt;
@@ -166,8 +200,12 @@ public class HumanAgentParticipationCalculator {
                 long intervalSeconds = Duration.between(cursor, eventAt).getSeconds();
                 if ("AGENT".equals(owner)) {
                     agentSeconds += intervalSeconds;
+                } else if ("HUMAN".equals(owner)) {
+                    long working = Math.min(intervalSeconds, window.workingSeconds(cursor, eventAt));
+                    humanSeconds += working;
+                    excludedSeconds += Math.max(0L, intervalSeconds - working);
                 } else {
-                    humanSeconds += intervalSeconds;
+                    excludedSeconds += intervalSeconds;
                 }
                 foundTerminal = true;
                 terminalAt = eventAt;
@@ -177,10 +215,10 @@ public class HumanAgentParticipationCalculator {
 
         if (!foundTerminal) return null;
 
-        long totalSeconds = Duration.between(createdAt, terminalAt).getSeconds();
+        long totalSeconds = humanSeconds + agentSeconds;
         HumanAgentParticipationFact fact = new HumanAgentParticipationFact(
                 first.getWorkitemId(), first.getTitle(), terminalAt,
-                totalSeconds, humanSeconds, agentSeconds);
+                totalSeconds, humanSeconds, agentSeconds, excludedSeconds);
         fact.setCreatedAt(createdAt);
         fact.setWorkType(first.getWorkType());
         fact.setAgentParticipated(agentParticipated);

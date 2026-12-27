@@ -50,6 +50,21 @@ public final class JSON {
         }
     }
 
+    /**
+     * Managed Worker wire values use IEEE 754 doubles, including negative zero.
+     * Keep ordinary application JSON on the lossless decimal reader.
+     */
+    public static JSONObject parseManagedWorkerFrame(String json) {
+        try {
+            Map<?, ?> frame = MAPPER.readerFor(Map.class)
+                    .without(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                    .readValue(json);
+            return (JSONObject) wrap(frame);
+        } catch (JsonProcessingException exception) {
+            throw new JSONException("Unable to parse Managed Worker frame", exception);
+        }
+    }
+
     public static JSONObject parseObject(String json, Feature... ignoredFeatures) {
         Object parsed = parse(json, ignoredFeatures);
         if (parsed == null) {

@@ -42,10 +42,10 @@ export function AgentsHubPage() {
       activeTab={activeTab}
       onTabChange={setTab}
       items={[
-        { key: 'list', label: t('display.agents'), children: <AgentListPage /> },
+        { key: 'list', icon: 'robot', label: t('display.agents'), children: <AgentListPage /> },
         // 审核面板只在激活时挂载：Tabs 默认保留已挂载面板，重新激活不会重新挂载，
         // 也就不会触发 usePendingReviews 的 refetchOnMount:'always'，切回 Tab 时会看到旧列表。
-        { key: 'reviews', label: reviewsLabel, children: activeTab === 'reviews' ? <AgentReviewPage /> : null },
+        { key: 'reviews', icon: 'audit', label: reviewsLabel, mobileLabel: t('display.reviews'), count: pendingReviewCount, children: activeTab === 'reviews' ? <AgentReviewPage /> : null },
       ]}
     />
   );

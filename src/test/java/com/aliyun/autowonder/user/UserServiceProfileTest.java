@@ -6,9 +6,11 @@ import com.aliyun.autowonder.auth.jwt.JwtService;
 import com.aliyun.autowonder.auth.session.SessionIssuanceService;
 import com.aliyun.autowonder.auth.session.SessionService;
 import com.aliyun.autowonder.common.error.BizException;
+import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.user.dto.UpdateProfileRequest;
 import com.aliyun.autowonder.user.dto.UserProfileVO;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDao;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -297,6 +299,56 @@ class UserServiceProfileTest {
                 error.getMessageKey(), error.getMessageArgs(), error.getMessage(), java.util.Locale.CHINA));
         assertEquals(english, com.aliyun.autowonder.common.i18n.SystemMessages.render(
                 error.getMessageKey(), error.getMessageArgs(), error.getMessage(), java.util.Locale.US));
+    }
+
+    @AfterEach
+    void clearContext() {
+        AutoWonderContext.destroy();
+    }
+
+    @Test
+    void enterpriseSessionCannotChangeOrVerifyEmailButCanEditNickname() {
+        AutoWonderContext.get().setAuthMethod(com.aliyun.autowonder.auth.session.AuthMethod.SSO);
+        when(userDao.findById(USER_ID)).thenReturn(existingUser());
+
+        BizException error = assertThrows(BizException.class,
+                () -> service.updateProfile(USER_ID, request("爱丽丝", "new@example.com", null)));
+        assertEquals("36020", error.getCode());
+
+        service.updateProfile(USER_ID, request("爱丽丝二号", "alice@example.com", "+86 138-0000-0000"));
+        verify(userDao, never()).updateProfileWithEmail(anyLong(), any(), any(), any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    void enterpriseSessionShowsTheIdpEmailProjectionWhileLocalEmailStaysForPasswordRecovery() {
+        AutoWonderContext.get().setAuthMethod(com.aliyun.autowonder.auth.session.AuthMethod.SSO);
+        UserDO user = existingUser();
+        user.setEnterpriseEmail("alice@idp.example.com");
+        when(userDao.findById(USER_ID)).thenReturn(user);
+
+        UserProfileVO sso = service.getProfile(USER_ID);
+
+        assertTrue(sso.isEmailManagedByEnterprise());
+        assertEquals("alice@idp.example.com", sso.getEnterpriseEmail());
+        assertEquals("alice@example.com", sso.getEmail());
+
+        AutoWonderContext.destroy();
+        UserProfileVO password = service.getProfile(USER_ID);
+
+        assertFalse(password.isEmailManagedByEnterprise());
+        assertNull(password.getEnterpriseEmail());
+        assertEquals("alice@example.com", password.getEmail());
+    }
+
+    @Test
+    void enterpriseSessionOmitsAMissingEnterpriseEmail() {
+        AutoWonderContext.get().setAuthMethod(com.aliyun.autowonder.auth.session.AuthMethod.SSO);
+        when(userDao.findById(USER_ID)).thenReturn(existingUser());
+
+        UserProfileVO vo = service.getProfile(USER_ID);
+
+        assertTrue(vo.isEmailManagedByEnterprise());
+        assertNull(vo.getEnterpriseEmail());
     }
 
 }

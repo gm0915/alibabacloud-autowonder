@@ -33,6 +33,8 @@ describe('MermaidDiagram', () => {
       securityLevel: 'strict',
       theme: 'default',
       fontFamily: 'inherit',
+      fontSize: 13,
+      themeVariables: { fontSize: '13px' },
     });
     expect(mermaidMock.parse).toHaveBeenCalledWith('flowchart TD\n  A-->B');
     expect(mermaidMock.render).toHaveBeenCalledWith(expect.stringMatching(/^aw-mermaid-\d+-\d+$/), 'flowchart TD\n  A-->B');

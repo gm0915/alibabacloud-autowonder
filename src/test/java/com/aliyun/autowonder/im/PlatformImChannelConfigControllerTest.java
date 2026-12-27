@@ -8,6 +8,7 @@ import com.aliyun.autowonder.im.dto.PlatformImSelectionVO;
 import com.aliyun.autowonder.im.dto.SelectImChannelRequest;
 import com.aliyun.autowonder.im.dto.UpdateDingTalkChannelRequest;
 import com.aliyun.autowonder.im.dto.UpdateGroupChatConfigRequest;
+import com.aliyun.autowonder.integration.feishu.FeishuLongConnectionStatusStore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -155,6 +156,76 @@ class PlatformImChannelConfigControllerTest {
         assertEquals(3L, result.getDrainingCount());
         assertEquals(2L, result.getFailedCount());
         assertEquals(1L, result.getUnknownCount());
+    }
+
+    @Test
+    void groupChatReportsPersistentConnectionStatusIndependently() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        SystemAdminService systemAdminService = mock(SystemAdminService.class);
+        ImChannelRuntimeStatusService statusService = mock(ImChannelRuntimeStatusService.class);
+        FeishuLongConnectionStatusStore connectionStore =
+                mock(FeishuLongConnectionStatusStore.class);
+        AutoWonderContext.get().setUserId(10000L);
+        GroupChatConfigVO vo = new GroupChatConfigVO();
+        vo.setProvider("FEISHU");
+        vo.setSubscriptionMode("LONG_CONNECTION");
+        when(configService.groupChat("FEISHU")).thenReturn(vo);
+        PlatformImChannelConfigDO config = new PlatformImChannelConfigDO();
+        config.setId(77L);
+        when(configService.findGroupChat("FEISHU")).thenReturn(config);
+        when(connectionStore.get(77L)).thenReturn(FeishuLongConnectionStatusStore.Status.CONNECTED);
+        when(statusService.status("FEISHU")).thenReturn(
+                new ImChannelRuntimeStatusService.RuntimeStatus(
+                        ImChannelRuntimeStatusService.Status.ACTIVE, 0, 0, 0));
+        PlatformImChannelConfigController controller = new PlatformImChannelConfigController(
+                configService, systemAdminService, statusService, connectionStore);
+
+        GroupChatConfigVO result = controller.groupChat("FEISHU").getData();
+
+        assertEquals("ACTIVE", result.getStatus());
+        assertEquals("CONNECTED", result.getConnectionStatus());
+    }
+
+    @Test
+    void groupChatHttpModeNeverReportsAConnectionStatus() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        SystemAdminService systemAdminService = mock(SystemAdminService.class);
+        FeishuLongConnectionStatusStore connectionStore =
+                mock(FeishuLongConnectionStatusStore.class);
+        AutoWonderContext.get().setUserId(10000L);
+        GroupChatConfigVO vo = new GroupChatConfigVO();
+        vo.setProvider("FEISHU");
+        vo.setSubscriptionMode("HTTP");
+        when(configService.groupChat("FEISHU")).thenReturn(vo);
+        PlatformImChannelConfigController controller = new PlatformImChannelConfigController(
+                configService, systemAdminService, null, connectionStore);
+
+        GroupChatConfigVO result = controller.groupChat("FEISHU").getData();
+
+        assertEquals("NOT_APPLICABLE", result.getConnectionStatus());
+        verifyNoInteractions(connectionStore);
+    }
+
+    @Test
+    void groupChatFallsBackWhenTheConnectionStatusCannotBeRead() {
+        PlatformImChannelConfigService configService = mock(PlatformImChannelConfigService.class);
+        SystemAdminService systemAdminService = mock(SystemAdminService.class);
+        FeishuLongConnectionStatusStore connectionStore =
+                mock(FeishuLongConnectionStatusStore.class);
+        AutoWonderContext.get().setUserId(10000L);
+        GroupChatConfigVO vo = new GroupChatConfigVO();
+        vo.setProvider("FEISHU");
+        vo.setSubscriptionMode("LONG_CONNECTION");
+        when(configService.groupChat("FEISHU")).thenReturn(vo);
+        when(configService.findGroupChat("FEISHU")).thenThrow(new IllegalStateException("db down"));
+        PlatformImChannelConfigController controller = new PlatformImChannelConfigController(
+                configService, systemAdminService, null, connectionStore);
+
+        assertEquals("UNKNOWN", controller.groupChat("FEISHU").getData().getConnectionStatus());
+
+        org.mockito.Mockito.doReturn(null).when(configService).findGroupChat("FEISHU");
+        assertEquals("NOT_CONNECTED",
+                controller.groupChat("FEISHU").getData().getConnectionStatus());
     }
 
     @Test

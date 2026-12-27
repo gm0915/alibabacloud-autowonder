@@ -33,6 +33,19 @@ class EmailVerificationTokenServiceTest {
     }
 
     @Test
+    void directorySuspensionAndRevocationInvalidateRestrictedCredential() {
+        var lifecycle = mock(com.aliyun.autowonder.auth.directory.DirectoryLifecycleService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "directoryLifecycleService", lifecycle);
+        when(redis.getString("aw:email:restricted:awev_existing")).thenReturn("42");
+        when(redis.getString("aw:email:restricted:issued:awev_existing")).thenReturn("1000");
+        when(lifecycle.isSuspended(42L)).thenReturn(true);
+        assertNull(service.resolveRestricted("awev_existing"));
+        when(lifecycle.isSuspended(42L)).thenReturn(false);
+        when(lifecycle.revoked(42L, new java.util.Date(1000))).thenReturn(true);
+        assertNull(service.resolveRestricted("awev_existing"));
+    }
+
+    @Test
     void issueRestrictedStoresUserIdWithTtl() {
         String token = service.issueRestricted(42L);
         assertTrue(token.startsWith(EmailVerificationTokenService.RESTRICTED_PREFIX));

@@ -13,15 +13,15 @@ const rule = (selector: string) => {
 
 // Source-token regressions only: jsdom does not measure layout. Browser geometry is a separate gate.
 describe('original 09d dashboard style contract', () => {
-  it('uses a 14px/600 title without the old blue stripe', () => {
-    expect(rule('.space-dashboard-section-title')).toContain('font-size: 14px');
+  it('uses the card text role at 600 weight without the old blue stripe', () => {
+    expect(rule('.space-dashboard-section-title')).toContain('font-size: var(--aw-fs-card)');
     expect(rule('.space-dashboard-section-title')).toContain('font-weight: 600');
     expect(css).not.toContain('.space-dashboard-section-rule');
   });
 
-  it('keeps metric numbers fixed at 24px/600 in the theme colour at every width', () => {
+  it('keeps metric numbers fixed at the stat scale in the theme colour at every width', () => {
     const value = rule('.space-dashboard-stat-value');
-    expect(value).toContain('font-size: 24px');
+    expect(value).toContain('font-size: var(--aw-fs-stat)');
     expect(value).toContain('font-weight: 600');
     expect(value).toContain('color: var(--aw-primary)');
     expect(css).not.toContain('clamp(');
@@ -51,5 +51,14 @@ describe('original 09d dashboard style contract', () => {
     expect(css).toContain('max-width: calc(100vw - 32px)');
     const tablet = css.slice(css.indexOf('@media (max-width: 820px)'));
     expect(tablet).toMatch(/\.space-dashboard-date-popup\s*\{\s*left: 0 !important/);
+  });
+});
+
+describe('mobile rank row layout contract', () => {
+  it('keeps four visible columns for index, name, bar and value without changing desktop', () => {
+    const mobileRow = rule("html[data-ui-layout='mobile'] .space-dashboard-rank-row");
+    expect(mobileRow).toContain('grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1fr) max-content');
+    expect(mobileRow).toContain('min-height: 44px');
+    expect(rule('.space-dashboard-rank-row')).toContain('grid-template-columns: max-content minmax(0, 9em) minmax(0, 1fr) max-content');
   });
 });

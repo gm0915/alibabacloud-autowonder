@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Badge, Button, Segmented, Tag } from 'antd';
 import { CopyOutlined } from '@ant-design/icons';
@@ -44,7 +45,7 @@ export function ChiefGuidedSetup({
   onResetWait,
   waitExpired,
 }: ChiefGuidedSetupProps) {
-  const { t } = useTranslation('workspaceGuide');
+  const { t } = useTranslation(['workspaceGuide', 'runtime']);
   const [busy, setBusy] = useState(false);
   const [error, setInlineError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -148,6 +149,15 @@ export function ChiefGuidedSetup({
       <pre>{command}</pre>
     </div>
     : null;
+
+  if (setup.managementMode === 'managed') return <section className="aw-chief-setup aw-chief-setup-guided" data-guide-setup
+    data-substep={substep} aria-label={t('stageWait.title')}>
+    <p role="status">{setup.ready ? t('runtime:status.ready') : t(setup.readinessReason === 'EXECUTOR_OFFLINE'
+      ? 'runtime:readiness.offline' : setup.readinessReason === 'NEW_WORK_UNAVAILABLE'
+        ? 'runtime:readiness.newWork' : 'runtime:readiness.configuration')}</p>
+    {setup.runtimeInstanceId && <Link to={`/runtimes/${setup.runtimeInstanceId}`}>{t('runtime:maintenance.title')}</Link>}
+    <Button onClick={onCheckStatus}>{t('setup.checkStatus')}</Button>
+  </section>;
 
   return <section className="aw-chief-setup aw-chief-setup-guided" data-guide-setup
     data-substep={substep}

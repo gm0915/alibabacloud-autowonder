@@ -2,6 +2,10 @@ import type { RuntimeTraceEvent } from '@/shared/types/workitem';
 
 export type RuntimeLogRow = RuntimeTraceEvent & { fragments?: RuntimeTraceEvent[]; messageText?: string; endSeq?: number | null };
 
+export function hasOmittedRuntimePayload(event: RuntimeTraceEvent): boolean {
+  return event.detail?.truncated === true && typeof event.detail.originalPayloadBytes === 'number';
+}
+
 function messageText(event: RuntimeTraceEvent): string | null {
   if (event.eventType !== 'agent.message') return null;
   const d = event.detail;

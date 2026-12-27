@@ -74,8 +74,7 @@ public class ImChannelAdmissionService {
                 ? 0 : selection.getGeneration();
         Date activatedAt = selection == null ? null : selection.getActivatedAt();
         String selected = selection == null ? null : normalizeOrNull(selection.getProvider());
-        PlatformImChannelConfigDO groupChat = configDao.findByProviderAndPurpose(
-                normalized, ImChannelPurpose.GROUP_CHAT.name());
+        PlatformImChannelConfigDO groupChat = groupChatConfig(normalized);
         Context context = new Context(normalized, selected, generation,
                 activatedAt == null ? null : activatedAt.toInstant(), groupChat);
 
@@ -130,5 +129,12 @@ public class ImChannelAdmissionService {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /** WeCom serves group routing from the same notification row as personal delivery. */
+    private PlatformImChannelConfigDO groupChatConfig(String provider) {
+        String purpose = "WECOM".equals(provider)
+                ? ImChannelPurpose.NOTIFY.name() : ImChannelPurpose.GROUP_CHAT.name();
+        return configDao.findByProviderAndPurpose(provider, purpose);
     }
 }

@@ -35,6 +35,7 @@ public class ExternalArtifactShareService {
     static final String TOKEN_PREFIX = "awshare_";
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    @org.springframework.beans.factory.annotation.Autowired private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
     private final ArtifactDao artifactDao;
     private final WorkitemDao workitemDao;
     private final ObjectStorage storage;
@@ -88,6 +89,7 @@ public class ExternalArtifactShareService {
             }
             throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
         }
+        rejectDiscussionAttachment(artifact);
         String token = ensureWorkitemShareToken(workitem);
         snapshotOnFirstExpose(artifact, expectedSha256);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -146,8 +148,9 @@ public class ExternalArtifactShareService {
         String candidateKey = "t/" + artifact.getTenantId() + "/share/" + artifact.getWorkitemId()
                 + "/" + artifact.getId() + "/" + candidateSuffix(logicalName(artifact.getName()));
         StoredObject stored = storage.put(bucket, candidateKey, content);
-        int updated = artifactDao.markExternalExposed(artifact.getTenantId(), artifact.getWorkitemId(),
-                artifact.getId(), stored.getOssRef());
+        int updated = managedWrites==null?artifactDao.markExternalExposed(artifact.getTenantId(),artifact.getWorkitemId(),artifact.getId(),stored.getOssRef())
+                :managedWrites.commit(artifact.getTenantId(),()->artifactDao.markExternalExposed(artifact.getTenantId(),artifact.getWorkitemId(),artifact.getId(),stored.getOssRef()),
+                    com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(artifact.getWorkitemId()));
         if (updated == 0 && expectedSha256 != null) {
             ArtifactDO winner = artifactDao.findExternalExposed(artifact.getTenantId(), artifact.getWorkitemId(),
                     artifact.getId());
@@ -186,15 +189,18 @@ public class ExternalArtifactShareService {
     }
 
     public List<ArtifactDO> listExposed(long tenantId, long workitemId) {
-        return artifactDao.listExternalExposed(tenantId, workitemId);
+        return artifactDao.listExternalExposed(tenantId, workitemId).stream()
+                .filter(artifact -> !DiscussionArtifactAccessService.isDiscussionAttachment(artifact)).toList();
     }
 
     public ArtifactDO findExposedArtifact(long tenantId, long workitemId, long artifactId) {
-        return artifactDao.findExternalExposed(tenantId, workitemId, artifactId);
+        ArtifactDO artifact = artifactDao.findExternalExposed(tenantId, workitemId, artifactId);
+        return DiscussionArtifactAccessService.isDiscussionAttachment(artifact) ? null : artifact;
     }
 
     /** 对外只读快照内容；live oss_ref 的后续变化不影响此处返回。 */
     public byte[] loadContent(ArtifactDO artifact) {
+        rejectDiscussionAttachment(artifact);
         String snapshotRef = artifact.getExternalShareRef();
         if (snapshotRef == null) {
             throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
@@ -204,6 +210,12 @@ public class ExternalArtifactShareService {
             throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
         }
         return bytes;
+    }
+
+    private void rejectDiscussionAttachment(ArtifactDO artifact) {
+        if (DiscussionArtifactAccessService.isDiscussionAttachment(artifact)) {
+            throw new BizException(ErrorCode.ARTIFACT_NOT_FOUND);
+        }
     }
 
     public String directoryUrl(String token) {
@@ -223,7 +235,10 @@ public class ExternalArtifactShareService {
             return workitem.getExternalShareToken();
         }
         String token = newToken();
-        if (workitemDao.updateExternalShareTokenIfAbsent(workitem.getId(), workitem.getTenantId(), token) == 1) {
+        int changed=managedWrites==null?workitemDao.updateExternalShareTokenIfAbsent(workitem.getId(),workitem.getTenantId(),token)
+                :managedWrites.commit(workitem.getTenantId(),()->workitemDao.updateExternalShareTokenIfAbsent(workitem.getId(),workitem.getTenantId(),token),
+                    com.aliyun.autowonder.dispatch.ExecutionFenceVerifier.Target.workitem(workitem.getId()));
+        if (changed == 1) {
             return token;
         }
         // 并发首写竞败：回读取胜者令牌，保证同工单令牌唯一稳定

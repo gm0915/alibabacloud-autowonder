@@ -10,9 +10,12 @@ import com.aliyun.autowonder.insights.dto.HumanAgentSlowTailVO;
 import com.aliyun.autowonder.insights.dto.InsightAuditPageVO;
 import com.aliyun.autowonder.insights.dto.InsightMetricsVO;
 import com.aliyun.autowonder.insights.dto.InsightWorkerVO;
+import com.aliyun.autowonder.insights.dto.InsightsWorkHoursVO;
 import com.aliyun.autowonder.insights.participation.ParticipationRefreshResult;
+import com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
 import com.aliyun.autowonder.access.RequireWorkspaceAccess;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
@@ -24,9 +27,17 @@ import java.util.List;
 public class InsightsController {
 
     private final InsightsService insightsService;
+    private final InsightsWorkHoursService workHoursService;
 
     public InsightsController(InsightsService insightsService) {
+        this(insightsService, null);
+    }
+
+    @Autowired
+    public InsightsController(InsightsService insightsService,
+                              InsightsWorkHoursService workHoursService) {
         this.insightsService = insightsService;
+        this.workHoursService = workHoursService;
     }
 
     @GetMapping("/metrics")
@@ -55,6 +66,14 @@ public class InsightsController {
     @RequireWorkspaceAccess(value = WorkspaceAccessLevel.READ_WRITE, action = "回填AI用量数据", actionKey = "access.action.backfill_ai_usage_data")
     public Result<DispatchAiUsageBackfillResult> backfillUsage() {
         return Result.ok(insightsService.backfillUsage(currentWorkspaceId()));
+    }
+
+    @GetMapping("/work-hours")
+    public Result<InsightsWorkHoursVO> getWorkHours() {
+        if (workHoursService == null) {
+            throw new BizException(ErrorCode.SYSTEM_ERROR);
+        }
+        return Result.ok(workHoursService.getSummary(currentWorkspaceId()));
     }
 
     @GetMapping("/human-agent-participation")

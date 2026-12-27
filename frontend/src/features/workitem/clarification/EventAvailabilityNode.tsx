@@ -6,7 +6,7 @@ import type { TimelineNode } from './timeline';
 export function EventAvailabilityNode({ node }: { node: TimelineNode }) {
   const { t } = useTranslation('workitem');
   if (!node.display?.failed) return null;
-  return <Typography.Text type="secondary" role="status" style={{ fontSize: 13, display: 'block' }}>
+  return <Typography.Text type="secondary" role="status" style={{ fontSize: 'var(--aw-fs-body)', display: 'block' }}>
     {t('clarification.eventSummaryFailed')}
   </Typography.Text>;
 }

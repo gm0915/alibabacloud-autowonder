@@ -33,11 +33,14 @@ class ConversationErrorPersistenceTest {
             var out = new AgentConversationTurnDO();
             out.setTenantId(7L);out.setConversationId(10L);out.setDirection("OUT");out.setStatus("FAILED");
             out.setError(error);out.setContent(error);out.setSubmittedUserId(7001L);
+            out.setSourceInboundTurnId(1L);
             dao.insert(out);
             session.commit();
-            try (var st = connection.createStatement();var rs=st.executeQuery("SELECT status,error,content,submitted_user_id FROM agent_conversation_turn ORDER BY id")) {
+            try (var st = connection.createStatement();var rs=st.executeQuery("SELECT status,error,content,submitted_user_id,source_inbound_turn_id,delivery_status FROM agent_conversation_turn ORDER BY id")) {
                 assertTrue(rs.next());assertEquals("FAILED",rs.getString(1));assertEquals(error.substring(0,1024),rs.getString(2));
                 assertTrue(rs.next());assertEquals("FAILED",rs.getString(1));assertEquals(error.substring(0,1024),rs.getString(2));assertEquals(error,rs.getString(3));assertEquals(7001L,rs.getLong(4));
+                assertEquals(1L, rs.getLong(5));
+                assertNull(rs.getString(6));
             }
             assertEquals(0,dao.updateInboundStatusIfProcessing(7L,10L,1L,"FAILED",error));
             assertEquals(0,dao.updateInboundStatusIfProcessing(8L,10L,1L,"FAILED",error));

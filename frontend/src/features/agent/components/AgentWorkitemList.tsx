@@ -3,7 +3,9 @@ import { useTranslation } from 'react-i18next';
 import { useSystemLabel } from '@/shared/i18n/systemLabels';
 import { Empty, Segmented } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { i18n } from '@/shared/i18n';
 import { useQuery } from '@tanstack/react-query';
 import type { ColumnsType } from 'antd/es/table';
 import { listWorkitems } from '@/features/workitem/api';
@@ -79,6 +81,8 @@ function useAgentWorkitemCounts(agentId: number) {
 
 export function AgentWorkitemList({ agentId }: AgentWorkitemListProps) {
   const { t } = useTranslation('workitem');
+  const { isMobile } = useDisplayMode();
+  const navigate = useNavigate();
   const systemLabel = useSystemLabel();
   const filters: { key: FilterKey; label: string }[] = [
     { key: 'ALL', label: t('scope.all') },
@@ -95,8 +99,11 @@ export function AgentWorkitemList({ agentId }: AgentWorkitemListProps) {
   const total = data?.total ?? 0;
 
   const columns: ColumnsType<Workitem> = [
-    {
-      title: t('fields.type'), dataIndex: 'workType', width: 80,
+    isMobile ? {
+      title: t('recycleBin.id'), dataIndex: 'id',
+      render: (id: number) => i18n.t('workbench:fields.idWithHash', { id }),
+    } : {
+      title: t('fields.type'), align: 'center', dataIndex: 'workType', width: 80,
       render: (type: string) => {
         const meta = workTypeMap[type];
         return <StatusTag label={meta?.label ?? type} colorKey={(meta?.color ?? 'gray') as StatusColorKey} />;
@@ -111,24 +118,24 @@ export function AgentWorkitemList({ agentId }: AgentWorkitemListProps) {
       ),
     },
     {
-      title: t('fields.status'), dataIndex: 'statusName', width: 120,
+      title: t('fields.status'), align: 'center', dataIndex: 'statusName', width: 120,
       render: (s: string | null, r: Workitem) => (
         <StatusTag label={s ? systemLabel(r.statusLabelKey, s) : MISSING} colorKey={STATUS_CATEGORY_TAG_COLOR[statusCategoryOf(r)] ?? 'gray'} dot />
       ),
     },
     {
-      title: t('fields.priority'), dataIndex: 'priority', width: 90,
+      title: t('fields.priority'), align: 'center', dataIndex: 'priority', width: 90,
       render: (p: number) => {
         const meta = getPriorityMeta(p);
         return <StatusTag label={meta.label} colorKey={PRIORITY_TAG_COLOR[meta.color] ?? 'gray'} />;
       },
     },
     {
-      title: 'SDLC', dataIndex: 'sdlcName', width: 140, ellipsis: { showTitle: false },
+      title: 'SDLC', dataIndex: 'sdlcName', width: 140, ellipsis: { showTitle: false }, hidden: isMobile,
       render: (n: string | null) => <EllipsisText tooltip={n ?? undefined}>{n || '-'}</EllipsisText>,
     },
     {
-      title: t('fields.updated'), dataIndex: 'gmtModified', width: 120,
+      title: t('fields.updated'), align: 'center', dataIndex: 'gmtModified', width: 120, hidden: isMobile,
       render: (value: string) => <TimeCell value={value} />,
     },
   ];
@@ -164,6 +171,7 @@ export function AgentWorkitemList({ agentId }: AgentWorkitemListProps) {
         }
       />
       <Table
+        mobileOpen={item => navigate(`/workitems/${item.id}`)}
         rowKey={(r) => String(r.id)}
         columns={columns}
         dataSource={workitems}

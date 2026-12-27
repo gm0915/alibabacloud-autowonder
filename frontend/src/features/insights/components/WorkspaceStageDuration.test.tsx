@@ -7,6 +7,7 @@ import { server } from '@/test/mocks/server';
 import { i18n } from '@/shared/i18n';
 import { useAuthStore } from '@/shared/auth/store';
 import { StageDurationTab } from './StageDurationTab';
+import { formatKnownWait } from './StageDurationDetails';
 import type { StageDurationPlan, StageDurationReport } from '../types';
 
 const ok = (data: unknown) => ({ success: true, code: '0', message: '', data });
@@ -16,6 +17,7 @@ const report: StageDurationReport = {
   stages: [{ key: '5:id:10', agentId: null, agentName: null, agentVersionId: null, agentVersionNo: null, currentAgentVersion: null, sdlcId: 5, sdlcName: '用户的工作流', stepId: 10, stepOrder: 1, name: '开发与自查',
     sampleCount: 4, completedCount: 2, activeCount: 1, incompleteCount: 1, reusedCount: 0, skippedCount: 0,
     missingDurationCount: 1, totalDurationMs: 60_000, averageDurationMs: 10_000, medianDurationMs: 10_000, p90DurationMs: 20_000,
+    externalWaitMs: 12_000, otherWaitMs: 3_000, humanApprovalWaitMs: 2000, humanApprovalWaitPartial: true, pauseResumeWaitMs: 500, instrumentedSampleCount: 2,
     slowest: [{ dispatchId: 20, agentId: 7, agentVersionId: null, agentVersionNo: null, currentAgentVersion: false, workitemId: 100, title: '用户编写的需求', agentName: '用户的员工', createdAt: '2026-01-01T00:00:00Z', status: 'active', durationMs: 30_000 }] }],
 };
 const plan = (overrides: Partial<StageDurationPlan> = {}): StageDurationPlan => ({
@@ -47,19 +49,44 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => { await i18n.changeLanguage('zh-CN'); }); });
 
 describe('Workspace stage duration', () => {
+  it('keeps missing telemetry distinct from measured zero and includes independently observed waits', () => {
+    expect(formatKnownWait()).toBe('未知');
+    expect(formatKnownWait({ externalWaitMs: null, otherWaitMs: 0 })).toBe('未知');
+    expect(formatKnownWait({ externalWaitMs: 0, otherWaitMs: 0 })).toBe('0 毫秒');
+    expect(formatKnownWait({ externalWaitMs: null, otherWaitMs: 4000 })).toBe('4 秒');
+  });
+
   it('shows measured coverage and completed statistics with an accessible execution drilldown', async () => {
     const user = userEvent.setup();
     renderTab();
     expect(await screen.findByText('开发与自查')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '已知等待耗时' })).toBeInTheDocument();
+    expect(screen.getByText('15 秒')).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '人工审批' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '暂停至恢复' })).toBeInTheDocument();
+    expect(screen.getByText('至少 2 秒')).toBeInTheDocument();
+    expect(screen.getByText('500 毫秒')).toBeInTheDocument();
+    expect(screen.getByText('计时摘要 2/4')).toBeInTheDocument();
     expect(screen.getByText('3 / 3')).toBeInTheDocument();
     expect(screen.getByText('完成 2 · 运行中 1 · 未完成 1')).toBeInTheDocument();
     expect(screen.queryByText(/OKR|目标达成|24小时/)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '展开开发与自查的执行记录' }));
     expect(screen.getByRole('link', { name: '#100 用户编写的需求' })).toHaveAttribute('href', '/workitems/100');
+    // 展开样本表必须与主表一样是固定布局，数字员工列才能真正省略并弹出全称。
+    const expandedRow = document.querySelector('.ant-table-expanded-row') as HTMLElement;
+    expect(expandedRow).not.toBeNull();
+    const expandedTable = expandedRow.querySelector('table') as HTMLTableElement;
+    expect(expandedTable.style.tableLayout).toBe('fixed');
+    expect(within(expandedRow).getByText('用户的员工')).toHaveStyle({ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' });
+    const fixedTables = Array.from(document.querySelectorAll('table')).filter((table) => (table as HTMLTableElement).style.tableLayout === 'fixed');
+    expect(fixedTables.length).toBeGreaterThan(1);
     expect(screen.getByText('#20')).toBeInTheDocument();
     expect(screen.getByText('运行中', { selector: '.ant-tag' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '收起开发与自查的执行记录' })).toHaveAttribute('aria-expanded', 'true');
     await act(async () => { await i18n.changeLanguage('en-US'); });
+    expect(screen.getAllByRole('columnheader', { name: 'Known wait time' })).toHaveLength(2);
+    expect(screen.getByText('Timing summaries 2/4')).toBeInTheDocument();
+    expect(screen.getByText('At least 2 s')).toBeInTheDocument();
     expect(screen.getAllByText('Completed average').length).toBeGreaterThan(0);
     expect(screen.getByText('Running', { selector: '.ant-tag' })).toBeInTheDocument();
     expect(screen.getByText('开发与自查')).toBeInTheDocument();
@@ -128,6 +155,9 @@ describe('Workspace stage duration', () => {
     expect(within(screen.getByText('执行次数').closest('.participation-stat') as HTMLElement).getByText('9')).toBeInTheDocument();
     expect(within(screen.getByText('涉及工单').closest('.participation-stat') as HTMLElement).getByText('4')).toBeInTheDocument();
     expect(screen.getByText('1.7 分钟')).toBeInTheDocument();
+    const stage = within(screen.getByText('流程5阶段').closest('tr')!);
+    expect(stage.getByText('至少 2 秒')).toBeInTheDocument();
+    expect(stage.getByText('500 毫秒')).toBeInTheDocument();
   });
 
   it('renders the empty state without requesting shards when the overview window has no executions', async () => {

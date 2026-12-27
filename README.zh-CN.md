@@ -7,6 +7,8 @@
   <img src="docs/images/autowonder-logo.png" alt="阿里云 AutoWonder" width="490">
 </p>
 
+[访问 AutoWonder 门户](https://aliyun.github.io/alibabacloud-autowonder/)
+
 AutoWonder 是面向组织级软件交付的端到端平台。团队成员与多个 AI 数字人通过确定性的工作流协同交付。
 
 AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付从人工主导转向任务驱动、多数字人协同的模式。**
@@ -16,7 +18,46 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 
 企业和组织可在自有基础设施上自主完成全私有化部署，接入内部办公网和生产网，也可将 AutoWonder 部署在云上 VPC 中。
 
-如需快速搭建概念验证（POC）环境，可使用[阿里云部署 Skill](skills/deploying-autowonder-on-alibaba-cloud/SKILL.md)。
+## 快速开始
+
+### 本地部署
+
+要用 Docker Compose 快速在本地启动 AutoWonder，可以参阅[本地部署快速指南](local-deploy-quickstart.md)，
+也可以把下面的提示词复制给你的本地 Agent：qoder/qwenwork/codex/claude code ...
+
+```text
+请在一个干净的临时目录中运行 `git clone https://github.com/aliyun/alibabacloud-autowonder.git`。
+只依据仓库根目录的 `local-deploy-quickstart.md`，使用独立的 Compose 项目和可用端口，
+构建并启动当前克隆的 AutoWonder。
+
+确认 AutoWonder、MySQL、Redis 和本地 RustFS 均健康。
+再通过 AutoWonder 实际上传、预览和下载一个附件，核对下载内容与原文件一致。
+
+最后报告访问地址、总耗时和验证结果，并指出指南中缺失、不清楚或无法直接执行的步骤，
+附上相关的脱敏错误信息。
+```
+
+### 阿里云部署
+
+如果您想标准化部署到阿里云上，我们提供了[标准化的部署和升级 Skill](skills/deploying-autowonder-on-alibaba-cloud/SKILL.md)。
+您也可以把下面的提示词发送给您的本地 Agent：qoder/qwenwork/codex/claude code ...
+
+```text
+请克隆 https://github.com/aliyun/alibabacloud-autowonder.git，使用仓库内的阿里云部署 Skill
+（skills/deploying-autowonder-on-alibaba-cloud/SKILL.md），按新部署流程向我收集必要信息，
+待我确认部署方案和预估费用后，在阿里云上部署并验收 AutoWonder 社区版，最后提供访问地址和验收结果。
+```
+
+更多部署详情请参阅[社区运行指南](docs/community/README.md)。
+
+### 接入阿里云可观测
+
+使用[可观测接入 Skill](skills/integrating-autowonder-with-alibaba-cloud-observability/SKILL.md) 可为 AutoWonder 管控端或 Qoder CLI 单独接入云监控 2.0，也可以将两端的链路数据上报到同一个工作空间。
+
+```text
+请使用 skills/integrating-autowonder-with-alibaba-cloud-observability/SKILL.md
+为 AutoWonder 管控端和 Qoder CLI 安装探针，配置云监控 2.0 上报点。
+```
 
 ## 三端协作
 
@@ -43,8 +84,8 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
 
 | 数字人角色 | 推荐模型 | 上下文长度 |
 | --- | --- | --- |
-| 开发、测试、代码评审 | `DeepSeek-V4.1-Flash` | 1M |
-| DBA、冲突解决、需求澄清 | `DeepSeek-V4.1-Flash` | 1M |
+| 开发、测试、代码评审 | `Qwen4-Max` | 1M |
+| DBA、冲突解决、需求澄清 | `Qwen4-Max` | 1M |
 
 请使用所选执行器提供的对应模型名称。
 
@@ -56,12 +97,22 @@ AutoWonder 源于阿里云内部的 AI 原生工程实践，**推动软件交付
   </a>
 </p>
 
-部署详情请参阅[社区运行指南](docs/community/README.md)和
-[阿里云部署 Skill](skills/deploying-autowonder-on-alibaba-cloud/SKILL.md)。
-
 接入执行器请参阅[客户端 Runtime 使用指南](docs/runtime-usage.md)。
 
+[托管运行时（Managed Runtime）](docs/community/README.md#managed-runtime-and-qca) 自 1.5.0 起支持 Qoder Cloud Agents（QCA），可在并发上限内按需扩缩容，减少本机部署和维护工作。自 1.5.1 起，工作区管理员可从在线运行时实例直接创建 QCA 绑定。
+
 版本亮点和升级注意事项请参阅[变更日志](CHANGELOG.zh-CN.md)。
+
+## Star 增长趋势
+
+<p align="center">
+  <a href="https://www.star-history.com/#aliyun/alibabacloud-autowonder&amp;Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=aliyun/alibabacloud-autowonder&amp;type=Date&amp;theme=dark">
+      <img src="https://api.star-history.com/svg?repos=aliyun/alibabacloud-autowonder&amp;type=Date" width="600" alt="AutoWonder 的 GitHub Star 累计数量随时间的变化">
+    </picture>
+  </a>
+</p>
 
 ## 开源许可证
 

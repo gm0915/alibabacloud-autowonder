@@ -1,6 +1,7 @@
 import { apiClient } from '@/shared/api/client';
+import type { UserIdentityDisplayFields } from './userIdentityDisplay';
 
-export interface PlatformAdmin {
+export interface PlatformAdmin extends UserIdentityDisplayFields {
   userId: number;
   username: string;
   nickname: string | null;
@@ -14,7 +15,7 @@ export interface PlatformAdmin {
   removeDisabledReason: string | null;
 }
 
-export interface PlatformAdminCandidate {
+export interface PlatformAdminCandidate extends UserIdentityDisplayFields {
   userId: number;
   username: string;
   nickname: string | null;

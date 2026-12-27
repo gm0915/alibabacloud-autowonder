@@ -1,6 +1,7 @@
 package com.aliyun.autowonder.artifact;
 
 import com.aliyun.autowonder.dispatch.DispatchDO;
+import com.aliyun.autowonder.dispatch.DispatchStatus;
 import com.aliyun.autowonder.dispatch.DispatchDao;
 import com.aliyun.autowonder.dispatch.DispatchRuntimeEventDao;
 import com.aliyun.autowonder.dispatch.ExecutionSourceType;
@@ -26,6 +27,18 @@ public class DaemonUploadAuthenticator {
         return d == null || "CANCELED".equals(d.getStatus()) || (recovery != null && recovery.fenced(d));
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.aliyun.autowonder.dispatch.ManagedWriteGuard managedWrites;
+
+    private boolean validBinding(ExecutorDO executor, DispatchDO dispatch) {
+        if (executor.getManagementMode() == null || "legacy".equals(executor.getManagementMode()))
+            return dispatch.getExecutionEpoch() == null && dispatch.getOwnerWorkerGeneration() == null;
+        return "managed".equals(executor.getManagementMode()) && executor.getRuntimeInstanceId() != null
+                && executor.getRuntimeInstanceId() > 0 && executor.getWorkerGeneration() != null
+                && executor.getWorkerGeneration() > 0 && java.util.Objects.equals(executor.getTenantId(), dispatch.getTenantId())
+                && (executor.getIsDeleted() == null || executor.getIsDeleted() == 0);
+    }
+
     private final DispatchDao dispatchDao;
     private final ExecutorDao executorDao;
     private final TokenService tokenService;
@@ -46,15 +59,32 @@ public class DaemonUploadAuthenticator {
             return AuthResult.fail();
         }
         ExecutorDO e = executorDao.findById(d.getExecutorId());
-        if (e == null || !tokenService.validate(e.getTokenRef(), token)) {
+        if (e == null || !tokenService.validate(e.getTokenRef(), token) || !validBinding(e, d)) {
             log.info("upload auth failed dispatchId={} reason=executor_or_token_invalid", dispatchId);
             return AuthResult.fail();
         }
         log.info("upload auth ok dispatchId={} tenantId={} workitemId={}", dispatchId, d.getTenantId(), d.getWorkitemId());
         var failover = runtimeEventDao.findLatestByDispatchAndType(d.getTenantId(), dispatchId, "dispatch.executor_failover");
         String archiveIdentity = d.getExecutorId() + ":" + (failover == null ? "none" : failover.getEventId());
-        return AuthResult.success(d.getTenantId(), d.getWorkitemId(), d.getAgentId(), d.getResumeMode(),
+        var result=AuthResult.success(d.getTenantId(), d.getWorkitemId(), d.getAgentId(), d.getResumeMode(),
                 d.executionSourceType(), archiveIdentity);
+        if("managed".equals(e.getManagementMode()) && e.getRuntimeInstanceId()!=null && e.getWorkerGeneration()!=null
+                && java.util.Objects.equals(e.getTenantId(),d.getTenantId()) && (e.getIsDeleted()==null || e.getIsDeleted()==0))
+            result.managedPrincipal=new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(e.getTenantId(),e.getId(),e.getRuntimeInstanceId(),e.getWorkerGeneration(),e.getTokenRef());
+        result.completedManagedDispatch = result.managedPrincipal != null && DispatchStatus.isNonCancelledTerminal(d.getStatus());
+        if (managedWrites != null) managedWrites.captureDaemon(dispatchId, result.managedPrincipal);
+        return result;
+    }
+
+    AutoCloseable completedArtifactScope(long dispatchId, AuthResult authenticated) {
+        if (!authenticated.completedManagedDispatch() || managedWrites == null)
+            throw new SecurityException("completed artifact requires an authenticated managed worker");
+        return managedWrites.completedArtifactScope(dispatchId, authenticated.getManagedPrincipal(),
+                authenticated.getSourceType(), authenticated.getWorkitemId());
+    }
+
+    void lockManagedArtifactOwner(AuthResult authenticated) {
+        managedWrites.verifyForCommit(authenticated.getTenantId());
     }
 
     public enum DetailedAuthStatus { OK, DISPATCH_NOT_FOUND, TOKEN_INVALID }
@@ -72,15 +102,22 @@ public class DaemonUploadAuthenticator {
             return new DetailedAuthResult(DetailedAuthStatus.DISPATCH_NOT_FOUND, null);
         }
         ExecutorDO e = d.getExecutorId() == null ? null : executorDao.findById(d.getExecutorId());
-        if (e == null || !tokenService.validate(e.getTokenRef(), token)) {
+        if (e == null || !tokenService.validate(e.getTokenRef(), token) || !validBinding(e, d)) {
             log.info("detailed upload auth failed dispatchId={} reason=executor_or_token_invalid",
                     dispatchId);
             return new DetailedAuthResult(DetailedAuthStatus.TOKEN_INVALID, d);
         }
+        if(managedWrites!=null) managedWrites.captureDaemon(dispatchId,"managed".equals(e.getManagementMode())
+                ?new com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal(e.getTenantId(),e.getId(),e.getRuntimeInstanceId(),e.getWorkerGeneration(),e.getTokenRef()):null);
         return new DetailedAuthResult(DetailedAuthStatus.OK, d);
     }
 
     public static class AuthResult {
+        private com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal managedPrincipal;
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public com.aliyun.autowonder.dispatch.ExecutionWorkerAuthFilter.WorkerPrincipal getManagedPrincipal() { return managedPrincipal; }
+        private boolean completedManagedDispatch;
+        boolean completedManagedDispatch() { return completedManagedDispatch; }
         private final boolean success;
         private final long tenantId;
         private final long workitemId;

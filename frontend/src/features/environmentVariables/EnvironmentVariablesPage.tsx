@@ -1,3 +1,5 @@
+import { useDisplayMode } from '@/shared/layout/DisplayModeProvider';
+import { MobileSettingsBack } from '@/shared/ui/MobileSettingsMenu';
 import { useTranslation } from 'react-i18next';
 import { i18n } from '@/shared/i18n';
 import { formatDateTime } from '@/shared/i18n/format';
@@ -7,21 +9,26 @@ import { PageHead } from '@/shared/ui/PageHead';
 import { TableCard } from '@/shared/ui/TableCard';
 import { EmptyState } from '@/shared/ui/EmptyState';
 import { NoticeTip } from '@/shared/ui/NoticeTip';
+import { EllipsisText } from '@/shared/ui/EllipsisText';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Select } from '@/shared/ui/AdaptiveSelect';
 import {
   Alert,
   Button,
   Checkbox,
+  Descriptions,
+  Drawer,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Segmented,
   Space,
   Tag,
   Tooltip,
   Typography,
-  message} from 'antd';
+  message } from 'antd';
 import { Table } from '@/shared/theme/ThemedTable';
 import {
   CloseCircleOutlined,
@@ -38,7 +45,8 @@ import {
 import { environmentVariablesQueryKey, useEnvironmentVariables } from './hooks';
 import { QODER_PAT_PRESETS } from './presets';
 import type { QoderPatPreset } from './presets';
-import type { CreateEnvironmentVariableInput, EnvironmentVariable } from './types';
+import { PLAIN_VALUE_TYPE, SECRET_VALUE_TYPE } from './types';
+import type { CreateEnvironmentVariableInput, EnvironmentVariable, EnvironmentVariableValueType, UpdateEnvironmentVariableInput } from './types';
 import { useAuthStore } from '@/shared/auth/store';
 import { ApiError } from '@/shared/types/common';
 import './EnvironmentVariablesPage.css';
@@ -47,9 +55,14 @@ const { Text } = Typography;
 
 interface VariableFormValues extends CreateEnvironmentVariableInput {
   replaceValue?: boolean;
+  valueType: EnvironmentVariableValueType;
 }
 
-const EMPTY_FORM_VALUES: VariableFormValues = { name: '', value: '', description: '', replaceValue: false };
+function valueTypeOf(variable?: EnvironmentVariable): EnvironmentVariableValueType {
+  return variable?.valueType === PLAIN_VALUE_TYPE ? PLAIN_VALUE_TYPE : SECRET_VALUE_TYPE;
+}
+
+const EMPTY_FORM_VALUES: VariableFormValues = { name: '', value: '', description: '', replaceValue: false, valueType: 'SECRET' };
 
 function errorMessage(error: unknown, fallback: string) {
   return error instanceof ApiError || error instanceof Error ? error.message : fallback;
@@ -62,6 +75,10 @@ function formatDate(value: string) {
 
 export function EnvironmentVariablesPage() {
   const { t } = useTranslation('environmentVariables');
+  const { isMobile } = useDisplayMode();
+  const [keyword, setKeyword] = useState('');
+  const [storage, setStorage] = useState<EnvironmentVariableValueType | 'ALL'>('ALL');
+  const [detailsId, setDetailsId] = useState<number>();
   const systemLabel = useSystemLabel();
   const workspaceId = useAuthStore((state) => state.currentWorkspace?.id);
   const accessLevel = useAuthStore((state) => state.accessLevel);
@@ -69,6 +86,16 @@ export function EnvironmentVariablesPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const query = useEnvironmentVariables();
+  const selected = query.data?.find(variable => variable.id === detailsId);
+  const term = keyword.toLowerCase().trim();
+  const variables = isMobile ? query.data?.filter(variable =>
+    (storage === 'ALL' || storage === valueTypeOf(variable)) &&
+    (!term || variable.name.toLowerCase().includes(term))) : query.data;
+  useEffect(() => {
+    setKeyword('');
+    setStorage('ALL');
+    setDetailsId(undefined);
+  }, [workspaceId, accessLevel]);
   const boundaryGeneration = useRef(0);
   const [savingGeneration, setSavingGeneration] = useState<number>();
   const [deleting, setDeleting] = useState<{ generation: number; id: number }>();
@@ -82,6 +109,12 @@ export function EnvironmentVariablesPage() {
   const replaceValue = Form.useWatch('replaceValue', form);
   const preset = QODER_PAT_PRESETS.find((item) => item.key === presetKey);
   const isCreating = editing === 'create';
+  const editingVariable = editing && editing !== 'create' ? editing : undefined;
+  const targetValueType: EnvironmentVariableValueType = Form.useWatch('valueType', form) ?? 'SECRET';
+  const editingValueType = editingVariable ? valueTypeOf(editingVariable) : undefined;
+  const currentPlainValue = editingValueType === 'PLAIN' ? editingVariable?.value : undefined;
+  const switchingToPlain = editingValueType === 'SECRET' && targetValueType === 'PLAIN';
+  const showValueInput = isCreating || Boolean(replaceValue) || currentPlainValue !== undefined || switchingToPlain;
   const presetNameExists = preset
     ? (query.data ?? []).some((variable) => variable.name.toUpperCase() === preset.name.toUpperCase())
     : false;
@@ -95,6 +128,8 @@ export function EnvironmentVariablesPage() {
           : Promise.resolve()
       ),
     },
+  ] : switchingToPlain ? [
+    { required: true, whitespace: true, message: t('switchPlainValueRequired') },
   ] : undefined;
 
   useEffect(() => useAuthStore.subscribe((state, previous) => {
@@ -119,24 +154,32 @@ export function EnvironmentVariablesPage() {
   const selectPreset = (next: QoderPatPreset) => {
     setPresetKey(next.key);
     setDescriptionEdited(false);
-    form.setFieldsValue({ name: next.name, description: t(next.descriptionKey) });
+    form.setFieldsValue({ name: next.name, description: t(next.descriptionKey), valueType: 'SECRET' });
   };
 
   const showEdit = (variable: EnvironmentVariable) => {
+    setDetailsId(undefined);
     setOperationError(undefined);
     setSaveError(undefined);
     setEditing(variable);
     form.setFieldsValue({
       name: variable.name,
       description: variable.description ?? '',
-      value: '',
+      value: valueTypeOf(variable) === 'PLAIN' ? variable.value : '',
       replaceValue: false,
+      valueType: valueTypeOf(variable),
     });
   };
 
   // 弹窗内容按需挂载，首帧 setFieldsValue 会早于 Form 注册而丢失；改用 initialValues 回填。
   const initialValues: VariableFormValues = editing && editing !== 'create'
-    ? { name: editing.name, description: editing.description ?? '', value: '', replaceValue: false }
+    ? {
+      name: editing.name,
+      description: editing.description ?? '',
+      value: valueTypeOf(editing) === 'PLAIN' ? editing.value : '',
+      replaceValue: false,
+      valueType: valueTypeOf(editing),
+    }
     : EMPTY_FORM_VALUES;
 
   const closeEditor = () => {
@@ -182,16 +225,35 @@ export function EnvironmentVariablesPage() {
     if (!stillAuthorizedForFormWorkspace()) {
       return;
     }
+    if (switchingToPlain) {
+      Modal.confirm({
+        title: t('switchToPlainTitle'),
+        content: t('switchToPlainContent'),
+        okText: t('switchToPlainConfirm'),
+        cancelText: t('cancel'),
+        onOk: () => { void persist(values, generation, formWorkspaceId, stillAuthorizedForFormWorkspace); },
+      });
+      return;
+    }
+    await persist(values, generation, formWorkspaceId, stillAuthorizedForFormWorkspace);
+  };
+
+  const persist = async (values: VariableFormValues, generation: number,
+    formWorkspaceId: number | undefined, stillAuthorizedForFormWorkspace: () => boolean) => {
     setSavingGeneration(generation);
     try {
       if (editing === 'create') {
-        await createEnvironmentVariable({
+        const input: CreateEnvironmentVariableInput = {
           name: values.name,
           value: preset ? (values.value ?? '').trim() : values.value ?? '',
           description: values.description,
           // 用户未改写预置说明时才声明来源；改写后按自定义内容保存。
           presetKey: preset && !descriptionEdited ? preset.key : undefined,
-        });
+        };
+        if ((values.valueType ?? 'SECRET') === 'PLAIN') {
+          input.valueType = 'PLAIN';
+        }
+        await createEnvironmentVariable(input);
         if (!stillAuthorizedForFormWorkspace()) {
           await queryClient.invalidateQueries({ queryKey: environmentVariablesQueryKey(formWorkspaceId), exact: true });
           return;
@@ -210,9 +272,18 @@ export function EnvironmentVariablesPage() {
           message.success(i18n.t('environmentVariables:created'));
         }
       } else if (editing) {
-        const input = values.replaceValue
-          ? { name: values.name, description: values.description, updateValue: true, value: values.value ?? '' }
-          : { name: values.name, description: values.description, updateValue: false };
+        const updateValue = switchingToPlain
+          || Boolean(values.replaceValue)
+          || (currentPlainValue !== undefined && (values.value ?? '') !== currentPlainValue);
+        const input: UpdateEnvironmentVariableInput = {
+          name: values.name,
+          description: values.description,
+          updateValue,
+          ...(updateValue ? { value: values.value ?? '' } : {}),
+        };
+        if (values.valueType !== editingValueType) {
+          input.valueType = values.valueType;
+        }
         await updateEnvironmentVariable(editing.id, input);
         if (!stillAuthorizedForFormWorkspace()) {
           await queryClient.invalidateQueries({ queryKey: environmentVariablesQueryKey(formWorkspaceId), exact: true });
@@ -258,6 +329,7 @@ export function EnvironmentVariablesPage() {
       message.success(i18n.t('environmentVariables:deleted'));
     } catch (error) {
       if (isCurrentDelete()) {
+        setDetailsId(undefined);
         setOperationError({ error });
       }
     } finally {
@@ -269,45 +341,85 @@ export function EnvironmentVariablesPage() {
     void query.refetch();
   };
 
+  const actions = (variable: EnvironmentVariable) => <Space size={4}>
+    <Button type="text" size="small" className="aw-op-btn" icon={<AwStrokeIcon name="edit" />} aria-label={t('editNamed', { name: variable.name })} onClick={() => showEdit(variable)} />
+    <Popconfirm
+      icon={<AwStrokeIcon name="alert-c" />}
+      title={t('confirmDeleteNamed', { name: variable.name })}
+      description={t('irreversible')}
+      okText={t('confirmDelete')}
+      cancelText={t('cancel')}
+      okButtonProps={{
+        danger: true,
+        loading: deleting?.generation === boundaryGeneration.current && deleting.id === variable.id,
+        'aria-label': t('confirmDelete'),
+      }}
+      onConfirm={() => remove(variable)}
+    >
+      <Button danger type="text" size="small" className="aw-op-btn aw-op-btn--del" icon={<AwStrokeIcon name="trash" />} aria-label={t('deleteNamed', { name: variable.name })} />
+    </Popconfirm>
+  </Space>;
+
   return (
     <>
-      <PageHead title={t('title')} description={t('description')} />
+      {isMobile ? <MobileSettingsBack title={t('title')} onBack={() => navigate('/settings')} />
+        : <PageHead title={t('title')} description={t('description')} />}
 
-      <NoticeTip kind="info" title={t('pagePatHint')} style={{ marginBottom: 12 }} />
+      {!isMobile && <NoticeTip kind="info" title={t('pagePatHint')} style={{ marginBottom: 12 }} />}
 
       {operationError && <Alert closable={{ closeIcon: <AwStrokeIcon name="x" size={14} />, 'aria-label': t('dismissError') }} type="error" showIcon icon={<CloseCircleOutlined aria-hidden="true" />} message={t('operationFailed')} description={errorMessage(operationError.error, t('deleteFailed'))} style={{ marginBottom: 12 }} onClose={() => setOperationError(undefined)} />}
       {query.isError && <Alert type="error" showIcon icon={<CloseCircleOutlined aria-hidden="true" />} message={t('loadFailed')} description={errorMessage(query.error, t('retryLater'))} style={{ marginBottom: 12 }} />}
 
       <TableCard flush>
         <div className="env-vars-toolbar">
+          {isMobile && <>
+            <Input className="aw-list-search" aria-label={t('mobileSearch')} placeholder={t('mobileSearch')}
+              prefix={<AwStrokeIcon name="search" />} allowClear value={keyword} onChange={event => setKeyword(event.target.value)} />
+            <Select aria-label={t('storageType')} value={storage} onChange={setStorage} options={[
+              { value: 'ALL', label: t('mobileAll') },
+              { value: 'SECRET', label: t('storageSecret') },
+              { value: 'PLAIN', label: t('storagePlain') },
+            ]} />
+          </>}
           <Space size={8}>
             {isAdmin && <Button aria-label={t('add')} type="primary" icon={<AwStrokeIcon name="plus" />} onClick={showCreate}>{t('add')}</Button>}
-            <Button aria-label={t('refresh')} icon={<AwStrokeIcon name="refresh" />} loading={query.isFetching} onClick={refresh}>{t('refresh')}</Button>
+            <Button aria-label={t('refresh')} icon={<AwStrokeIcon name="refresh" />} loading={query.isFetching} onClick={refresh}>{!isMobile && t('refresh')}</Button>
           </Space>
         </div>
         <Table<EnvironmentVariable>
           rowKey="id"
           size="middle"
           loading={{ spinning: query.isLoading, tip: t('loading') }}
-          dataSource={query.data ?? []}
+          dataSource={variables ?? []}
+          mobileOpen={variable => setDetailsId(variable.id)}
           pagination={false}
           locale={{ emptyText: <EmptyState icon={<AwStrokeIcon name="key" size={30} />} title={t('empty')} /> }}
-          scroll={{ x: 920 }}
+          scroll={{ x: 1030 }}
           columns={[
-            { title: t('name'), dataIndex: 'name', align: 'left', width: 210, render: (name: string) => <Text code>{name}</Text> },
+            { title: t('name'), dataIndex: 'name', align: 'center', width: 210, render: (name: string, variable) => isMobile
+              ? <button type="button" className="aw-env-name" onClick={() => setDetailsId(variable.id)}>{name}</button>
+              : <EllipsisText tooltip={name}><Text code>{name}</Text></EllipsisText> },
             {
-              title: t('value'),
+              title: t('storageType'),
+              key: isMobile ? 'mobileStatus' : 'valueType',
+              width: 110,
+              render: (_, variable) => valueTypeOf(variable) === PLAIN_VALUE_TYPE
+                ? <Tag color="blue">{t('storagePlain')}</Tag>
+                : <Tag>{t('storageSecret')}</Tag>,
+            },
+            {
+              title: t('value'), hidden: isMobile,
               width: 88,
               render: (_, variable) => <Text code>{variable.value}</Text>,
             },
-            { title: t('notes'), dataIndex: 'description', align: 'left', ellipsis: true, render: (value: string | null, variable) => {
+            { title: t('notes'), hidden: isMobile, dataIndex: 'description', align: 'left', ellipsis: true, render: (value: string | null, variable) => {
               const text = value ? systemLabel(variable.descriptionLabelKey, value) : '';
               return text ? <span title={text}>{text}</span> : <Text type="secondary">—</Text>;
             } },
             {
               title: <Tooltip title={t('mountStatusHelp')}><span>{t('mountStatus')}</span></Tooltip>,
-              key: 'mountStatus',
-              align: 'left',
+              key: 'mountStatus', className: 'aw-mobile-meta',
+              align: 'center',
               width: 150,
               render: (_, variable) => {
                 const online = variable.onlineMountCount;
@@ -318,33 +430,32 @@ export function EnvironmentVariablesPage() {
                 return <Text type="secondary">{t('mountNone')}</Text>;
               },
             },
-            { title: t('updatedAt'), dataIndex: 'gmtModified', width: 170, render: (value: string) => <span className="env-vars-time">{formatDate(value)}</span> },
-            ...(isAdmin ? [{
+            { title: t('updatedAt'), hidden: isMobile, align: 'center', dataIndex: 'gmtModified', width: 170, render: (value: string) => <span className="env-vars-time">{formatDate(value)}</span> },
+            ...(isAdmin && !isMobile ? [{
               title: t('actions'),
+              align: 'center' as const,
               key: 'actions',
               width: 100,
-              render: (_: unknown, variable: EnvironmentVariable) => <Space size={4}>
-                <Button type="text" size="small" className="aw-op-btn" icon={<AwStrokeIcon name="edit" />} aria-label={t('editNamed', { name: variable.name })} onClick={() => showEdit(variable)} />
-                <Popconfirm
-                  icon={<AwStrokeIcon name="alert-c" />}
-                  title={t('confirmDeleteNamed', { name: variable.name })}
-                  description={t('irreversible')}
-                  okText={t('confirmDelete')}
-                  cancelText={t('cancel')}
-                  okButtonProps={{
-                    danger: true,
-                    loading: deleting?.generation === boundaryGeneration.current && deleting.id === variable.id,
-                    'aria-label': t('confirmDelete'),
-                  }}
-                  onConfirm={() => remove(variable)}
-                >
-                  <Button danger type="text" size="small" className="aw-op-btn aw-op-btn--del" icon={<AwStrokeIcon name="trash" />} aria-label={t('deleteNamed', { name: variable.name })} />
-                </Popconfirm>
-              </Space>,
+              render: (_: unknown, variable: EnvironmentVariable) => actions(variable),
             }] : []),
           ]}
         />
       </TableCard>
+
+      {isMobile && selected && <Drawer rootClassName="aw-drawer-record" title={t('mobileDetails')} placement="bottom" height="auto" open
+        onClose={() => setDetailsId(undefined)} closable={{ 'aria-label': t('close') }}>
+        <Descriptions column={1} size="small" items={[
+          { key: 'name', label: t('name'), children: selected.name },
+          { key: 'storage', label: t('storageType'), children: valueTypeOf(selected) === PLAIN_VALUE_TYPE ? t('storagePlain') : t('storageSecret') },
+          { key: 'value', label: t('value'), children: valueTypeOf(selected) === PLAIN_VALUE_TYPE ? selected.value : t('storageSecret') },
+          { key: 'description', label: t('notes'), children: selected.description ? systemLabel(selected.descriptionLabelKey, selected.description) : '—' },
+          { key: 'modified', label: t('updatedAt'), children: formatDate(selected.gmtModified) },
+        ]} />
+        <Space wrap>
+          <Button onClick={() => navigate('/agents')}>{t('mobileMount')}</Button>
+          {isAdmin && actions(selected)}
+        </Space>
+      </Drawer>}
 
       <Modal
         closable={{ closeIcon: <AwStrokeIcon name="x" size={14} />, 'aria-label': t('close') }}
@@ -377,15 +488,23 @@ export function EnvironmentVariablesPage() {
             <Input autoComplete="off" placeholder={t('namePlaceholder')} maxLength={128} disabled={Boolean(preset)} />
           </Form.Item>
           {preset && presetNameExists && <NoticeTip kind="warning" title={t('presetExistsWarning', { name: preset.name })} style={{ marginBottom: 14 }} />}
-          {!isCreating && <Form.Item name="replaceValue" valuePropName="checked">
+          <Form.Item label={t('storageType')} name="valueType" extra={preset ? t('presetSecretLocked') : undefined}>
+            <Segmented disabled={Boolean(preset)} options={[
+              { label: t('storageSecret'), value: 'SECRET' },
+              { label: t('storagePlain'), value: 'PLAIN' },
+            ]} />
+          </Form.Item>
+          {targetValueType === PLAIN_VALUE_TYPE && !preset && <NoticeTip kind="warning"
+            title={switchingToPlain ? t('switchPlainHint') : t('plainStorageHint')} style={{ marginBottom: 20 }} />}
+          {!isCreating && !switchingToPlain && <Form.Item name="replaceValue" valuePropName="checked">
             <Checkbox>{t('replaceValue')}</Checkbox>
           </Form.Item>}
-          {(isCreating || replaceValue) && <Form.Item label={isCreating ? t('value') : t('newValue')} name="value" rules={valueRules}>
+          {showValueInput && <Form.Item label={isCreating || currentPlainValue !== undefined ? t('value') : t('newValue')} name="value" rules={valueRules}>
             <Input.Password iconRender={(visible) => <Button type="text" htmlType="button" aria-label={visible ? t('hideValue') : t('showValue')}
               icon={visible ? <EyeOutlined aria-hidden="true" /> : <EyeInvisibleOutlined aria-hidden="true" />}
               style={{ padding: 0, width: 16, height: 16 }} />} autoComplete="new-password" placeholder={t('valuePlaceholder')} />
           </Form.Item>}
-          {!isCreating && !replaceValue && <NoticeTip className="env-vars-value-alert" kind="info" title={t('unchangedValue')} />}
+          {!isCreating && !switchingToPlain && !replaceValue && currentPlainValue === undefined && <NoticeTip className="env-vars-value-alert" kind="info" title={t('unchangedValue')} />}
           <Form.Item label={t('notes')} name="description" rules={[{ max: 512, message: t('descriptionLimit') }]}>
             <Input.TextArea rows={3} placeholder={t('descriptionPlaceholder')} onChange={() => setDescriptionEdited(true)} />
           </Form.Item>

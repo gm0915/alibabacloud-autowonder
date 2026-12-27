@@ -38,14 +38,17 @@ export const tooltipRange = (week: WeekRange): string =>
  * Labels are sized from the chart container width, not the viewport: two-line labels need
  * about 34px per bucket. Once labels have to be condensed, value labels are hidden too:
  * the measured three-column card gives ~32.5px per bucket and its value labels would collide.
+ * The active font scale grows glyph widths, so every threshold scales with the base font size.
  */
-export function labelDensity(width: number, count: number): LabelDensity {
+export function labelDensity(width: number, count: number, fontBoost = 0): LabelDensity {
   const perLabel = width > 0 && count > 0 ? width / count : 34;
+  const ratio = (10 + fontBoost) / 10;
+  const labelNeed = 34 * ratio;
   return {
-    interval: perLabel >= 34 ? 0 : Math.ceil(34 / perLabel) - 1,
-    fontSize: perLabel >= 44 ? 10 : 9,
-    valueFontSize: perLabel >= 48 ? 11 : 10,
-    showValue: perLabel >= 34,
+    interval: perLabel >= labelNeed ? 0 : Math.ceil(labelNeed / perLabel) - 1,
+    fontSize: perLabel >= 44 * ratio ? 10 : 9,
+    valueFontSize: perLabel >= 48 * ratio ? 11 : 10,
+    showValue: perLabel >= labelNeed,
   };
 }
 

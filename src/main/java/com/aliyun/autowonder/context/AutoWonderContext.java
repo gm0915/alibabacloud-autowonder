@@ -2,6 +2,7 @@ package com.aliyun.autowonder.context;
 
 
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
+import com.aliyun.autowonder.auth.session.AuthMethod;
 import com.aliyun.autowonder.log.BizLog;
 import com.aliyun.autowonder.workspace.WorkspaceMemberDO;
 
@@ -24,6 +25,15 @@ public class AutoWonderContext {
     private WorkspaceAccessLevel workspaceAccessLevel;
 
     private WorkspaceMemberDO workspaceMember;
+
+    /** 本次请求令牌绑定的可信认证方式；缺失时按 PASSWORD 处理。 */
+    private AuthMethod authMethod = AuthMethod.PASSWORD;
+
+    /** 本次请求令牌绑定的企业会话标识；重签令牌时必须原样保留，撤销与水印校验依赖它。 */
+    private String sessionId;
+
+    /** 本次请求令牌绑定的原始认证时间；重签令牌时必须原样保留，避免目录复职水位误放行。 */
+    private java.util.Date sessionIssuedAt;
 
     private Boolean debug;
 
@@ -105,6 +115,30 @@ public class AutoWonderContext {
 
     public void setWorkspaceMember(WorkspaceMemberDO workspaceMember) {
         this.workspaceMember = workspaceMember;
+    }
+
+    public AuthMethod getAuthMethod() {
+        return authMethod;
+    }
+
+    public void setAuthMethod(AuthMethod authMethod) {
+        this.authMethod = authMethod == null ? AuthMethod.PASSWORD : authMethod;
+    }
+
+    public String getSessionId() {
+        return sessionId;
+    }
+
+    public void setSessionId(String sessionId) {
+        this.sessionId = sessionId;
+    }
+
+    public java.util.Date getSessionIssuedAt() {
+        return sessionIssuedAt;
+    }
+
+    public void setSessionIssuedAt(java.util.Date sessionIssuedAt) {
+        this.sessionIssuedAt = sessionIssuedAt;
     }
 
     public void setDebug(String debug) {

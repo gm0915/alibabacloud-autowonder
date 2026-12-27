@@ -4,6 +4,16 @@ export function repoNameInvalidMessage() {
   return i18n.t('repo:validation.nameInvalid');
 }
 
+export function isValidRepoAccessToken(value?: string): boolean {
+  if (!value) return true;
+  if (value.length > 4096 || value !== value.trim()) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
 export function isValidRepoName(value?: string): boolean {
   const name = value?.trim();
   if (!name) {

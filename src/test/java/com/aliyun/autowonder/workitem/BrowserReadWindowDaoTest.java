@@ -6,6 +6,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class BrowserReadWindowDaoTest {
     @Test
+    void qcaAdmissionSourceXmlSelectsOnlyAScopedBoolean() throws Exception {
+        // H2 does not support these MySQL JSON functions; this checks source XML, not MySQL execution.
+        for (String databaseId : java.util.List.of("autowonder-legacy", "autowonder-source-aware")) {
+            var configuration = new org.apache.ibatis.session.Configuration();
+            configuration.setDatabaseId(databaseId);
+            String resource = "mapping/DispatchRuntimeEventDao.xml";
+            try (var input = getClass().getResourceAsStream("/" + resource)) {
+                new org.apache.ibatis.builder.xml.XMLMapperBuilder(input, configuration, resource,
+                        configuration.getSqlFragments()).parse();
+            }
+            String statementId = DispatchRuntimeEventDao.class.getName() + ".isQcaDispatch";
+            assertTrue(configuration.hasStatement(statementId));
+            var statement = configuration.getMappedStatement(statementId);
+            assertEquals(Boolean.class, statement.getResultMaps().get(0).getType());
+            var bound = statement.getBoundSql(java.util.Map.of("tenantId", 1L, "dispatchId", 44L));
+            String sql = bound.getSql().replaceAll("\\s+", " ").trim();
+            assertTrue(sql.startsWith("SELECT COALESCE(JSON_UNQUOTE(JSON_EXTRACT(provider_config_snapshot, '$.provider_id')) = 'qca', FALSE)"));
+            assertTrue(sql.contains("FROM dispatch WHERE tenant_id = ? AND id = ? AND is_deleted = 0"));
+            assertFalse(sql.matches("(?is).*SELECT\\s+\\*.*"));
+            assertEquals(java.util.List.of("tenantId", "dispatchId"),
+                    bound.getParameterMappings().stream().map(org.apache.ibatis.mapping.ParameterMapping::getProperty).toList());
+        }
+    }
+
+    @Test
     void windowsAreBoundedScopedAndOrderedForBothSchemas() throws Exception {
         for (String databaseId : java.util.List.of("autowonder-legacy", "autowonder-source-aware")) {
             var ds = new org.springframework.jdbc.datasource.DriverManagerDataSource(
@@ -40,13 +65,33 @@ class BrowserReadWindowDaoTest {
                     assertEquals(130L, first.get(0).getId());
                     assertEquals(81L, timeline.listWindowKeys(7L, 1L, 50).get(0).getId());
                     var logs = session.getMapper(DispatchRuntimeEventDao.class);
-                    var tail = logs.listWindow(7, 3, null, 201);
-                    assertEquals(201, tail.size());
-                    assertEquals(250L, tail.get(0).getId());
-                    assertEquals(50L, tail.get(200).getId());
-                    var history = logs.listWindow(7, 3, 51L, 201);
+                    var tail = logs.listTracePage(7, 3, null, 200, 1024L);
+                    assertEquals(200, tail.size());
+                    assertEquals(250L, tail.get(199).getId());
+                    assertEquals(51L, tail.get(0).getId());
+                    assertEquals(50L, tail.get(0).getOlderId());
+                    assertEquals(250L, logs.latestArrivalId(7, 3));
+                    var history = logs.listTracePage(7, 3, 51L, 200, 1024L);
                     assertEquals(50, history.size());
-                    assertEquals(50L, history.get(0).getId());
+                    assertEquals(50L, history.get(49).getId());
+                    assertNull(history.get(0).getOlderId());
+                    // Small budgets exercise the same SQL boundary with multibyte UTF-8 data.
+                    sql.execute("INSERT INTO dispatch_runtime_event (id,tenant_id,dispatch_id,message) VALUES "
+                            + "(801,7,8,'abc'),(802,7,8,'中文'),(803,7,8,'abcdefghijkl'),(804,7,8,'xyz')");
+                    connection.commit();
+                    var newest = logs.listTracePage(7, 8, null, 200, 9);
+                    assertEquals(1, newest.size());
+                    assertEquals("xyz", newest.get(0).getMessage());
+                    assertEquals(803L, newest.get(0).getOlderId());
+                    var oversized = logs.listTracePage(7, 8, 804L, 200, 9);
+                    assertEquals(1, oversized.size());
+                    assertEquals(803L, oversized.get(0).getId());
+                    assertNull(oversized.get(0).getMessage());
+                    assertEquals(12L, oversized.get(0).getOmittedPayloadBytes());
+                    var oldest = logs.listTracePage(7, 8, 803L, 200, 9);
+                    assertEquals(java.util.List.of("abc", "中文"),
+                            oldest.stream().map(row -> row.getMessage()).toList());
+                    assertNull(oldest.get(0).getOlderId());
                 }
             }
         }

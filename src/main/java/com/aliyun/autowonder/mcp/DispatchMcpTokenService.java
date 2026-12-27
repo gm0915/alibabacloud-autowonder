@@ -23,6 +23,11 @@ import java.util.Set;
 public class DispatchMcpTokenService {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.aliyun.autowonder.dispatch.DispatchWorkflowSnapshotStore workflowSnapshots;
+    private com.aliyun.autowonder.dispatch.ExecutionOwnershipService executionOwnership;
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setExecutionOwnership(com.aliyun.autowonder.dispatch.ExecutionOwnershipService ownership) {
+        executionOwnership = ownership;
+    }
     static final String PREFIX = "awdispatch_";
     private static final String PURPOSE = "dispatch-mcp";
     private static final long TTL_SECONDS = 24 * 60 * 60;
@@ -77,14 +82,23 @@ public class DispatchMcpTokenService {
         if (userId <= 0) {
             throw new IllegalStateException("dispatch MCP principal is unavailable for dispatch " + dispatch.getId());
         }
-        return PREFIX + jwtService.signScoped(userId, dispatch.getTenantId(), PURPOSE, dispatch.getId(), TTL_SECONDS);
+        McpAccessTokenService.ManagedExecution managed = null;
+        if (executionOwnership != null && dispatch.getExecutorId() != null
+                && executionOwnership.isManagedBinding(dispatch.getTenantId(), dispatch.getExecutorId())) {
+            // currentGrant only reads an admitted owner; it cannot admit, renew or extend execution.
+            var admitted = executionOwnership.currentGrant(dispatch.getTenantId(), dispatch.getExecutorId(), dispatch.getId(), null);
+            managed = new McpAccessTokenService.ManagedExecution(admitted.instanceRef(), admitted.grant().fence());
+        } else if (dispatch.getExecutionEpoch() != null || dispatch.getOwnerWorkerGeneration() != null) {
+            throw new IllegalStateException("managed dispatch cannot issue a legacy capability");
+        }
+        return PREFIX + jwtService.signScoped(userId, dispatch.getTenantId(), PURPOSE, dispatch.getId(), TTL_SECONDS, managed);
     }
 
     public McpAccessTokenService.Principal authenticate(String token) {
         DispatchPrincipal principal = authenticateDispatch(token);
         return new McpAccessTokenService.Principal(
                 principal.workspaceId(), principal.userId(), -principal.dispatchId(), principal.accessLevel(),
-                McpAccessTokenService.CredentialType.DISPATCH);
+                McpAccessTokenService.CredentialType.DISPATCH, null, principal.managedExecution());
     }
 
     public DispatchPrincipal authenticateDispatch(String token) {
@@ -120,16 +134,33 @@ public class DispatchMcpTokenService {
                     || (workflowSnapshots != null && workflowSnapshots.fenced(dispatch))) {
                 throw new IllegalArgumentException("dispatch is inactive");
             }
+            McpAccessTokenService.ManagedExecution managed = null;
+            boolean managedBinding = executionOwnership != null && dispatch.getExecutorId() != null
+                    && executionOwnership.isManagedBinding(workspaceId, dispatch.getExecutorId());
+            if (claims.containsKey("managedExecution")) {
+                managed = new com.fasterxml.jackson.databind.ObjectMapper().convertValue(
+                        claims.get("managedExecution"), McpAccessTokenService.ManagedExecution.class);
+                if (!managedBinding || managed.instanceRef().tenantId().value() != workspaceId
+                        || managed.instanceRef().workspaceId().value() != workspaceId
+                        || managed.fence().dispatchId() == null || managed.fence().dispatchId().value() != dispatchId
+                        || managed.fence().executorId().value() != dispatch.getExecutorId())
+                    throw new IllegalArgumentException("managed credential scope changed");
+            } else if (managedBinding || dispatch.getExecutionEpoch() != null || dispatch.getOwnerWorkerGeneration() != null) {
+                throw new IllegalArgumentException("managed credential identity missing");
+            }
             long userId = ((Number) claims.get("uid")).longValue();
             WorkspaceAccessLevel level = resolveAccessLevel(workspaceId, userId);
-            return new DispatchPrincipal(workspaceId, userId, dispatchId, dispatch.getAgentId(), level);
+            return new DispatchPrincipal(workspaceId, userId, dispatchId, dispatch.getAgentId(), level, managed);
         } catch (Exception e) {
             throw new BizException(ErrorCode.UNAUTHORIZED);
         }
     }
 
     public record DispatchPrincipal(long workspaceId, long userId, long dispatchId, Long agentId,
-                                    WorkspaceAccessLevel accessLevel) {
+                                    WorkspaceAccessLevel accessLevel, McpAccessTokenService.ManagedExecution managedExecution) {
+        public DispatchPrincipal(long workspaceId, long userId, long dispatchId, Long agentId, WorkspaceAccessLevel accessLevel) {
+            this(workspaceId, userId, dispatchId, agentId, accessLevel, null);
+        }
     }
 
     private boolean workspaceIdEquals(DispatchDO dispatch, long workspaceId) {

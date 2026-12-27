@@ -6,7 +6,6 @@ import com.aliyun.autowonder.im.UserImIdentityService;
 import com.aliyun.autowonder.user.UserDao;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -64,8 +63,9 @@ public class SsoIdentityAttributeSyncService {
     }
 
     /**
-     * 已有账号（原绑定或按用户名匹配）后续登录的资料同步：昵称、邮箱有非空映射值才覆盖，
-     * 缺失保留；邮箱被其他账号占用时不合并、不抢占，保留原值并记录诊断。
+     * 已有账号（原绑定或按用户名匹配）后续登录的资料同步：昵称、企业邮箱有非空映射值才覆盖，
+     * 缺失保留。企业邮箱只写入 IdP 管理的投影列，不覆盖本地恢复邮箱或本地验证快照；
+     * 本地密码找回资格因此不受企业身份登录影响。
      */
     public void syncProfile(Long userId, ExternalIdentity identity) {
         if (userId == null || identity == null) {
@@ -83,11 +83,10 @@ public class SsoIdentityAttributeSyncService {
         String email = normalizeEmail(userId, identity.email());
         if (email != null) {
             try {
-                userDao.updateEmail(userId, email);
-            } catch (DuplicateKeyException e) {
-                log.warn("sso profile sync skipped userId={} field=email reason=email_conflict", userId);
+                // 企业邮箱与本地密码找回邮箱隔离：只更新投影，不触碰 email/verified_email。
+                userDao.updateEnterpriseEmail(userId, email);
             } catch (RuntimeException e) {
-                log.warn("sso profile sync failed userId={} field=email error={}",
+                log.warn("sso profile sync failed userId={} field=enterprise_email error={}",
                         userId, e.getClass().getSimpleName());
             }
         }

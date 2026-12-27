@@ -8,4 +8,7 @@ public interface FederationHttpTransport {
     String get(String url, Map<String, String> headers) throws IOException;
 
     String postForm(String url, Map<String, String> form, Map<String, String> headers) throws IOException;
+    default String postJson(String url, Map<String, ?> body, Map<String, String> headers) throws IOException {
+        throw new IOException("JSON transport is not supported");
+    }
 }

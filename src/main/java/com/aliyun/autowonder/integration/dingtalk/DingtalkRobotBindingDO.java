@@ -24,6 +24,8 @@ public class DingtalkRobotBindingDO {
     private Date lastSuccessAt;
     private String lastError;
     private String status;
+    /** Shared bindings whose platform group application changed must be re-confirmed. */
+    private Integer needsRebind = 0;
     private Date gmtCreate;
     private Date gmtModified;
     private Long creatorId;

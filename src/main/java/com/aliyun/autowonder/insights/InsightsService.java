@@ -19,6 +19,8 @@ import com.aliyun.autowonder.insights.participation.HumanAgentParticipationPrope
 import com.aliyun.autowonder.insights.participation.HumanAgentParticipationRefreshService;
 import com.aliyun.autowonder.insights.participation.HumanAgentParticipationSnapshotStore.ParsedSnapshot;
 import com.aliyun.autowonder.insights.participation.ParticipationRefreshResult;
+import com.aliyun.autowonder.insights.workhours.InsightsWorkHoursService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -43,18 +45,31 @@ public class InsightsService {
     private final HumanAgentParticipationProperties participationProperties;
     private final HumanAgentParticipationCalculator participationCalculator;
     private final CompletionFactQuery completionFactQuery;
+    private final InsightsWorkHoursService workHoursService;
 
     public InsightsService(InsightsDao insightsDao,
                             DispatchAiUsageService usageService,
                             HumanAgentParticipationRefreshService participationRefreshService,
                             HumanAgentParticipationProperties participationProperties,
                             CompletionFactQuery completionFactQuery) {
+        this(insightsDao, usageService, participationRefreshService, participationProperties,
+                completionFactQuery, null);
+    }
+
+    @Autowired
+    public InsightsService(InsightsDao insightsDao,
+                            DispatchAiUsageService usageService,
+                            HumanAgentParticipationRefreshService participationRefreshService,
+                            HumanAgentParticipationProperties participationProperties,
+                            CompletionFactQuery completionFactQuery,
+                            InsightsWorkHoursService workHoursService) {
         this.insightsDao = insightsDao;
         this.usageService = usageService;
         this.participationRefreshService = participationRefreshService;
         this.participationProperties = participationProperties;
         this.participationCalculator = new HumanAgentParticipationCalculator();
         this.completionFactQuery = completionFactQuery;
+        this.workHoursService = workHoursService;
     }
 
     public InsightMetricsVO getMetrics(long tenantId, Long agentId, String timeRange) {
@@ -257,14 +272,14 @@ public class InsightsService {
                                                                    LocalDate startDate, LocalDate endDate,
                                                                    String workType) {
         ParsedSnapshot snapshot = snapshotOpt.get();
-        ZoneId zone = ZoneId.of(participationProperties.getTimezone());
+        ZoneId zone = zoneFor(tenantId);
         LocalDate today = LocalDate.now(zone);
         validateParticipationRange(startDate, endDate, today);
 
         HumanAgentParticipationVO vo = new HumanAgentParticipationVO();
         List<HumanAgentParticipationFact> facts = completionFactQuery.range(
                 snapshotOpt, tenantId, startDate, endDate, workType);
-        boolean realtimeTail = endDate.isEqual(today) && completionFactQuery.includesRealtimeTail(endDate);
+        boolean realtimeTail = endDate.isEqual(today) && completionFactQuery.includesRealtimeTail(tenantId, endDate);
         ParticipationSummary summary = participationCalculator.summarize(
                 facts, startDate, endDate, zone);
 
@@ -309,6 +324,9 @@ public class InsightsService {
             trendEntries.add(te);
         }
         vo.setTrend(trendEntries);
+        if (workHoursService != null) {
+            vo.setWorkHours(workHoursService.getSummary(tenantId));
+        }
         return vo;
     }
 
@@ -336,7 +354,7 @@ public class InsightsService {
                                                              LocalDate startDate, LocalDate endDate,
                                                              String workType) {
         HumanAgentSlowTailVO vo = new HumanAgentSlowTailVO();
-        ZoneId zone = ZoneId.of(participationProperties.getTimezone());
+        ZoneId zone = zoneFor(tenantId);
         LocalDate today = LocalDate.now(zone);
         validateParticipationRange(startDate, endDate, today);
 
@@ -350,6 +368,14 @@ public class InsightsService {
         }
         vo.setItems(items);
         return vo;
+    }
+
+    private ZoneId zoneFor(long tenantId) {
+        if (workHoursService != null) {
+            return workHoursService.effectiveZone(tenantId);
+        }
+        String timezone = participationProperties.getTimezone();
+        return ZoneId.of(timezone == null || timezone.isBlank() ? "Asia/Shanghai" : timezone.trim());
     }
 
     private static void validateParticipationRange(LocalDate startDate, LocalDate endDate, LocalDate today) {

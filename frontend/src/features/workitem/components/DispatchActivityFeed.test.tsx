@@ -40,6 +40,45 @@ function deferred<T>() {
   };
 }
 
+it('can traverse an empty activity page with an omitted event and return to latest', async () => {
+  const cursors: Array<string | null> = [];
+  server.use(http.get('/api/dispatches/401/runtime-trace/activities', ({ request }) => {
+    const cursor = new URL(request.url).searchParams.get('beforeId');
+    cursors.push(cursor);
+    return HttpResponse.json({ success: true, code: '0', data: {
+      dispatchId: 401, activities: [], nextBeforeId: cursor ? null : 7,
+      omittedPayloadEventIds: cursor ? [4] : [],
+    } });
+  }));
+  render(<DispatchActivityFeed dispatchId={401} status="SUCCEEDED" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看更早日志' }));
+  expect(await screen.findByText('有事件超过本页大小上限，已省略其正文。')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '回到最新日志' }));
+  expect(await screen.findByRole('button', { name: '查看更早日志' })).toBeVisible();
+  expect(cursors).toEqual([null, '7', null]);
+});
+
+it('clears the previous activity page and retries the failed cursor', async () => {
+  const pending = deferred<Awaited<ReturnType<typeof workitemApi.getRuntimeActivities>>>();
+  const load = vi.spyOn(workitemApi, 'getRuntimeActivities')
+    .mockResolvedValueOnce({ dispatchId: 401, nextBeforeId: 7, activities: [
+      { eventType: 'agent.message', level: 'INFO', content: 'newest entry' },
+    ] })
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ dispatchId: 401, activities: [
+      { eventType: 'agent.message', level: 'INFO', content: 'older entry' },
+    ] });
+  render(<DispatchActivityFeed dispatchId={401} status="SUCCEEDED" />);
+  fireEvent.click(await screen.findByRole('button', { name: '查看更早日志' }));
+  expect(screen.queryByText('newest entry')).toBeNull();
+  await act(async () => { pending.reject(new Error('failed page')); });
+  const alert = await screen.findByRole('alert');
+  expect(screen.queryByRole('button', { name: '查看更早日志' })).toBeNull();
+  fireEvent.click(within(alert).getByRole('button'));
+  expect(await screen.findByText('older entry')).toBeVisible();
+  expect(load.mock.calls.map(call => call[2])).toEqual([undefined, 7, 7]);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });

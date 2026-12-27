@@ -84,6 +84,30 @@ public class ExecutorUpdateService {
     private static final int MAX_ERROR_LENGTH = 1000;
     private static final int MAX_VERSION_LENGTH = 64;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationService runtimeOperations;
+
+    private boolean managed(ExecutorDO executor) {
+        if (executor == null
+                || executor.getManagementMode() == null
+                || "legacy".equals(executor.getManagementMode())) return false;
+        if (!"managed".equals(executor.getManagementMode()))
+            throw new IllegalStateException("unsupported management mode");
+        return true;
+    }
+
+    private ExecutorUpdateVO managedUpgrade(ExecutorDO executor) {
+        if (runtimeOperations == null)
+            throw new IllegalStateException("managed operations unavailable");
+        return runtimeOperations.requestUpgradeForBinding(executor, null);
+    }
+
+    private void scheduleManagedUpgrade(ExecutorDO executor) {
+        if (runtimeOperations == null)
+            throw new IllegalStateException("managed operations unavailable");
+        runtimeOperations.requestAutomaticUpgradeForBinding(executor);
+    }
+
     private final ExecutorDao executorDao;
     private final ExecutorUpdateTaskDao taskDao;
     private final ExecutorRegistry registry;
@@ -98,6 +122,8 @@ public class ExecutorUpdateService {
      * an operator's explicit action and never consult it.
      */
     private final boolean executorAutoUpdateEnabled;
+    @Value("${autowonder.runtime.new-runtime-auto-update-enabled:true}")
+    private boolean managedAutoUpdateEnabled = true;
 
     /**
      * Per-node memo of the version this node last re-judged per executor, so a heartbeat repeating
@@ -127,6 +153,10 @@ public class ExecutorUpdateService {
 
     public String targetVersion() {
         return branding.recommendedRuntimeVersion();
+    }
+
+    public String managedTargetVersion() {
+        return runtimeOperations == null ? null : runtimeOperations.recommendedVersion();
     }
 
     // ---------------------------------------------------------------- panel reads
@@ -169,6 +199,7 @@ public class ExecutorUpdateService {
         if (executor == null || !Objects.equals(executor.getTenantId(), tenantId)) {
             throw new BizException(ErrorCode.EXECUTOR_NOT_FOUND);
         }
+        if (managed(executor)) return managedUpgrade(executor);
         String target = targetVersion();
         String reported = reportedVersion(executor);
         OptionalInt comparison = RuntimeVersion.compare(reported, target);
@@ -192,11 +223,49 @@ public class ExecutorUpdateService {
         ExecutorUpdateAllResultVO result = new ExecutorUpdateAllResultVO();
         result.setTargetVersion(target);
         List<ExecutorDO> executors = executorDao.listAll(tenantId, squadIds);
+        if (executors.stream().anyMatch(this::managed)) {
+            String managedTarget = managedTargetVersion();
+            result.setManagedTargetVersion(managedTarget);
+            if (managedTarget != null && executors.stream().allMatch(this::managed)) {
+                result.setTargetVersion(managedTarget);
+            }
+        }
         result.setTotal(executors.size());
         int alreadyUpToDate = 0;
         List<ExecutorUpdateSkipVO> skipped = new ArrayList<>();
         for (ExecutorDO executor : executors) {
             long executorId = executor.getId();
+            if (managed(executor)) {
+                try {
+                    ExecutorUpdateVO operation = managedUpgrade(executor);
+                    if (operation != null && STATUS_SUCCESS.equals(operation.getStatus()))
+                        alreadyUpToDate++;
+                    else result.setScheduled(result.getScheduled() + 1);
+                } catch (
+                        com.aliyun.autowonder.runtimeinstance.ManagedCompatibilityGate.Unavailable
+                                e) {
+                    skipped.add(
+                            new ExecutorUpdateSkipVO(
+                                    executorId,
+                                    executor.getName(),
+                                    SystemMessages.render(
+                                            "runtime.control.unavailable",
+                                            null,
+                                            "Runtime management is currently unavailable"),
+                                    "MANAGED_UNAVAILABLE"));
+                } catch (IllegalStateException e) {
+                    skipped.add(
+                            new ExecutorUpdateSkipVO(
+                                    executorId,
+                                    executor.getName(),
+                                    SystemMessages.render(
+                                            "runtime.control.conflict",
+                                            null,
+                                            "Runtime state changed"),
+                                    "MANAGED_CONFLICT"));
+                }
+                continue;
+            }
             String reported = reportedVersion(executor);
             OptionalInt comparison = RuntimeVersion.compare(reported, target);
             if (comparison.isPresent() && comparison.getAsInt() >= 0) {
@@ -233,6 +302,20 @@ public class ExecutorUpdateService {
      */
     public void onHeartbeat(ExecutorSession session, JSONObject frame) {
         long executorId = session.getExecutorId();
+        ExecutorDO authoritative = executorDao.findById(executorId);
+        if (authoritative != null
+                && !Objects.equals(authoritative.getTenantId(), session.getTenantId())) return;
+        if (managed(authoritative)) {
+            if (managedAutoUpdateEnabled) {
+                try {
+                    scheduleManagedUpgrade(authoritative);
+                } catch (IllegalStateException e) {
+                    LOGGER.debug(
+                            "managed instance auto-upgrade unavailable executorId={}", executorId);
+                }
+            }
+            return; // Manager inventory/COMMITTED receipt is the sole upgrade authority.
+        }
         String version = frame.getString("version");
         boolean versionChanged = versionMoved(executorId, version);
         ExecutorUpdateTaskDO active = taskDao.findActiveByExecutor(session.getTenantId(), executorId);
@@ -262,7 +345,7 @@ public class ExecutorUpdateService {
         if (!versionChanged || !executorAutoUpdateEnabled || !supportsUpgrade(executorId)) {
             return;
         }
-        ExecutorDO executor = executorDao.findById(executorId);
+        ExecutorDO executor = authoritative;
         if (executor == null || !Objects.equals(executor.getTenantId(), session.getTenantId())) {
             return;
         }
@@ -285,6 +368,10 @@ public class ExecutorUpdateService {
 
     /** Handles {@code EXECUTOR_UPGRADE_RESULT} phase reports from the client. */
     public void onUpgradeResult(ExecutorSession session, JSONObject frame) {
+        ExecutorDO authoritative = executorDao.findById(session.getExecutorId());
+        if (authoritative != null
+                && !Objects.equals(authoritative.getTenantId(), session.getTenantId())) return;
+        if (managed(authoritative)) return;
         String requestId = frame.getString("requestId");
         if (requestId == null || requestId.isBlank()) {
             return;
@@ -363,12 +450,19 @@ public class ExecutorUpdateService {
                         task.getExecutorId(), e);
             }
         }
-        if (executorAutoUpdateEnabled) {
+        if (executorAutoUpdateEnabled || managedAutoUpdateEnabled) {
             autoScheduleOutdated();
         }
     }
 
     private void reconcile(ExecutorUpdateTaskDO task) {
+        ExecutorDO authoritative = executorDao.findById(task.getExecutorId());
+        if (managed(authoritative)) {
+            // Keep stale binding upgrade rows out of the bounded due-page head without consuming
+            // legacy retries. Deadline ordering lets remaining legacy rows advance across sweeps.
+            taskDao.postpone(task.getId(), inSeconds(OFFLINE_RECHECK_SECONDS));
+            return;
+        }
         ExecutorUpdateTaskDO newest = taskDao.findActiveByExecutor(task.getTenantId(), task.getExecutorId());
         if (newest != null && !Objects.equals(newest.getId(), task.getId())) {
             fail(task, "已被新的升级任务取代", true);
@@ -395,28 +489,51 @@ public class ExecutorUpdateService {
     private void autoScheduleOutdated() {
         String target = targetVersion();
         Date cooldownStart = Date.from(Instant.now().minusSeconds(AUTO_RETRY_COOLDOWN_SECONDS));
-        for (ExecutorDO executor : executorDao.listForVersionScan()) {
-            long executorId = executor.getId();
-            if (!registry.isOnline(executorId) || !supportsUpgrade(executorId)) {
-                continue;
+        // Keep legacy SQL/pins unchanged; its identity-only projection is never a mode authority.
+        Set<Long> legacyCandidates = new java.util.HashSet<>();
+        if (executorAutoUpdateEnabled) {
+            for (ExecutorDO candidate : executorDao.listForVersionScan()) {
+                legacyCandidates.add(candidate.getId());
             }
-            String reported = reportedVersion(executor);
-            if (!RuntimeVersion.isBehind(reported, target)) {
-                continue;
+        }
+        long afterId = 0;
+        while (true) {
+            List<ExecutorDO> page = executorDao.listForManagementScan(afterId, DELIVERY_BATCH_LIMIT);
+            if (page.isEmpty()) break;
+            for (ExecutorDO executor : page) {
+                long executorId = executor.getId();
+                afterId = executorId;
+                if (managed(executor)) {
+                    if (!managedAutoUpdateEnabled) continue;
+                    try {
+                        scheduleManagedUpgrade(executor);
+                    } catch (RuntimeException e) {
+                        LOGGER.debug("managed instance upgrade deferred executorId={}", executorId);
+                    }
+                    continue;
+                }
+                if (!legacyCandidates.contains(executorId)) continue;
+                if (!registry.isOnline(executorId) || !supportsUpgrade(executorId)) {
+                    continue;
+                }
+                String reported = reportedVersion(executor);
+                if (!RuntimeVersion.isBehind(reported, target)) {
+                    continue;
+                }
+                if (taskDao.findActiveByExecutor(executor.getTenantId(), executorId) != null) {
+                    continue;
+                }
+                if (taskDao.countRecentAutoFailures(executor.getTenantId(), executorId, cooldownStart) > 0) {
+                    // The client just spent its whole retry budget; retrying every minute would pile up rows
+                    // instead of helping, and an operator can still force it from the panel.
+                    LOGGER.info("auto upgrade skipped by cooldown executorId={} since={}", executorId, cooldownStart);
+                    continue;
+                }
+                ExecutorUpdateTaskDO task = newTask(executor, target, reported, SOURCE_AUTO, null);
+                taskDao.insert(task);
+                LOGGER.info("auto upgrade scheduled by scan executorId={} from={} to={}", executorId, reported, target);
+                deliver(task);
             }
-            if (taskDao.findActiveByExecutor(executor.getTenantId(), executorId) != null) {
-                continue;
-            }
-            if (taskDao.countRecentAutoFailures(executor.getTenantId(), executorId, cooldownStart) > 0) {
-                // The client just spent its whole retry budget; retrying every minute would pile up rows
-                // instead of helping, and an operator can still force it from the panel.
-                LOGGER.info("auto upgrade skipped by cooldown executorId={} since={}", executorId, cooldownStart);
-                continue;
-            }
-            ExecutorUpdateTaskDO task = newTask(executor, target, reported, SOURCE_AUTO, null);
-            taskDao.insert(task);
-            LOGGER.info("auto upgrade scheduled by scan executorId={} from={} to={}", executorId, reported, target);
-            deliver(task);
         }
     }
 
@@ -523,6 +640,7 @@ public class ExecutorUpdateService {
 
     private boolean deliver(ExecutorUpdateTaskDO task) {
         long executorId = task.getExecutorId();
+        if (managed(executorDao.findById(executorId))) return false;
         if (!registry.isOnline(executorId)) {
             return false;
         }

@@ -277,28 +277,30 @@ function buildColumns(
     {
       title: t('frontendProjects.packageName'),
       dataIndex: 'packageName',
-      align: 'left',
+      align: 'center',
       render: (value: string | null) => value || EMPTY_VALUE,
     },
     {
       title: t('frontendProjects.frameworks'),
       dataIndex: 'frameworks',
-      align: 'left',
+      align: 'center',
       render: (value: string[]) => value.join(LIST_SEPARATOR) || EMPTY_VALUE,
     },
     {
       title: t('frontendProjects.uiLibraries'),
       dataIndex: 'uiLibraries',
-      align: 'left',
+      align: 'center',
       render: (value: string[]) => value.join(LIST_SEPARATOR) || EMPTY_VALUE,
     },
     {
       title: t('frontendProjects.language'),
+      align: 'center',
       dataIndex: 'language',
       render: (value: string | null) => value || EMPTY_VALUE,
     },
     {
       title: t('frontendProjects.unknowns'),
+      align: 'center',
       dataIndex: 'unknowns',
       render: (value: string[]) => (value.length
         ? <Tooltip title={value.join(UNKNOWN_SEPARATOR)}><Tag color="warning">{value.length}</Tag></Tooltip>
@@ -316,9 +318,10 @@ function ProbeHistory({ probes }: { probes: FrontendProjectProbe[] }) {
       pagination={false}
       dataSource={probes}
       columns={[
-        { title: t('fields.id'), dataIndex: 'id' },
+        { title: t('fields.id'), align: 'center', dataIndex: 'id' },
         {
           title: t('frontendProjects.status'),
+          align: 'center',
           dataIndex: 'status',
           render: (status: string) => <ProbeStatusTag status={status} />,
         },
@@ -330,11 +333,13 @@ function ProbeHistory({ probes }: { probes: FrontendProjectProbe[] }) {
         },
         {
           title: t('frontendProjects.candidateCount'),
+          align: 'center',
           dataIndex: 'candidateCount',
           render: (value: number | null) => value ?? EMPTY_VALUE,
         },
         {
           title: t('frontendProjects.finishedAt'),
+          align: 'center',
           dataIndex: 'finishedAt',
           render: (value: string | null) => (value ? formatDateTime(value) : EMPTY_VALUE),
         },

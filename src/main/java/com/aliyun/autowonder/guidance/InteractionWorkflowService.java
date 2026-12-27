@@ -48,6 +48,12 @@ public class InteractionWorkflowService {
     private final WorkitemDao workitemDao;
     private DispatchRecoveryService recovery;
     private ExecutionAvailabilityService executionAvailabilityService;
+    private com.aliyun.autowonder.approval.ApprovalAdmissionGuard executionApprovalGuard;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setExecutionApprovalGuard(com.aliyun.autowonder.approval.ApprovalAdmissionGuard value) {
+        this.executionApprovalGuard = value;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setRecovery(DispatchRecoveryService value) {
@@ -123,6 +129,9 @@ public class InteractionWorkflowService {
             if (lockedWorkitem == null) {
                 log.info("interaction plan ignored because workitem is missing sideDispatchId={} workitemId={}",
                         sideDispatchId, side.getWorkitemId());
+                return null;
+            }
+            if (!approvalAllowsRework(tenantId, side.getWorkitemId(), targetAgentId, targetSdlcId)) {
                 return null;
             }
             List<DispatchDO> rows = dispatchDao.listByWorkitem(tenantId, side.getWorkitemId());
@@ -383,6 +392,9 @@ public class InteractionWorkflowService {
 
     private void activateReworkInTransaction(long tenantId, DispatchDO rework) {
         Long targetSdlcId = sdlcResolver.resolveSdlcId(tenantId, rework.getAgentId());
+        if (!approvalAllowsRework(tenantId, rework.getWorkitemId(), rework.getAgentId(), targetSdlcId)) {
+            return;
+        }
         SdlcStepDO targetStep = targetSdlcId == null || rework.getSdlcStepId() == null ? null
                 : sdlcResolver.resolveStep(tenantId, targetSdlcId, String.valueOf(rework.getSdlcStepId()), null);
         if (targetSdlcId != null && rework.getSdlcStepId() != null && targetStep == null) {
@@ -394,12 +406,25 @@ public class InteractionWorkflowService {
         if (executionAvailabilityService != null) {
             executionAvailabilityService.requireStartable(tenantId, rework.getAgentId(), targetSdlcId);
         }
-        workitemService.rebindForInteractionRework(tenantId, rework.getWorkitemId(),
-                rework.getAgentId(), targetSdlcId, targetStep.getId(), 0L);
+        if (!workitemService.tryRebindForInteractionRework(tenantId, rework.getWorkitemId(),
+                rework.getAgentId(), targetSdlcId, targetStep.getId(), 0L, rework.getId())) {
+            log.info("interaction rework awaits execution approval before binding workitemId={} reworkId={}",
+                    rework.getWorkitemId(), rework.getId());
+            return;
+        }
         if (!dispatchService.releaseInteractionRework(tenantId, rework.getId())) {
             throw new IllegalStateException("comment rework release lost optimistic-lock race");
         }
         eventPublisher.publishEvent(new GuidanceDispatchQueuedEvent(tenantId, rework.getId()));
+    }
+
+    private boolean approvalAllowsRework(long tenantId, long workitemId, Long targetAgentId, Long targetSdlcId) {
+        if (executionApprovalGuard == null) return true;
+        var preflight = executionApprovalGuard.preflight(tenantId, workitemId, targetAgentId, targetSdlcId);
+        if (preflight.allowed()) return true;
+        log.info("interaction rework awaits execution approval workitemId={} targetAgentId={} reason={}",
+                workitemId, targetAgentId, preflight.reason());
+        return false;
     }
 
     private WorkitemDO lockWorkitemIfPresent(long tenantId, long workitemId) {

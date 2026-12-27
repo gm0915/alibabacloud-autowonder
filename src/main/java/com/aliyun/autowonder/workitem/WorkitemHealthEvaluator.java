@@ -50,6 +50,11 @@ public final class WorkitemHealthEvaluator {
         if (FAILED_TERMINAL.contains(status)) {
             return Result.stuck("最近一次执行" + failureLabel(status) + "，流程已停止且无自动恢复，请人工介入");
         }
+        // PENDING is the durable queue (waiting for executor capacity or an online executor),
+        // re-driven by compensation, so a queued execution must not surface as stalled.
+        if (DispatchStatus.PENDING.equals(status)) {
+            return Result.ok();
+        }
         if (!DispatchStatus.isTerminal(status)) {
             Date modified = latest.getGmtModified();
             if (modified != null && nowMs - modified.getTime() > stuckThresholdMs) {

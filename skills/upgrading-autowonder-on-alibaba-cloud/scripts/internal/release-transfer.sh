@@ -99,6 +99,7 @@ if [[ "$config_only" == false ]]; then
   templates_hash=$(sha256_file "$release_dir/autowonder-community-templates.sql")
   migrations_hash=$(sha256_file "$release_dir/autowonder-migrations.tar.gz")
   if [[ "$transfer_scope" == upgrade ]]; then
+    [[ $(jq -r '.artifacts.jar.sha256 // empty' "$manifest") == "$jar_hash" ]] || die "staged JAR differs from target release"
     [[ $(jq -r '.artifacts.systemdUnit.sha256 // empty' "$manifest") == "$unit_hash" ]] || \
       die "staged systemd unit does not match the target release artifact"
     [[ $(jq -r '.artifacts.systemdUnit.source // empty' "$manifest") == target-source ]] || \
@@ -185,7 +186,15 @@ run_cloud_command() {
         exit_code=$(cloud_assistant_exit_code <<<"$result")
         [[ "$exit_code" == 0 ]] || die "Cloud Assistant command failed"
         atomic_jq "$manifest" --arg id "$invocation" '(.remoteInvocations[] | select(.invokeId==$id)).status="finished"'
-        printf '%s' "$invocation"; return 0;;
+        if [[ ${3:-} == identity-preflight ]]; then
+          CLEANUP_STAGING_ON_EXIT=true
+          python3 "$UPGRADE_SKILL_DIR/scripts/cloud_assistant.py" poll <<<"$result" | jq -er '.output' |
+            python3 -B "$UPGRADE_SKILL_DIR/scripts/identity_preflight.py" verify || die "Identity preflight blocked staging on $instance"
+          CLEANUP_STAGING_ON_EXIT=false
+        else
+          printf '%s' "$invocation"
+        fi
+        return 0;;
       Failed|PartialFailed|Stopped|Stopping|TimedOut|Cancelled|Invalid|Aborted|Terminated) die "Cloud Assistant invocation reached terminal failure";;
     esac
   done
@@ -193,6 +202,10 @@ run_cloud_command() {
   die "Cloud Assistant polling timed out; remote state is unknown, inspect the recorded invocation before retrying"
 }
 
+if [[ "$transfer_scope" == upgrade ]]; then
+  release_version=$(json_string "$manifest" '.releaseVersion')
+  atomic_jq "$manifest" '.deployment.lastRun.identityPreflight="pending"'
+fi
 invocations=()
 jar_url= schema_url= templates_url= migrations_url= unit_url= java_url=
 generate_node_urls() {
@@ -208,6 +221,21 @@ generate_node_urls() {
     fi
   fi
 }
+# Finish every read-only check before replacing even the first node's configuration.
+identity_preflight=legacy
+if [[ "$transfer_scope" == upgrade ]]; then
+  checker="$UPGRADE_SKILL_DIR/scripts/identity_preflight.py"
+  identity_preflight=$(python3 -B "$checker" inspect "$release_dir/auto-wonder.jar" "$jar_hash" "$release_version")
+  if [[ "$identity_preflight" == required ]]; then
+    for instance in "${instances[@]}"; do
+      ossutil_presign "oss://$bucket/$prefix/auto-wonder.jar" "$runtime_endpoint" "$region"; jar_url=$OSSUTIL_PRESIGNED_URL
+      ossutil_presign "oss://$bucket/$prefix/autowonder.env" "$runtime_endpoint" "$region"; env_url=$OSSUTIL_PRESIGNED_URL
+      probe=$(printf '%s\n' "$jar_url" "$env_url" | python3 -B "$checker" render "$jar_hash" "$env_hash")
+      run_cloud_command "$instance" "$probe" identity-preflight
+    done
+    identity_preflight=passed
+  fi
+fi
 for instance in "${instances[@]}"; do
   generate_node_urls
   if [[ "$config_only" == true ]]; then
@@ -334,5 +362,5 @@ mode=full
 if [[ "$config_only" == true ]]; then mode=config-only
 elif [[ "$stage_only" == true ]]; then mode=stage-only; fi
 atomic_jq "$manifest" --argjson invocations "$(printf '%s\n' "${invocations[@]}" | jq -R . | jq -s .)" \
-  --arg prefix "$prefix" --arg mode "$mode" --arg envHash "$env_hash" --arg unitHash "$unit_hash" --arg jarHash "$jar_hash" '.phase="deploy" | .status="installed" | .deployment.lastRun={mode:$mode,planFingerprint:.upgrade.planFingerprint,targetCommit:.repositoryCommit,jarSha256:$jarHash,unitSha256:$unitHash,instanceIds:((.resources.ecs_instance_ids // .resources.ecsInstanceIds) | [.[]]),invocationIds:$invocations,stagingPrefix:$prefix,stagingCleaned:true,envSha256:$envHash,credentialTransport:"time-limited private intranet presign",transportExceptionRecorded:true}'
+  --arg prefix "$prefix" --arg mode "$mode" --arg preflight "$identity_preflight" --arg envHash "$env_hash" --arg unitHash "$unit_hash" --arg jarHash "$jar_hash" '.phase="deploy" | .status="installed" | .deployment.lastRun={mode:$mode,identityPreflight:$preflight,planFingerprint:.upgrade.planFingerprint,targetCommit:.repositoryCommit,jarSha256:$jarHash,unitSha256:$unitHash,instanceIds:((.resources.ecs_instance_ids // .resources.ecsInstanceIds) | [.[]]),invocationIds:$invocations,stagingPrefix:$prefix,stagingCleaned:true,envSha256:$envHash,credentialTransport:"time-limited private intranet presign",transportExceptionRecorded:true}'
 log "release installed on ${#instances[@]} node(s); private staging objects removed"

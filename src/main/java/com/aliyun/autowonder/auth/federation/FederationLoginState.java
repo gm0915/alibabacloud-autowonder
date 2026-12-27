@@ -15,7 +15,7 @@ import java.io.Serializable;
 public class FederationLoginState implements Serializable {
     private static final long serialVersionUID = 1L;
 
-    public enum Purpose { LOGIN, BINDING }
+    public enum Purpose { LOGIN, BINDING, LOGOUT, TEST_LOGIN }
 
     private Purpose purpose;
     private Long bindUserId;
@@ -26,4 +26,8 @@ public class FederationLoginState implements Serializable {
     private String redirectUri;
     /** 已校验的站内回跳目标；为空表示登录后按默认导航。 */
     private String returnPath;
+    private String browserBinding;
+    private Long authenticatedAtMillis;
+    private String nativeEntry;
+    private Long configurationVersion;
 }

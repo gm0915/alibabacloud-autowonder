@@ -74,6 +74,50 @@ class UserAdminServiceTest {
     // ---- list / detail ----
 
     @Test
+    void managementDetailsExposeEnterpriseDisplayFieldsWithoutReplacingLocalAccountFields() {
+        UserDO user = normalUser(TARGET_ID, "dir_internal");
+        user.setEmail("recovery@example.test");
+        user.setEnterpriseEmail("enterprise@example.test");
+        when(userDao.findByIdIncludingDeleted(TARGET_ID)).thenReturn(user);
+        var profiles = mock(EnterpriseUserDisplayDao.class);
+        var identities = mock(com.aliyun.autowonder.auth.federation.FederatedIdentityDao.class);
+        var identity = new com.aliyun.autowonder.auth.federation.FederatedIdentityDO();
+        identity.setUserId(TARGET_ID);
+        identity.setExternalUsername("idp-alice");
+        when(identities.listByUsers(List.of(TARGET_ID))).thenReturn(List.of(identity));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "enterpriseDisplay",
+                new EnterpriseUserDisplayService(profiles, identities, userDao));
+
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(service.detail(TARGET_ID));
+
+        assertEquals("enterprise@example.test", json.path("displayEmail").asText());
+        assertEquals("idp-alice", json.path("displayUsername").asText());
+        assertTrue(json.path("enterpriseIdentity").asBoolean());
+        assertEquals("dir_internal", json.path("username").asText());
+        assertEquals("recovery@example.test", json.path("email").asText());
+    }
+
+    @Test
+    void enterpriseSearchUsesTheSameResolvedIdsForThePageAndTotal() {
+        var display = mock(EnterpriseUserDisplayService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "enterpriseDisplay", display);
+        when(display.searchUserIds("alice")).thenReturn(List.of(TARGET_ID));
+        when(userDao.searchUsersForAdmin("alice", "NORMAL", null, null, false, 0, 20, List.of(TARGET_ID)))
+                .thenReturn(List.of(normalUser(TARGET_ID, "dir_internal")));
+        when(userDao.countUsersForAdmin("alice", "NORMAL", null, null, false, List.of(TARGET_ID))).thenReturn(1L);
+        when(display.resolve(any())).thenReturn(java.util.Map.of(TARGET_ID,
+                new EnterpriseUserDisplayService.Display("alice", null, true)));
+
+        var page = service.page("alice", "NORMAL", null, null, 1, 20);
+
+        assertEquals(1L, page.getTotal());
+        assertEquals("alice", page.getList().getFirst().getDisplayUsername());
+        assertNull(page.getList().getFirst().getDisplayEmail());
+        assertTrue(page.getList().getFirst().isEnterpriseIdentity());
+        assertEquals("dir_internal", page.getList().getFirst().getUsername());
+    }
+
+    @Test
     void thePageClampsPagingAndKeepsTheUnfilteredTotalSeparate() {
         when(userDao.countAllUsers()).thenReturn(37L);
         when(userDao.countUsersForAdmin(null, null, null, null, false)).thenReturn(5L);

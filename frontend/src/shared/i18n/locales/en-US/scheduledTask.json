@@ -127,6 +127,8 @@
     "noWorkflow": "no SDLC workflow (uses scheduling instructions directly)",
     "uploadFailed": "Task saved as paused; requirement document upload failed. Retry the upload in task details before enabling it.",
     "uploadFailedReason": "Task saved as paused; requirement document upload failed: {{reason}}. Retry the upload in task details before enabling it.",
+    "uploadFailedPartial": "Task saved as paused; {{uploaded}} requirement documents uploaded, batch {{batch}}/{{total}} failed. Retry the upload in task details before enabling it.",
+    "uploadFailedPartialReason": "Task saved as paused; {{uploaded}} requirement documents uploaded, batch {{batch}}/{{total}} failed: {{reason}}. Retry the upload in task details before enabling it.",
     "enableFailed": "Requirement documents uploaded, but enabling failed. The task is still paused; retry enabling it in task details.",
     "enableFailedReason": "Requirement documents uploaded, but enabling failed: {{reason}}. The task is still paused; retry enabling it in task details.",
     "enabled": "Scheduled task created and enabled",
@@ -147,7 +149,7 @@
     "agentPlaceholder": "Select the initial Agent from this squad",
     "timezone": "Time zone",
     "documents": "Requirement documents",
-    "documentsHelp": "Uploaded after task creation and frozen with each run.",
+    "documentsHelp": "Uploaded after task creation and frozen with each run; no count limit, each file is subject to the platform limit of 100 MB, and larger selections upload in batches automatically.",
     "documentsAria": "Requirement document upload area (click, drag or paste)",
     "documentsPrompt": "Click or drag requirement documents here, or paste screenshots with Ctrl/Cmd+V",
     "removeDocument": "Remove {{name}}",
@@ -170,6 +172,8 @@
     "numberRequired": "Enter {{field}}"
   },
   "edit": {
+    "changes_one": "{{count}} change",
+    "changes_other": "{{count}} changes",
     "title": "Edit scheduled task",
     "scheduleValue": "{{type}} · {{tz}}",
     "readonlyNote": "These fields can't be changed after creation"

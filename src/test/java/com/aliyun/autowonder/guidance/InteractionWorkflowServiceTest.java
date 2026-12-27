@@ -37,7 +37,7 @@ class InteractionWorkflowServiceTest {
             DispatchDao dao = mock(DispatchDao.class);
             DispatchService dispatchService = mock(DispatchService.class);
             AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-            WorkitemService workitemService = mock(WorkitemService.class);
+            WorkitemService workitemService = workitemService();
             ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
             WorkitemDao workitemDao = workitemDao();
             WorkitemDO bound = new WorkitemDO();
@@ -57,7 +57,7 @@ class InteractionWorkflowServiceTest {
                 when(resolver.firstStep(100L, 910L)).thenReturn(step);
                 when(dispatchService.releaseInteractionRework(100L, 104L)).thenReturn(true);
                 service.onPaused(100L, 102L);
-                verify(workitemService).rebindForInteractionRework(100L, 50L, 40013L, 910L, 912L, 0L);
+                verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40013L, 910L, 912L, 0L, 104L);
                 verify(dispatchService).releaseInteractionRework(100L, 104L);
                 verify(publisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
             } else {
@@ -74,7 +74,7 @@ class InteractionWorkflowServiceTest {
             DispatchDao dao = mock(DispatchDao.class);
             DispatchService dispatchService = mock(DispatchService.class);
             AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-            WorkitemService workitemService = mock(WorkitemService.class);
+            WorkitemService workitemService = workitemService();
             ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
             WorkitemDao workitemDao = workitemDao();
             if (scenario.equals("unbound workitem")) {
@@ -107,7 +107,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -144,7 +144,7 @@ class InteractionWorkflowServiceTest {
         WorkitemDao workitemDao = mock(WorkitemDao.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao);
         DispatchDO side = dispatch(103L, 40015L, DispatchStatus.SUCCEEDED,
                 "CANONICAL_INTERACTION");
@@ -175,7 +175,7 @@ class InteractionWorkflowServiceTest {
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO side = dispatch(103L, 40013L, DispatchStatus.SUCCEEDED, "CANONICAL_INTERACTION");
         when(dao.findById(103L)).thenReturn(side);
@@ -202,7 +202,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         DispatchPauseService pauseService = mock(DispatchPauseService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, pauseService, resolver, workitemService, eventPublisher,
@@ -244,7 +244,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -264,7 +264,7 @@ class InteractionWorkflowServiceTest {
         service.onPaused(100L, 102L);
 
         InOrder order = inOrder(workitemService, dispatchService, eventPublisher);
-        order.verify(workitemService).rebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L);
+        order.verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L, 104L);
         order.verify(dispatchService).releaseInteractionRework(100L, 104L);
         order.verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
     }
@@ -275,7 +275,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         DispatchPauseService pauseService = mock(DispatchPauseService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, pauseService, resolver, workitemService, eventPublisher,
@@ -303,7 +303,7 @@ class InteractionWorkflowServiceTest {
 
         verify(pauseService, never()).requestPause(anyLong(), anyLong(), anyLong(), anyLong());
         InOrder order = inOrder(workitemService, dispatchService, eventPublisher);
-        order.verify(workitemService).rebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L);
+        order.verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L, 104L);
         order.verify(dispatchService).releaseInteractionRework(100L, 104L);
         order.verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
     }
@@ -313,7 +313,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -342,7 +342,7 @@ class InteractionWorkflowServiceTest {
 
         verify(dispatchService).enqueueInteractionRework(
                 100L, 50L, 40030L, 822L, 103L, 103L, null, 0L);
-        verify(workitemService).rebindForInteractionRework(100L, 50L, 40030L, 820L, 822L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40030L, 820L, 822L, 0L, 104L);
         verify(dispatchService).releaseInteractionRework(100L, 104L);
         verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
     }
@@ -352,7 +352,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -382,8 +382,8 @@ class InteractionWorkflowServiceTest {
 
         verify(dispatchService).enqueueInteractionRework(
                 100L, 50L, 40044L, 400284L, 103L, 103L, null, 0L);
-        verify(workitemService).rebindForInteractionRework(
-                100L, 50L, 40044L, 40087L, 400284L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(
+                100L, 50L, 40044L, 40087L, 400284L, 0L, 104L);
     }
 
     @Test
@@ -391,7 +391,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -422,8 +422,8 @@ class InteractionWorkflowServiceTest {
 
         verify(dispatchService).enqueueInteractionRework(
                 100L, 50L, 40044L, 400284L, 99L, 103L, null, 0L);
-        verify(workitemService).rebindForInteractionRework(
-                100L, 50L, 40044L, 40087L, 400284L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(
+                100L, 50L, 40044L, 40087L, 400284L, 0L, 104L);
         verify(resolver, never()).firstStep(100L, 40087L);
     }
 
@@ -432,7 +432,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         WorkitemDao workitemDao = workitemDao();
         WorkitemDO assigned = new WorkitemDO();
@@ -468,7 +468,7 @@ class InteractionWorkflowServiceTest {
 
         verify(dispatchService).enqueueInteractionRework(
                 100L, 50L, 40030L, 821L, 103L, 103L, null, 0L);
-        verify(workitemService).rebindForInteractionRework(100L, 50L, 40030L, 820L, 821L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40030L, 820L, 821L, 0L, 104L);
         verify(dispatchService).releaseInteractionRework(100L, 104L);
         verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
     }
@@ -478,7 +478,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), resolver,
@@ -501,7 +501,7 @@ class InteractionWorkflowServiceTest {
         service.onPaused(100L, 102L);
 
         verify(dispatchService).cancelWaitingInteractionRework(100L, 104L);
-        verify(workitemService).rebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L, 105L);
         verify(dispatchService).releaseInteractionRework(100L, 105L);
         verify(dispatchService, never()).releaseInteractionRework(100L, 104L);
         verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 105L));
@@ -513,7 +513,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         DispatchPauseService pauseService = mock(DispatchPauseService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, pauseService, resolver, workitemService, eventPublisher,
@@ -545,7 +545,7 @@ class InteractionWorkflowServiceTest {
 
         service.apply(100L, 103L, plan);
 
-        verify(workitemService).rebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L);
+        verify(workitemService).tryRebindForInteractionRework(100L, 50L, 40013L, 810L, 812L, 0L, 104L);
         verify(dispatchService).releaseInteractionRework(100L, 104L);
         verify(eventPublisher).publishEvent(new GuidanceDispatchQueuedEvent(100L, 104L));
     }
@@ -557,7 +557,7 @@ class InteractionWorkflowServiceTest {
         DispatchPauseService pauseService = mock(DispatchPauseService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
-                dao, dispatchService, pauseService, resolver, mock(WorkitemService.class),
+                dao, dispatchService, pauseService, resolver, workitemService(),
                 mock(ApplicationEventPublisher.class), transactionManager(), workitemDao());
         DispatchDO side = dispatch(103L, 40013L, DispatchStatus.SUCCEEDED, "SIDE_INTERACTION");
         DispatchDO main = dispatch(102L, 40014L, DispatchStatus.RUNNING, null);
@@ -596,7 +596,7 @@ class InteractionWorkflowServiceTest {
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, pauseService, resolver,
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO historicalTesting = dispatch(90L, 40015L, DispatchStatus.SUCCEEDED, null);
         DispatchDO activeDevelopment = dispatch(102L, 40013L, DispatchStatus.RUNNING, "COMMENT_REWORK");
@@ -633,7 +633,7 @@ class InteractionWorkflowServiceTest {
         DispatchDao dao = mock(DispatchDao.class);
         DispatchService dispatchService = mock(DispatchService.class);
         AgentSdlcResolver resolver = mock(AgentSdlcResolver.class);
-        WorkitemService workitemService = mock(WorkitemService.class);
+        WorkitemService workitemService = workitemService();
         ApplicationEventPublisher publisher = mock(ApplicationEventPublisher.class);
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
@@ -671,7 +671,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -692,7 +692,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -720,7 +720,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -748,7 +748,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -776,7 +776,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -804,7 +804,7 @@ class InteractionWorkflowServiceTest {
         DispatchRecoveryService recovery = mock(DispatchRecoveryService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), publisher, transactionManager(), workitemDao());
+                workitemService(), publisher, transactionManager(), workitemDao());
         service.setRecovery(recovery);
         DispatchDO predecessor = dispatch(102L, 40014L, DispatchStatus.FAILED, null);
         predecessor.setExecutorId(10L);
@@ -830,7 +830,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO foreign = dispatch(103L, 40014L, DispatchStatus.PAUSED, null);
         foreign.setTenantId(999L);
@@ -854,7 +854,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO foreign = dispatch(103L, 40014L, DispatchStatus.PAUSED, null);
         foreign.setTenantId(999L);
@@ -891,7 +891,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO foreign = dispatch(103L, 40014L, DispatchStatus.PAUSED, null);
         foreign.setTenantId(999L);
@@ -917,7 +917,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         DispatchDO foreign = dispatch(103L, 40014L, DispatchStatus.PAUSED, null);
         foreign.setTenantId(999L);
@@ -935,7 +935,7 @@ class InteractionWorkflowServiceTest {
         DispatchService dispatchService = mock(DispatchService.class);
         InteractionWorkflowService service = new InteractionWorkflowService(
                 dao, dispatchService, mock(DispatchPauseService.class), mock(AgentSdlcResolver.class),
-                mock(WorkitemService.class), mock(ApplicationEventPublisher.class),
+                workitemService(), mock(ApplicationEventPublisher.class),
                 transactionManager(), workitemDao());
         when(dao.listReleasedPausePredecessors(null, 0L, 200)).thenReturn(List.of());
 
@@ -960,6 +960,13 @@ class InteractionWorkflowServiceTest {
         PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
         when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         return manager;
+    }
+
+    private WorkitemService workitemService() {
+        WorkitemService service = mock(WorkitemService.class);
+        when(service.tryRebindForInteractionRework(anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), anyLong(), any()))
+                .thenReturn(true);
+        return service;
     }
 
     private WorkitemDao workitemDao() {

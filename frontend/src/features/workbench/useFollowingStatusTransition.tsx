@@ -107,7 +107,8 @@ export function useFollowingStatusTransition() {
           throw new Error(t('following.changeStatus.noTarget'));
         }
         setChoice({ record, item, recommended, others });
-        setTargetId(null);
+        // 打开即落在首个推荐项，用户能直接看到推荐路径；无推荐时保持不选。
+        setTargetId(recommended.length > 0 ? Number(recommended[0].node.id) : null);
         setReason('');
         setError(null);
       } catch (loadError) {
@@ -196,7 +197,7 @@ export function useFollowingStatusTransition() {
     radios[next]?.focus();
   };
 
-  const renderOption = (node: StatusNode, desc: string) => {
+  const renderOption = (node: StatusNode, desc: string, recommended: boolean) => {
     const checked = targetId === Number(node.id);
     const first = targetId == null && Number(options[0].node.id) === Number(node.id);
     return (
@@ -206,13 +207,16 @@ export function useFollowingStatusTransition() {
         role="radio"
         aria-checked={checked}
         aria-label={systemLabel(node.systemLabelKey, node.name)}
-        className={`aw-state-opt ${checked ? 'is-on' : ''}`}
+        className={`aw-state-opt${recommended ? ' is-rec' : ''}${checked ? ' is-on' : ''}`}
         disabled={saving || !!error?.conflict}
         tabIndex={checked || first ? 0 : -1}
         onClick={() => setTargetId(Number(node.id))}
       >
         <span className={`aw-state-dot is-${transitionDotColor(node)}`} aria-hidden="true" />
         <span className="aw-state-opt-name">{systemLabel(node.systemLabelKey, node.name)}</span>
+        {recommended ? (
+          <span className="aw-state-rec-badge" aria-hidden="true">{t('following.changeStatus.recommendedBadge')}</span>
+        ) : null}
         <span className="aw-state-desc">{desc}</span>
       </button>
     );
@@ -294,6 +298,7 @@ export function useFollowingStatusTransition() {
                   {choice.recommended.map(entry => renderOption(
                     entry.node,
                     t('following.changeStatus.transitionEdge', { name: systemLabel(entry.edgeLabelKey, entry.edgeName) }),
+                    true,
                   ))}
                 </div>
               </div>
@@ -305,7 +310,7 @@ export function useFollowingStatusTransition() {
                   <span className="aw-state-group-count">{choice.others.length}</span>
                 </div>
                 <div className="aw-state-opts">
-                  {choice.others.map(node => renderOption(node, t('following.changeStatus.outOfTemplateHint')))}
+                  {choice.others.map(node => renderOption(node, t('following.changeStatus.outOfTemplateHint'), false))}
                 </div>
               </div>
             ) : null}

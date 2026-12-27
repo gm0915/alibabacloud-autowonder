@@ -10,6 +10,7 @@ import java.util.UUID;
 
 import static com.aliyun.autowonder.agent.PlatformIntelligenceService.Availability.*;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class PlatformIntelligenceServiceTest {
@@ -63,6 +64,16 @@ class PlatformIntelligenceServiceTest {
         agent.setTenantId(1L);
         version.setTenantId(2L);
         assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+        version.setTenantId(1L);
+        version.setAgentId(99L);
+        assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+        version.setAgentId(3L);
+        agent.setKind("WORKER");
+        assertEquals(NOT_CONFIGURED, service.getStatus(1L).status());
+        agent.setKind("PLATFORM");
+        agent.setIsDeleted(1);
+        assertEquals(NOT_CONFIGURED, service.getStatus(1L).status());
+        agent.setIsDeleted(0);
         verifyNoInteractions(executors);
     }
 
@@ -152,6 +163,79 @@ class PlatformIntelligenceServiceTest {
         verifyNoInteractions(conversations);
     }
 
+    @Test
+    void statusCoversUnavailableVersionAndExecutorBranches() {
+        when(executors.hasAvailableExecutor(3L)).thenReturn(false);
+        when(versions.findById(5L)).thenReturn(null);
+        assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+
+        AgentVersionDO wrongAgent = versionFixture(5L, 1L, 99L, "Chief of Staff");
+        when(versions.findById(5L)).thenReturn(wrongAgent);
+        assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+
+        AgentVersionDO blankIdentity = versionFixture(5L, 1L, 3L, "");
+        when(versions.findById(5L)).thenReturn(blankIdentity);
+        assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+
+        AgentVersionDO otherTenant = versionFixture(5L, 2L, 3L, "Chief of Staff");
+        when(versions.findById(5L)).thenReturn(otherTenant);
+        assertEquals(VERSION_UNAVAILABLE, service.getStatus(1L).status());
+
+        when(versions.findById(5L)).thenReturn(version);
+        when(executors.hasAvailableExecutor(3L)).thenReturn(false);
+        assertEquals(RUNTIME_UNAVAILABLE, service.getStatus(1L).status());
+        when(executors.hasAvailableExecutor(3L)).thenReturn(true);
+        assertEquals(AVAILABLE, service.getStatus(1L).status());
+    }
+
+    @Test
+    void invokeForWorkerCoversWorkerFallbackAndSubmissionBranches() {
+        UUID rid = UUID.randomUUID();
+        when(agents.findPlatformAgent(1L)).thenReturn(null);
+        assertThrows(PlatformIntelligenceService.UnavailableException.class,
+                () -> service.invokeForWorker(1L, rid, "prompt", null));
+
+        when(agents.findById(99L)).thenReturn(null);
+        assertThrows(PlatformIntelligenceService.UnavailableException.class,
+                () -> service.invokeForWorker(1L, rid, "prompt", 99L));
+
+        AgentDO foreignWorker = workerFixture(20L, 2L, "ONLINE", 201L, 0);
+        when(agents.findById(20L)).thenReturn(foreignWorker);
+        assertThrows(PlatformIntelligenceService.UnavailableException.class,
+                () -> service.invokeForWorker(1L, rid, "prompt", 20L));
+
+        AgentDO deletedWorker = workerFixture(22L, 1L, "ONLINE", 221L, 1);
+        when(agents.findById(22L)).thenReturn(deletedWorker);
+        assertThrows(PlatformIntelligenceService.UnavailableException.class,
+                () -> service.invokeForWorker(1L, rid, "prompt", 22L));
+
+        AgentDO worker = workerFixture(21L, 1L, "ONLINE", 211L, 0);
+        when(agents.findById(21L)).thenReturn(worker);
+        when(versions.findById(211L)).thenReturn(versionFixture(211L, 1L, 21L, "Worker"));
+        when(executors.hasAvailableExecutor(21L)).thenReturn(true);
+
+        when(agents.findPlatformAgent(1L)).thenReturn(agent);
+        when(versions.findById(5L)).thenReturn(version);
+        when(executors.hasAvailableExecutor(3L)).thenReturn(true);
+        service.invokeForWorker(1L, rid, "prompt", 21L);
+        verify(conversations).submitTurn(eq(1L), eq(21L), anyString(), eq(rid.toString()), eq("prompt"), anyString());
+
+        // Worker online but executor unavailable falls back to the platform agent.
+        when(executors.hasAvailableExecutor(21L)).thenReturn(false);
+        service.invokeForWorker(1L, rid, "prompt", 21L);
+        verify(conversations).submitTurn(eq(1L), eq(3L), anyString(), eq(rid.toString()), eq("prompt"), anyString());
+
+        // Worker runtime offline also falls back to the platform agent.
+        AgentDO offlineWorker = workerFixture(23L, 1L, "OFFLINE", 231L, 0);
+        when(agents.findById(23L)).thenReturn(offlineWorker);
+        when(versions.findById(231L)).thenReturn(versionFixture(231L, 1L, 23L, "Worker"));
+        service.invokeForWorker(1L, rid, "prompt", 23L);
+        verify(conversations, times(2)).submitTurn(eq(1L), eq(3L), anyString(), eq(rid.toString()), eq("prompt"), anyString());
+
+        assertThrows(com.aliyun.autowonder.common.error.KeyedIllegalArgumentException.class,
+                () -> service.invokeForWorker(1L, rid, " ", null));
+    }
+
     private String externalId() { return "platform-internal:" + requestId; }
 
     private void persist(String status, String reply) {
@@ -176,6 +260,28 @@ class PlatformIntelligenceServiceTest {
         when(turns.listTurnsByConversation(1L, 77L)).thenReturn(
                 reply == null ? List.of(inbound) : List.of(inbound, outbound));
     }
+
+    private static AgentDO workerFixture(long id, long tenantId, String status, Long versionId, int isDeleted) {
+        AgentDO worker = new AgentDO();
+        worker.setId(id);
+        worker.setTenantId(tenantId);
+        worker.setName("Worker");
+        worker.setKind("WORKER");
+        worker.setStatus(status);
+        worker.setOnlineVersionId(versionId);
+        worker.setIsDeleted(isDeleted);
+        return worker;
+    }
+
+    private static AgentVersionDO versionFixture(long id, long tenantId, long agentId, String roleName) {
+        AgentVersionDO workerVersion = new AgentVersionDO();
+        workerVersion.setId(id);
+        workerVersion.setTenantId(tenantId);
+        workerVersion.setAgentId(agentId);
+        workerVersion.setRoleName(roleName);
+        return workerVersion;
+    }
+
     @Test void localizesInputReasonsWhileRetainingIllegalArgumentContractAndRawResults() {
         assertPlatformBoundary(assertThrows(IllegalArgumentException.class, () -> service.getStatus(null)), "workspaceId 必须为正数");
         assertPlatformBoundary(assertThrows(IllegalArgumentException.class, () -> service.invoke(1L, null, "hello")), "requestId 不能为空");

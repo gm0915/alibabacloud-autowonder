@@ -6,9 +6,13 @@ import com.aliyun.autowonder.common.error.ErrorCode;
 import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.common.result.Result;
 import com.aliyun.autowonder.context.AutoWonderContext;
+import com.aliyun.autowonder.skill.dto.SkillReferencesVO;
 import com.aliyun.autowonder.skill.dto.SkillVO;
+import com.aliyun.autowonder.skill.dto.SkillWebVO;
+import com.aliyun.autowonder.skill.dto.UpdateSkillDisplayRequest;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.web.multipart.MultipartFile;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,13 +68,13 @@ class SkillControllerTest {
     @Test
     void listPassesCurrentWorkspaceIdFromContextNotAConstant() {
         AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
-        PageResult<SkillVO> page = new PageResult<>(List.of(vo(1L, "SKILL", "a")), 45L, 1, 20);
-        when(skillService.listPage(WORKSPACE_ID, null, null, true, false, 1, 20)).thenReturn(page);
+        PageResult<SkillWebVO> page = new PageResult<>(List.of(webVo(1L, "SKILL", "a")), 45L, 1, 20);
+        when(skillService.listPageWeb(WORKSPACE_ID, null, null, true, false, 1, 20)).thenReturn(page);
 
-        Result<PageResult<SkillVO>> result = controller.list(null, null, true, false, 1, 20);
+        Result<PageResult<SkillWebVO>> result = controller.list(null, null, true, false, 1, 20);
 
         // 控制器必须把上下文里的当前工作空间透传给 service；若哪天改回硬编码常量，这里的 verify 会失败
-        verify(skillService).listPage(WORKSPACE_ID, null, null, true, false, 1, 20);
+        verify(skillService).listPageWeb(WORKSPACE_ID, null, null, true, false, 1, 20);
         assertTrue(result.isSuccess());
         assertSame(page, result.getData());
     }
@@ -78,11 +82,11 @@ class SkillControllerTest {
     @Test
     void listReturnsPageResultWithFieldsAlignedToFrontendContract() {
         AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
-        List<SkillVO> rows = List.of(vo(3L, "SKILL", "c"), vo(2L, "SKILL", "b"));
-        PageResult<SkillVO> page = new PageResult<>(rows, 45L, 1, 20);
-        when(skillService.listPage(WORKSPACE_ID, null, null, true, false, 1, 20)).thenReturn(page);
+        List<SkillWebVO> rows = List.of(webVo(3L, "SKILL", "c"), webVo(2L, "SKILL", "b"));
+        PageResult<SkillWebVO> page = new PageResult<>(rows, 45L, 1, 20);
+        when(skillService.listPageWeb(WORKSPACE_ID, null, null, true, false, 1, 20)).thenReturn(page);
 
-        PageResult<SkillVO> data = controller.list(null, null, true, false, 1, 20).getData();
+        PageResult<SkillWebVO> data = controller.list(null, null, true, false, 1, 20).getData();
 
         assertNotNull(data);
         assertEquals(2, data.getList().size());
@@ -96,12 +100,12 @@ class SkillControllerTest {
     @Test
     void listPassesTypePageAndSizeThroughUnchanged() {
         AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
-        PageResult<SkillVO> page = new PageResult<>(List.of(), 0L, 2, 10);
-        when(skillService.listPage(WORKSPACE_ID, "SKILL", null, true, false, 2, 10)).thenReturn(page);
+        PageResult<SkillWebVO> page = new PageResult<>(List.of(), 0L, 2, 10);
+        when(skillService.listPageWeb(WORKSPACE_ID, "SKILL", null, true, false, 2, 10)).thenReturn(page);
 
-        Result<PageResult<SkillVO>> result = controller.list("SKILL", null, true, false, 2, 10);
+        Result<PageResult<SkillWebVO>> result = controller.list("SKILL", null, true, false, 2, 10);
 
-        verify(skillService).listPage(WORKSPACE_ID, "SKILL", null, true, false, 2, 10);
+        verify(skillService).listPageWeb(WORKSPACE_ID, "SKILL", null, true, false, 2, 10);
         assertSame(page, result.getData());
         assertEquals(2, result.getData().getPageNum());
         assertEquals(10, result.getData().getPageSize());
@@ -110,13 +114,13 @@ class SkillControllerTest {
     @Test
     void listForwardsCategoryFiltersToService() {
         AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
-        PageResult<SkillVO> page = new PageResult<>(List.of(), 0L, 1, 20);
+        PageResult<SkillWebVO> page = new PageResult<>(List.of(), 0L, 1, 20);
         // includeDescendants=false：只查当前节点；uncategorized=true：只查未分类
-        when(skillService.listPage(WORKSPACE_ID, "SKILL", 5L, false, true, 1, 20)).thenReturn(page);
+        when(skillService.listPageWeb(WORKSPACE_ID, "SKILL", 5L, false, true, 1, 20)).thenReturn(page);
 
-        Result<PageResult<SkillVO>> result = controller.list("SKILL", 5L, false, true, 1, 20);
+        Result<PageResult<SkillWebVO>> result = controller.list("SKILL", 5L, false, true, 1, 20);
 
-        verify(skillService).listPage(WORKSPACE_ID, "SKILL", 5L, false, true, 1, 20);
+        verify(skillService).listPageWeb(WORKSPACE_ID, "SKILL", 5L, false, true, 1, 20);
         assertSame(page, result.getData());
     }
 
@@ -196,11 +200,61 @@ class SkillControllerTest {
         verify(categoryService).batchSetSkillCategory(eq(List.of(1L, 2L)), isNull(), eq(WORKSPACE_ID), eq(USER_ID));
     }
 
+    @Test
+    void getAndUpdateDisplayUseWebPayloadAndCurrentWorkspaceIdentity() {
+        AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
+        AutoWonderContext.get().setUserId(USER_ID);
+        SkillWebVO web = webVo(8L, "SKILL", "real");
+        web.setDisplayName("中文名");
+        web.setDisplayDescription("描述");
+        web.setDisplayVersion(2);
+        when(skillService.getWeb(8L)).thenReturn(web);
+        UpdateSkillDisplayRequest req = new UpdateSkillDisplayRequest();
+        req.setVersion(1);
+        req.setDisplayVersion(2);
+        req.setDisplayName("中文名");
+        req.setDisplayDescription("描述");
+        when(skillService.updateDisplay(8L, req, WORKSPACE_ID, USER_ID)).thenReturn(web);
+
+        Result<SkillWebVO> fetched = controller.get(8L);
+        Result<SkillWebVO> updated = controller.updateDisplay(8L, req);
+
+        verify(skillService).getWeb(8L);
+        verify(skillService).updateDisplay(8L, req, WORKSPACE_ID, USER_ID);
+        assertSame(web, fetched.getData());
+        assertSame(web, updated.getData());
+        assertEquals("中文名", updated.getData().getDisplayName());
+        assertEquals("描述", updated.getData().getDisplayDescription());
+        assertEquals(2, updated.getData().getDisplayVersion());
+    }
+
+    @Test
+    void updateDisplayWithoutWorkspaceContextThrowsInsteadOfWriting() {
+        AutoWonderContext.destroy();
+        UpdateSkillDisplayRequest req = new UpdateSkillDisplayRequest();
+
+        BizException ex = assertThrows(BizException.class, () -> controller.updateDisplay(8L, req));
+
+        assertEquals(ErrorCode.WORKSPACE_NOT_MEMBER.getCode(), ex.getCode());
+        verifyNoInteractions(skillService);
+    }
+
     private static SkillVO vo(long id, String type, String name) {
         SkillVO vo = new SkillVO();
         vo.setId(id);
         vo.setType(type);
         vo.setName(name);
+        return vo;
+    }
+
+    private static SkillWebVO webVo(long id, String type, String name) {
+        SkillWebVO vo = new SkillWebVO();
+        vo.setId(id);
+        vo.setType(type);
+        vo.setName(name);
+        vo.setDisplayName(name);
+        vo.setDisplayDescription("");
+        vo.setDisplayVersion(0);
         return vo;
     }
     @org.junit.jupiter.params.ParameterizedTest
@@ -242,4 +296,64 @@ class SkillControllerTest {
         assertEquals("用户 #7",rawSkill.getModifierName());
     }
 
+
+    @Test
+    void listReferencesPassesCurrentWorkspaceIdAndReturnsServicePayload() {
+        AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
+        AutoWonderContext.get().setUserId(USER_ID);
+        SkillReferencesVO refs = new SkillReferencesVO();
+        refs.setSkillId("3");
+        refs.setAgentCount(0);
+        when(skillService.listReferences(3L, WORKSPACE_ID)).thenReturn(refs);
+
+        Result<SkillReferencesVO> result = controller.listReferences(3L);
+
+        verify(skillService).listReferences(3L, WORKSPACE_ID);
+        assertTrue(result.isSuccess());
+        assertSame(refs, result.getData());
+        assertEquals("3", result.getData().getSkillId());
+        assertEquals(0, result.getData().getAgentCount());
+        verifyNoInteractions(categoryService);
+    }
+
+    @Test
+    void listReferencesWithoutWorkspaceContextThrowsInsteadOfQueryingAcrossTenants() {
+        AutoWonderContext.destroy();
+
+        BizException ex = assertThrows(BizException.class, () -> controller.listReferences(3L));
+        assertEquals(ErrorCode.WORKSPACE_NOT_MEMBER.getCode(), ex.getCode());
+        verifyNoInteractions(skillService);
+    }
+
+    @Test
+    void createUpdateAndPackageEndpointsReturnWebPayloadWithCurrentIdentity() {
+        AutoWonderContext.get().setCurrentWorkspaceId(WORKSPACE_ID);
+        AutoWonderContext.get().setUserId(USER_ID);
+        var packageService = mock(SkillPackageService.class);
+        SkillController withPackage = new SkillController(
+                skillService, packageService, mock(SkillConnectionTestService.class), categoryService);
+        SkillVO created = vo(21L, "SKILL", "created");
+        SkillWebVO createdWeb = webVo(21L, "SKILL", "created");
+        when(skillService.create(org.mockito.ArgumentMatchers.any(), eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(created);
+        when(skillService.getWeb(21L)).thenReturn(createdWeb);
+        SkillVO updated = vo(22L, "SKILL", "updated");
+        SkillWebVO updatedWeb = webVo(22L, "SKILL", "updated");
+        when(skillService.update(eq(22L), org.mockito.ArgumentMatchers.any(), eq(WORKSPACE_ID), eq(USER_ID))).thenReturn(updated);
+        when(skillService.getWeb(22L)).thenReturn(updatedWeb);
+        MultipartFile file = mock(MultipartFile.class);
+        when(packageService.createFromPackage(file, "SKILL", null, null, null, "展示", "描述", WORKSPACE_ID, USER_ID))
+                .thenReturn(created);
+        when(packageService.updatePackage(22L, file, null, null, null, "展示", "描述", 4, 2, WORKSPACE_ID, USER_ID))
+                .thenReturn(updated);
+
+        assertSame(createdWeb, withPackage.create(new com.aliyun.autowonder.skill.dto.CreateSkillRequest()).getData());
+        assertSame(createdWeb, withPackage.createFromPackage(file, "SKILL", null, null, null, "展示", "描述").getData());
+        assertSame(updatedWeb, withPackage.update(22L, new com.aliyun.autowonder.skill.dto.UpdateSkillRequest()).getData());
+        assertSame(updatedWeb, withPackage.updatePackage(22L, file, null, null, null, "展示", "描述", 4, 2).getData());
+
+        verify(skillService, org.mockito.Mockito.times(2)).getWeb(21L);
+        verify(skillService, org.mockito.Mockito.times(2)).getWeb(22L);
+        verify(packageService).createFromPackage(file, "SKILL", null, null, null, "展示", "描述", WORKSPACE_ID, USER_ID);
+        verify(packageService).updatePackage(22L, file, null, null, null, "展示", "描述", 4, 2, WORKSPACE_ID, USER_ID);
+    }
 }

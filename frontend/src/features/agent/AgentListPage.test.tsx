@@ -1,5 +1,5 @@
 import { i18n } from '@/shared/i18n';
-import { beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { message } from 'antd';
@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { useAuthStore } from '@/shared/auth/store';
+import { DisplayModeProvider } from '@/shared/layout/DisplayModeProvider';
 import { AgentListPage } from './AgentListPage';
 import { AgentsHubPage } from './AgentsHubPage';
 
@@ -556,6 +557,19 @@ describe('AgentListPage', () => {
     expect(screen.getByText('No role')).toBeInTheDocument();
   });
 
+  it('gives the squad filter a wider box than the compact filters so long squad names fit', async () => {
+    useSquadsAndAgents([]);
+    renderPage();
+    await screen.findByText('暂无数字员工');
+
+    expect(screen.getByRole('combobox', { name: '按小队筛选' }).closest('.ant-select'))
+      .toHaveStyle({ width: '220px' });
+    expect(screen.getByRole('combobox', { name: '按角色筛选' }).closest('.ant-select'))
+      .toHaveStyle({ width: '140px' });
+    expect(screen.getByRole('combobox', { name: '按状态筛选' }).closest('.ant-select'))
+      .toHaveStyle({ width: '140px' });
+  });
+
   it('refetches the current query on refresh, shows loading and retains local filters', async () => {
     window.localStorage.setItem('autowonder.agents.view', 'list');
     useSquadsAndAgents([]);
@@ -754,5 +768,120 @@ describe('AgentListPage tags', () => {
     expect(await screen.findByText('React')).toBeInTheDocument();
     // A worker without tags renders no tag row at all.
     expect(screen.getAllByTestId('agent-card-tags')).toHaveLength(1);
+  });
+
+  it('shows a draft-pending badge for agents with unpublished drafts', async () => {
+    server.use(http.get('/api/agents', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null,
+      data: [
+        {
+          id: 1, name: 'Alpha', avatarUrl: null, status: 'ONLINE',
+          onlineVersionId: 5, editingVersionId: 6, latestVersionNo: 3, version: 1, gmtCreate: '2026-07-01',
+          roleName: '前端开发', roleCode: 'FRONTEND_DEV', hasDraft: true, draftVersionNo: 3,
+        },
+        {
+          id: 2, name: 'Beta', avatarUrl: null, status: 'ONLINE',
+          onlineVersionId: 7, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01',
+          roleName: '后端开发', roleCode: 'BACKEND_DEV', hasDraft: false,
+        },
+      ],
+    })));
+
+    renderPage();
+    expect(await screen.findByText('Alpha')).toBeInTheDocument();
+    expect(screen.getAllByText('草稿待发布')).toHaveLength(1);
+  });
+
+  it('shows a pending-publish badge for agents whose version is under review', async () => {
+    server.use(http.get('/api/agents', () => HttpResponse.json({
+      success: true, code: '0', message: '', traceId: null,
+      data: [
+        {
+          id: 3, name: 'Gamma', avatarUrl: null, status: 'PENDING_REVIEW',
+          onlineVersionId: null, editingVersionId: null, latestVersionNo: 2, version: 1, gmtCreate: '2026-07-01',
+          roleName: '前端开发', roleCode: 'FRONTEND_DEV', hasDraft: false,
+        },
+      ],
+    })));
+
+    renderPage();
+    expect(await screen.findByText('Gamma')).toBeInTheDocument();
+    expect(screen.getByText('待发布')).toBeInTheDocument();
+    expect(screen.queryByText('草稿待发布')).not.toBeInTheDocument();
+  });
+});
+
+describe('AgentListPage mobile rows', () => {
+  function renderMobilePage() {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <DisplayModeProvider>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/agents']}>
+            <Routes>
+              <Route path="/agents" element={<AgentListPage />} />
+              <Route path="/agents/:id" element={<div>数字员工详情路由</div>} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </DisplayModeProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    useAuthStore.getState().clear();
+    useAuthStore.getState().setCurrentWorkspace({ id: 1, name: 'O', description: '' }, 'READ_WRITE');
+    window.localStorage.clear();
+    window.localStorage.setItem('autowonder.agents.view', 'list');
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone) Mobile');
+    server.use(
+      http.get('/api/squads', () => tagOk({ list: [], total: 0, pageNum: 1, pageSize: 100 })),
+      http.get('/api/agents', () => tagOk([
+        tagAgent(1, 'Alpha', { systemTags: ['REQ_CLARIFY'], customTags: ['报表'] }),
+      ])),
+      http.get('/api/agents/tag-options', () => tagOk(['报表'])),
+    );
+  });
+
+  afterEach(() => {
+    message.destroy();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+  });
+
+  it.each(['list', 'grouped'])('shows pending badges in mobile %s rows with drafts taking precedence', async (view) => {
+    window.localStorage.setItem('autowonder.agents.view', view);
+    server.use(http.get('/api/agents', () => tagOk([
+      tagAgent(1, 'Alpha', { status: 'PENDING_REVIEW', hasDraft: true }),
+      tagAgent(2, 'Beta', { status: 'PENDING_REVIEW', hasDraft: false, onlineVersionId: 7 }),
+      tagAgent(3, 'Gamma', { hasDraft: false }),
+    ])));
+
+    renderMobilePage();
+
+    const draft = within((await screen.findByText('Alpha')).closest('tr')!);
+    expect(draft.getByText('草稿待发布')).toBeInTheDocument();
+    expect(draft.queryByText('待发布')).not.toBeInTheDocument();
+    const review = within(screen.getByText('Beta').closest('tr')!);
+    expect(review.getByText('待审核')).toBeInTheDocument();
+    expect(review.getByText('待发布')).toBeInTheDocument();
+    expect(within(screen.getByText('Gamma').closest('tr')!).queryByText(/待发布/)).not.toBeInTheDocument();
+  });
+
+  it('renders the mobile agent columns and opens the compact tags editor', async () => {
+    renderMobilePage();
+
+    const row = (await screen.findByText('Alpha')).closest('tr');
+    expect(row).not.toBeNull();
+    const rowScope = within(row as HTMLElement);
+    expect(rowScope.getByRole('link', { name: 'Alpha' })).toHaveAttribute('href', '/agents/1');
+    expect(rowScope.getByText('使用中')).toBeInTheDocument();
+    expect(rowScope.getByText('前端开发工程师')).toBeInTheDocument();
+
+    const tagButton = rowScope.getByRole('button', { name: '编辑 Alpha 的标签' });
+    await userEvent.click(tagButton);
+
+    expect(await screen.findByTestId('agent-tags-editor')).toBeInTheDocument();
   });
 });

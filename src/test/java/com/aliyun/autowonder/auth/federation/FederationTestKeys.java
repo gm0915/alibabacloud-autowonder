@@ -39,6 +39,22 @@ final class FederationTestKeys {
         return "-----BEGIN CERTIFICATE-----\n" + encoded + "\n-----END CERTIFICATE-----";
     }
 
+    /** A second public certificate for overlap/revocation tests; keep the shared signer unchanged. */
+    static synchronized String unrelatedCertificatePem() throws Exception {
+        ensureGenerated();
+        KeyPair originalPair = keyPair;
+        X509Certificate originalCertificate = certificate;
+        try {
+            keyPair = null;
+            certificate = null;
+            ensureGenerated();
+            return certificatePem();
+        } finally {
+            keyPair = originalPair;
+            certificate = originalCertificate;
+        }
+    }
+
     /** 另一组独立密钥，用于「签名与配置证书不匹配」的负向用例。 */
     static KeyPair freshKeyPair() throws Exception {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");

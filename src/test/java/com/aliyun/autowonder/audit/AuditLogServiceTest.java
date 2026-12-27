@@ -2,8 +2,10 @@ package com.aliyun.autowonder.audit;
 
 import com.aliyun.autowonder.agent.AgentDO;
 import com.aliyun.autowonder.agent.AgentDao;
+import com.aliyun.autowonder.audit.dto.AuditLogPageVO;
 import com.aliyun.autowonder.audit.dto.AuditLogQuery;
 import com.aliyun.autowonder.audit.dto.AuditLogVO;
+import com.aliyun.autowonder.common.error.KeyedIllegalArgumentException;
 import com.aliyun.autowonder.user.UserDO;
 import com.aliyun.autowonder.user.UserDao;
 import org.mockito.ArgumentCaptor;
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 
@@ -36,11 +39,11 @@ class AuditLogServiceTest {
     void actorTypeFiltersBothSearchAndCount() {
         AuditLogQuery query = new AuditLogQuery();
         query.setActorType("HUMAN");
-        when(auditLogDao.search(1L, null, null, null, "HUMAN", null, null, null, null, null, null, 0, 20))
+        when(auditLogDao.search(1L, null, null, null, "HUMAN", null, null, null, null, null, null, 0, 21))
                 .thenReturn(java.util.Collections.emptyList());
-        service.search(query, 1L, 1, 20);
+        service.searchPage(query, 1L, 1, 20, null);
         service.count(query, 1L);
-        verify(auditLogDao).search(1L, null, null, null, "HUMAN", null, null, null, null, null, null, 0, 20);
+        verify(auditLogDao).search(1L, null, null, null, "HUMAN", null, null, null, null, null, null, 0, 21);
         verify(auditLogDao).countSearch(1L, null, null, null, "HUMAN", null, null, null, null, null, null);
     }
 
@@ -51,15 +54,15 @@ class AuditLogServiceTest {
         AuditLogQuery query = new AuditLogQuery();
         query.setStartTime("2026-10-15T16:00:00.000Z");
         query.setEndTime("2026-10-16T15:59:59.999Z");
-        when(auditLogDao.search(1L, null, null, null, null, null, null, null, start, end, null, 0, 20))
+        when(auditLogDao.search(1L, null, null, null, null, null, null, null, start, end, null, 0, 21))
                 .thenReturn(java.util.Collections.emptyList());
         when(auditLogDao.countSearch(1L, null, null, null, null, null, null, null, start, end, null))
                 .thenReturn(0);
 
-        service.search(query, 1L, 1, 20);
+        service.searchPage(query, 1L, 1, 20, null);
         service.count(query, 1L);
 
-        verify(auditLogDao).search(1L, null, null, null, null, null, null, null, start, end, null, 0, 20);
+        verify(auditLogDao).search(1L, null, null, null, null, null, null, null, start, end, null, 0, 21);
         verify(auditLogDao).countSearch(1L, null, null, null, null, null, null, null, start, end, null);
     }
 
@@ -81,12 +84,13 @@ class AuditLogServiceTest {
         log.setModule("WORKITEM");
         log.setAction("CREATE");
         log.setGmtCreate(new Date());
-        when(auditLogDao.search(1L, "WORKITEM", null, null, null, null, null, null, null, null, null, 0, 20))
+        when(auditLogDao.search(1L, "WORKITEM", null, null, null, null, null, null, null, null, null, 0, 21))
                 .thenReturn(List.of(log));
 
         AuditLogQuery query = new AuditLogQuery();
         query.setModule("WORKITEM");
-        List<AuditLogVO> result = service.search(query, 1L, 1, 20);
+        AuditLogPageVO page = service.searchPage(query, 1L, 1, 20, null);
+        List<AuditLogVO> result = page.getList();
 
         assertEquals(1, result.size());
         assertEquals(1L, result.get(0).getId());
@@ -95,13 +99,13 @@ class AuditLogServiceTest {
 
     @Test
     void searchPageBoundsClamped() {
-        when(auditLogDao.search(eq(1L), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(0), eq(100)))
+        when(auditLogDao.search(eq(1L), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(0), eq(101)))
                 .thenReturn(List.of());
 
         AuditLogQuery query = new AuditLogQuery();
-        service.search(query, 1L, -1, 999);
+        service.searchPage(query, 1L, -1, 999, null);
 
-        verify(auditLogDao).search(1L, null, null, null, null, null, null, null, null, null, null, 0, 100);
+        verify(auditLogDao).search(1L, null, null, null, null, null, null, null, null, null, null, 0, 101);
     }
 
     @Test
@@ -125,12 +129,13 @@ class AuditLogServiceTest {
         log.setAction("UPDATE");
         log.setDetailJson("{\"name\":\"alpha\"}");
         log.setGmtCreate(new Date());
-        when(auditLogDao.search(1L, null, null, null, null, null, null, null, null, null, "alpha", 0, 20))
+        when(auditLogDao.search(1L, null, null, null, null, null, null, null, null, null, "alpha", 0, 21))
                 .thenReturn(List.of(log));
 
         AuditLogQuery query = new AuditLogQuery();
         query.setKeyword("alpha");
-        List<AuditLogVO> result = service.search(query, 1L, 1, 20);
+        AuditLogPageVO page = service.searchPage(query, 1L, 1, 20, null);
+        List<AuditLogVO> result = page.getList();
 
         assertEquals(1, result.size());
         assertEquals(2L, result.get(0).getId());
@@ -165,12 +170,13 @@ class AuditLogServiceTest {
         agent.setName("Auto Dev");
         when(userDao.findByIdIncludingDeleted(7L)).thenReturn(user);
         when(agentDao.findById(7L)).thenReturn(agent);
-        when(auditLogDao.search(1L, null, null, null, null, null, "workitem", null, null, null, null, 0, 20))
+        when(auditLogDao.search(1L, null, null, null, null, null, "workitem", null, null, null, null, 0, 21))
                 .thenReturn(List.of(humanLog, agentLog));
 
         AuditLogQuery query = new AuditLogQuery();
         query.setTargetType("workitem");
-        List<AuditLogVO> result = service.search(query, 1L, 1, 20);
+        AuditLogPageVO page = service.searchPage(query, 1L, 1, 20, null);
+        List<AuditLogVO> result = page.getList();
 
         assertEquals(2, result.size());
         assertEquals("HUMAN", result.get(0).getActorType());
@@ -198,14 +204,15 @@ class AuditLogServiceTest {
         log.setAction("DELETE");
         log.setRiskLevel("high");
         log.setGmtCreate(new Date());
-        when(auditLogDao.search(1L, null, null, "high", null, null, null, null, null, null, null, 0, 20))
+        when(auditLogDao.search(1L, null, null, "high", null, null, null, null, null, null, null, 0, 21))
                 .thenReturn(List.of(log));
         when(auditLogDao.countSearch(1L, null, null, "high", null, null, null, null, null, null, null))
                 .thenReturn(1);
 
         AuditLogQuery query = new AuditLogQuery();
         query.setRiskLevel("high");
-        List<AuditLogVO> result = service.search(query, 1L, 1, 20);
+        AuditLogPageVO page = service.searchPage(query, 1L, 1, 20, null);
+        List<AuditLogVO> result = page.getList();
 
         assertEquals("high", result.get(0).getRiskLevel());
         assertEquals(1, service.count(query, 1L));
@@ -335,6 +342,75 @@ class AuditLogServiceTest {
         assertEquals("A".repeat(64), saved.getAction());
         assertEquals("ORG", saved.getModule());
         assertNull(saved.getTargetType());
+    }
+
+    @Test
+    void cursorModeUsesKeysetBoundsAndSignalsMore() {
+        long cursorMillis = 1_760_000_000_000L;
+        AuditLogDO first = logRow(4L, new Date(cursorMillis - 1000));
+        AuditLogDO second = logRow(3L, new Date(cursorMillis - 2000));
+        AuditLogDO extra = logRow(2L, new Date(cursorMillis - 3000));
+        when(auditLogDao.searchByCursor(1L, null, null, null, null, null, null, null, null, null, null,
+                new Date(cursorMillis), 9L, 3)).thenReturn(List.of(first, second, extra));
+
+        AuditLogPageVO page = service.searchPage(new AuditLogQuery(), 1L, 1, 2, cursorMillis + ":9");
+
+        assertEquals(2, page.getList().size());
+        assertEquals(4L, page.getList().get(0).getId());
+        assertTrue(page.isHasMore());
+        assertEquals((cursorMillis - 2000) + ":3", page.getNextCursor());
+    }
+
+    @Test
+    void cursorModeWithoutExtraRowEndsPagination() {
+        long cursorMillis = 1_760_000_000_000L;
+        when(auditLogDao.searchByCursor(1L, null, null, null, null, null, null, null, null, null, null,
+                new Date(cursorMillis), 9L, 3)).thenReturn(List.of(
+                logRow(4L, new Date(cursorMillis - 1000)),
+                logRow(3L, new Date(cursorMillis - 2000))));
+
+        AuditLogPageVO page = service.searchPage(new AuditLogQuery(), 1L, 1, 2, cursorMillis + ":9");
+
+        assertEquals(2, page.getList().size());
+        assertFalse(page.isHasMore());
+        assertNull(page.getNextCursor());
+    }
+
+    @Test
+    void offsetModeStillReturnsNextCursorForFollowUpPages() {
+        when(auditLogDao.search(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq(0), eq(21)))
+                .thenReturn(rowsWithExtra(21, 1_760_000_000_000L));
+
+        AuditLogPageVO page = service.searchPage(new AuditLogQuery(), 1L, 1, 20, null);
+
+        assertEquals(20, page.getList().size());
+        assertTrue(page.isHasMore());
+        assertNotNull(page.getNextCursor());
+    }
+
+    @Test
+    void invalidCursorIsRejected() {
+        for (String cursor : new String[]{"bad", "123", "1:0", "-1:2", "1:2:3"}) {
+            assertThrows(KeyedIllegalArgumentException.class,
+                    () -> service.searchPage(new AuditLogQuery(), 1L, 1, 20, cursor), cursor);
+        }
+    }
+
+    private static AuditLogDO logRow(long id, Date createdAt) {
+        AuditLogDO logDO = new AuditLogDO();
+        logDO.setId(id);
+        logDO.setModule("WORKITEM");
+        logDO.setAction("CREATE");
+        logDO.setGmtCreate(createdAt);
+        return logDO;
+    }
+
+    private static List<AuditLogDO> rowsWithExtra(int total, long newestMillis) {
+        List<AuditLogDO> rows = new ArrayList<>(total);
+        for (int index = 0; index < total; index++) {
+            rows.add(logRow(1000L - index, new Date(newestMillis - index * 1000L)));
+        }
+        return rows;
     }
 
     private AuditLogDO capturedInsert() {

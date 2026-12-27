@@ -71,6 +71,74 @@ describe('useLiveActivity', () => {
     expect(result.current.lastSeq).toBe(2);
   });
 
+  it('passes through the model failure diagnosis on initial load', async () => {
+    const failure = {
+      state: 'FAILED', category: 'agent_error.provider_auth_or_access', stage: 'MODEL_CATALOG_EMPTY',
+      catalogEmpty: true, retryable: false, manualActionRequired: true,
+      message: 'qoder could not switch to model "dfmodel": session/set_model: Invalid or unavailable model; this session exposed no models',
+      occurredAt: '2026-09-02T10:00:00Z',
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ dispatchStatus: 'FAILED', currentAction: null, failure }));
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.failure).toEqual(failure);
+  });
+
+  it('clears the failure diagnosis when the dispatch attempt changes', async () => {
+    const failure = {
+      state: 'FAILED', category: 'agent_error.model_not_found_or_unavailable', stage: 'MODEL_UNAVAILABLE',
+      catalogEmpty: false, retryable: false, manualActionRequired: true, message: 'model unavailable', occurredAt: null,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ dispatchStatus: 'FAILED', currentAction: null, failure }));
+    let capturedHandler: ((event: unknown) => void) | null = null;
+    mockUseRealtime.mockImplementation((_channel, opts) => {
+      capturedHandler = opts.onEvent as (event: unknown) => void;
+    });
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.failure).toEqual(failure));
+
+    act(() => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: {
+          lastSeq: 3,
+          action: { eventId: 'e3', seq: 3, eventTime: '2026-09-02T10:01:00Z', eventType: 'step.started', actionType: 'SDLC_STEP', summary: 'retry', status: 'RUNNING', stepId: null, stepKey: null, stepName: null, agentId: 5, dispatchId: 10, attempt: 2 },
+        },
+      });
+    });
+
+    expect(result.current.failure).toBeNull();
+  });
+
+  it('refetches the failure diagnosis when dispatch.failed arrives', async () => {
+    const failure = {
+      state: 'FAILED', category: 'agent_error.provider_auth_or_access', stage: 'MODEL_CATALOG_EMPTY',
+      catalogEmpty: true, retryable: false, manualActionRequired: true,
+      message: 'qoder could not switch to model "dfmodel": session/set_model: Invalid or unavailable model; this session exposed no models',
+      occurredAt: '2026-09-02T10:00:00Z',
+    };
+    mockGetActivity.mockResolvedValueOnce(buildResponse());
+    let capturedHandler: ((event: unknown) => void) | null = null;
+    mockUseRealtime.mockImplementation((_channel, opts) => {
+      capturedHandler = opts.onEvent as (event: unknown) => void;
+    });
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    mockGetActivity.mockResolvedValueOnce(buildResponse({ dispatchStatus: 'FAILED', currentAction: null, failure }));
+    act(() => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: {
+          lastSeq: 3,
+          action: { eventId: 'e9', seq: 3, eventTime: '2026-09-02T10:02:00Z', eventType: 'dispatch.failed', actionType: 'DISPATCH', summary: 'dispatch failed', status: 'FAILED', stepId: null, stepKey: null, stepName: null, agentId: 5, dispatchId: 10, attempt: 1 },
+        },
+      });
+    });
+
+    await waitFor(() => expect(result.current.failure).toEqual(failure));
+  });
+
   it('sets awaitingRuntime when no events', async () => {
     mockGetActivity.mockResolvedValue(buildResponse({ actions: [], awaitingRuntime: true, totalActions: 0, currentAction: null }));
     const { result } = renderHook(() => useLiveActivity(10));
@@ -262,6 +330,114 @@ describe('useLiveActivity', () => {
     }
   });
 
+  it('exposes the delivery diagnostic from an initial full read', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止（已尝试 6/6 次，原因 NON_JSON）',
+      attempts: 6, maxAttempts: 6, lastFailureAt: '2026-09-02T10:00:00Z', autoRetryStopped: true,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ delivery }));
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.delivery).toEqual(delivery);
+  });
+
+  it('refreshes the delivery diagnostic on a realtime failure and clears it on completion', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止（已尝试 6/6 次，原因 MISSING_REMOTE_REF）',
+      attempts: 6, maxAttempts: 6, lastFailureAt: '2026-09-02T10:00:00Z', autoRetryStopped: true,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ delivery }));
+    let capturedHandler: ((event: unknown) => void) | null = null;
+    mockUseRealtime.mockImplementation((_channel, opts) => {
+      capturedHandler = opts.onEvent as (event: unknown) => void;
+    });
+
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.delivery?.code).toBe('ARTIFACT_RECEIPT_RETRY_EXHAUSTED');
+
+    await act(async () => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: { lastSeq: 3, action: buildAction(3) },
+      });
+    });
+    // A non-delivery delta must not drop the sticky diagnostic.
+    expect(result.current.delivery?.code).toBe('ARTIFACT_RECEIPT_RETRY_EXHAUSTED');
+
+    await act(async () => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: {
+          lastSeq: 4,
+          action: { ...buildAction(4), eventType: 'upload.delivery_failed', actionType: 'ARTIFACT', status: 'FAILED' },
+        },
+      });
+    });
+    await waitFor(() => expect(mockGetActivity).toHaveBeenLastCalledWith(10, 3, 100, { background: true }));
+    expect(result.current.delivery?.attempts).toBe(6);
+
+    act(() => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: {
+          lastSeq: 5,
+          action: { ...buildAction(5), eventType: 'upload.completed', actionType: 'ARTIFACT', status: 'COMPLETED' },
+        },
+      });
+    });
+    expect(result.current.delivery).toBeNull();
+  });
+
+  it('clears a stopped-delivery diagnostic when the dispatch attempt changes', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止（已尝试 6/6 次，原因 NON_JSON）',
+      attempts: 6, maxAttempts: 6, lastFailureAt: '2026-09-02T10:00:00Z', autoRetryStopped: true,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ delivery }));
+    let reconnect: (() => void) | undefined;
+    mockUseRealtime.mockImplementation((_channel, opts) => { reconnect = opts.onReconnect; });
+
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.delivery?.code).toBe('ARTIFACT_RECEIPT_RETRY_EXHAUSTED');
+
+    mockGetActivity.mockResolvedValue(buildResponse({
+      attempt: 2, actions: [], currentAction: null, delivery: null, lastSeq: 3,
+    }));
+    await act(async () => { reconnect?.(); });
+
+    expect(result.current.delivery).toBeNull();
+  });
+
+  it('clears delivery when a realtime action reports a new attempt', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止', attempts: 6, maxAttempts: 6,
+      lastFailureAt: null, autoRetryStopped: true,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ delivery }));
+    let capturedHandler: ((event: unknown) => void) | null = null;
+    mockUseRealtime.mockImplementation((_channel, opts) => {
+      capturedHandler = opts.onEvent as (event: unknown) => void;
+    });
+
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.delivery).not.toBeNull();
+
+    act(() => {
+      capturedHandler?.({
+        type: 'live-activity',
+        payload: { lastSeq: 3, action: { ...buildAction(3), attempt: 2 } },
+      });
+    });
+    expect(result.current.delivery).toBeNull();
+  });
+
   it('keeps truncated sticky after client-side window overflow', async () => {
     const ascending = Array.from({ length: 100 }, (_, i) => buildAction(i + 1));
     mockGetActivity.mockResolvedValue(buildResponse({
@@ -289,5 +465,71 @@ describe('useLiveActivity', () => {
 
     expect(result.current.actions.length).toBe(100);
     expect(result.current.truncated).toBe(true);
+  });
+
+  it('keeps the server first-page truncation sticky across an incremental delta', async () => {
+    // A bounded first page with older history reports truncated. That must survive a later delta,
+    // which only covers rows after its cursor and therefore reports truncated:false.
+    mockGetActivity.mockResolvedValue(buildResponse({ truncated: true }));
+    let reconnect: (() => void) | undefined;
+    mockUseRealtime.mockImplementation((_channel, opts) => { reconnect = opts.onReconnect; });
+
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.truncated).toBe(true);
+
+    mockGetActivity.mockResolvedValue(buildResponse({
+      changed: true, truncated: false, lastSeq: 3, actions: [buildAction(3)], currentAction: null,
+    }));
+    await act(async () => { reconnect?.(); });
+
+    // Older rows still exist outside the window even though the delta reported truncated:false.
+    expect(result.current.truncated).toBe(true);
+  });
+
+  it('keeps both the delivery diagnostic and server first-page truncation across a delta', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止', attempts: 6, maxAttempts: 6,
+      lastFailureAt: '2026-09-02T10:00:00Z', autoRetryStopped: true,
+    };
+    mockGetActivity.mockResolvedValue(buildResponse({ truncated: true, delivery }));
+    let reconnect: (() => void) | undefined;
+    mockUseRealtime.mockImplementation((_channel, opts) => { reconnect = opts.onReconnect; });
+
+    const { result } = renderHook(() => useLiveActivity(10));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.truncated).toBe(true);
+    expect(result.current.delivery).toEqual(delivery);
+
+    mockGetActivity.mockResolvedValue(buildResponse({
+      changed: true, truncated: false, delivery: null, lastSeq: 3, actions: [buildAction(3)], currentAction: null,
+    }));
+    await act(async () => { reconnect?.(); });
+
+    // A delta reports no delivery and truncated:false; both initial signals stay sticky.
+    expect(result.current.truncated).toBe(true);
+    expect(result.current.delivery).toEqual(delivery);
+  });
+
+  it('resets first-page truncation and delivery when switching dispatch', async () => {
+    const delivery = {
+      state: 'FAILED', code: 'ARTIFACT_RECEIPT_RETRY_EXHAUSTED',
+      message: '产物交付失败，自动重试已停止', attempts: 6, maxAttempts: 6,
+      lastFailureAt: null, autoRetryStopped: true,
+    };
+    mockGetActivity.mockImplementation((id) =>
+      Promise.resolve(id === 10
+        ? buildResponse({ truncated: true, delivery })
+        : buildResponse({ dispatchId: 20, truncated: false, delivery: null })));
+
+    const { result, rerender } = renderHook(({ id }) => useLiveActivity(id), { initialProps: { id: 10 } });
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.truncated).toBe(true);
+    expect(result.current.delivery).toEqual(delivery);
+
+    rerender({ id: 20 });
+    await waitFor(() => expect(result.current.truncated).toBe(false));
+    expect(result.current.delivery).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ package com.aliyun.autowonder.agent;
 
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.common.result.Result;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
@@ -144,8 +145,11 @@ public class AgentController {
     }
 
     @GetMapping("/{id}/versions")
-    public Result<List<AgentVersionSummaryVO>> listVersions(@PathVariable("id") Long id) {
-        return Result.ok(agentService.listVersions(id, currentWorkspaceId()));
+    public Result<PageResult<AgentVersionSummaryVO>> listVersions(
+            @PathVariable("id") Long id,
+            @RequestParam(value = "page", defaultValue = "1") int page,
+            @RequestParam(value = "size", defaultValue = "10") int size) {
+        return Result.ok(agentService.listVersionsPage(id, currentWorkspaceId(), page, size));
     }
 
     @GetMapping("/{id}/versions/{versionNo}")

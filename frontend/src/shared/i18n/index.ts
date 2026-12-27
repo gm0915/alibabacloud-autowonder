@@ -1,5 +1,7 @@
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
+import zhOffice from './locales/zh-CN/office.json';
+import enOffice from './locales/en-US/office.json';
 import zhCommon from './locales/zh-CN/common.json';
 import enCommon from './locales/en-US/common.json';
 
@@ -12,6 +14,8 @@ import enShared from './locales/en-US/shared.json';
 import zhWorkitem from './locales/zh-CN/workitem.json';
 import enWorkitem from './locales/en-US/workitem.json';
 
+import zhRuntime from './locales/zh-CN/runtime.json';
+import enRuntime from './locales/en-US/runtime.json';
 import zhAgent from './locales/zh-CN/agent.json';
 import enAgent from './locales/en-US/agent.json';
 
@@ -72,6 +76,8 @@ import zhProfile from './locales/zh-CN/profile.json';
 import enProfile from './locales/en-US/profile.json';
 import zhMcp from './locales/zh-CN/mcp.json';
 import enMcp from './locales/en-US/mcp.json';
+import zhMcpEntry from './locales/zh-CN/mcpEntry.json';
+import enMcpEntry from './locales/en-US/mcpEntry.json';
 
 import zhPlatform from './locales/zh-CN/platform.json';
 import enPlatform from './locales/en-US/platform.json';
@@ -96,9 +102,18 @@ import zhWorkspaceGuide from './locales/zh-CN/workspaceGuide.json';
 import enWorkspaceGuide from './locales/en-US/workspaceGuide.json';
 import zhWorkbench from './locales/zh-CN/workbench.json';
 import enWorkbench from './locales/en-US/workbench.json';
+import zhAutopilot from './locales/zh-CN/autopilot.json';
+import enAutopilot from './locales/en-US/autopilot.json';
+import zhIdentity from './locales/zh-CN/identity.json';
+import enIdentity from './locales/en-US/identity.json';
 
 import zhSystemLabels from './locales/zh-CN/systemLabels.json';
 import enSystemLabels from './locales/en-US/systemLabels.json';
+import zhDiscussion from './locales/zh-CN/discussion.json';
+import enDiscussion from './locales/en-US/discussion.json';
+
+import zhMobile from './locales/zh-CN/mobile.json';
+import enMobile from './locales/en-US/mobile.json';
 
 export type Locale = 'zh-CN' | 'en-US';
 export function normalizeLocale(value: unknown): Locale {
@@ -109,8 +124,8 @@ export function browserLocale(): Locale {
   return normalizeLocale(languages.find(value => /^(en|zh)(?:[-_]|$)/i.test(value)));
 }
 export const resources = {
-  'zh-CN': { deliveryInsights: zhDeliveryInsights, chiefOfStaff: zhChiefOfStaff, common: zhCommon, shell: zhShell, auth: zhAuth, shared: zhShared, workitem: zhWorkitem, workbench: zhWorkbench, agent: zhAgent, squad: zhSquad, executor: zhExecutor, insights: zhInsights, execution: zhExecution, evolution: zhEvolution, scheduledTask: zhScheduledTask, sdlc: zhSdlc, statemachine: zhStatemachine, repo: zhRepo, prd: zhPrd, skill: zhSkill, memory: zhMemory, integration: zhIntegration, settings: zhSettings, settingsCenter: zhSettingsCenter, environmentVariables: zhEnvironmentVariables, audit: zhAudit, profile: zhProfile, mcp: zhMcp, platform: zhPlatform, notification: zhNotification, about: zhAbout, help: zhHelp, overview: zhOverview, userManagement: zhUserManagement, spaceDashboard: zhSpaceDashboard, workspaceGuide: zhWorkspaceGuide, systemLabels: zhSystemLabels },
-  'en-US': { deliveryInsights: enDeliveryInsights, chiefOfStaff: enChiefOfStaff, common: enCommon, shell: enShell, auth: enAuth, shared: enShared, workitem: enWorkitem, workbench: enWorkbench, agent: enAgent, squad: enSquad, executor: enExecutor, insights: enInsights, execution: enExecution, evolution: enEvolution, scheduledTask: enScheduledTask, sdlc: enSdlc, statemachine: enStatemachine, repo: enRepo, prd: enPrd, skill: enSkill, memory: enMemory, integration: enIntegration, settings: enSettings, settingsCenter: enSettingsCenter, environmentVariables: enEnvironmentVariables, audit: enAudit, profile: enProfile, mcp: enMcp, platform: enPlatform, notification: enNotification, about: enAbout, help: enHelp, overview: enOverview, userManagement: enUserManagement, spaceDashboard: enSpaceDashboard, workspaceGuide: enWorkspaceGuide, systemLabels: enSystemLabels },
+  'zh-CN': { mobile: zhMobile, autopilot: zhAutopilot, office: zhOffice, deliveryInsights: zhDeliveryInsights, chiefOfStaff: zhChiefOfStaff, common: zhCommon, shell: zhShell, auth: zhAuth, shared: zhShared, workitem: zhWorkitem, runtime: zhRuntime, workbench: zhWorkbench, agent: zhAgent, squad: zhSquad, executor: zhExecutor, insights: zhInsights, execution: zhExecution, evolution: zhEvolution, scheduledTask: zhScheduledTask, sdlc: zhSdlc, statemachine: zhStatemachine, repo: zhRepo, prd: zhPrd, skill: zhSkill, memory: zhMemory, integration: zhIntegration, settings: zhSettings, settingsCenter: zhSettingsCenter, environmentVariables: zhEnvironmentVariables, audit: zhAudit, profile: zhProfile, mcp: zhMcp, mcpEntry: zhMcpEntry, platform: zhPlatform, identity: zhIdentity, notification: zhNotification, about: zhAbout, help: zhHelp, overview: zhOverview, userManagement: zhUserManagement, spaceDashboard: zhSpaceDashboard, workspaceGuide: zhWorkspaceGuide, discussion: zhDiscussion, systemLabels: zhSystemLabels },
+  'en-US': { mobile: enMobile, autopilot: enAutopilot, office: enOffice, deliveryInsights: enDeliveryInsights, chiefOfStaff: enChiefOfStaff, common: enCommon, shell: enShell, auth: enAuth, shared: enShared, workitem: enWorkitem, runtime: enRuntime, workbench: enWorkbench, agent: enAgent, squad: enSquad, executor: enExecutor, insights: enInsights, execution: enExecution, evolution: enEvolution, scheduledTask: enScheduledTask, sdlc: enSdlc, statemachine: enStatemachine, repo: enRepo, prd: enPrd, skill: enSkill, memory: enMemory, integration: enIntegration, settings: enSettings, settingsCenter: enSettingsCenter, environmentVariables: enEnvironmentVariables, audit: enAudit, profile: enProfile, mcp: enMcp, mcpEntry: enMcpEntry, platform: enPlatform, identity: enIdentity, notification: enNotification, about: enAbout, help: enHelp, overview: enOverview, userManagement: enUserManagement, spaceDashboard: enSpaceDashboard, workspaceGuide: enWorkspaceGuide, discussion: enDiscussion, systemLabels: enSystemLabels },
 };
 export const i18n = i18next.createInstance();
 void i18n.use(initReactI18next).init({

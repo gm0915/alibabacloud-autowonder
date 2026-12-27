@@ -262,6 +262,10 @@ class WorkitemClarificationConversationServiceTest {
         when(convDao.findById(1L, 77L)).thenReturn(clarificationConversation(10011L));
         when(turnDao.listHistoryPage(1L, 77L, null, 51, false)).thenReturn(java.util.List.of());
         AgentConversationElicitationDO pending = new AgentConversationElicitationDO();
+        var active = new AgentConversationTurnDO();
+        active.setId(55L);
+        active.setStatus("PROCESSING");
+        when(turnDao.findActiveHistoryTurn(1L,77L)).thenReturn(active);
         pending.setRequestId("req-1");
         pending.setTurnId(55L);
         pending.setMode("form");
@@ -683,4 +687,94 @@ class WorkitemClarificationConversationServiceTest {
         } finally {org.springframework.context.i18n.LocaleContextHolder.resetLocaleContext();}
     }
 
+
+    @Test
+    void submitTurnRoutesManagedContinuationThroughOwnerWithoutNewSelection() {
+        AgentConversationDO conv = clarificationConversation(10011L);
+        conv.setAgentVersionId(48L);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        AgentDO agent = new AgentDO();
+        agent.setId(3L);
+        agent.setOnlineVersionId(50L);
+        when(agentDao.findById(3L)).thenReturn(agent);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(9L);
+        when(turnDao.findByExternalMsgId(1L, "web-clarification:77:m-1"))
+                .thenReturn(null, turn(90L, "IN", "clarify"));
+
+        service.submitTurn(1L, 10011L, 77L, 42L, "clarify", "m-1", null);
+
+        verify(executorRouter).selectContinuation(conv, false);
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), any());
+        verify(conversationService).submitTurn(1L, 3L, "WORKITEM_CLARIFICATION",
+                conv.getChannelConversationId(), "clarify", "web-clarification:77:m-1", null, 42L);
+    }
+
+    @Test
+    void submitTurnQueuesManagedContinuationWithConversationVersionWhenOwnerSlotUnavailable() {
+        AgentConversationDO conv = clarificationConversation(10011L);
+        conv.setAgentVersionId(48L);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        AgentDO agent = new AgentDO();
+        agent.setId(3L);
+        agent.setOnlineVersionId(50L);
+        when(agentDao.findById(3L)).thenReturn(agent);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 48L, 9L, false)).thenReturn(true);
+        when(turnDao.findByExternalMsgId(1L, "web-clarification:77:m-2"))
+                .thenReturn(null, turn(91L, "IN", "queued"));
+
+        service.submitTurn(1L, 10011L, 77L, 42L, "queued", "m-2", null);
+
+        verify(executorRouter).selectContinuation(conv, false);
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 48L, 9L, false);
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), any());
+        verify(conversationService).submitTurn(1L, 3L, "WORKITEM_CLARIFICATION",
+                conv.getChannelConversationId(), "queued", "web-clarification:77:m-2", null, 42L);
+    }
+
+    @Test
+    void submitTurnReportsOfflineWhenManagedContinuationNotQueueable() {
+        AgentConversationDO conv = clarificationConversation(10011L);
+        conv.setAgentVersionId(48L);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        AgentDO agent = new AgentDO();
+        agent.setId(3L);
+        agent.setOnlineVersionId(50L);
+        when(agentDao.findById(3L)).thenReturn(agent);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 48L, 9L, false)).thenReturn(false);
+
+        BizException ex = assertThrows(BizException.class,
+                () -> service.submitTurn(1L, 10011L, 77L, 42L, "hello", "m-offline", null));
+
+        assertEquals(ErrorCode.CLARIFICATION_EXECUTOR_OFFLINE.getCode(), ex.getCode());
+        verify(executorRouter, never()).select(anyLong(), anyLong(), anyLong(), any());
+        verify(conversationService, never()).submitTurn(anyLong(), anyLong(), anyString(),
+                anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void submitTurnFallsBackToOnlineVersionForManagedContinuationWithoutPinnedVersion() {
+        AgentConversationDO conv = clarificationConversation(10011L);
+        when(convDao.findById(1L, 77L)).thenReturn(conv);
+        AgentDO agent = new AgentDO();
+        agent.setId(3L);
+        agent.setOnlineVersionId(50L);
+        when(agentDao.findById(3L)).thenReturn(agent);
+        when(executorRouter.isManagedContinuation(conv)).thenReturn(true);
+        when(executorRouter.selectContinuation(conv, false)).thenReturn(null);
+        when(executorRouter.canQueueOnOwner(1L, 3L, 50L, 9L, false)).thenReturn(true);
+        when(turnDao.findByExternalMsgId(1L, "web-clarification:77:m-3"))
+                .thenReturn(null, turn(92L, "IN", "queued"));
+
+        service.submitTurn(1L, 10011L, 77L, 42L, "queued", "m-3", null);
+
+        verify(executorRouter).selectContinuation(conv, false);
+        verify(executorRouter).canQueueOnOwner(1L, 3L, 50L, 9L, false);
+        verify(conversationService).submitTurn(1L, 3L, "WORKITEM_CLARIFICATION",
+                conv.getChannelConversationId(), "queued", "web-clarification:77:m-3", null, 42L);
+    }
 }

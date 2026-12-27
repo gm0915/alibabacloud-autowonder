@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDao">
+<resultMap id="managedMap" type="com.aliyun.autowonder.runtimeinstance.RuntimeInstanceOperationDO">
+  <id column="id" property="id"/>
+  <result column="workspace_id" property="tenantId"/>
+  <result column="runtime_instance_id" property="runtimeInstanceId"/>
+  <result column="request_id" property="requestId"/>
+  <result column="operation_type" property="operationType"/>
+  <result column="target_release" property="targetRelease"/>
+  <result column="target_digest" property="targetDigest"/>
+  <result column="phase" property="phase"/>
+  <result column="op_version" property="opVersion"/>
+  <result column="receipt" property="receipt"/>
+  <result column="frozen_inventory" property="frozenInventory"/>
+  <result column="finished_at" property="finishedAt"/>
+  <result column="gmt_create" property="gmtCreate"/>
+  <result column="gmt_modified" property="gmtModified"/>
+</resultMap>
+<insert id="insert" useGeneratedKeys="true" keyProperty="id">
+INSERT INTO runtime_instance_operation (workspace_id, runtime_instance_id, request_id, operation_type, target_release, target_digest, phase, op_version, receipt, frozen_inventory, finished_at)
+VALUES (#{tenantId}, #{runtimeInstanceId}, #{requestId}, #{operationType}, #{targetRelease}, #{targetDigest}, #{phase}, #{opVersion}, #{receipt}, #{frozenInventory}, #{finishedAt})
+</insert>
+<select id="findByRequest" resultMap="managedMap">SELECT * FROM runtime_instance_operation WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND request_id=#{requestId}</select>
+<update id="updatePhase">UPDATE runtime_instance_operation SET phase=#{row.phase}, receipt=#{row.receipt}, finished_at=#{row.finishedAt}, op_version=op_version+1 WHERE workspace_id=#{row.tenantId} AND runtime_instance_id=#{row.runtimeInstanceId} AND id=#{row.id} AND op_version=#{expectedVersion} AND phase=#{expectedPhase} AND op_version &lt; 9223372036854775807</update>
+<select id="listFinishedBefore" resultMap="managedMap">
+SELECT * FROM runtime_instance_operation WHERE workspace_id=#{tenantId} AND finished_at &lt; #{before}
+<if test="afterFinishedAt != null">AND (finished_at &gt; #{afterFinishedAt} OR (finished_at=#{afterFinishedAt} AND id &gt; #{afterId}))</if>
+ORDER BY finished_at,id LIMIT #{limit}
+</select>
+
+    <select id="listByInstance" resultMap="managedMap">
+        SELECT id, request_id, operation_type, phase, target_release, gmt_modified
+        FROM runtime_instance_operation
+        WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND id &gt; #{afterId}
+        ORDER BY id LIMIT #{limit}
+    </select>
+<select id="findById" resultMap="managedMap">SELECT * FROM runtime_instance_operation WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} AND id=#{id}</select>
+    <select id="findLatestCommittedUpgrade" resultMap="managedMap">
+        SELECT * FROM runtime_instance_operation WHERE id = (
+            SELECT MAX(id) FROM runtime_instance_operation
+            WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId}
+              AND operation_type='UPGRADE' AND phase='COMMITTED'
+              AND id &gt; COALESCE((SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(capabilities,'$.reinstallationOperationFloor')) AS UNSIGNED) FROM runtime_instance WHERE workspace_id=#{tenantId} AND id=#{runtimeInstanceId}),0)
+        )
+    </select>
+    <select id="findLatestCommittedStop" resultMap="managedMap">
+        SELECT * FROM runtime_instance_operation WHERE id = (
+            SELECT MAX(id) FROM runtime_instance_operation
+            WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId}
+              AND operation_type='STOP' AND phase='COMMITTED'
+              AND id &gt; COALESCE((SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(capabilities,'$.reinstallationOperationFloor')) AS UNSIGNED) FROM runtime_instance WHERE workspace_id=#{tenantId} AND id=#{runtimeInstanceId}),0)
+        )
+    </select>
+<select id="findLatestId" resultType="java.lang.Long">SELECT id FROM runtime_instance_operation FORCE INDEX (idx_runtime_operation) WHERE workspace_id=#{tenantId} AND runtime_instance_id=#{runtimeInstanceId} ORDER BY id DESC LIMIT 1</select>
+</mapper>

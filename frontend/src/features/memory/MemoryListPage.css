@@ -13,13 +13,13 @@
   padding: 10px 14px;
 }
 
-.memory-page .ant-alert-message {
-  font-size: 12px;
+html .memory-page .ant-alert .ant-alert-message {
+  font-size: var(--aw-fs-table);
 }
 
-.memory-page .ant-alert-description {
-  font-size: 12px;
-  line-height: 20px;
+html .memory-page .ant-alert .ant-alert-description {
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 /* Modal 渲染在 body 门户下，单独给弹窗内提示条同样的紧凑密度。 */
@@ -27,8 +27,8 @@
   padding: 10px 14px;
 }
 
-.mem-dialog-alert .ant-alert-message {
-  font-size: 12px;
+html .mem-dialog-alert.ant-alert .ant-alert-message {
+  font-size: var(--aw-fs-table);
 }
 
 /* 03b ④ 加载态：正文区居中旋转图标 + 文案，不用 Skeleton。 */
@@ -39,7 +39,7 @@
   gap: 8px;
   padding: 32px 0;
   color: var(--aw-text-3);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 /* 原型 .mem-note：迁移提示改为无边框内联说明，避免页面顶部再叠一层告警框。 */
@@ -48,8 +48,8 @@
   align-items: flex-start;
   gap: 6px;
   margin: 0 0 12px;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text-3);
 }
 
@@ -147,13 +147,13 @@
 
 .mem-owners-filter input {
   width: 100%;
-  height: 28px;
+  height: calc(28px + var(--aw-height-boost));
   padding: 0 8px 0 28px;
   border: 1px solid var(--aw-border);
   border-radius: 6px;
   background: var(--aw-panel);
   color: var(--aw-text);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   font-family: inherit;
 }
 
@@ -166,6 +166,17 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-owners-filter input::placeholder {
   color: var(--aw-text-3);
+}
+
+html[data-ui-layout='mobile'] .mem-owners-filter input {
+  min-height: 44px;
+  border-radius: 10px;
+  font-size: max(16px, var(--aw-fs-body));
+  padding-inline-start: 34px;
+}
+html[data-ui-layout='mobile'] .mem-owners-filter-icon {
+  top: calc(50% - 4px);
+  transform: translateY(-50%);
 }
 
 /* 原型 .owner-item：头像标识 + 名称 + 副行；hover 灰底、选中弱主色底。
@@ -195,9 +206,9 @@ html .mem-owners-filter input:focus-visible {
   border-radius: 6px;
   background: none;
   font-family: inherit;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 600;
-  line-height: 16px;
+  line-height: var(--aw-lh-micro);
   color: var(--aw-text-3);
   text-align: left;
   cursor: pointer;
@@ -227,12 +238,12 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-owner-group-count {
   min-width: 16px;
-  height: 16px;
+  height: calc(16px + var(--aw-height-boost));
   padding: 0 5px;
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-3);
-  font-size: 10px;
+  font-size: var(--aw-fs-chart);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -241,7 +252,7 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-owners-empty {
   padding: 16px 12px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
 }
 
@@ -282,7 +293,7 @@ html .mem-owners-filter input:focus-visible {
 }
 
 .mem-owner-name {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   color: var(--aw-text);
   white-space: nowrap;
@@ -291,7 +302,7 @@ html .mem-owners-filter input:focus-visible {
 }
 
 .mem-owner-sub {
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   margin-top: 1px;
   white-space: nowrap;
@@ -315,7 +326,7 @@ html .mem-owners-filter input:focus-visible {
   position: absolute;
   top: 14px;
   right: 0;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   white-space: nowrap;
 }
@@ -329,14 +340,14 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-tab-count {
   min-width: 16px;
-  height: 16px;
+  height: calc(16px + var(--aw-height-boost));
   padding: 0 5px;
   border-radius: 8px;
   background: var(--aw-gray-bg);
   color: var(--aw-text-3);
-  font-size: 10px;
+  font-size: var(--aw-fs-chart);
   font-weight: 500;
-  line-height: 16px;
+  line-height: var(--aw-lh-micro);
   text-align: center;
 }
 
@@ -371,7 +382,7 @@ html .mem-owners-filter input:focus-visible {
 .mem-index-strip-title .ant-btn-link {
   height: auto;
   padding: 0;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 500;
   color: var(--aw-text);
 }
@@ -382,19 +393,19 @@ html .mem-owners-filter input:focus-visible {
 }
 
 .mem-index-strip-tag.ant-tag {
-  height: 18px;
+  height: calc(18px + var(--aw-height-boost));
   margin-inline-end: 0;
   padding: 0 6px;
   border-color: var(--aw-border);
   background: transparent;
   color: var(--aw-text-3);
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
 }
 
 .mem-index-strip-hint {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -419,7 +430,7 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-topic-list .ant-list-item-meta-description {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
@@ -427,7 +438,7 @@ html .mem-owners-filter input:focus-visible {
   padding: 0;
   height: auto;
   color: var(--aw-text);
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 500;
 }
 
@@ -457,7 +468,7 @@ html .mem-owners-filter input:focus-visible {
 .mem-op-link.ant-btn {
   height: auto;
   padding: 2px 4px;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-primary);
 }
 
@@ -484,7 +495,7 @@ html .mem-owners-filter input:focus-visible {
 
 .memory-page .ant-list-pagination .ant-pagination-total-text {
   margin-inline-end: auto;
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
   color: var(--aw-text-3);
   align-self: center;
 }
@@ -496,17 +507,17 @@ html .mem-owners-filter input:focus-visible {
   gap: 10px;
   padding: 8px 2px;
   border-block-end: 1px solid var(--aw-border);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 /* 原型 .tag.sm：行内小标签 18px 高 / 11px 字（历史流水、访问控制、导入来源共用）。 */
 .mem-history-list .ant-tag,
 .mem-acl-item .ant-tag,
 .mem-import-title .ant-tag {
-  height: 18px;
+  height: calc(18px + var(--aw-height-boost));
   padding: 0 6px;
-  font-size: 11px;
-  line-height: 16px;
+  font-size: var(--aw-fs-micro);
+  line-height: var(--aw-lh-micro);
   margin-inline-end: 0;
 }
 
@@ -518,14 +529,14 @@ html .mem-owners-filter input:focus-visible {
   min-width: 0;
   overflow-wrap: anywhere;
   font-family: var(--aw-font-mono, ui-monospace, SF Mono, Menlo, monospace);
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
 }
 
 .mem-hist-rev {
   margin-left: auto;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   color: var(--aw-text-3);
   font-family: var(--aw-font-mono, ui-monospace, SF Mono, Menlo, monospace);
 }
@@ -537,7 +548,7 @@ html .mem-owners-filter input:focus-visible {
   gap: 10px;
   padding: 8px 2px;
   border-block-end: 1px solid var(--aw-border);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .mem-panel .ant-list-item:last-child {
@@ -550,7 +561,7 @@ html .mem-owners-filter input:focus-visible {
 
 .mem-panel .ant-list-item-meta-description {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
 }
 
 /* 原型访问控制：说明 + 右侧添加按钮；行 = 主体标签 + 对象编号 + 权限标签 + 删除。 */
@@ -569,8 +580,8 @@ html .mem-owners-filter input:focus-visible {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
   color: var(--aw-text-3);
 }
 
@@ -581,7 +592,7 @@ html .mem-owners-filter input:focus-visible {
   gap: 10px;
   padding: 8px 2px;
   border-block-end: 1px solid var(--aw-border);
-  font-size: 12px;
+  font-size: var(--aw-fs-table);
 }
 
 .mem-acl-item.ant-list-item:last-child {
@@ -637,7 +648,7 @@ html .mem-owners-filter input:focus-visible {
 }
 
 .mem-import-name.ant-typography {
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
   color: var(--aw-text);
 }
@@ -658,8 +669,8 @@ html .mem-owners-filter input:focus-visible {
 /* 正文按原型使用等宽字体，便于阅读 Markdown 结构。 */
 textarea.mem-topic-body.ant-input {
   font-family: var(--aw-font-mono, ui-monospace, SF Mono, Menlo, monospace);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-body);
 }
 
 /* 查看 Modal（760px）：标题 + meta 微字同处头部，头部下方内缩分割线隔开正文（原型 .md-body）。 */
@@ -675,9 +686,9 @@ textarea.mem-topic-body.ant-input {
 
 .mem-viewer-meta.ant-typography {
   margin: 4px 0 0;
-  font-size: 11px;
+  font-size: var(--aw-fs-micro);
   font-weight: 400;
-  line-height: 18px;
+  line-height: var(--aw-lh-table);
 }
 
 .mem-viewer-warn {
@@ -689,15 +700,15 @@ textarea.mem-topic-body.ant-input {
   border-radius: 6px;
   background: var(--aw-warning-bg);
   color: var(--aw-warning-deep);
-  font-size: 12px;
-  line-height: 18px;
+  font-size: var(--aw-fs-table);
+  line-height: var(--aw-lh-table);
 }
 
 .mem-viewer-body {
   max-height: min(540px, 60vh);
   overflow-y: auto;
-  font-size: 13px;
-  line-height: 22px;
+  font-size: var(--aw-fs-body);
+  line-height: calc(22px + var(--aw-line-boost));
 }
 
 .mem-viewer-body .aw-markdown > :first-child {
@@ -709,7 +720,27 @@ textarea.mem-topic-body.ant-input {
 .mem-viewer-body .aw-markdown h3,
 .mem-viewer-body .aw-markdown h4 {
   margin: 14px 0 6px;
-  font-size: 13px;
+  font-size: var(--aw-fs-body);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--aw-lh-body);
+}
+
+html[data-ui-layout='mobile'] .memory-page { height: auto; }
+html[data-ui-layout='mobile'] .mem-layout { flex: none; flex-direction: column; }
+html[data-ui-layout='mobile'] .mem-owners { width: 100%; flex-shrink: 1; }
+html[data-ui-layout='mobile'] .mem-owners-body { max-height: 240px; overflow-y: auto; }
+html[data-ui-layout='mobile'] .mem-main { overflow-y: visible; }
+html[data-ui-layout='mobile'] .mem-tabs-row { display: flex; flex-direction: column; }
+html[data-ui-layout='mobile'] .mem-revision { position: static; order: -1; text-align: end; white-space: normal; }
+html[data-ui-layout='mobile'] .mem-index-strip-title { flex-wrap: wrap; gap: 4px; }
+html[data-ui-layout='mobile'] .mem-topic-list .ant-list-item { align-items: center; flex-wrap: nowrap; gap: 6px; }
+html[data-ui-layout='mobile'] .mem-topic-list .ant-list-item-meta { min-width: 0; }
+html[data-ui-layout='mobile'] .mem-topic-list .ant-list-item-action { margin: 0; align-self: center; }
+html[data-ui-layout='mobile'] .mem-topic-list .ant-list-item-action > li { padding: 0; }
+html[data-ui-layout='mobile'] .mem-topic-list .mem-topic-title.ant-btn-link {
+  padding: 0; max-width: 100%; text-align: start; font-size: var(--aw-fs-body);
+}
+html[data-ui-layout='mobile'] .mem-topic-title > span,
+html[data-ui-layout='mobile'] .mem-topic-list .ant-list-item-meta-description {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere;
 }

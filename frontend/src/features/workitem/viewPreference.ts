@@ -2,7 +2,7 @@
  * 工单列表视图（看板/表格）偏好的浏览器记忆。
  *
  * 与归属筛选偏好（scope）一致：切换时立即写入 localStorage，
- * 无记录、记录无效或存储不可用时回退默认看板视图。
+ * 无记录、记录无效或存储不可用时回退调用者指定视图；旧调用默认看板。
  * 偏好只在当前浏览器、当前站点内生效，不进入路由或服务端状态。
  */
 
@@ -11,7 +11,7 @@ export type WorkitemViewMode = 'kanban' | 'table';
 const VIEW_STORAGE_KEY = 'autowonder.workitems.view';
 const DEFAULT_VIEW: WorkitemViewMode = 'kanban';
 
-export function readWorkitemViewPreference(): WorkitemViewMode {
+export function readWorkitemViewPreference(fallback: WorkitemViewMode = DEFAULT_VIEW): WorkitemViewMode {
   try {
     const stored = window.localStorage.getItem(VIEW_STORAGE_KEY);
     if (stored === 'kanban' || stored === 'table') {
@@ -20,7 +20,7 @@ export function readWorkitemViewPreference(): WorkitemViewMode {
   } catch {
     // localStorage 不可用（隐私模式/被禁用）时静默回退默认视图
   }
-  return DEFAULT_VIEW;
+  return fallback;
 }
 
 export function writeWorkitemViewPreference(mode: WorkitemViewMode): void {

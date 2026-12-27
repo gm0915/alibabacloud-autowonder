@@ -2,6 +2,7 @@ package com.aliyun.autowonder.repo;
 
 import com.aliyun.autowonder.common.error.BizException;
 import com.aliyun.autowonder.common.error.ErrorCode;
+import com.aliyun.autowonder.common.result.PageResult;
 import com.aliyun.autowonder.common.result.Result;
 import com.aliyun.autowonder.context.AutoWonderContext;
 import com.aliyun.autowonder.access.WorkspaceAccessLevel;
@@ -36,15 +37,15 @@ public class RepoController {
     }
 
     @GetMapping
-    public Result<List<RepoVO>> list(
+    public Result<PageResult<RepoVO>> list(
             @RequestParam(value = "page", defaultValue = "1") int page,
             @RequestParam(value = "size", defaultValue = "20") int size) {
-        return Result.ok(repoService.list(currentWorkspaceId(), page, size));
+        return Result.ok(repoService.page(currentWorkspaceId(), page, size));
     }
 
     @GetMapping("/{id}")
     public Result<RepoVO> get(@PathVariable("id") Long id) {
-        return Result.ok(repoService.get(id));
+        return Result.ok(repoService.get(id, currentWorkspaceId()));
     }
 
     @PutMapping("/{id}")

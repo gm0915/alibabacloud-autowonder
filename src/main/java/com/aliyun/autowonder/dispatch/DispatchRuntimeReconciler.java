@@ -86,7 +86,21 @@ public class DispatchRuntimeReconciler {
         }
     }
 
+    private ExecutionOwnershipService executionOwnership;
+    @Autowired public void setExecutionOwnership(ExecutionOwnershipService value) { executionOwnership=value; }
     void reconcileNow(long tenantId, long executorId, long agentId, String expectedSessionId) {
+        if(executionOwnership!=null && executionOwnership.isManagedBinding(tenantId,executorId)) {
+            try {
+                var snapshot = currentComplete(executorId, expectedSessionId);
+                if (snapshot != null && (snapshot.hasPredecessorGeneration()
+                        || !snapshot.runningDispatchIds().containsAll(snapshot.ownedDispatchIds()))) {
+                    reconcileAbandonedExecutions(executorId, expectedSessionId, false);
+                }
+            } finally {
+                drainScheduler.request(agentId);
+            }
+            return;
+        }
         ExecutorDispatchSnapshot snapshot = currentComplete(executorId, expectedSessionId);
         if (snapshot == null) return;
         try {
@@ -100,7 +114,7 @@ public class DispatchRuntimeReconciler {
             log.warn("runtime pause query failed executorId={}", executorId, e);
         }
         try {
-            reconcileAbandonedExecutions(executorId, expectedSessionId);
+            reconcileAbandonedExecutions(executorId, expectedSessionId, true);
         } catch (RuntimeException e) {
             log.warn("runtime abandoned execution query failed executorId={}", executorId, e);
         }
@@ -154,7 +168,7 @@ public class DispatchRuntimeReconciler {
         }
     }
 
-    private void reconcileAbandonedExecutions(long executorId, String expectedSessionId) {
+    private void reconcileAbandonedExecutions(long executorId, String expectedSessionId, boolean recoverMissing) {
         if (currentComplete(executorId, expectedSessionId) == null) return;
         long afterId = 0;
         while (currentComplete(executorId, expectedSessionId) != null) {
@@ -166,6 +180,8 @@ public class DispatchRuntimeReconciler {
                     ExecutorDispatchSnapshot current = currentComplete(executorId, expectedSessionId);
                     if (current == null) return;
                     if (!current.ownedDispatchIds().contains(row.getId())) {
+                        if (!recoverMissing && (!current.hasPredecessorGeneration()
+                                || !executionOwnership.hasAcceptedStop(row.getTenantId(), row.getId(), null))) continue;
                         DispatchDO replacement = recovery.recoverAbandonedExecution(row, expectedSessionId);
                         if (replacement != null) {
                             dispatchService.recordRuntimeRecoveryEvent(row, replacement);

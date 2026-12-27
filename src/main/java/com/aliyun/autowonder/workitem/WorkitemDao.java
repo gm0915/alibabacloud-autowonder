@@ -11,6 +11,7 @@ import java.util.List;
 public interface WorkitemDao {
     List<WorkitemDO> listByIds(@Param("tenantId") Long tenantId, @Param("ids") Collection<Long> ids);
     List<Long> listPendingHumanRequestWorkitemIds(@Param("tenantId") Long tenantId, @Param("ids") Collection<Long> ids);
+    List<WorkitemDO> listOfficeDecisionWorkitems(@Param("tenantId") Long tenantId);
     List<Long> listHumanRequestActors(@Param("tenantId") Long tenantId, @Param("workitemId") Long workitemId);
     void insert(WorkitemDO w);
     WorkitemDO findById(@Param("id") Long id);
