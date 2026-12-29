@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "build:pages": "vite-node --script scripts/pages/build.jsx",
     "build": "npm run check:i18n && tsc -b && vite build && vite build --config vite.office.config.mjs",
     "preview": "vite preview",
     "test": "vitest",
@@ -68,6 +69,7 @@
     "typescript": "^5.5.0",
     "undici": "8.10.0",
     "vite": "6.4.3",
+    "vite-node": "3.2.4",
     "vitest": "3.2.6"
   },
   "overrides": {

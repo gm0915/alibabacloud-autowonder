@@ -1,8 +1,21 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'path';
 
+// Reserve space for public help images before the browser follows a deep link.
+// Vite copies public files unchanged, so read the dimensions from their PNG headers.
+const helpAssets = path.resolve(__dirname, 'public/help/assets');
+const helpImageSizes = Object.fromEntries(readdirSync(helpAssets)
+  .filter(name => name.endsWith('.png'))
+  .map(name => {
+    const png = readFileSync(path.join(helpAssets, name));
+    return [`/help/assets/${name}`, { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }];
+  }));
+
 export default defineConfig({
+  define: { __HELP_IMAGE_SIZES__: helpImageSizes },
   plugins: [react(), {
     name: 'browser-local-vite-origin',
     apply: 'serve',

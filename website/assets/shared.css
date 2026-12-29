@@ -1,0 +1,77 @@
+:root {
+  --site-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --site-gutter: clamp(16px, 3.8vw, 100px);
+  --site-ink: #20243c;
+  --site-muted: #626e88;
+  --site-line: #e1e7f2;
+}
+:root[data-theme="dark"] {
+  --site-ink: #f2f5fc;
+  --site-muted: #a6b4cc;
+  --site-line: #2b3b54;
+}
+
+/* Language and theme controls */
+.preferences {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.locale, .theme:not([hidden]) {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  color: var(--text);
+  cursor: pointer;
+}
+.locale { position: relative; padding-left: 24px }
+.locale::before { content: ""; height: 20px; border-left: 1px solid var(--line); position: absolute; left: 0 }
+.theme { width: 40px; border-radius: 50%; padding: 0; background: transparent; border: 0 }
+.theme svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.theme:hover, .locale:hover { color: var(--blue); text-decoration: none }
+.theme:hover { background: var(--pale) }
+:root:not([data-theme="dark"]) .sun, [data-theme="dark"] .moon { display: none }
+@media (max-width: 760px) {
+  .preferences { gap: 4px; font-size: 13px }
+  .locale { padding-left: 14px }
+}
+@media (max-width: 560px) {
+  .locale::before { display: none }
+  .locale { padding: 0; min-width: 40px }
+  .bar .theme { margin-right: -8px }
+}
+@media (max-width: 420px) {
+  .preferences { gap: 0 }
+  .locale span { display: none }
+}
+
+/* Full-width footer on the home page, documentation index and chapter pages. */
+.site-footer {
+  padding: 46px var(--site-gutter) 24px;
+  border-top: 1px solid var(--site-line);
+  color: var(--site-muted);
+  font: 14px/1.75 var(--site-font);
+}
+.site-footer a:hover { color: var(--blue); text-decoration: none }
+.footer-main { display: grid; grid-template-columns: 1.7fr repeat(3, minmax(0, 1fr)); gap: 30px }
+.footer-brand img { display: block; width: 160px; max-width: 100%; height: auto; margin-bottom: 16px }
+[data-theme="dark"] .footer-brand img { filter: brightness(2.7) }
+.footer-brand p { max-width: 38ch }
+.footer-column h4 { margin-bottom: 16px; color: var(--site-ink); font: 630 15px/1.4 var(--site-font); text-wrap: balance }
+.footer-column a { display: block; margin-top: 8px; width: fit-content }
+@media (max-width: 900px) {
+  .footer-main { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .footer-brand { grid-column: 1 / -1 }
+}
+@media (max-width: 760px) {
+  .footer-main { gap: 20px; font-size: 13px }
+}
+@media (max-width: 580px) {
+  .footer-main { grid-template-columns: 1fr; row-gap: 26px }
+  .footer-column h4 { margin-bottom: 6px }
+  .footer-column a { display: inline-block; margin: 4px 16px 4px 0 }
+}

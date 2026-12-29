@@ -4,7 +4,19 @@ on:
   push:
     branches: [main]
     paths:
+      - VERSION
+      - CHANGELOG.md
       - website/**
+      - frontend/public/help/**
+      - frontend/src/shared/i18n/locales/*/help.json
+      - frontend/src/shared/i18n/locales/*/portal.json
+      - frontend/src/features/help/helpContent.ts
+      - frontend/src/shared/ui/AwStrokeIcon.tsx
+      - frontend/scripts/pages/**
+      - frontend/package*.json
+      - frontend/vite.config.ts
+      - frontend/tsconfig.json
+      - frontend/.npmrc
       - .github/workflows/pages.yml
   workflow_dispatch:
   watch:
@@ -64,10 +76,21 @@ jobs:
           COUNT: ${{ needs.stars.outputs.count }}
         run: |
           sed -i "s/data-star-updated=\"0\">/data-star-updated=\"$(date +%s000)\">$COUNT/" website/index.html
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install portal dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Generate and check the static portal
+        working-directory: frontend
+        run: npm run build:pages
       - uses: actions/upload-pages-artifact@v3
         with:
           name: ${{ env.PAGES_ARTIFACT }}
-          path: website
+          path: target/pages-site
 
   deploy:
     needs: build

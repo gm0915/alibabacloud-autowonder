@@ -328,7 +328,7 @@ export function AppLayout({ helpCenter = false }: { helpCenter?: boolean }) {
             {helpCenter && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1, overflow: 'hidden' }}>
                 <PlatformBrand to="/workitems" />
-                <Text type="secondary" style={{ marginLeft: 12 }}>{t('navigation.help')}</Text>
+                <Text className="help-header-label" type="secondary" style={{ marginLeft: 12 }}>{t('navigation.help')}</Text>
               </div>
             )}
           </PageHeader>}>
@@ -338,7 +338,7 @@ export function AppLayout({ helpCenter = false }: { helpCenter?: boolean }) {
             ref={contentRef}
             hidden={isChiefRoute(location.pathname)}
             className={helpCenter ? 'aw-content help-content' : designWorkbench ? 'aw-content aw-design-content' : 'aw-content'}
-            style={helpCenter ? { padding: 0, overflow: 'hidden' } : undefined}
+            style={helpCenter ? { padding: 0, overflow: isMobile ? 'visible' : 'hidden' } : undefined}
           >
             <section
               className={frameless ? 'aw-content-unframed' : 'aw-content-frame'}

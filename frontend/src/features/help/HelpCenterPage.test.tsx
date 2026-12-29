@@ -6,17 +6,87 @@ import { createMemoryRouter, RouterProvider, MemoryRouter } from 'react-router-d
 import { http, HttpResponse } from 'msw';
 import { server } from '@/test/mocks/server';
 import { HelpCenterPage } from './HelpCenterPage';
+import type { HelpChapter } from './helpContent';
 import { i18n } from '@/shared/i18n';
 import { LanguageSwitch } from '@/shared/i18n/LanguageSwitch';
 import { HelpCenterLink } from '@/shared/ui/HelpCenterLink';
 import { AppearanceProvider, AppearanceSwitch } from '@/shared/theme/AppearanceProvider';
 import { APPEARANCE_KEY } from '@/shared/theme/appearance';
 
-const chapters = JSON.parse(readFileSync(resolve(process.cwd(), 'public/help/content.json'), 'utf8')) as {
-  id: string; title: string; markdown: string; sections: { id: string; title: string; navTitle?: string; level?: 2 | 3 }[];
-}[];
+const chapters = JSON.parse(readFileSync(resolve(process.cwd(), 'public/help/content.json'), 'utf8')) as HelpChapter[];
 
 const englishChapters: typeof chapters = JSON.parse(readFileSync(resolve(process.cwd(), 'public/help/content.en-US.json'), 'utf8'));
+const assetDirectory = resolve(process.cwd(), 'public/help/assets');
+const designImages = [
+  'design-entry', 'design-modes', 'design-workflow', '19', 'design-object', 'design-options',
+  'design-setup', 'design-comment', 'design-viewer', 'design-feedback', 'design-requirements', 'design-review',
+];
+const imageIds = ['02', '14', '16', '17', '18', '20', '21', '22', '23', '24', '25', 'guide-handoff', 'qca-architecture', ...designImages];
+const guideDownloads = ['AutoWonder-E2E-customer-kit.zip', 'initialize-autowonder-harness.zip'];
+
+function imagePaths(chapter: typeof chapters[number]) {
+  return Array.from(chapter.markdown.matchAll(/!\[[^\]]*\]\(([^\s)]+)/g), match => match[1]);
+}
+
+function expectArticleContent(article: HTMLElement, chapter: typeof chapters[number], locale: 'zh-CN' | 'en-US') {
+  const headings = [...article.querySelectorAll('h2, h3, h4')];
+  expect(headings.map(el => [el.id, el.textContent, Number(el.tagName.slice(1))]))
+    .toEqual(chapter.sections.map(section => [section.id, section.title, section.level ?? 2]));
+  const links = document.querySelectorAll<HTMLAnchorElement>('.help-outline a');
+  expect(Array.from(links, link => [link.hash.slice(1), link.textContent, link.title, link.dataset.level]))
+    .toEqual(chapter.sections.map(s => [s.id, s.navTitle ?? s.title, s.title, String(s.level ?? 2)]));
+  const images = [...article.querySelectorAll('img')];
+  const sources = imagePaths(chapter).map(path => path.replace(/\.png$/, '-light.png'));
+  expect(images.map(img => img.getAttribute('src'))).toEqual(sources);
+  const blocks = article.querySelectorAll('pre code');
+  if (chapter.id === 'user-guide') {
+    expect(sources).toContain(`/help/assets/guide-handoff-${locale}-light.png`);
+    expect(blocks).toHaveLength(4);
+    expect(blocks[0]).toHaveTextContent('/autowonder-configuration-guide');
+    expect(blocks[1]).toHaveTextContent('PENDING_DECISION');
+    expect(blocks[2]).toHaveTextContent('dev_publish');
+    expect(blocks[3]).toHaveTextContent('initialize-autowonder-harness');
+    expect(article.querySelectorAll('a[download]')).toHaveLength(guideDownloads.length);
+    for (const file of guideDownloads) {
+      const label = locale === 'zh-CN' ? '下载' : 'Download';
+      const link = within(article).getByRole('link', { name: `${label} ${file}` });
+      expect(link).toHaveClass('help-download');
+      expect(link).toHaveAttribute('href', `/help/assets/${file}`);
+      expect(link).toHaveAttribute('download', file);
+    }
+  }
+  if (chapter.id === 'qca') {
+    expect(sources).toContain(`/help/assets/qca-architecture-${locale}-light.png`);
+    const softwareIntro = within(article).getByText(/QCA 启动的 Agent 默认安装的软件|Software preinstalled on agents launched by QCA/);
+    expect(softwareIntro.tagName).toBe('STRONG');
+    expect(softwareIntro.parentElement?.tagName).toBe('P');
+    expect(within(article).getByRole('cell', { name: 'JDK 21 (Temurin)' })).toBeInTheDocument();
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toHaveTextContent('10.0.1.8');
+    expect(blocks[1]).toHaveTextContent('--resolve git.corp.example:443:10.0.1.8');
+    expect(article).toHaveTextContent('QODER_PERSONAL_ACCESS_TOKEN');
+  }
+  if (chapter.id === 'prototype-design') {
+    expect(sources).toEqual(designImages.map(id => `/help/assets/${id}-${locale}-light.png`));
+    for (const [id, width] of Object.entries({ 'design-modes': 640, 'design-object': 560, 'design-setup': 680 })) {
+      const preview = images.find(img => img.src.includes(`/${id}-`))?.closest('a');
+      expect(preview?.style.maxWidth).toContain(`min(100%, ${width}px,`);
+      expect(preview?.style.maxWidth).toContain('svh');
+    }
+    const launchLabels = locale === 'zh-CN'
+      ? ['原型设计', '原型&交互设计', '设计来源', '新项目', '已有项目']
+      : ['Prototype', 'Prototype & interaction design', 'Design source', 'New project', 'Existing project'];
+    for (const label of launchLabels) expect(article).toHaveTextContent(label);
+    expect(chapter.markdown).not.toMatch(/产品设计|设计对象|Product design|Product type/i);
+    expect(article.querySelector('table')).toHaveTextContent(/重置|Reset/);
+    expect(article.querySelector('a[href="/help?chapter=user-guide#user-guide-delivery"]')).toBeInTheDocument();
+    expect(blocks).toHaveLength(2);
+    expect(blocks[0]).toHaveTextContent(/原型设计|Prototype Design/i);
+    expect(blocks[1]).toHaveTextContent(/产品需求文档|product requirements document/i);
+    for (const file of ['SOUL.md', 'AGENT.md', 'spec.md', 'plan.md']) expect(article).toHaveTextContent(file);
+  }
+}
+
 function expectBestPracticeLists(lists: Element[], copyCommand: string) {
   expect(lists.map(list => list.children.length)).toEqual([4, 4, 1, 2, 3]);
   const steps = lists[1].children;
@@ -47,18 +117,35 @@ afterEach(() => {
 });
 
 describe('帮助中心静态文档', () => {
-  it('公开截图引用与磁盘文件一致，内部身份和凭证截图均不发布', () => {
-    const retained = ['02', '14'];
+  it('公开图片均有双语深浅色版本，内部身份和凭证截图均不发布', () => {
+    const expectedFiles: string[] = [];
     for (const [corpus, locale] of [[chapters, 'zh-CN'], [englishChapters, 'en-US']] as const) {
-      const references = corpus.flatMap(chapter => [...chapter.markdown.matchAll(/!\[[^\]]*\]\(\/help\/assets\/([^\s)]+\.png)/g)].map(match => match[1]));
-      expect(references).toEqual(retained.map(id => `${id}-${locale}.png`));
+      const references = new Set(corpus.flatMap(imagePaths));
+      expect(references).toEqual(new Set(imageIds.map(id => `/help/assets/${id}-${locale}.png`)));
+      expectedFiles.push(...imageIds.flatMap(id => ['dark', 'light'].map(theme => `${id}-${locale}-${theme}.png`)));
     }
-    const assetDirectory = resolve(process.cwd(), 'public/help/assets');
-    expect(readdirSync(assetDirectory).filter(file => file.endsWith('.png')).sort()).toEqual(retained.flatMap(id => ['en-US', 'zh-CN'].flatMap(locale => ['dark', 'light'].map(theme => `${id}-${locale}-${theme}.png`))).sort());
+    const files = readdirSync(assetDirectory);
+    expect(files.filter(file => file.endsWith('.png')).sort()).toEqual(expectedFiles.sort());
+    for (const file of expectedFiles) {
+      const bytes = readFileSync(resolve(assetDirectory, file));
+      expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+      expect(bytes.readUInt32BE(16)).toBeGreaterThan(200);
+      expect(bytes.readUInt32BE(20)).toBeGreaterThan(100);
+      if (file.endsWith('-dark.png')) {
+        const light = readFileSync(resolve(assetDirectory, file.replace('-dark.png', '-light.png')));
+        expect(bytes.equals(light), file).toBe(false);
+      }
+    }
     const content = JSON.stringify([chapters, englishChapters]);
     for (const number of ['01', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '15']) {
       expect(content).not.toContain(`/help/assets/${number}-`);
-      expect(readdirSync(assetDirectory).some(file => file.startsWith(`${number}-`))).toBe(false);
+      expect(files.some(file => file.startsWith(`${number}-`))).toBe(false);
+    }
+  });
+
+  it('两个手册附件都是可下载的本地 ZIP 文件', () => {
+    for (const file of guideDownloads) {
+      expect(readFileSync(resolve(assetDirectory, file)).subarray(0, 4).toString('hex')).toBe('504b0304');
     }
   });
 
@@ -90,14 +177,10 @@ describe('帮助中心静态文档', () => {
     renderHelp(`/help?chapter=${chapter.id}`);
     await screen.findByRole('heading', { level: 1, name: chapter.title });
     const article = document.querySelector('article')!;
-    const headings = within(article).queryAllByRole('heading', { level: 2 });
-    expect(headings.map((heading) => ({ id: heading.id, title: heading.textContent }))).toEqual(chapter.sections.filter(section => section.level !== 3));
-    expect(article.querySelector('.help-markdown')!.textContent!.length).toBeGreaterThan(chapter.id === 'project-onboarding' ? 100 : 200);
+    expect(article.querySelector('.help-markdown')!.textContent!.length).toBeGreaterThan(200);
     expect(screen.queryByText(/版式预览|正文待接入|原始截图待接入/)).not.toBeInTheDocument();
     if (chapter.sections.length === 0) expect(screen.queryByRole('navigation', { name: '本页目录' })).not.toBeInTheDocument();
-    for (const image of Array.from(article.querySelectorAll('img'))) {
-      expect(image.getAttribute('src')).toMatch(/^\/help\/assets\/.*\.png$/);
-    }
+    expectArticleContent(article, chapter, 'zh-CN');
     for (const link of Array.from(article.querySelectorAll('a[href^="http"]'))) {
       expect(link).toHaveAttribute('target', '_blank');
       expect(link).toHaveAttribute('rel', 'noopener noreferrer');
@@ -170,12 +253,12 @@ describe('帮助中心静态文档', () => {
     expect([...document.querySelectorAll('.help-markdown strong')].some(el => el.textContent?.includes('项目管理员'))).toBe(true);
   });
 
-  it('项目接入说明区分跳过引导和不再提醒的后果', async () => {
-    renderHelp('/help?chapter=project-onboarding');
-    await screen.findByRole('heading', { level: 1, name: '新项目接入' });
+  it('项目接入与交付说明区分跳过引导和不再提示的后果', async () => {
+    renderHelp('/help?chapter=user-guide');
+    await screen.findByRole('heading', { level: 1, name: '新项目接入与交付流水线配置' });
     const article = screen.getByRole('article');
-    expect(article).toHaveTextContent('需要另建一个工作空间');
-    expect(article).toHaveTextContent('当前账号以后新建工作空间时都不会再显示引导');
+    expect(article).toHaveTextContent('「跳过」只结束当前空间的引导');
+    expect(article).toHaveTextContent(/「不再提示」.*今后新建的空间/);
   });
 
   it('IM配置保留公开截图及全部教程章节', async () => {
@@ -207,7 +290,7 @@ describe('帮助中心静态文档', () => {
     const zh = chapters.find(chapter => chapter.id === 'im-integration')!.markdown;
     const en = englishChapters.find(chapter => chapter.id === 'im-integration')!.markdown;
     expect(zh).toContain('平台集成 → 消息渠道集成');
-    expect(zh).toContain('不带 SDLC 流程的项目经理数字人');
+    expect(zh).toContain('不带 SDLC 流程的项目经理数字员工');
     expect(zh).toContain('可以使用同一个应用');
     expect(zh).toContain('conversationId');
     expect(en).toContain('Project Manager Agent without an SDLC workflow');
@@ -225,16 +308,42 @@ describe('帮助中心静态文档', () => {
     expect(lists.every(list => !list.hasAttribute('start') || list.getAttribute('start') === '1')).toBe(true);
   });
 
-  it('本页目录链接到两个接入步骤和提示', async () => {
-    renderHelp('/help?chapter=project-onboarding');
-    await screen.findByRole('heading', { level: 1, name: '新项目接入' });
-    const steps = chapters.find(chapter => chapter.id === 'project-onboarding')!.sections;
-    expect(steps.map(step => step.id)).toEqual(['project-onboarding-step-1', 'project-onboarding-step-2', 'project-onboarding-tips']);
-    for (const step of steps) {
-      expect(screen.getByRole('heading', { level: 2, name: step.title })).toHaveAttribute('id', step.id);
-      const link = screen.getByRole('link', { name: step.title });
-      expect(link).toHaveAttribute('href', `/help?chapter=project-onboarding#${step.id}`);
-    }
+  it.each([
+    ['', ''],
+    ['#project-onboarding-step-1', '#user-guide-workspace'],
+    ['#project-onboarding-step-2', '#user-guide-initialization'],
+    ['#project-onboarding-tips', '#user-guide-default-template'],
+  ])('旧项目接入链接 %s 跳转到对应段落并保留其他参数', async (hash, target) => {
+    const router = createMemoryRouter([{ path: '/help', element: <HelpCenterPage /> }], {
+      initialEntries: ['/help?chapter=project-onboarding&keep=raw' + hash],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('heading', { level: 1, name: '新项目接入与交付流水线配置' });
+    expect(router.state.historyAction).toBe('REPLACE');
+    expect(router.state.location.search).toBe('?chapter=user-guide&keep=raw');
+    expect(router.state.location.hash).toBe(target);
+    if (target) expect(document.querySelector(target)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['product-design', '', ''],
+    ['product-design', '#overview', '#overview'],
+    ['prototype-design', '#prototype-design-agents', '#agents'],
+    ['prototype-design', '#prototype-design-frontend', '#frontend'],
+    ['prd-design', '#prd-overview', '#overview'],
+    ['prd-design', '#prd-setup', '#frontend'],
+    ['prd-design', '#prd-design', '#edit'],
+    ['prd-design', '#prd-review', '#review'],
+  ])('旧链接 %s%s 定位到原型设计的对应小节并保留查询参数', async (chapter, hash, target) => {
+    const router = createMemoryRouter([{ path: '/help', element: <HelpCenterPage /> }], {
+      initialEntries: [`/help?chapter=${chapter}&keep=raw${hash}`],
+    });
+    render(<RouterProvider router={router} />);
+    await screen.findByRole('heading', { level: 1, name: '原型设计与评审' });
+    expect(router.state.historyAction).toBe('REPLACE');
+    expect(router.state.location.search).toBe('?chapter=prototype-design&keep=raw');
+    expect(router.state.location.hash).toBe(target);
+    if (target) expect(document.querySelector(`article ${target}`)).toBeInTheDocument();
   });
 
   it('静态文档请求失败时显示错误', async () => {
@@ -278,7 +387,7 @@ describe('help locale lifecycle', () => {
   });
 
   const english = chapters.map(chapter => ({ ...chapter, title: `English ${chapter.id}`, markdown: chapter.markdown.replace(/Q：/g, 'Q:').replace(/A：/g, 'A:') }));
-  function routed(path = '/help?chapter=project-onboarding&keep=raw#project-onboarding-step-4') {
+  function routed(path = '/help?chapter=user-guide&keep=raw#user-guide-initialization') {
     const router = createMemoryRouter([{ path: '/help', element: <><LanguageSwitch /><HelpCenterPage /></> }], { initialEntries: [path] });
     render(<RouterProvider router={router} />);
     return router;
@@ -286,17 +395,17 @@ describe('help locale lifecycle', () => {
   it('switches the mounted selected chapter and outline without changing hash or unrelated parameters', async () => {
     server.use(http.get('/help/content.en-US.json', () => HttpResponse.json(english)));
     const router = routed();
-    await screen.findByRole('heading', { level: 1, name: '新项目接入' });
+    await screen.findByRole('heading', { level: 1, name: '新项目接入与交付流水线配置' });
     const article = document.querySelector('article');
     fireEvent.click(screen.getByRole('button', { name: '切换语言' }));
     fireEvent.click(await screen.findByText('English'));
-    await screen.findByRole('heading', { level: 1, name: 'English project-onboarding' });
+    await screen.findByRole('heading', { level: 1, name: 'English user-guide' });
     expect(document.querySelector('article')).toBe(article);
     expect(screen.getByRole('navigation', { name: 'On this page' })).toBeInTheDocument();
-    expect(router.state.location.search).toBe('?chapter=project-onboarding&keep=raw');
-    expect(router.state.location.hash).toBe('#project-onboarding-step-4');
+    expect(router.state.location.search).toBe('?chapter=user-guide&keep=raw');
+    expect(router.state.location.hash).toBe('#user-guide-initialization');
     await act(() => i18n.changeLanguage('zh-CN'));
-    await screen.findByRole('heading', { level: 1, name: '新项目接入' });
+    await screen.findByRole('heading', { level: 1, name: '新项目接入与交付流水线配置' });
     expect(document.querySelector('article')).toBe(article);
   });
   it('retains all eight ASCII-colon FAQ groups and rich answer content', async () => {
@@ -338,49 +447,67 @@ describe('help locale lifecycle', () => {
 
 
 describe('complete bilingual help corpus', () => {
-  it('uses a complete, separate screenshot set for each help language and appearance', () => {
-    const imagePaths = (corpus: typeof chapters) => corpus.flatMap(chapter =>
-      [...chapter.markdown.matchAll(/!\[[^\]]*\]\((\/help\/assets\/[^ ]+)/g)].map(match => match[1]));
-    const english = imagePaths(englishChapters);
-    const chinese = imagePaths(chapters);
-    expect(english).toHaveLength(2);
-    expect(chinese).toHaveLength(2);
-    expect(new Set([...english, ...chinese].flatMap(path => ['light', 'dark'].map(appearance => path.replace(/\.png$/, `-${appearance}.png`)))).size).toBe(8);
-    for (const [paths, locale] of [[english, 'en-US'], [chinese, 'zh-CN']] as const) {
-      for (const path of paths) {
-        expect(path).toMatch(new RegExp(`-${locale}\\.png$`));
-        for (const appearance of ['light', 'dark']) {
-          const bytes = readFileSync(resolve(process.cwd(), 'public' + path.replace(/\.png$/, `-${appearance}.png`)));
-          expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
-          expect(bytes.readUInt32BE(16)).toBeGreaterThan(200);
-          expect(bytes.readUInt32BE(20)).toBeGreaterThan(100);
-        }
-      }
+  it('pairs images by chapter and locale', () => {
+    for (const chapter of chapters) {
+      const translated = englishChapters.find(item => item.id === chapter.id)!;
+      expect(imagePaths(translated)).toEqual(imagePaths(chapter).map(path => path.replace('-zh-CN.png', '-en-US.png')));
     }
   });
 
   beforeEach(() => server.use(http.get('/help/content.en-US.json', () => HttpResponse.json(englishChapters))));
-  it('switches mounted screenshot variants with locale, explicit appearance and system appearance', async () => {
+  it.each([
+    ['zh-CN', '帮助章节', '项目接入与交付', '原型设计与评审', 'QCA 云端执行'],
+    ['en-US', 'Help chapters', 'Project setup and delivery', 'Prototype design and review', 'QCA cloud execution'],
+  ] as const)('orders %s navigation and pagination around prototype design', async (locale, navName, previous, current, next) => {
+    await i18n.changeLanguage(locale);
+    renderHelp('/help?chapter=prototype-design');
+    await screen.findByRole('heading', { level: 1, name: current });
+    const nav = within(screen.getByRole('navigation', { name: navName }));
+    const links = nav.getAllByRole('link');
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      'getting-started', 'user-guide', 'prototype-design',
+      'qca', 'im-integration', 'runtime-hooks', 'best-practices', 'faq',
+    ].map(id => '/help?chapter=' + id));
+    expect(links.slice(1, 4).map(link => link.textContent)).toEqual([previous, current, next]);
+    expect(nav.getByRole('link', { name: current })).toHaveAttribute('aria-current', 'page');
+    const pagination = document.querySelectorAll('.help-pagination a');
+    expect(pagination[0]).toHaveAttribute('href', '/help?chapter=user-guide');
+    expect(pagination[0]).toHaveTextContent(previous);
+    expect(pagination[1]).toHaveAttribute('href', '/help?chapter=qca');
+    expect(pagination[1]).toHaveTextContent(next);
+  });
+
+  const illustratedChapters = chapters.filter(chapter => imagePaths(chapter).length > 0);
+  it.each(illustratedChapters)('switches all images in $id with locale, explicit and system appearance', async zh => {
+    const en = englishChapters.find(chapter => chapter.id === zh.id)!;
+    const expectImages = (chapter: typeof zh, theme: 'light' | 'dark') => {
+      const sources = [...document.querySelectorAll('.help-markdown img')].map(img => img.getAttribute('src'));
+      expect(sources).toEqual(imagePaths(chapter).map(path => path.replace(/\.png$/, `-${theme}.png`)));
+      expect([...document.querySelectorAll('.help-image-link')].map(link => link.getAttribute('href'))).toEqual(sources);
+      for (const image of document.querySelectorAll<HTMLImageElement>('.help-image-link img')) {
+        const png = readFileSync(resolve(process.cwd(), 'public', image.getAttribute('src')!.slice(1)));
+        expect([image.width, image.height]).toEqual([png.readUInt32BE(16), png.readUInt32BE(20)]);
+      }
+    };
     let systemListener: (() => void) | undefined;
     const media = { matches: false, addEventListener: vi.fn((_: string, callback: () => void) => { systemListener = callback; }), removeEventListener: vi.fn() };
     vi.spyOn(window, 'matchMedia').mockReturnValue(media as unknown as MediaQueryList);
-    render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /><MemoryRouter initialEntries={['/help']}><HelpCenterPage /></MemoryRouter></AppearanceProvider>);
-    await screen.findByRole('heading', { level: 1, name: chapters[0].title });
-    const sources = () => [...document.querySelectorAll('.help-markdown img')].map(img => img.getAttribute('src'));
-    expect(sources()).toEqual(['/help/assets/02-zh-CN-light.png']);
+    render(<AppearanceProvider accent="#f97316"><AppearanceSwitch /><MemoryRouter initialEntries={[`/help?chapter=${zh.id}`]}><HelpCenterPage /></MemoryRouter></AppearanceProvider>);
+    await screen.findByRole('heading', { level: 1, name: zh.title });
+    expectImages(zh, 'light');
     fireEvent.click(screen.getByRole('button', { name: '切换外观' }));
     fireEvent.click(await screen.findByText('深色'));
-    expect(sources()).toEqual(['/help/assets/02-zh-CN-dark.png']);
+    expectImages(zh, 'dark');
     await act(() => i18n.changeLanguage('en-US'));
-    await screen.findByRole('heading', { level: 1, name: englishChapters[0].title });
-    expect(sources()).toEqual(['/help/assets/02-en-US-dark.png']);
+    await screen.findByRole('heading', { level: 1, name: en.title });
+    expectImages(en, 'dark');
     // The appearance menu stays open, so locale changes update its labels in place.
     fireEvent.click(await screen.findByText('System'));
-    expect(sources()).toEqual(['/help/assets/02-en-US-light.png']);
+    expectImages(en, 'light');
     act(() => { media.matches = true; systemListener?.(); });
-    expect(sources()).toEqual(['/help/assets/02-en-US-dark.png']);
+    expectImages(en, 'dark');
     fireEvent.click(await screen.findByText('Light'));
-    expect(sources()).toEqual(['/help/assets/02-en-US-light.png']);
+    expectImages(en, 'light');
   });
 
   it('keeps all English help content and copyable examples free of Chinese text', () => {
@@ -410,7 +537,6 @@ describe('complete bilingual help corpus', () => {
     await screen.findByRole('heading', { level: 1, name: chapter.title });
     const original = chapters.find(item => item.id === chapter.id)!;
     const article = document.querySelector('article')!;
-    expect([...article.querySelectorAll('h2[id], h3[id]')].map(el => [el.id, el.textContent, Number(el.tagName.slice(1))])).toEqual(chapter.sections.map(section => [section.id, section.title, section.level ?? 2]));
     expect(chapter.sections.map(section => [section.id, section.level, !!section.navTitle])).toEqual(original.sections.map(section => [section.id, section.level, !!section.navTitle]));
     const sourceCodes = [...chapter.markdown.matchAll(/^```[^\n]*\n([\s\S]*?)^```[ \t]*(?:\n|$)/gm)].map(match => match[1]);
     expect([...article.querySelectorAll('pre code')].map(el => el.textContent)).toEqual(sourceCodes);
@@ -421,8 +547,7 @@ describe('complete bilingual help corpus', () => {
       await waitFor(() => expect(writeText).toHaveBeenLastCalledWith(sourceCodes[index]));
       expect(within(block).getByRole('status')).toHaveTextContent('Code copied');
     }
-    const originalImages = [...chapter.markdown.matchAll(/!\[[^\]]*\]\((\/help\/assets\/[^ ]+)/g)].map(match => match[1]);
-    expect([...article.querySelectorAll('img')].map(img => img.getAttribute('src')).sort()).toEqual(originalImages.map(path => path.replace(/\.png$/, '-light.png')).sort());
+    expectArticleContent(article, chapter, 'en-US');
     expect([...article.querySelectorAll('img')].every(img => img.alt && img.alt !== 'image.png' && !/[\u4e00-\u9fff]/.test(img.alt))).toBe(true);
     for (const link of article.querySelectorAll('a[href^="http"]')) { expect(link).toHaveAttribute('target', '_blank'); expect(link).toHaveAttribute('rel', 'noopener noreferrer'); }
     if (chapter.id === 'getting-started') {
@@ -430,9 +555,9 @@ describe('complete bilingual help corpus', () => {
       expect(within(article).getByRole('link', { name: 'Download auto-wonder.zip' })).toHaveAttribute('download', 'auto-wonder.zip');
       expect(article).toHaveTextContent('Use the AutoWonder platform MCP to perform operations.');
     }
-    if (chapter.id === 'project-onboarding') {
-      expect(article).toHaveTextContent('create another Workspace to see the guide again');
-      expect(article).toHaveTextContent('the guide will no longer appear in new Workspaces you create with this account');
+    if (chapter.id === 'user-guide') {
+      expect(article).toHaveTextContent('Skip closes it for this Workspace only');
+      expect(article).toHaveTextContent(/Do not show again.*any new Workspaces you create with this account/);
     }
     if (chapter.id === 'im-integration') {
       expect([...article.querySelectorAll('img')].map(img => img.getAttribute('src'))).toEqual(['/help/assets/14-en-US-light.png']);
