@@ -68,7 +68,7 @@ GitHub 可能延迟调度。公开仓库连续 60 天无活动时，[GitHub 会�
 
 ## 视频
 
-六张视频卡片位于 `id="video-library"` 区域。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
+八张视频卡片位于 `id="video-library"` 区域。点击卡片或首屏“观看演示”，会在站内弹窗中播放对应视频。
 
 | 入口 | 播放地址 |
 | --- | --- |
@@ -78,6 +78,8 @@ GitHub 可能延迟调度。公开仓库连续 60 天无活动时，[GitHub 会�
 | 云栖大会 · 工程实践 | https://cloud.video.taobao.com/vod/4_NbhReuVL29xYT2knbX4QBSlhn94QKHSQvCT65zneQ.mp4 |
 | 云栖大会 · 构建与测评 | https://cloud.video.taobao.com/vod/9q5-YF8rcjPldw8A5zxg2hOSaMa-0vNBNKDo9u8s1Xg.mp4 |
 | 云栖大会 · 流程重构 | https://cloud.video.taobao.com/vod/UWIe3oTLr2ya4NZ_XCBmhW3Ayl_cvpFBvOc9xd_yCKU.mp4 |
+| 生产实战 | https://cloud.video.taobao.com/vod/zG1ikm0yRxsD0w23HnY51SaEcqdYooCU8VhXRN4GwjA.mp4 |
+| 沙龙分享 | https://cloud.video.taobao.com/vod/Th2VDkQIRR0cM5nRTPGIeKWWyBTYQP9NwYD9t2BhgJA.mp4 |
 
 更换视频时，在 `website/index.html` 中更新对应视频卡片 `a.media-card` 的 `href`。产品介绍更换时，同步更新首屏 `id="video-open"` 的链接。标题和摘要在中英文 `portal.json` 中同步维护。
 

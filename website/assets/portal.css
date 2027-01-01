@@ -207,12 +207,12 @@ code { font: .95em/1.65 var(--mono) }
   gap: 10px;
   padding: clamp(16px, 1.5vw, 28px);
   aspect-ratio: 16 / 8.5;
-  background: linear-gradient(transparent 42%, #030919db), url("video-stage.jpg") center/cover;
+  background: linear-gradient(transparent 42%, #030919db), var(--video-cover, url("video-stage.jpg") center/cover);
   color: white;
 }
-:lang(zh) .media-card:nth-child(3n+2) .media-cover {
-  background-image: linear-gradient(transparent 42%, #030919db), url("video-event.jpg");
-}
+:lang(zh) .media-card:nth-child(3n+2) { --video-cover: url("video-event.jpg") center/cover }
+:lang(zh) .media-cover-production { --video-cover: #050505 url("video-production.png") center/contain no-repeat }
+:lang(zh) .media-cover-meetup { --video-cover: #1025b6 url("video-meetup.png") center/contain no-repeat }
 :lang(en) .media-cover {
   --glow: #2958d5;
   background: linear-gradient(transparent 36%, #040e27ce),

@@ -200,7 +200,13 @@
     "evaluationText": "以 Agent 从原型走向生产为主线，拆解如何构建、用真实任务做测评，以及如何判断它已经具备自主交付的能力。",
     "workflowLabel": "流程重构",
     "workflowTitle": "Terraform Autopilot Workflow：重构面向数字员工自主交付的研发流程",
-    "workflowText": "以 Terraform Autopilot Workflow 为例，探讨如何重新设计任务交接、验收标准和人工审批，让数字员工能自主推进交付，也让团队知道何时该介入。"
+    "workflowText": "以 Terraform Autopilot Workflow 为例，探讨如何重新设计任务交接、验收标准和人工审批，让数字员工能自主推进交付，也让团队知道何时该介入。",
+    "productionLabel": "生产实战",
+    "productionTitle": "把「软件黑灯工厂」跑进强资损生产系统：多仓复杂业务的 AutoWonder 实战",
+    "productionText": "以跨 6 个代码仓库的云资源实时询价系统为例，展示 AutoWonder 如何串起真单对账、自动化回归和独立 QA 验收，同时保留人工发布，守住生产红线。",
+    "meetupLabel": "沙龙分享",
+    "meetupTitle": "AutoWonder：从个人提效到组织提效的端到端软件自动化交付",
+    "meetupText": "写代码更快，为什么团队交付没变快？这场分享介绍 AutoWonder 如何用数字员工小队串起需求澄清、开发、评审、测试和部署，并通过质量门禁和人工审批把关。"
   },
   "community": {
     "summary": "跟进版本，查阅文档，交流实践。",

@@ -200,7 +200,13 @@
     "evaluationText": "Follow an agent from prototype to production. Learn how to build it, evaluate it on real tasks, and decide when it can deliver autonomously.",
     "workflowLabel": "Workflow design",
     "workflowTitle": "Terraform Autopilot Workflow — redesigning development for autonomous delivery by digital workers",
-    "workflowText": "See how Terraform Autopilot Workflow redefines handoffs, acceptance criteria, and human approvals so digital workers can deliver autonomously and teams know when to step in."
+    "workflowText": "See how Terraform Autopilot Workflow redefines handoffs, acceptance criteria, and human approvals so digital workers can deliver autonomously and teams know when to step in.",
+    "productionLabel": "Production case study",
+    "productionTitle": "Lights-out software delivery with AutoWonder in a high-stakes pricing system",
+    "productionText": "In a real-time cloud pricing system spanning six repositories, AutoWonder coordinates live order reconciliation, automated regression tests, and independent QA. The team still handles production releases.",
+    "meetupLabel": "Meetup talk",
+    "meetupTitle": "From individual productivity to organization-wide software delivery with AutoWonder",
+    "meetupText": "Why doesn’t faster coding always mean faster delivery? See how teams of digital workers handle requirements, development, review, testing, and deployment with quality gates and human approvals."
   },
   "community": {
     "summary": "Follow releases, read the docs, and share your experience.",
